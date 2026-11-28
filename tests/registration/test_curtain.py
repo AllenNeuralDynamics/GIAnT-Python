@@ -176,7 +176,11 @@ def test_frames_give_unlit_samples_no_weight(curtain_recording):
     v_raw = FrameFormer(layout, raw, 0).frames(times, dt)[0].numpy()
     reach = max(3 * dt, layout.lines_per_cycle)  # inclusive boundary
     hit = kernel_hits(
-        layout, unlit_by_definition(layout, online), times, reach, former.pixels
+        layout,
+        unlit_by_definition(layout, online),
+        times,
+        reach,
+        former.pixels,
     )
     assert hit.any()
     np.testing.assert_array_equal(v_mask[:, ~hit], v_raw[:, ~hit])
@@ -185,9 +189,7 @@ def test_frames_give_unlit_samples_no_weight(curtain_recording):
     gone = np.isnan(v_mask[0])
     assert gone.any() and not gone[~hit].any()
     # the strip is missing in every frame
-    strip = np.isin(
-        former.pixels, STRIP[0] * layout.n_cols + STRIP[1] + 1
-    )
+    strip = np.isin(former.pixels, STRIP[0] * layout.n_cols + STRIP[1] + 1)
     assert strip.sum() == STRIP[0].size and gone[:, strip].all()
     # where some samples are lit, the dark ones no longer pull values down
     some = hit & ~gone
@@ -226,14 +228,16 @@ def test_registration_leaves_out_the_strip(
     curtain_recording, tmp_path, monkeypatch
 ):
     """Registration forms its frames without the unlit samples: the strip
-    is missing from the mean image, and the motion follows the true motion
-    (with the dark samples, they move with the offsets and pull it off by
+    is missing from the registered movie, and the motion follows the true
+    motion (with the dark samples, which move with the offsets, it is off by
     0.2-0.5 px rms in this recording)."""
     layout, _, seen = curtain_recording
     params = multiroi.MultiRoiRegistrationParams(maxshift=6)
     out = {}
     for name, lay in (("curtain", layout), ("plain", plain(layout))):
-        monkeypatch.setattr(multiroi, "raster_layout", lambda path, l=lay: l)
+        monkeypatch.setattr(
+            multiroi, "raster_layout", lambda path, lay=lay: lay
+        )
         res = multiroi.register_trial(
             layout.files[0],
             1,
@@ -243,7 +247,7 @@ def test_registration_leaves_out_the_strip(
             params,
         )
         out[name] = (res, load_struct_h5(tmp_path / f"{name}.h5"))
-    (res, a), (res0, a0) = out["curtain"], out["plain"]
+    res, a = out["curtain"]
     dt = 1600 / 80  # the kernel that forms the frames
     kernel = np.exp(-np.abs(np.arange(-3 * dt, 3 * dt + 1)) / dt)
     kernel /= kernel.sum()
