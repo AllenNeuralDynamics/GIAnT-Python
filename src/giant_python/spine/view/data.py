@@ -107,26 +107,45 @@ def trial_blocks_of(acquisition: np.ndarray) -> np.ndarray:
 
 
 class _Lru:
-    """A small least-recently-used cache."""
+    """A small least-recently-used cache; a value being made is made once,
+    and concurrent requests for it wait for it."""
 
     def __init__(self, size: int):
         """Keep up to ``size`` entries."""
         self.size = size
         self.d: OrderedDict = OrderedDict()
         self.lock = threading.Lock()
+        self.making: dict = {}
+
+    def _hit(self, key):
+        """``(True, value)`` if ``key`` is cached (call with the lock)."""
+        if key in self.d:
+            self.d.move_to_end(key)
+            return True, self.d[key]
+        return False, None
 
     def get(self, key, make):
         """The value of ``key``, made with ``make()`` if absent."""
         with self.lock:
-            if key in self.d:
-                self.d.move_to_end(key)
-                return self.d[key]
-        val = make()
-        with self.lock:
-            self.d[key] = val
-            self.d.move_to_end(key)
-            while len(self.d) > self.size:
-                self.d.popitem(last=False)
+            hit, val = self._hit(key)
+            if hit:
+                return val
+            klock = self.making.setdefault(key, threading.Lock())
+        with klock:
+            with self.lock:
+                hit, val = self._hit(key)
+            if hit:
+                return val
+            try:
+                val = make()
+                with self.lock:
+                    self.d[key] = val
+                    self.d.move_to_end(key)
+                    while len(self.d) > self.size:
+                        self.d.popitem(last=False)
+            finally:
+                with self.lock:
+                    self.making.pop(key, None)
         return val
 
     def clear(self):

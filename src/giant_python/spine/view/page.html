@@ -610,6 +610,8 @@ async function selectSource(k, keepTable, fromLoad) {
   if (!fromLoad || !/not in this summary/.test($("status").textContent)) status(`source ${S.data.ids[k] + 1}`);
   showMark(); highlightRow(keepTable);
   S.gen.crops++; // pending crops belong to the previous selection
+  // the previous source's window and crops are not shown under this one
+  S.roi = null; S.crops = null; S.cropsKey = ""; drawCrops();
   const g = ++S.gen.roi; const data = S.data;
   let roi = null, err = null;
   try { roi = await api.roi(S.prod, S.path, k); } catch (e) { err = e; }
@@ -688,7 +690,8 @@ function drawCrops() {
     if (k - 2 === S.trial || (k === 1 && S.trial < 0)) { ctx.strokeStyle = css("--accent"); ctx.lineWidth = 2; ctx.strokeRect(x0 - 1, y0 - 1, tile + 2, tile + 2); }
   }
   const s = S.src >= 0 ? S.data.ids[S.src] + 1 : "";
-  const npx = S.roi ? S.roi.weights.flat().filter((x, i) => x > 0 && S.roi.valid.flat()[i]).length : 0;
+  let npx = 0;
+  if (S.roi) { const vf = S.roi.valid.flat(); S.roi.weights.flat().forEach((x, i) => { if (x > 0 && vf[i]) npx++; }); }
   const inc = exportedSources(S.path);
   const incTxt = EMB ? ` <span class="muted">(this page holds the crops of sources ${inc.map(k => S.data.ids[k] + 1).join(", ") || "none"})</span>` : "";
   $("ctitle").innerHTML = `<b>Source ${s}</b>: window (footprint weights, ${npx} px used; red 50%, orange 10% of the peak; hatched: left out), then ${esc($("cimg").value)} ${view === "change" ? "change" : "bleach-normalized, one contrast"}, mean and each trial${incTxt}`;

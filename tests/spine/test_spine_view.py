@@ -609,3 +609,32 @@ def test_export_crops_only_the_images_asked_for(product, tmp_path):
     data = _static(out.read_text(encoding="utf-8"))
     assert any(k.startswith("1|0|f0_net|") for k in data["crops"])
     assert not [k for k in data["crops"] if k.startswith("2|")]
+
+
+def test_cache_makes_a_value_once_for_concurrent_requests():
+    """Concurrent requests for a value being made wait for it instead of
+    making it again."""
+    import time as _t
+
+    from giant_python.spine.view.data import _Lru
+
+    cache = _Lru(4)
+    calls = []
+
+    def make():
+        """A slow value."""
+        calls.append(1)
+        _t.sleep(0.2)
+        return "v"
+
+    out = []
+    ths = [
+        threading.Thread(target=lambda: out.append(cache.get("k", make)))
+        for _ in range(5)
+    ]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    assert out == ["v"] * 5 and len(calls) == 1
+    assert cache.making == {}
