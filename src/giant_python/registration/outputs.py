@@ -40,13 +40,21 @@ PIXELS_PER_CM = 4e4
 SETTINGS_ATTR = "align_params"
 """Root attribute of an alignment file: JSON of :func:`settings_record`."""
 
+FRAME_VERSION = 2
+"""Changes when registration's outputs change for the same settings, so
+that outputs saved before are registered again rather than reused.
+
+2: samples taken behind the DMD curtain get no weight (GIAnT-Python#66).
+"""
+
 
 def settings_record(params) -> dict:
     """The settings that produced a trial's outputs, as saved with them.
 
     The trial table's ``align_params`` fields (MATLAB names) without
-    ``overwriteExisting``, which only decides whether outputs are made;
-    NaN (no junction limit) is stored as None.
+    ``overwriteExisting``, which only decides whether outputs are made,
+    plus ``frameVersion`` (:data:`FRAME_VERSION`); NaN (no junction limit)
+    is stored as None.
 
     Parameters
     ----------
@@ -60,6 +68,7 @@ def settings_record(params) -> dict:
     """
     record = params.to_matlab()
     record.pop("overwriteExisting")
+    record["frameVersion"] = FRAME_VERSION
     return {
         key: None if isinstance(value, float) and math.isnan(value) else value
         for key, value in record.items()

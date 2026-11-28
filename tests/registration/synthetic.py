@@ -153,7 +153,7 @@ def write_recording(
     headers record those offsets and the DMD pattern moves with them, as in
     GIAnT-MATLAB's transplant recordings: the sample is the scene at
     ``(r + y_dmd(l) - m_r(l), c + x(l) - m_c(l))``. With a DMD curtain in
-    the layout, samples whose mirror ``(r + y_header(l), c + x(l))`` is
+    the layout, samples whose mirror ``(r + y_dmd(l), c + x(l))`` is
     behind it get no light (expected count 0).
     """
     rng = np.random.default_rng(seed)
@@ -195,7 +195,7 @@ def write_recording(
             )
             if layout.dmd_curtain is not None:
                 lam = lam * lit_mirrors(
-                    layout, pr[sel] + y_h[ln], pc[sel] + x_h[ln]
+                    layout, pr[sel] + y_d[ln], pc[sel] + x_h[ln]
                 )
             for ch, gain in enumerate((1.0, 0.5)):
                 x = rng.poisson(gain * lam).astype(np.int16)

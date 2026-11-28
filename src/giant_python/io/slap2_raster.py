@@ -22,9 +22,10 @@ valid and near 0. :func:`unlit_samples` finds them with the software's own
 mask (before it is rounded to DMD mask blocks): the mirror at zero-based
 column ``m`` and row ``r`` is lit when ``c1 + 1/N <= m/(N - 1) - shear[r]/N
 <= c2 - 1/N`` (``N`` DMD columns), and a sample of the pixel at zero-based
-``(row, col)`` on a line with header offsets ``(x, y)`` sits at ``m = col +
-x``, ``r = row + y``. :func:`read_raster_samples` (``mask_unlit=True``) marks
-them invalid, so that frames give them no weight.
+``(row, col)`` on a line with online offsets ``(x, y)`` sits at ``m = col +
+x``, ``r = row + y`` (the header's x, the y on the DMD).
+:func:`read_raster_samples` (``mask_unlit=True``) marks them invalid, so
+that frames give them no weight.
 """
 
 import logging
@@ -431,11 +432,14 @@ def unlit_samples(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Raster samples that the online offsets put behind the DMD curtain.
 
-    A sample of the pixel at zero-based ``(row, col)`` on a line whose header
-    records the offsets ``(x, y)`` was taken through the mirror at ``(row +
-    y, col + x)``; it is unlit where :func:`lit_mirrors` is False there. x
-    reaches the DMD on the line whose header first records it; y only
-    selects the row's shear, a fraction of a pixel per few tens of rows.
+    A sample of the pixel at zero-based ``(row, col)`` on a line with
+    online offsets ``(x, y)`` was taken through the mirror at ``(row + y,
+    col + x)``; it is unlit where :func:`lit_mirrors` is False there. x is
+    the header's (it reaches the DMD on the line whose header first records
+    it); y is the one on the DMD, which switches 2-6 lines before the
+    header records it (``y_eff`` of
+    :func:`giant_python.registration.compensation.line_offsets`). y only
+    selects the row's shear.
 
     Parameters
     ----------
@@ -461,10 +465,12 @@ def unlit_samples(
     slots = np.asarray(slots, dtype=np.int64)
     if layout.dmd_curtain is None or c1 <= c0 or slots.size == 0:
         return empty, empty
+    from ..registration.compensation import line_offsets
+
     p = layout.lines_per_cycle
-    x, y, _ = read_line_offsets(layout, np.arange(c0 * p + 1, c1 * p + 1))
-    x = x.reshape(c1 - c0, p).astype(np.int64)
-    y = y.reshape(c1 - c0, p).astype(np.int64)
+    offsets = line_offsets(layout, (c0 * p + 1, c1 * p))
+    x = offsets.x[c0 * p : c1 * p].reshape(c1 - c0, p)
+    y = offsets.y_eff[c0 * p : c1 * p].reshape(c1 - c0, p)
     rows = (layout.slot_pixel[slots] - 1) // layout.n_cols
     cols = (layout.slot_pixel[slots] - 1) % layout.n_cols
     lines = layout.slot_line[slots] - 1
