@@ -394,7 +394,15 @@ async function loadPath(n, near, view, was) {
   let data;
   try {
     data = await api.sources(S.prod, n);
-  } catch (e) { if (g === S.gen.path) { S.loading = false; status(e.message, true); } return; }
+  } catch (e) {
+    if (g === S.gen.path) {
+      // the old path's sources no longer match the product and path chosen: no
+      // selection (and so no mark) until a load succeeds
+      S.data = null; clearSource(); $("srctable").innerHTML = ""; $("marksinfo").textContent = "";
+      S.loading = false; showMark(); status(`${e.message} (choose the path or product again)`, true);
+    }
+    return;
+  }
   if (g !== S.gen.path) return; // a newer path or product was chosen meanwhile
   S.data = data;
   S.src = Math.min(S.src, data.n - 1);
