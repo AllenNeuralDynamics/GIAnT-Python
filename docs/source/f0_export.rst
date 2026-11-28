@@ -249,7 +249,7 @@ events are in the input only. ``--expected`` adds ``activity_expected``, the
 noiseless injected signal, and ``drawnOverExpected`` (summed photons; 1
 within Poisson noise). ``mask/footprint_support`` and
 ``sources/peak_{row,col}`` describe the injected sources (footprints out to
-the injection's ``radius_sigmas``, plus 1 px). Root attributes ``kind`` =
+each source's recorded radius, plus sqrt(2) px). Root attributes ``kind`` =
 ``gfp_injected``, ``injectionTruth``, ``originalTrial``, ``injectedSources``
 and ``injectedEvents``; the SILo QC attributes are NaN (slap2-f0's
 ``filter_trials`` keeps files without ``peakR``). Trials are the copy's

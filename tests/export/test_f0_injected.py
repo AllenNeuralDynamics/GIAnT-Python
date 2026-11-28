@@ -232,3 +232,22 @@ def test_peaks_of_an_empty_source_list():
         "footprint": {"params": []},
     }
     assert peak_positions(pth, np.zeros((0, 2))).shape == (0, 2)
+
+
+def test_moved_copy_duplicate_channels_and_stale_paths(copy, tmp_path):
+    """A copy moved to another folder exports from its own raw files; a
+    repeated injected channel gets the activity in every occurrence; a
+    full export clears trial files of paths the copy does not have."""
+    import shutil
+
+    moved = tmp_path / "moved"
+    shutil.copytree(copy, moved)
+    out = tmp_path / "out"
+    (out / "Path2").mkdir(parents=True)
+    (out / "Path2" / "trial_001.h5").write_bytes(b"old")
+    s = export_injected(moved, out, ExportOptions(channels=(1, 1)))
+    assert all("error" not in q for q in s["trials"])
+    assert s["removed"]["Path2"] == ["trial_001.h5"]
+    with h5py.File(s["trials"][0]["file"], "r") as f:
+        a = f["activity"][()]
+    assert a.shape[0] == 2 and np.array_equal(a[0], a[1]) and a[0].max() > 0

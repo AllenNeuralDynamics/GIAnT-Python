@@ -20,7 +20,7 @@ f0_training` (slap2-f0's reader reads it unchanged), with:
   this trial's events (footprints rebuilt from the truth; image footprints
   cannot be and are refused);
 * ``mask/footprint_support``: pixels within each injected footprint's radius
-  plus 1 px (the frames' interpolation); ``sources/peak_row``, ``_col``:
+  plus sqrt(2) px (bilinear interpolation); ``sources/peak_row``, ``_col``:
   each footprint's peak pixel;
 * attributes ``kind`` = ``gfp_injected``, ``injectionTruth``,
   ``originalTrial``, ``injectedSources``, ``injectedEvents``,
@@ -123,6 +123,7 @@ def injected_frames(
     align_hz: float,
     device: str = "cpu",
     expected: bool = False,
+    copy_raw=None,
 ):
     """The injected photons of path ``d``, original trial ``t``, as drawn
     (copy minus original raw samples) and, with ``expected``, their
@@ -143,7 +144,9 @@ def injected_frames(
 
     detail = truth["paths"][d]["trials_detail"][t]
     data_dir = Path(truth["origin"]["data_dir"])
-    copy_dir = Path(truth["origin"]["copy_dir"])
+    # the copy's raw files where the copy is now (default: where injection
+    # wrote them)
+    copy_dir = Path(copy_raw or truth["origin"]["copy_dir"])
     layout = raster_layout(data_dir / detail["filename"])
     copy = replace(
         layout,
@@ -290,6 +293,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         st["align_hz"],
         device,
         expected,
+        job.provenance.get("copy_raw"),
     )
     if tuple(grid) != (R, C):
         raise TrialSkipped(
@@ -297,10 +301,9 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         )
     chans = list(job.options.channels or (ach,))
     act = arrays["activity"]
-    if ach in chans:
-        act[chans.index(ach)] = np.nan_to_num(drawn).reshape(
-            T, r1 - r0, c1 - c0
-        )
+    for i, ch in enumerate(chans):  # every occurrence of the injected one
+        if ch == ach:
+            act[i] = np.nan_to_num(drawn).reshape(T, r1 - r0, c1 - c0)
     if exp is not None:
         arrays["activity_expected"] = (
             np.nan_to_num(exp)
@@ -312,8 +315,9 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
     pos = np.asarray(detail["positions_copy_rc"], np.float64).reshape(-1, 2)
     vc = valid[r0:r1, c0:c1]
     prm = pth["footprint"]["params"]
-    # each footprint's extent plus 1 px: frames interpolate between pixels
-    radii = [float(q["radius_px"]) + 1.0 for q in prm]
+    # each footprint's extent plus sqrt(2) px: bilinear interpolation
+    # reaches the diagonal neighbours
+    radii = [float(q["radius_px"]) + math.sqrt(2.0) for q in prm]
     arrays["mask/footprint_support"] = _support(pos, radii, crop, vc).astype(
         np.uint8
     )
@@ -383,6 +387,24 @@ def _run_trial(job, truth, settings, t_orig, device, expected) -> dict:
     return q
 
 
+def _selection(options, truth: dict, originals: list) -> tuple:
+    """The copy's paths and trial columns to export, each once; refuses
+    numbers the copy does not have."""
+    paths = sorted(int(d) for d in truth["paths"])
+    if options.paths:
+        bad = sorted(set(options.paths) - set(paths))
+        if bad:
+            raise ValueError(f"paths {bad} are not among the copy's {paths}")
+        paths = sorted(set(options.paths))
+    cols = list(range(1, len(originals) + 1))
+    if options.trials:
+        bad = sorted(set(options.trials) - set(cols))
+        if bad:
+            raise ValueError(f"trials {bad} are not among the copy's {cols}")
+        cols = sorted(set(options.trials))
+    return paths, cols
+
+
 def export_injected(
     copy_dir,
     out_dir,
@@ -444,18 +466,12 @@ def export_injected(
         "trials": [],
     }
     out_dir.mkdir(parents=True, exist_ok=True)
-    paths = sorted(int(d) for d in truth["paths"])
-    if options.paths:
-        bad = sorted(set(options.paths) - set(paths))
-        if bad:
-            raise ValueError(f"paths {bad} are not among the copy's {paths}")
-        paths = sorted(set(options.paths))
-    cols = list(range(1, len(originals) + 1))
-    if options.trials:
-        bad = sorted(set(options.trials) - set(cols))
-        if bad:
-            raise ValueError(f"trials {bad} are not among the copy's {cols}")
-        cols = sorted(set(options.trials))
+    paths, cols = _selection(options, truth, originals)
+    if not options.paths and not options.trials:  # paths the copy lacks
+        for folder in sorted(out_dir.glob("Path*")):
+            k = folder.name[4:]
+            if k.isdigit() and int(k) not in paths:
+                _reconcile(out_dir, int(k), [], summary, label, log)
     for d in paths:
         detail = truth["paths"][d]["trials_detail"]
         present = [k for k in cols if originals[k - 1] in detail]
@@ -463,11 +479,13 @@ def export_injected(
             log(f"[export-f0-injected] {label} path {d} trial {k}: no file")
         if not present:
             continue
-        st = _settings(settings, session.alignment_file(d - 1, present[0] - 1))
-        _check_channels(options.channels, st["num_channels"])
         if not options.trials:  # a default export reconciles the path's files
             _reconcile(out_dir, d, present, summary, label, log)
         for k in present:
+            # each column's own settings (copies may mix 1- and 2-channel
+            # recordings)
+            st = _settings(settings, session.alignment_file(d - 1, k - 1))
+            _check_channels(options.channels, st["num_channels"])
             job = TrialJob(
                 path=d,
                 trial=k,
@@ -478,7 +496,11 @@ def export_injected(
                 lines_per_cycle=session.lines_per_cycle(d - 1, k - 1),
                 settings=st,
                 options=options,
-                provenance={"label": label, "truth": str(truth_path)},
+                provenance={
+                    "label": label,
+                    "truth": str(truth_path),
+                    "copy_raw": str(copy_dir / "raw"),
+                },
             )
             q = _run_trial(
                 job, truth, settings, originals[k - 1], device, expected
