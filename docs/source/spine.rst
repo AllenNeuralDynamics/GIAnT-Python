@@ -86,7 +86,9 @@ reaching into it reads a size that drops from that trial on.
 
 Before the windows are set, ``giant spine readout`` finds such bands from
 the per-trial mean images: in a trial, pixels below ``--unimaged-frac``
-(0.5) of their median over trials in every mean channel, connected to that
+(0.5) of their median over trials in every mean channel (each trial first
+divided by its median over the pixels every trial has, so that a change of
+the whole field's brightness does not count), connected to that
 trial's pixels without a value or to the frame's border (the scan's edge),
 and ``--unimaged-dilate`` (1) pixels around them. These pixels are left out
 of every image of that trial, and so out of the common windows; the summary
