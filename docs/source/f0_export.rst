@@ -26,6 +26,9 @@ Usage
                    [--blur SIGMA] [--channels C ...] [--var-fac mean|full]
                    [--paths D ...] [--trials T ...] [--workers N]
                    [--label TEXT] [--giant-ref REF] [--deflate N]
+                   [--activity-mask [--mask-k K] [--mask-margin PX]
+                    [--mask-widen TAU] [--mask-share FRAMES]
+                    [--mask-spots none|seeds]] [--event-stats]
 
 ``RUN`` is the run folder (``experiment_summary.h5`` and
 ``per_trial_summary.h5``, directly or in ``source_extraction/``). The trial
@@ -67,7 +70,7 @@ dataset                        shape, type               content
                                                          (``onlineMotion{X,Y,Z}shift``), mean of valid pixels
 ``varfac``                     (row, col) float32        per-pixel mean of ``slap2/varFacDS`` (every frame
                                                          with ``--var-fac full``)
-``sources/peak_row``, ``_col`` (source,) int32           each kept source's peak pixel (-1: none in the trial)
+``sources/peak_{row,col}``     (source,) int32           each kept source's peak pixel (-1: none in the trial)
 =============================  ========================  =====================================================
 
 Root attributes: the MATLAB exporter's names (``path``, ``trial``,
@@ -128,6 +131,82 @@ written arrays). New: ``targetOverBaselineSupport`` and
 ``targetOverBaselineLabeled``, the time-mean of ``movie - activity`` over that
 of the network baseline at valid footprint pixels and at valid labeled pixels
 outside the footprints.
+
+Activity mask (``--activity-mask``)
+-----------------------------------
+
+For fine-tuning on recordings with the loss zeroed during activity (the
+network's targets are then the movie itself), ``mask/activity`` (frame, row,
+col) uint8 marks the samples to leave out. It comes from SILo's source-level
+fit, not from the samples themselves: a cut on the samples (``movie >
+baseline + 2 SD``) keeps the samples whose noise happened to be low, which
+biases the kept mean by -0.055 SD and the variance to 0.89.
+
+* **When** (``--mask-k``, ``--mask-widen``, ``--mask-share``): 200 Hz frames
+  where a source's ``dF_denoised`` exceeds ``k`` times its noise (the robust
+  SD of ``dF_ls - dF_denoised`` over the path's kept frames), widened forward
+  by ``widen`` decay constants (SILo's ``tau2``), moved to the nearest 80 Hz
+  frame and widened by ``share`` 80 Hz frames on both sides (the frames that
+  share samples).
+* **Where** (``--mask-margin``): the source's footprint support in the trial,
+  as the activity is placed, dilated by a disk of ``margin`` px.
+* **Spots without a source** (``--mask-spots seeds``): SILo's seeds that kept
+  no source (the plan file's unused seeds and the kinetics-rejected sources),
+  a disk of ``margin + 1.5`` px in every frame. Off by default (see below).
+
+Attributes: ``activityMaskK``, ``activityMaskMarginPx``,
+``activityMaskWidenTau``, ``activityMaskShareFrames``, ``activityMaskSpots``,
+``activityMaskFraction`` (of the valid samples in kept frames) and
+``activityMaskFractionSupport`` (at the footprint support).
+
+The defaults were chosen on GFP 847983 (5 trials x 2 paths, SILo at the dev
+defaults with the s6_ft baseline) against its truth: the uninjected recording,
+where every source SILo keeps is false, and copies with injected events
+(sparse: 60 sources per path at 1 Hz; dim; close pairs; dense: 200 sources per
+path at 2.3 Hz), on which the original recording (copy minus the drawn
+injected photons) is the event-free truth. On the kept samples: the leftover
+injected signal, and the truncation (the mean and mean square of the
+original's 81-frame high-passed samples against all samples).
+
+At the defaults (``k`` 3, margin 1 px, widening one decay constant, 6
+shared frames, no spots), per set of 10 trial-paths:
+
+=============================  ===========  ==========  ====================  ===========
+set                            masked (fp   leftover    truncation, SD        mean square
+                               / all)       (% of b)    (% of b)              kept / all
+=============================  ===========  ==========  ====================  ===========
+GFP control (false sources)    26% / 2%     0           -0.0039 (-0.35%)      0.993
+sparse copy                    45% / 30%    0.14        -0.0037 (-0.30%)      0.994
+dim copy                       45% / 35%    0.28        -0.0038 (-0.37%)      0.993
+close pairs                    50% / 43%    0.30        -0.0036 (-0.33%)      0.994
+=============================  ===========  ==========  ====================  ===========
+
+A per-sample 2 SD cut would bias the kept mean by -0.055 SD and the mean
+square to 0.89: the rule is 14 times smaller in the mean and 16 times in the
+variance deficit, and its net bias (leftover plus truncation) stays within
+0.35% of the baseline (the S6 networks' bias is 2-4%). Alternatives on the
+sparse copy: ``k`` 2 masks 72-75% of the footprint samples (truncation -0.007
+SD, mean square 0.989) for a leftover of 0.09%; no widening masks 29% with
+truncation -0.005 SD; widening by 2 decay constants masks 57%; a larger margin
+or the seed spots mask more without lowering the leftover. The leftover comes
+from injected sources SILo kept no source for and from events below the
+threshold, not from the mask's edges (it does not depend on the distance from
+the nearest masked frame); the truncation sits within 10 frames of a masked
+frame. Held-out trials 4-5 and trials 1-3 agree within 0.001 SD.
+
+Event statistics (``--event-stats``)
+------------------------------------
+
+``event_statistics.json`` next to the trial files, per path: for each source
+its canvas position, footprint width, SNR, kinetics score, the number of events
+(onsets: first frames of runs of positive ``events``), the rate per minute of
+kept 200 Hz frames, and the event sizes (the peak of ``dF_denoised`` from an
+onset to the next) in SILo's raw units and as dF/F, as quantiles; the
+synchrony (the share of events with another source's onset within 2 frames,
+observed and expected for independent sources); SILo's ``tau_s``, ``tau2_s``
+and frame rate. Each trial's record adds ``labeledPixels`` (valid labeled
+pixels), for the source density. Sizes stay in raw units: photons need the
+session's gain from the registration statistics' photon model.
 
 Differences from the MATLAB exporter
 ------------------------------------

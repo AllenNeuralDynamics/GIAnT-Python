@@ -52,11 +52,11 @@ class MaskRule:
         ``'none'``.
     """
 
-    k: float = 2.0
-    margin_px: float = 2.0
+    k: float = 3.0
+    margin_px: float = 1.0
     widen_tau: float = 1.0
     share_frames: int = 6
-    spots: str = "seeds"
+    spots: str = "none"
 
     def check(self) -> None:
         """Refuse an invalid rule."""
