@@ -27,11 +27,17 @@ run's consensus frame, zero-based coordinates)::
                           (one-based; the activity channel is the group's
                           activity_channel); ``f0_net`` and ``f0_gain`` are
                           of the channel the baselines were predicted from
+      unimaged            (T, H, W) uint8 pixels a trial did not image although
+                          its images had values there (left out of
+                          every image; absent when not looked for)
       valid               (H, W) uint8 pixels the windows are restricted to
       rois/<set>/...      ids, labels, rows, cols, ptr, index, weight
                           (:class:`~giant_python.spine.rois.RoiSet`)
       readout/<set>/<name>      (T, R) readout of image <name>
       readout/<set>/n_pixels    (R,) valid pixels per window
+      readout/sources/weight_kept  (R,) share of each footprint's weight on
+                                the valid pixels (sizes NaN below the
+                                min_window setting)
       readout/user_any/<name>   (T, R) user ROIs as GIAnT-MATLAB's
                                 user_rois/per_trial_F0 (every pixel with a
                                 value in the trial)
@@ -86,7 +92,7 @@ import numpy as np
 from .rois import RoiSet
 
 FORMAT = "giant_python.spine_summary"
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 
 _IMAGE_OPTS = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
 
@@ -158,6 +164,16 @@ def _write_trends(g: h5py.Group, trends: dict) -> None:
                 t.attrs[k] = v
 
 
+def _write_unimaged(g: h5py.Group, unimaged) -> None:
+    """Store a path's not-imaged pixels (nothing when not looked for)."""
+    if unimaged is None:
+        return
+    un = np.asarray(unimaged, np.uint8)
+    g.create_dataset(
+        "unimaged", data=un, chunks=(1,) + un.shape[1:], **_IMAGE_OPTS
+    )
+
+
 def write_product(
     path, paths: dict, settings: dict, inputs: dict, run_dir, report=None
 ):
@@ -211,6 +227,7 @@ def write_product(
             g.create_dataset(
                 "valid", data=np.asarray(p["valid"], np.uint8), **_IMAGE_OPTS
             )
+            _write_unimaged(g, p.get("unimaged"))
             for set_name, rois in p["rois"].items():
                 write_roiset(g.create_group(f"rois/{set_name}"), rois)
             for group in ("readout", "normalized", "activity"):
@@ -255,6 +272,8 @@ def read_product(path) -> dict:
                 k: dict(g["images"][k].attrs) for k in g.get("images", {})
             }
             p["valid"] = g["valid"][()].astype(bool)
+            if "unimaged" in g:
+                p["unimaged"] = g["unimaged"][()].astype(bool)
             p["rois"] = {
                 k: read_roiset(g["rois"][k], shape) for k in g.get("rois", {})
             }

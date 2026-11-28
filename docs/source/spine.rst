@@ -74,6 +74,34 @@ covers them); an image with values only at the fitted pixels takes it over
 the sources of that set it covers, which is the whole set unless a
 footprint reaches past the fitted pixels.
 
+Pixels a trial did not image
+----------------------------
+
+SLAP2's online motion correction moves the scan with the tissue. When it
+steps between trials (for example by 3 px), a strip at the end of an ROI
+falls outside the lit part of the scan for the following trials. The
+registered movies hold valid samples with almost no photons there, so every
+per-trial image has a band of values near 0 that looks imaged, and a window
+reaching into it reads a size that drops from that trial on.
+
+Before the windows are set, ``giant spine readout`` finds such bands from
+the per-trial mean images: in a trial, pixels below ``--unimaged-frac``
+(0.5) of their median over trials in every mean channel, connected to that
+trial's pixels without a value or to the frame's border (the scan's edge),
+and ``--unimaged-dilate`` (1) pixels around them. These pixels are left out
+of every image of that trial, and so out of the common windows; the summary
+stores them (``unimaged``) and the report counts them per trial. Requiring
+every channel and the connection to the edge keeps activity and real
+dimming inside an ROI from being taken for a band. ``--unimaged-frac 0``
+turns this off.
+
+A source whose window keeps less than ``--min-window`` (0.5) of its
+footprint's weight on the pixels read out gets NaN sizes, since it would
+measure its surroundings; the summary records each source's share
+(``readout/sources/weight_kept``) and the report lists the sources dropped.
+To compare with GIAnT-MATLAB's ``spineTrends`` (which has neither rule),
+use ``--unimaged-frac 0 --min-window 0``.
+
 Trend tests
 -----------
 
