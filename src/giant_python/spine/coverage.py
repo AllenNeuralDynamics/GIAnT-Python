@@ -9,7 +9,8 @@ baseline, SILo's F0) has a dark band that looks imaged. A window that
 reaches into the band reads a size that drops in those trials.
 
 :func:`unimaged_pixels` finds the band from the per-trial mean images: in a
-trial, pixels below ``frac`` of their median over trials in every mean
+trial, pixels below ``frac`` of their usual level (the 75th percentile over
+trials, so that a band in most trials still stands out) in every mean
 channel, connected (8 neighbours) to that trial's pixels without a value or
 to the frame's border (the edge of the scan), and then ``dilate`` pixels
 around them (registration's interpolation smears the band's edge). The
@@ -44,9 +45,9 @@ def unimaged_pixels(
         value; a pixel missing in any channel counts as missing).
     frac : float
         A pixel is dark in a trial when, with each trial divided by its
-        median over the pixels every trial has (a change of the whole
-        field's brightness), it is below ``frac`` of its median over trials
-        in every channel (0 finds nothing).
+        median over the pixels every trial with values has (a change of
+        the whole field's brightness), it is below ``frac`` of its 75th
+        percentile over trials in every channel (0 finds nothing).
     dilate : int
         Pixels added around each trial's band (within its pixels with
         values).
@@ -78,11 +79,18 @@ def unimaged_pixels(
 
 
 def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
-    """Pixels below ``frac`` of their median over trials in every channel,
-    each trial first divided by its median over the pixels every trial has
-    (so that a change of the whole field's brightness is not dark)."""
+    """Pixels below ``frac`` of their 75th percentile over trials in every
+    channel,
+    each trial first divided by its median over the pixels every trial
+    with values has (so that a change of the whole field's brightness is
+    not dark)."""
     shape = missing.shape
-    common = ~missing.any(axis=0)
+    # the pixels every trial with values has (a trial without any value,
+    # e.g. one not extracted, does not empty them)
+    has = ~missing.reshape(shape[0], -1).all(axis=1)
+    common = (
+        ~missing[has].any(axis=0) if has.any() else np.zeros(shape[1:], bool)
+    )
     dark = np.ones(shape, bool)
     for c in chans:
         scale = np.full(shape[0], np.nan)
@@ -94,7 +102,9 @@ def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
             rel = c / scale[:, None, None]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN pixels
-            med = np.nanmedian(rel, axis=0)
+            # the pixel's level when imaged: a high quantile, so that a band
+            # in up to ~75% of the trials still stands out
+            med = np.nanpercentile(rel, 75, axis=0)
         with np.errstate(invalid="ignore"):
             dark &= rel < frac * med[None]
     return dark

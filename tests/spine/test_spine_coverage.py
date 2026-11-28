@@ -200,3 +200,16 @@ def test_no_source_left_is_not_a_reference():
     norm = _normalize({"mean_ch1": nan}, images, ["mean_ch1"], np.arange(4))
     assert not norm["ok"].any()
     assert np.isnan(norm["mean_ch1"]).all()
+
+
+def test_a_trial_without_values_does_not_stop_the_search():
+    """A trial with no value at all (not extracted) neither empties the
+    pixels every trial has nor gets marked."""
+    ch1, ch2 = _stack(), _stack(level=1.0)
+    ch1[1] = np.nan
+    ch2[1] = np.nan
+    ch1[3:, :, 11:14] = 0.2
+    ch2[3:, :, 11:14] = 0.02
+    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0)
+    assert un[3:, :, 11:14].all() and not un[1].any()
+    assert un.sum() == 3 * 12 * 3
