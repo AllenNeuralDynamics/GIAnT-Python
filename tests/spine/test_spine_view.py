@@ -685,3 +685,17 @@ def test_cache_lock_stays_while_requests_wait():
         th.join()
     assert max(peak) == 1
     assert cache.making == {}
+
+
+def test_mark_refused_when_the_source_moved(product, tmp_path):
+    """A mark that names a position other than the source's (the summary
+    changed under an open page) is refused and writes nothing."""
+    store = SpineStore([(None, product)], tmp_path / "marks.csv")
+    rs = read_product(product)["paths"][1]["rois"]["sources"]
+    with pytest.raises(ValueError, match="changed"):
+        store.set_mark(0, 1, 1, "Growing", "", row=0.0, col=0.0)
+    assert not (tmp_path / "marks.csv").exists()
+    got = store.set_mark(
+        0, 1, 1, "Growing", "", row=float(rs.rows[1]), col=float(rs.cols[1])
+    )
+    assert got["by_source"][1]["label"] == "Growing"

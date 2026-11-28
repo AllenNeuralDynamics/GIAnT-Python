@@ -204,6 +204,8 @@ class _Handler(BaseHTTPRequestHandler):
                     else str(body.get("label", ""))
                 ),
                 str(body.get("note", "")),
+                row=body.get("row"),
+                col=body.get("col"),
             )
             self._json(marks)
 

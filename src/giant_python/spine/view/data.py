@@ -642,10 +642,18 @@ class SpineStore:
                 }
         return {"by_source": by, "unattached": off}
 
-    def set_mark(self, i: int, n: int, k: int, label, note: str):
+    def set_mark(
+        self, i: int, n: int, k: int, label, note: str, row=None, col=None
+    ):
         """Mark source ``k`` (``label`` '' clears its marks; None keeps the
         label the source has, Unsure if none, and sets the note), keyed by
-        its position; returns the path's marks."""
+        its position; returns the path's marks.
+
+        ``row`` and ``col``, when given, are the source's position as the
+        caller has it: if source ``k`` is no longer there (the summary was
+        rewritten with other sources), the mark is refused (ValueError)
+        rather than put on another source.
+        """
         if self.marks_path is None:
             raise ValueError("no marks file (give --marks)")
         if label and label not in MARK_LABELS:
@@ -654,6 +662,7 @@ class SpineStore:
         rs = p["rois"]["sources"]
         if not 0 <= k < len(rs):
             raise LookupError(f"no source {k}")
+        _check_position(rs, k, row, col)
         with self._marks_lock:
             marks = self._read_marks()
             here = [m for m in marks if m["Path"] == n]
@@ -665,14 +674,7 @@ class SpineStore:
             )
             mine = [m for m, s in zip(here, at) if s == k]
             if label is None:
-                # the newest of the source's marks (the later row on ties)
-                label = "Unsure"
-                best = None
-                for m in mine:
-                    if best is None or m.get("Updated", "") >= best:
-                        best, label = m.get("Updated", ""), m["Label"]
-                if label not in MARK_LABELS:
-                    label = "Unsure"
+                label = _kept_label(mine)
             drop = {id(m) for m in mine}
             marks = [m for m in marks if id(m) not in drop]
             if label:
@@ -692,6 +694,31 @@ class SpineStore:
             marks.sort(key=lambda m: m["Path"])
             _write_marks_atomic(self.marks_path, marks)
         return self.marks_for(i, n)
+
+
+def _check_position(rs, k: int, row, col) -> None:
+    """Refuse (ValueError) a mark whose caller sees source ``k`` at another
+    position than the summary has it (the summary was rewritten)."""
+    if row is None or col is None:
+        return
+    moved = np.hypot(
+        float(rs.rows[k]) - float(row), float(rs.cols[k]) - float(col)
+    )
+    if not moved <= 1e-3:
+        raise ValueError(
+            "the summary has changed since the page read its sources "
+            "(source moved); reload the page and mark again"
+        )
+
+
+def _kept_label(marks: list) -> str:
+    """The label a note alone keeps: the newest of a source's marks (the
+    later row on equal times), Unsure without one."""
+    label, best = "Unsure", None
+    for m in marks:
+        if best is None or m.get("Updated", "") >= best:
+            best, label = m.get("Updated", ""), m["Label"]
+    return label if label in MARK_LABELS else "Unsure"
 
 
 def _centre(r, c) -> tuple:

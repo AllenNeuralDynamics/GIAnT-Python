@@ -249,10 +249,12 @@ const api = {
       return e ? Promise.resolve(unpack(e)) : Promise.reject(new Error("not in this export")); }
     return this.bin(`/api/crops?prod=${p}&path=${n}&id=${k}&image=${encodeURIComponent(image)}&view=${view}&vs=${vs}`, signal);
   },
-  async mark(p, n, k, label, note) {
+  async mark(p, n, k, label, note, row, col) {
     if (EMB) throw new Error("marks are not saved from an export");
     const r = await fetch("/api/mark", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prod: p, path: n, id: k, label, note }) });
+      // the source's position as this page has it: the server refuses the mark if
+      // the summary changed on disk and source k is now somewhere else
+      body: JSON.stringify({ prod: p, path: n, id: k, label, note, row, col }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
@@ -963,10 +965,11 @@ function setMark(label) {
   // marks go to the server one at a time, in the order they are made, each with
   // the product, path, source and note of the moment it was made
   if (S.src < 0 || S.loading) return markQueue;
-  const req = { prod: S.prod, path: S.path, src: S.src, label, note: label === "" ? "" : $("note").value, data: S.data };
+  const req = { prod: S.prod, path: S.path, src: S.src, label, note: label === "" ? "" : $("note").value, data: S.data,
+    row: S.data.rows[S.src], col: S.data.cols[S.src] };
   markQueue = markQueue.then(async () => {
     try {
-      const marks = await api.mark(req.prod, req.path, req.src, req.label, req.note);
+      const marks = await api.mark(req.prod, req.path, req.src, req.label, req.note, req.row, req.col);
       req.data.marks = marks;
       // the same summary and path loaded again meanwhile: its sources take these marks too
       if (S.data && req.data !== S.data && req.prod === S.prod && req.path === S.path) S.data.marks = marks;
