@@ -45,9 +45,11 @@ def unimaged_pixels(
         value; a pixel missing in any channel counts as missing).
     frac : float
         A pixel is dark in a trial when, with each trial divided by its
-        median over the pixels every trial with values has (a change of
-        the whole field's brightness), it is below ``frac`` of its 75th
-        percentile over trials in every channel (0 finds nothing).
+        brightness scale (the 75th percentile, over the pixels every trial
+        with values has, of each pixel's ratio to its usual level, so that
+        a change of the whole field's brightness is not dark), it is below
+        ``frac`` of its usual level, its 75th percentile over trials, in
+        every channel (0 finds nothing).
     dilate : int
         Pixels added around each trial's band (within its pixels with
         values).
@@ -79,11 +81,16 @@ def unimaged_pixels(
 
 
 def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
-    """Pixels below ``frac`` of their 75th percentile over trials in every
-    channel,
-    each trial first divided by its median over the pixels every trial
-    with values has (so that a change of the whole field's brightness is
-    not dark)."""
+    """Pixels below ``frac`` of their usual level in every channel.
+
+    The usual level is a pixel's 75th percentile over trials, so that a band
+    present in up to ~75% of the trials still stands out. Each trial is
+    first divided by its brightness scale (so that a change of the whole
+    field's brightness is not dark): the 75th percentile, over the pixels
+    every trial with values has, of each pixel's ratio to its usual level.
+    A band, whose ratios are low, does not set the scale unless it covers
+    most of those pixels.
+    """
     shape = missing.shape
     # the pixels every trial with values has (a trial without any value,
     # e.g. one not extracted, does not empty them)
@@ -93,20 +100,24 @@ def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
     )
     dark = np.ones(shape, bool)
     for c in chans:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN pixels
+            ref = np.nanpercentile(c, 75, axis=0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ratio = c / ref[None]
         scale = np.full(shape[0], np.nan)
         for t in range(shape[0]):
-            v = c[t][common & ~missing[t]]
+            v = ratio[t][common & ~missing[t]]
+            v = v[np.isfinite(v)]
             if v.size:
-                scale[t] = np.median(v)
+                scale[t] = np.percentile(v, 75)
         with np.errstate(invalid="ignore", divide="ignore"):
             rel = c / scale[:, None, None]
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN pixels
-            # the pixel's level when imaged: a high quantile, so that a band
-            # in up to ~75% of the trials still stands out
-            med = np.nanpercentile(rel, 75, axis=0)
+            warnings.simplefilter("ignore", RuntimeWarning)
+            usual = np.nanpercentile(rel, 75, axis=0)
         with np.errstate(invalid="ignore"):
-            dark &= rel < frac * med[None]
+            dark &= rel < frac * usual[None]
     return dark
 
 

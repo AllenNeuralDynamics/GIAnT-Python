@@ -213,3 +213,12 @@ def test_a_trial_without_values_does_not_stop_the_search():
     un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0)
     assert un[3:, :, 11:14].all() and not un[1].any()
     assert un.sum() == 3 * 12 * 3
+
+
+def test_a_wide_band_does_not_set_the_brightness_scale():
+    """A band covering most of the field in two trials is found, and the
+    rest of the field is not marked in the other trials."""
+    ch = np.full((6, 10, 10), 10.0)
+    ch[4:, :, 4:] = 0.2  # 60% of the pixels
+    un = unimaged_pixels([ch], frac=0.5, dilate=0)
+    assert un[4:, :, 4:].all() and un.sum() == 2 * 10 * 6
