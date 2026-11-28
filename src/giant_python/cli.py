@@ -308,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_spine_commands(subparsers)
     _add_view_command(subparsers)
     _add_export_f0_command(subparsers)
+    _add_export_f0_injected_command(subparsers)
     return parser
 
 
@@ -327,6 +328,26 @@ def _add_export_f0_command(subparsers) -> None:
 def _cmd_export_f0(args: argparse.Namespace) -> int:
     """Handle ``giant export-f0``."""
     from .export.f0_training import run_command
+
+    return run_command(args)
+
+
+def _add_export_f0_injected_command(subparsers) -> None:
+    """``giant export-f0-injected``: the GFP kind of the F0 training data."""
+    from .export.f0_injected import add_arguments
+
+    export = subparsers.add_parser(
+        "export-f0-injected",
+        help="Write the GFP kind of the SLAP2 F0 network's training data: "
+        "a registered copy with injected events, whose activity is the "
+        "injected photons as drawn (no SILo run).",
+    )
+    add_arguments(export)
+
+
+def _cmd_export_f0_injected(args: argparse.Namespace) -> int:
+    """Handle ``giant export-f0-injected``."""
+    from .export.f0_injected import run_command
 
     return run_command(args)
 
@@ -567,6 +588,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "extract": _cmd_extract,
         "view": _cmd_view,
         "export-f0": _cmd_export_f0,
+        "export-f0-injected": _cmd_export_f0_injected,
     }
     handlers.update({name: run_silo_command for name in SILO_COMMANDS})
     handlers.update({name: run_spine_command for name in SPINE_COMMANDS})
