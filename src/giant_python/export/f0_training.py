@@ -293,6 +293,12 @@ def _render(job: TrialJob, ds_lines, shape):
         raise TrialSkipped("SILo has no across-trial map for this trial")
     if job.footprints is None or not len(job.footprints[0]):
         raise TrialSkipped("SILo has no footprints for this trial")
+    # without traces the activity would be zero and the target the movie,
+    # events included: refuse rather than write a misleading target
+    if job.x200 is None:
+        raise TrialSkipped("SILo wrote no dF_denoised traces for its sources")
+    if np.asarray(job.x200).shape[0] == 0:
+        raise TrialSkipped("SILo has no 200 Hz frames for this trial")
     o, st = job.options, job.settings
     dt80 = kernel_dt(ds_lines, job.lines200, st["ratio"])
     w, share, info = kernel_weights(
@@ -595,10 +601,14 @@ def _arrays(job, stack, Y, H, x80, valid, crop, disc, pk) -> dict:
     r0, r1, c0, c1 = crop
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        mean_all = np.nanmean(stack, axis=0)  # (channels, rows, cols)
+        # over the kept frames (MATLAB's exporter averaged the discarded
+        # frames too); written NaN outside the valid pixels, as slap2-f0
+        # computes the mean image at inference (registered.ArrayTrial)
+        mean_all = np.nanmean(stack[~disc], axis=0)  # (channels, rows, cols)
     movie = np.stack([stack[:, ch - 1, r0:r1, c0:c1] for ch in chans], 0)
     movie[:, disc] = np.nan
     lab = labeled_mask(mean_all[ach - 1], valid)
+    mean_all[:, ~valid] = np.nan
     out = {
         "movie": movie,
         "activity": _activity(H, x80, chans, crop, (R, C), T),
@@ -783,9 +793,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
     st = _settings(run)
     n = 0 if options.ignore_sources else p.sources.n
     fps = run.footprints(d) if n else [None] * p.n_frames.size
-    x = _denoised(run, d) if n else None
-    if n and x is None:
-        n = 0
+    x = _denoised(run, d) if n else None  # None: each trial is refused
     if trials:
         trials = [t - 1 for t in trials]
     elif (p.n_frames > 0).any():  # the trials SILo analysed
@@ -820,7 +828,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
             job.n_sources = n
             job.footprints = fps[t] if t < len(fps) else None
             job.tmap = p.maps[t] if t < len(p.maps) else None
-            job.x200 = x[span]
+            job.x200 = x[span] if x is not None else None
             job.lines200 = p.lines[span]
             job.discard200 = p.discard[span]
         jobs.append(job)

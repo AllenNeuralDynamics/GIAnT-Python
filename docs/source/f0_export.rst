@@ -54,7 +54,8 @@ dataset                        shape, type               content
                                col) float32              not imaged
 ``activity``                   same                      SILo's footprints times ``dF_denoised`` at the
                                                          movie's frames; zero outside the footprints
-``mean_image``                 (channel, row, col)       mean over all frames of each written channel
+``mean_image``                 (channel, row, col)       mean over the kept frames of each written channel;
+                                                         NaN outside the valid pixels
 ``mask/valid``                 (row, col) uint8          missing in less than ``nanThresh`` of the frames,
                                                          motion discards counted
 ``mask/labeled``               (row, col) uint8          3 x 3 median-filtered mean image above 3 x its 25th
@@ -141,7 +142,15 @@ Differences from the MATLAB exporter
 * No per-trial shape-matching blur; ``blurShapeRatio`` still reports the core
   / ring slope ratio.
 * ``mean_image`` holds the written channels (the MATLAB exporter wrote every
-  channel of the movie, which the reader indexes like ``movie``).
+  channel of the movie, which the reader indexes like ``movie``). It averages
+  the kept frames and is NaN outside the valid pixels, as slap2-f0 computes
+  the mean image at inference (``registered.ArrayTrial``); MATLAB's exporter
+  averaged the discarded frames too, so the network's input and its scale
+  differed between training and inference. The labeled mask is computed from
+  the same kept-frame mean.
+* A trial whose sources have no ``dF_denoised`` traces, or for which SILo has
+  no 200 Hz frames, is reported and not written (its activity would be zero
+  and the target would keep every event).
 * A trial that fails on a rerun loses its earlier file (the reader finds
   files, not summaries). A default export (no ``--trials``) also removes the
   earlier ``trial_<NNN>.h5`` files of the exported paths that it does not

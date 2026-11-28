@@ -367,13 +367,62 @@ def test_written_channels_and_mean_image(tmp_path):
     s = _export(syn, tmp_path / "c2", channels=(2,))
     with h5py.File(s["trials"][0]["file"], "r") as f:
         m, mi = f["movie"][()], f["mean_image"][()]
+        valid = f["mask/valid"][()].astype(bool)
         assert m.shape[0] == 1 and mi.shape[0] == 1
-        np.testing.assert_allclose(mi[0], np.nanmean(m[0], 0), rtol=1e-4)
+        np.testing.assert_allclose(
+            mi[0][valid], np.nanmean(m[0], 0)[valid], rtol=1e-4
+        )
         assert int(f.attrs["activityChannel"]) == 1
     s = _export(syn, tmp_path / "c21", channels=(2, 1))
     with h5py.File(s["trials"][0]["file"], "r") as f:
         mi = f["mean_image"][()]
         np.testing.assert_allclose(mi[0], 2 * mi[1] + 5, rtol=1e-4)
+
+
+def test_mean_image_over_kept_frames_and_valid_pixels(tmp_path):
+    """The mean image leaves out the discarded frames and is NaN outside
+    the valid pixels, as slap2-f0 computes it at inference."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    alf = sorted(syn["moco"].glob("*_ALIGNMENTDATA.h5"))[0]
+    with h5py.File(alf, "r+") as f:
+        rne = f["recNegErr"][()]
+        rne[100:110] = 1.0  # a motion spike: those frames are discarded
+        f["recNegErr"][...] = rne
+    stem = alf.name.replace("_ALIGNMENTDATA.h5", "")
+    mf = syn["moco"] / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5"
+    with h5py.File(mf, "r+") as f:
+        key = next(iter(f.keys()))
+        a = f[key][()]  # (frames, cols, rows), one channel
+        a[100:110] += 1000.0  # what a mean over every frame would show
+        col = a.shape[1] // 2
+        a[:150, col, :] = np.nan  # a column imaged in a quarter of the frames
+        f[key][...] = a
+    s = _export(syn, tmp_path / "out", trials=(1,))
+    q = s["trials"][0]
+    assert "error" not in q
+    with h5py.File(q["file"], "r") as f:
+        disc = f["frame/discard"][()].astype(bool)
+        m, mi = f["movie"][0], f["mean_image"][0]
+        valid = f["mask/valid"][()].astype(bool)
+        c0 = int(np.ravel(f.attrs["cropOriginRC"])[1])
+    assert disc[100:110].all()
+    np.testing.assert_allclose(mi[valid], np.nanmean(m, 0)[valid], rtol=1e-4)
+    assert np.nanmax(mi) < 500  # the bright discarded frames are not in it
+    assert not valid[:, col - c0].any() and np.isnan(mi[:, col - c0]).all()
+
+
+def test_sources_without_traces_are_refused(tmp_path):
+    """Sources without dF_denoised traces would give zero activity (the
+    target would keep every event): the trials are reported, not
+    written."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        del f["Path1/sources/temporal/dF_denoised"]
+    s = _export(syn, tmp_path / "out")
+    for q in s["trials"]:
+        assert "dF_denoised" in q["error"]
+    assert not list((tmp_path / "out" / "Path1").glob("trial_*.h5"))
 
 
 @pytest.mark.parametrize("channels", [(0,), (3,), (1, 2)])
