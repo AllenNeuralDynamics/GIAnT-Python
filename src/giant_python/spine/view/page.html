@@ -228,26 +228,26 @@ const api = {
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
   },
-  async bin(url) {
-    const r = await fetch(url);
+  async bin(url, signal) {
+    const r = await fetch(url, { signal });
     if (!r.ok) { let m = r.statusText; try { m = (await r.json()).error; } catch (e) {} throw new Error(m); }
     return { shape: JSON.parse(r.headers.get("X-Shape")), data: new Float32Array(await r.arrayBuffer()) };
   },
   meta() { return EMB ? Promise.resolve(EMB.meta) : this.json("/api/meta"); },
   sources(p, n) { return EMB ? Promise.resolve(EMB.sources[n]) : this.json(`/api/sources?prod=${p}&path=${n}`); },
-  field(p, n, image, trial, view, vs) {
+  field(p, n, image, trial, view, vs, signal) {
     if (EMB) { const e = EMB.fields[fieldKey(n, image, trial, view, vs)];
       return e ? Promise.resolve(unpack(e)) : Promise.reject(new Error("not in this export (it holds the mean of trials)")); }
-    return this.bin(`/api/field?prod=${p}&path=${n}&image=${encodeURIComponent(image)}&trial=${trial}&view=${view}&vs=${vs}`);
+    return this.bin(`/api/field?prod=${p}&path=${n}&image=${encodeURIComponent(image)}&trial=${trial}&view=${view}&vs=${vs}`, signal);
   },
   roi(p, n, k) {
     if (EMB) { const e = EMB.rois[`${n}|${k}`]; return e ? Promise.resolve(e) : Promise.reject(new Error("not in this export")); }
     return this.json(`/api/roi?prod=${p}&path=${n}&id=${k}`);
   },
-  crops(p, n, k, image, view, vs) {
+  crops(p, n, k, image, view, vs, signal) {
     if (EMB) { const e = EMB.crops[`${n}|${k}|${image}|${view}|${view === "change" ? vs : ""}`];
       return e ? Promise.resolve(unpack(e)) : Promise.reject(new Error("not in this export")); }
-    return this.bin(`/api/crops?prod=${p}&path=${n}&id=${k}&image=${encodeURIComponent(image)}&view=${view}&vs=${vs}`);
+    return this.bin(`/api/crops?prod=${p}&path=${n}&id=${k}&image=${encodeURIComponent(image)}&view=${view}&vs=${vs}`, signal);
   },
   async mark(p, n, k, label, note) {
     if (EMB) throw new Error("marks are not saved from an export");
@@ -507,9 +507,11 @@ async function drawField(refetch, fit) {
   syncControls();
   const key = [S.prod, S.path, image, S.trial, view, vs].join("|");
   const g = ++S.gen.field; // also on a cache hit: a pending older request must not land after it
+  if (S.fieldAbort) S.fieldAbort.abort(); // nor keep the server busy
+  const ctl = S.fieldAbort = new AbortController();
   if (refetch || key !== S.fieldKey) {
     let f = null, err = null;
-    try { f = await api.field(S.prod, S.path, image, S.trial, view, vs); } catch (e) { err = e; }
+    try { f = await api.field(S.prod, S.path, image, S.trial, view, vs, ctl.signal); } catch (e) { err = e; }
     if (g !== S.gen.field) return; // superseded by a newer field request
     S.field = f; S.fieldKey = key;
     if (err) status(`field: ${err.message}`, true);
@@ -621,9 +623,11 @@ async function loadCrops() {
   const image = $("cimg").value, view = $("cview").value, vs = $("vs").value;
   const key = [S.prod, S.path, S.src, image, view, vs].join("|");
   const g = ++S.gen.crops; // also on a cache hit
+  if (S.cropsAbort) S.cropsAbort.abort();
+  const ctl = S.cropsAbort = new AbortController();
   if (key !== S.cropsKey) {
     let c = null, err = null;
-    try { c = await api.crops(S.prod, S.path, S.src, image, view, vs); } catch (e) { err = e; }
+    try { c = await api.crops(S.prod, S.path, S.src, image, view, vs, ctl.signal); } catch (e) { err = e; }
     const now = [S.prod, S.path, S.src, $("cimg").value, $("cview").value, $("vs").value].join("|");
     if (g !== S.gen.crops || key !== now) return; // superseded, or the selection or controls changed
     S.crops = c; S.cropsKey = key;
@@ -989,7 +993,7 @@ function onKey(e) {
   else if (k === "r" && S.meta.products.length > 1) switchProduct((S.prod + 1) % S.meta.products.length);
   else if (k in MARK_KEYS && S.meta.marks_file) setMark(MARK_KEYS[k]);
 }
-function redrawAll() { S.lim = {}; renderField(); drawOverlay(); drawCrops(); drawSize(); drawAct(); buildTable(); showMark(); }
+function redrawAll() { renderField(); drawOverlay(); drawCrops(); drawSize(); drawAct(); buildTable(); showMark(); }
 // for scripted checks: the state and a few actions
 window.spineViewer = { state: S, selectSource, setTrial, switchProduct };
 init().catch(e => status(e.message, true));

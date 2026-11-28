@@ -591,3 +591,21 @@ def test_export_refuses_unknown_sources_and_images(product, tmp_path):
     with pytest.raises(ValueError, match="no image"):
         export_html(product, tmp_path / "p.html", crop_images=["f0_nope"])
     assert not (tmp_path / "p.html").exists()
+
+
+def test_export_crops_only_the_images_asked_for(product, tmp_path):
+    """With --crop-images, a path that lacks them gets no crops rather
+    than every image."""
+    import h5py
+
+    out = tmp_path / "p.html"
+    copy = tmp_path / "copy.h5"
+    import shutil
+
+    shutil.copy(product, copy)
+    with h5py.File(copy, "r+") as f:
+        del f["Path2/images/f0_net"]
+    export_html(copy, out, sources=[1], crop_images=["f0_net"])
+    data = _static(out.read_text(encoding="utf-8"))
+    assert any(k.startswith("1|0|f0_net|") for k in data["crops"])
+    assert not [k for k in data["crops"] if k.startswith("2|")]

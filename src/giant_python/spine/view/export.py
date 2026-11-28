@@ -132,6 +132,14 @@ def _select_paths(available: dict, paths, product) -> dict:
     return {n: available[n] for n in paths}
 
 
+def _crop_images(names: list, crop_images) -> list:
+    """The images a path's crops are made in: those asked for that the path
+    has (none of them: no crops), else its F0 images, else all."""
+    if crop_images:
+        return [x for x in crop_images if x in names]
+    return [x for x in names if x.startswith("f0")] or names
+
+
 def _check_choices(store, paths: dict, sources, crop_images, product):
     """Refuse source numbers and crop images that none of the chosen paths
     has (ValueError), rather than writing a page without them."""
@@ -242,8 +250,7 @@ def export_html(
             ks = [ids.index(s - 1) for s in sources if s - 1 in ids]
         else:
             ks = pick_sources(src, primary_image(info["normalized"]), top)
-        cimgs = crop_images or [x for x in names if x.startswith("f0")]
-        cimgs = [x for x in cimgs if x in names] or names
+        cimgs = _crop_images(names, crop_images)
         for k in ks:
             data["rois"][f"{n}|{k}"] = store.roi(0, n, k)
             for image in cimgs:
