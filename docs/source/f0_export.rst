@@ -151,6 +151,11 @@ Differences from the MATLAB exporter
 * A trial whose sources have no ``dF_denoised`` traces, or for which SILo has
   no 200 Hz frames, is reported and not written (its activity would be zero
   and the target would keep every event).
+* With ``--kernel exact`` or ``matched``, a trial whose 200 Hz frames are
+  wider than the movie's (``dt200 > dt80``, not the case for SLAP2's 200 Hz
+  analysis of 80 Hz movies) is reported and not written: no kernel undoes the
+  200 Hz frames' own smoothing, and the renderer's ratio, capped at 1, would
+  only interpolate them.
 * A trial that fails on a rerun loses its earlier file (the reader finds
   files, not summaries). A default export (no ``--trials``) also removes the
   earlier ``trial_<NNN>.h5`` files of the exported paths that it does not
