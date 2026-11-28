@@ -35,6 +35,7 @@ import math
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 import numpy as np
@@ -56,6 +57,7 @@ from .f0_training import (
     _frame_arrays,
     _load,
     _record,
+    _remove_unscheduled,
     _write,
     write_summary,
 )
@@ -148,11 +150,16 @@ def injected_frames(
         files=tuple(str(copy_dir / Path(f).name) for f in layout.files),
     )
     dt = kernel_lines(layout, align_hz)
-    c1 = layout.num_cycles
+    times = np.asarray(ds_lines, np.int64)
+    # only the cycles the frames' kernels reach (as expected_frames reads)
+    pl = layout.lines_per_cycle
+    reach = max(3 * dt, pl)
+    c0 = max(0, (int(times.min()) - reach - 1) // pl)
+    c1 = min(layout.num_cycles, (int(times.max()) + reach - 1) // pl + 1)
     ch = settings.channel
-    orig_all = read_raster_samples(layout, (0, c1))
+    orig_all = read_raster_samples(layout, (c0, c1))
     orig = orig_all[ch]
-    new = read_raster_samples(copy, (0, c1))[ch]
+    new = read_raster_samples(copy, (c0, c1))[ch]
     bad = orig == INVALID_SAMPLE
     diff = np.where(bad, 0, new.astype(np.int64) - orig).astype(np.float32)
     del new
@@ -187,9 +194,11 @@ def injected_frames(
             layout, geo, pos, fp, traces, settings.photon_scale
         )
         exp = np.zeros(orig.shape, np.float32)
-        for a in range(0, c1, 128):
+        for a in range(c0, c1, 128):
             cyc = np.arange(a, min(c1, a + 128))
-            exp[model.slots[:, None], cyc[None, :]] = model.expected(cyc).T
+            exp[model.slots[:, None], (cyc - c0)[None, :]] = model.expected(
+                cyc
+            ).T
         layers.append(np.where(bad, INVALID_SAMPLE, exp))
         del exp
     del orig, diff
@@ -197,13 +206,12 @@ def injected_frames(
     del layers
     first = samples.shape[0] - (2 if expected else 1)  # the drawn layer
     al = inj.read_alignment(copy_alignment)
-    times = np.asarray(ds_lines, np.int64)
     out = np.full(
         (samples.shape[0] - first, times.size, flat.size), np.nan, np.float32
     )
     grid = None
     for idx, frames, _ in iter_registered_frames(
-        copy, samples, 0, al, times, dt, device, 64
+        copy, samples, c0, al, times, dt, device, 64
     ):
         f = frames.cpu().numpy()[first:]
         grid = (f.shape[2], f.shape[3])
@@ -230,6 +238,20 @@ def _settings(settings, alignment_file) -> dict:
         "align_hz": hz,
         "photon_scale": float(settings.photon_scale),
     }
+
+
+def peak_positions(truth_path: dict, pos) -> np.ndarray:
+    """Each injected footprint's peak on the copy's grid ``(sources, 2)``:
+    its position ``pos`` plus the recorded peak pixel's offset from the
+    source (zero for Gaussians; image footprints may peak off centre)."""
+    pos = np.asarray(pos, np.float64).reshape(-1, 2)
+    off = np.asarray(truth_path["peak_pixel_rc"], np.float64).reshape(
+        -1, 2
+    ) - np.asarray(truth_path["positions_rc"], np.float64).reshape(-1, 2)
+    prm = truth_path["footprint"]["params"]
+    gauss = np.array([q.get("kind") == "gaussian" for q in prm], dtype=bool)
+    off[gauss] = 0.0
+    return pos + off
 
 
 def _support(pos, radii, crop: tuple, valid_crop) -> np.ndarray:
@@ -295,14 +317,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
     arrays["mask/footprint_support"] = _support(pos, radii, crop, vc).astype(
         np.uint8
     )
-    # the footprint's peak, not its centre (image footprints may be off
-    # centre): the recorded peak pixel's offset from the source position
-    off = np.asarray(pth["peak_pixel_rc"], np.float64).reshape(
-        -1, 2
-    ) - np.asarray(pth["positions_rc"], np.float64).reshape(-1, 2)
-    gauss = np.array([q.get("kind") == "gaussian" for q in prm])
-    off[gauss] = 0.0
-    peak = pos + off
+    peak = peak_positions(pth, pos)
     pr, pc = np.rint(peak[:, 0]).astype(int), np.rint(peak[:, 1]).astype(int)
     inside = (pr >= r0) & (pr < r1) & (pc >= c0) & (pc < c1)
     arrays["sources/peak_row"] = np.where(inside, pr - r0, -1).astype(np.int32)
@@ -334,6 +349,37 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         )
     attrs = {k: _attr_value(v) for k, v in q.items() if k != "file"}
     _write(job, arrays, attrs)
+    return q
+
+
+def _reconcile(out_dir: Path, d: int, present, summary, label, log):
+    """Remove the path's earlier trial files a default export does not
+    write (the reader finds files, not summaries); record them."""
+    jobs = [
+        SimpleNamespace(out_file=out_dir / f"Path{d}" / f"trial_{k:03d}.h5")
+        for k in present
+    ]
+    removed = _remove_unscheduled(out_dir, d, jobs)
+    if removed:
+        summary.setdefault("removed", {})[f"Path{d}"] = removed
+        log(
+            f"[export-f0-injected] {label} path {d}: removed earlier files "
+            f"of trials not exported now: {', '.join(removed)}"
+        )
+
+
+def _run_trial(job, truth, settings, t_orig, device, expected) -> dict:
+    """One trial's record (``error`` instead when it was not exported; a
+    failed trial loses its earlier file)."""
+    t0 = time.time()
+    try:
+        q = _export_trial(job, truth, settings, t_orig, device, expected)
+        q["seconds"] = round(time.time() - t0, 1)
+    except (TrialSkipped, OSError, ValueError, KeyError) as exc:
+        q = {"path": job.path, "trial": job.trial, "error": str(exc)}
+        if job.out_file.exists():
+            job.out_file.unlink()
+            q["error"] += "; the earlier file was removed"
     return q
 
 
@@ -411,10 +457,17 @@ def export_injected(
             raise ValueError(f"trials {bad} are not among the copy's {cols}")
         cols = sorted(set(options.trials))
     for d in paths:
-        st = _settings(settings, session.alignment_file(d - 1, cols[0] - 1))
+        detail = truth["paths"][d]["trials_detail"]
+        present = [k for k in cols if originals[k - 1] in detail]
+        for k in sorted(set(cols) - set(present)):  # a ragged copy
+            log(f"[export-f0-injected] {label} path {d} trial {k}: no file")
+        if not present:
+            continue
+        st = _settings(settings, session.alignment_file(d - 1, present[0] - 1))
         _check_channels(options.channels, st["num_channels"])
-        for k in cols:
-            t_orig = originals[k - 1]
+        if not options.trials:  # a default export reconciles the path's files
+            _reconcile(out_dir, d, present, summary, label, log)
+        for k in present:
             job = TrialJob(
                 path=d,
                 trial=k,
@@ -427,22 +480,14 @@ def export_injected(
                 options=options,
                 provenance={"label": label, "truth": str(truth_path)},
             )
-            t0 = time.time()
-            try:
-                q = _export_trial(
-                    job, truth, settings, t_orig, device, expected
-                )
-                q["seconds"] = round(time.time() - t0, 1)
-            except (TrialSkipped, OSError, ValueError, KeyError) as exc:
-                q = {"path": d, "trial": k, "error": str(exc)}
-                if job.out_file.exists():
-                    job.out_file.unlink()
-                    q["error"] += "; the earlier file was removed"
+            q = _run_trial(
+                job, truth, settings, originals[k - 1], device, expected
+            )
             summary["trials"].append(q)
             write_summary(out_dir, summary)
             log(
                 f"[export-f0-injected] {label} path {d} trial {k} "
-                f"(original {t_orig}): "
+                f"(original {originals[k - 1]}): "
                 + (q["error"] if "error" in q else f"{q['frames']} frames")
             )
     return summary

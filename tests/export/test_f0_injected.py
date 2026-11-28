@@ -173,3 +173,62 @@ def test_footprints_rebuilt_from_the_truth():
     ]
     with pytest.raises(ValueError, match="image"):
         injected_footprints({"footprint": {"params": [img]}}, True)
+
+
+def test_default_export_reconciles_and_selection_keeps(copy, tmp_path):
+    """A default export removes earlier trial files it does not write; an
+    export of chosen trials leaves them."""
+    out = tmp_path / "out"
+    (out / "Path1").mkdir(parents=True)
+    (out / "Path1" / "trial_007.h5").write_bytes(b"old")
+    s = export_injected(copy, out, ExportOptions(trials=(2,)))
+    assert "removed" not in s and (out / "Path1" / "trial_007.h5").exists()
+    s = export_injected(copy, out)
+    assert s["removed"] == {"Path1": ["trial_007.h5"]}
+    assert sorted(f.name for f in (out / "Path1").iterdir()) == [
+        "trial_001.h5",
+        "trial_002.h5",
+    ]
+
+
+def test_ragged_copy_and_bounded_reads(copy, tmp_path, monkeypatch):
+    """A column without a recording on the path is skipped (no error); a
+    trial reads only the cycles its frames' kernels reach."""
+    import giant_python.export.f0_injected as fi
+
+    real = inj.read_truth
+
+    def ragged(path):
+        """The truth without trial 1 on path 1."""
+        t = real(path)
+        t["paths"][1]["trials_detail"].pop(1)  # trial 1 not on this path
+        return t
+
+    monkeypatch.setattr(inj, "read_truth", ragged)
+    ranges = []
+    real_read = slap2_raster.read_raster_samples
+
+    def spy(layout, cycles, *a, **k):
+        """Record the cycles read."""
+        ranges.append(tuple(cycles))
+        return real_read(layout, cycles, *a, **k)
+
+    monkeypatch.setattr(slap2_raster, "read_raster_samples", spy)
+    s = fi.export_injected(copy, tmp_path / "out")
+    assert [q["trial"] for q in s["trials"]] == [2]
+    assert "error" not in s["trials"][0]
+    layout = slap2_raster.raster_layout("unused")
+    assert ranges and all(c0 > 0 for c0, _ in ranges)  # trial 2 starts later
+    assert all(c1 - c0 < layout.num_cycles for c0, c1 in ranges)
+
+
+def test_peaks_of_an_empty_source_list():
+    """A copy without placed sources has no peaks (no index error)."""
+    from giant_python.export.f0_injected import peak_positions
+
+    pth = {
+        "peak_pixel_rc": np.zeros((0, 2)),
+        "positions_rc": np.zeros((0, 2)),
+        "footprint": {"params": []},
+    }
+    assert peak_positions(pth, np.zeros((0, 2))).shape == (0, 2)
