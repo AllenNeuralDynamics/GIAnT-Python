@@ -80,6 +80,7 @@ from ..extraction.raster.localization import matlab_prctile
 from ..extraction.raster.trial import _read_tiff_pages, discard_frames
 from ..viewer.render import (
     TrialMap,
+    frame_dt200,
     kernel_dt,
     kernel_weights,
     place_footprints,
@@ -313,6 +314,16 @@ def _render(job: TrialJob, ds_lines, shape):
         raise TrialSkipped("SILo has no 200 Hz frames for this trial")
     o, st = job.options, job.settings
     dt80 = kernel_dt(ds_lines, job.lines200, st["ratio"])
+    dt200 = frame_dt200(job.lines200, dt80)
+    if o.kernel in ("exact", "matched") and dt200 > dt80:
+        # (dt200 / dt80)**2 > 1: no kernel undoes the 200 Hz frames' own
+        # smoothing, and the renderer's capped ratio would interpolate them
+        # (the activity broader than the movie's events)
+        raise TrialSkipped(
+            f"SILo's 200 Hz frames are wider than the movie's (dt200 "
+            f"{dt200:g} > dt80 {dt80:g} lines): the {o.kernel} kernel cannot "
+            "match the movie"
+        )
     w, share, info = kernel_weights(
         o.kernel,
         job.lines200,

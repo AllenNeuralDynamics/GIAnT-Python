@@ -597,3 +597,21 @@ def test_cli_mask_and_event_stats(tmp_path):
     with h5py.File(out / "Path1" / "trial_001.h5", "r") as f:
         assert "mask/activity" in f and f.attrs["activityMaskK"] == 3.0
     assert (out / "event_statistics.json").exists()
+
+
+def test_exact_kernel_refused_when_200hz_frames_are_wider(tmp_path):
+    """With 200 Hz frames wider than the movie's (dt200 > dt80) the exact
+    and matched kernels cannot match the movie: the trials are reported,
+    not written with interpolated (too smooth) activity; the MATLAB
+    exporter's kernel still exports."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        ds = f["Path1/frame_info/frame_line_idxs"]
+        ds[...] = ds[()] * 3  # 200 Hz frames every ~160 lines, dt80 134
+    for kernel in ("exact", "matched"):
+        s = _export(syn, tmp_path / kernel, kernel=kernel)
+        for q in s["trials"]:
+            assert "wider than the movie's" in q["error"]
+    s = _export(syn, tmp_path / "exporter", kernel="exporter")
+    assert all("error" not in q for q in s["trials"])
