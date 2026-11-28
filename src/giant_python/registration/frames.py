@@ -100,6 +100,7 @@ class FrameFormer:
         self.exclusive = bool(exclusive)
         self.band = int(band)
         self.cycle0 = int(cycle0)
+        self.z_idx = int(z_idx)
         self.n_cycles = samples.shape[2]
         keep = layout.line_fast_z[layout.slot_line - 1] == z_idx
         slots = np.flatnonzero(keep)

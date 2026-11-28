@@ -224,6 +224,37 @@ def test_extraction_frames_give_unlit_samples_no_weight(curtain_recording):
     assert not np.isnan(before).any()
 
 
+def test_registration_window_ignores_the_curtain(curtain_recording):
+    """The registration window is the bounding box of the pixels the first
+    frame samples, lit or not: a column behind the curtain in that frame
+    stays in the window."""
+    from giant_python.registration.sources import _window_pixels
+
+    layout, online, _ = curtain_recording
+    x = online[0]
+    dt = 2
+    reach = max(3 * dt, layout.lines_per_cycle)
+    # a frame whose kernel has x = 3 throughout: column 39 is unlit in
+    # every row
+    t = next(
+        t
+        for t in range(reach + 1, layout.total_lines - reach)
+        if np.all(x[t - reach - 1 : t + reach] == 3)
+    )
+    n_c = layout.num_cycles
+    masked = FrameFormer(
+        layout, read_raster_samples(layout, (0, n_c), mask_unlit=True), 0
+    )
+    raw = FrameFormer(plain(layout), read_raster_samples(layout, (0, n_c)), 0)
+    values = masked.frames([t], dt)[0].sum(0)[0].numpy()
+    assert np.isnan(values[masked.cols == 39]).all()
+    init = np.array([t, t + 500])
+    np.testing.assert_array_equal(
+        _window_pixels(masked, init, dt), _window_pixels(raw, init, dt)
+    )
+    assert _window_pixels(masked, init, dt)[masked.cols == 39].any()
+
+
 def test_registration_leaves_out_the_strip(
     curtain_recording, tmp_path, monkeypatch
 ):
