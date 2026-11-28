@@ -881,10 +881,7 @@ def export_run(
         The summary written to ``export_summary.json``.
     """
     options = options or ExportOptions()
-    if options.kernel not in ("exact", "matched", "exporter"):
-        raise ValueError(f"unknown kernel {options.kernel!r}")
-    if options.interp not in INTERP_ORDER:
-        raise ValueError(f"unknown interpolation {options.interp!r}")
+    _check_options(options)
     run = SiloRun(run_dir)
     _check_channels(options.channels, _settings(run)["num_channels"])
     session = Session(
@@ -926,6 +923,28 @@ def export_run(
     summary["trials"].sort(key=lambda q: (q["path"], q["trial"]))
     write_summary(out_dir, summary)
     return summary
+
+
+def _check_options(o: ExportOptions) -> None:
+    """Refuse invalid options before any trial: a trial that fails
+    removes its earlier file, so an option every trial would trip on
+    must not get that far."""
+    if o.kernel not in ("exact", "matched", "exporter"):
+        raise ValueError(f"unknown kernel {o.kernel!r}")
+    if o.interp not in INTERP_ORDER:
+        raise ValueError(f"unknown interpolation {o.interp!r}")
+    if o.var_fac not in ("mean", "full"):
+        raise ValueError(f"unknown var_fac {o.var_fac!r} (mean or full)")
+    if isinstance(o.deflate, bool) or not (
+        isinstance(o.deflate, (int, np.integer)) and 0 <= o.deflate <= 9
+    ):
+        raise ValueError(f"deflate {o.deflate!r} is not a gzip level 0..9")
+    try:
+        blur = float(o.blur)
+    except (TypeError, ValueError):
+        blur = math.nan
+    if not (math.isfinite(blur) and blur >= 0):
+        raise ValueError(f"blur {o.blur!r} is not a finite width >= 0 px")
 
 
 def _check_channels(channels, num_channels: int) -> None:

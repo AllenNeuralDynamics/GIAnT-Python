@@ -219,6 +219,58 @@ def test_selectors_outside_the_run_are_refused(tmp_path, kw):
     assert e.value.code == 2
 
 
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    """A synthetic session exported once (default options)."""
+    root = tmp_path_factory.mktemp("bad_options")
+    syn = write_session(root / "syn", "rigid", n80=200)
+    _export(syn, root / "out")
+    return syn, root / "out"
+
+
+@pytest.mark.parametrize(
+    "kw, cli",
+    [
+        ({"deflate": 10}, ["--deflate", "10"]),
+        ({"deflate": -1}, ["--deflate", "-1"]),
+        ({"blur": -1.0}, ["--blur", "-1"]),
+        ({"blur": float("nan")}, ["--blur", "nan"]),
+        ({"blur": float("inf")}, ["--blur", "inf"]),
+        ({"var_fac": "median"}, None),
+        ({"kernel": "box"}, None),
+        ({"interp": "nearest"}, None),
+    ],
+)
+def test_invalid_options_keep_earlier_files(exported, kw, cli):
+    """An option every trial would fail on is refused before any trial,
+    so a rerun with it leaves the earlier export in place; the CLI
+    reports a usage error."""
+    syn, out = exported
+    files = sorted((out / "Path1").glob("trial_*.h5"))
+    assert len(files) == N_TRIALS
+    stamps = [f.stat().st_mtime_ns for f in files]
+    with pytest.raises(ValueError):
+        _export(syn, out, **kw)
+    assert [f.stat().st_mtime_ns for f in files] == stamps
+    if cli is None:  # argparse's choices refuse these
+        return
+    with pytest.raises(SystemExit) as e:
+        main(
+            [
+                "export-f0",
+                str(syn["run"]),
+                str(out),
+                "--table",
+                str(syn["run"] / "trial_table.h5"),
+                "--moco-dir",
+                str(syn["moco"]),
+                *cli,
+            ]
+        )
+    assert e.value.code == 2
+    assert [f.stat().st_mtime_ns for f in files] == stamps
+
+
 def test_ignore_sources(tmp_path):
     """Without sources: zero activity, no sources group, no QC."""
     syn = write_session(tmp_path / "syn", "rigid", n80=200)

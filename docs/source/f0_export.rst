@@ -149,6 +149,9 @@ Differences from the MATLAB exporter
   ``removed`` in ``export_summary.json``; an export with ``--trials`` leaves
   the other trials' files alone. Repeated ``--paths`` or ``--trials`` are
   exported once; numbers the run or the trial table does not have are
-  refused.
+  refused. Invalid options (kernel, interpolation, ``var_fac``, a gzip level
+  outside 0-9, a negative or non-finite blur, channels the movie does not
+  have) are refused before any trial, so a rerun with one leaves the earlier
+  files in place.
 * The labeled mask's median filter treats unimaged (NaN) pixels as the
   largest values; MATLAB's ``medfilt2`` behaviour with NaN is not documented.
