@@ -110,6 +110,37 @@ def add_spine_commands(subparsers) -> None:
         help="Rewrite an output that exists with the same key.",
     )
     readout.add_argument(
+        "--unimaged-frac",
+        type=float,
+        default=0.5,
+        help="Pixels below this share of their usual level (75th percentile "
+        "over trials, each trial scaled for the field's brightness) in "
+        "every mean channel, connected to a trial's missing pixels or the "
+        "frame's border, count as not imaged in that trial and are left out "
+        "(default 0.5; 0: off).",
+    )
+    readout.add_argument(
+        "--unimaged-dilate",
+        type=int,
+        default=1,
+        help="Pixels added around each trial's not-imaged band (default 1).",
+    )
+    readout.add_argument(
+        "--unimaged-max-share",
+        type=float,
+        default=0.25,
+        help="A trial whose dark band would cover more than this share of "
+        "its imaged pixels gets nothing left out, with a note (default "
+        "0.25).",
+    )
+    readout.add_argument(
+        "--min-window",
+        type=float,
+        default=0.5,
+        help="Sources whose window keeps less than this share of their "
+        "footprint weight get NaN sizes (default 0.5).",
+    )
+    readout.add_argument(
         "--n-perm",
         type=int,
         default=20000,
@@ -204,6 +235,10 @@ def run_spine_command(args: argparse.Namespace) -> int:
         images_only=args.spine_command == "images",
         affine_base=args.affine_base,
         gain_work_dir=args.gain_work_dir,
+        unimaged_frac=getattr(args, "unimaged_frac", 0.5),
+        unimaged_dilate=getattr(args, "unimaged_dilate", 1),
+        unimaged_max_share=getattr(args, "unimaged_max_share", 0.25),
+        min_window=getattr(args, "min_window", 0.5),
         n_perm=getattr(args, "n_perm", 20000),
         fdr_q=getattr(args, "fdr_q", 0.1),
         max_brief=getattr(args, "max_brief", 3),
