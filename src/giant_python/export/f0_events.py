@@ -59,6 +59,13 @@ def event_sizes(den: np.ndarray, f0: np.ndarray, starts, ends):
     return np.asarray(raw), np.asarray(dff)
 
 
+def _median(x: np.ndarray):
+    """Median of the finite values (None without any)."""
+    x = np.asarray(x, np.float64)
+    x = x[np.isfinite(x)]
+    return float(np.median(x)) if x.size else None
+
+
 def _quantiles(x: np.ndarray) -> dict:
     """Quantiles and mean of a sample (empty: None)."""
     x = x[np.isfinite(x)]
@@ -72,34 +79,41 @@ def _quantiles(x: np.ndarray) -> dict:
 def synchrony(trials: list, window: int):
     """Share of events with another source's onset within ``window``
     frames of the same trial, observed and expected for independent
-    sources. ``trials``: per trial, ``(starts, exposure)`` with each
-    source's onset frames (local to the trial) and its observed frames."""
+    sources, both over the partners observed at the event: a source with
+    no trace there can neither coincide nor count towards chance.
+    ``trials``: per trial, ``(starts, observed)`` with each source's onset
+    frames (local to the trial) and its observed frames (bool, kept frames
+    with a finite trace)."""
     hits, tot, expect = 0, 0, 0.0
     w = 2 * int(window) + 1
-    for starts, exposure in trials:
+    for starts, observed in trials:
         n = len(starts)
         if n < 2:
             continue
-        T = 1 + max((int(st.max()) for st in starts if st.size), default=0)
-        cover = np.zeros((n, T + window + 1), bool)
+        obs = np.asarray(observed, bool)  # (sources, frames)
+        T = obs.shape[1]
+        cover = np.zeros((n, T), bool)
         for s, st in enumerate(starts):
             for dd in range(-window, window + 1):
                 i = st + dd
-                cover[s, i[(i >= 0) & (i < cover.shape[1])]] = True
-        count = cover.sum(0)  # sources with an onset near each frame
+                cover[s, i[(i >= 0) & (i < T)]] = True
+        e = obs.sum(1)
         pr = np.array(
             [
-                min(1.0, st.size * w / e) if e > 0 else 0.0
-                for st, e in zip(starts, exposure)
+                min(1.0, st.size * w / ee) if ee > 0 else 0.0
+                for st, ee in zip(starts, e)
             ]
         )
+        logq = np.log1p(-np.minimum(pr, 1 - 1e-12))  # log(1 - p) per source
         for s, st in enumerate(starts):
             if st.size == 0:
                 continue
-            others = count[st] - cover[s, st]
+            seen = obs[:, st]  # (sources, events): partners observed there
+            seen[s] = False
+            others = (cover[:, st] & seen).sum(0)
             hits += int(np.sum(others > 0))
             tot += st.size
-            expect += st.size * (1.0 - float(np.prod(1.0 - np.delete(pr, s))))
+            expect += float(np.sum(1.0 - np.exp(logq @ seen)))
     if tot == 0:
         return {"observed": None, "expected": None, "events": 0}
     return {
@@ -132,7 +146,12 @@ def path_statistics(
         out["synchrony"] = synchrony([], sync_frames)
         return out
     tr = run.traces(d)
-    den, f0 = tr["dF_denoised"], tr["F0"]
+    if "dF_denoised" not in tr:  # nothing to count: say so
+        out["unavailable"] = "SILo wrote no dF_denoised traces"
+        out["synchrony"] = synchrony([], sync_frames)
+        return out
+    den = tr["dF_denoised"]
+    f0 = tr["F0"] if "F0" in tr else np.full(den.shape, np.nan, np.float32)
     keep = ~np.asarray(p.discard, bool)
     sigma = (
         source_noise(tr["dF_ls"], den, p.discard)
@@ -152,7 +171,7 @@ def path_statistics(
         for s in range(n):
             x = den[span, s]
             ok = keep[span] & np.isfinite(x)
-            expo_t.append(int(ok.sum()))
+            expo_t.append(ok)
             exposure[s] += ok.sum()
             st = np.zeros(0, np.int64)
             for j, kk in enumerate(ks):
@@ -190,7 +209,7 @@ def path_statistics(
                     "sizeRaw": None,
                     "sizeDff": None,
                     "ratesPerMin": None,
-                    "f0Median": float(np.nanmedian(f0[keep, s])),
+                    "f0Median": _median(f0[keep, s]),
                 }
             )
             continue
@@ -214,7 +233,7 @@ def path_statistics(
                 "ratesPerMin": {
                     f"{kk:g}": rate(counts[s, ks.index(kk)]) for kk in RATE_KS
                 },
-                "f0Median": float(np.nanmedian(f0[keep, s])),
+                "f0Median": _median(f0[keep, s]),
             }
         )
     out["keptMinutes"] = float(keep.sum() / hz / 60.0)
