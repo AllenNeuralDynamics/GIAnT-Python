@@ -582,3 +582,12 @@ def test_a_note_alone_keeps_the_label(product, tmp_path):
         "updated": got["by_source"][0]["updated"],
     }
     assert len(read_marks(tmp_path / "marks.csv")) == 1
+
+
+def test_export_refuses_unknown_sources_and_images(product, tmp_path):
+    """Source numbers and crop images the summary lacks are errors."""
+    with pytest.raises(ValueError, match="no source"):
+        export_html(product, tmp_path / "p.html", sources=[99])
+    with pytest.raises(ValueError, match="no image"):
+        export_html(product, tmp_path / "p.html", crop_images=["f0_nope"])
+    assert not (tmp_path / "p.html").exists()

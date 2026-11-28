@@ -132,6 +132,30 @@ def _select_paths(available: dict, paths, product) -> dict:
     return {n: available[n] for n in paths}
 
 
+def _check_choices(store, paths: dict, sources, crop_images, product):
+    """Refuse source numbers and crop images that none of the chosen paths
+    has (ValueError), rather than writing a page without them."""
+    name = Path(product).name
+    if crop_images:
+        have = {x["name"] for info in paths.values() for x in info["images"]}
+        bad = [x for x in crop_images if x not in have]
+        if bad:
+            raise ValueError(
+                f"{name} has no image(s) {', '.join(bad)} (it has "
+                f"{', '.join(sorted(have))})"
+            )
+    if sources:
+        have = set()
+        for n in paths:
+            have |= {int(i) + 1 for i in store.sources(0, n).get("ids", [])}
+        bad = [s for s in sources if s not in have]
+        if bad:
+            raise ValueError(
+                f"{name} has no source(s) {', '.join(str(s) for s in bad)} "
+                "in the chosen paths"
+            )
+
+
 def export_html(
     product,
     out,
@@ -192,6 +216,7 @@ def export_html(
         "crops": {},
     }
     meta["marks_file"] = None
+    _check_choices(store, pm["paths"], sources, crop_images, product)
     included = {}
     for n, info in pm["paths"].items():
         src = store.sources(0, n)

@@ -111,7 +111,7 @@ details.defs li { margin: 3px 0; }
     <label>Path <select id="path"></select></label>
     <label title="The image whose sizes and trend tests the table and the size plot lead with">Sizes <select id="simg"></select></label>
     <span id="status">loading…</span>
-    <button id="btheme" title="Light / dark">◐</button>
+    <button id="btheme" title="Light / dark" aria-label="Switch between light and dark">◐</button>
   </div>
   <div class="row">
     <label>Field <select id="fimg"></select></label>
@@ -120,13 +120,13 @@ details.defs li { margin: 3px 0; }
     <label title="Colour range of the change views">± % <input id="range" type="number" min="2" max="100" step="5" value="25"></label>
     <label><input id="sqrt" type="checkbox" checked> sqrt contrast</label>
     <label>Crops <select id="cimg"></select></label>
-    <label><select id="cview"><option value="image">image</option><option value="change">change</option></select></label>
+    <label><select id="cview" aria-label="Crops view"><option value="image">image</option><option value="change">change</option></select></label>
     <button id="bfit" title="Fit the field to the panel">Fit</button>
   </div>
   <div class="row">
-    <button id="bprev" title="Previous trial (←)">‹</button>
-    <input id="tslider" type="range" min="-1" max="0" value="-1" step="1">
-    <button id="bnext" title="Next trial (→)">›</button>
+    <button id="bprev" title="Previous trial (←)" aria-label="Previous trial">‹</button>
+    <input id="tslider" type="range" min="-1" max="0" value="-1" step="1" aria-label="Trial (leftmost: mean of trials)">
+    <button id="bnext" title="Next trial (→)" aria-label="Next trial">›</button>
     <span id="tlabel"></span>
     <span class="muted">keys: ←/→ trial, a mean, n/p next/previous source, r other product, g/s/u/x mark, c clear</span>
   </div>
@@ -136,23 +136,23 @@ details.defs li { margin: 3px 0; }
     <div>
       <div class="panel">
         <div class="ptitle" id="ftitle"></div>
-        <canvas id="field"></canvas>
+        <canvas id="field" role="img" aria-label="Field image with the sources; click a ring to select a source"></canvas>
         <div class="legend" id="flegend"></div>
       </div>
       <div class="panel">
         <div class="ptitle" id="ctitle"></div>
-        <canvas id="crops"></canvas>
+        <canvas id="crops" role="img" aria-label="The selected source's window and per-trial crops"></canvas>
       </div>
     </div>
     <div>
       <div class="panel chart">
         <div class="ptitle" id="stitle"></div>
-        <canvas id="size"></canvas>
+        <canvas id="size" role="img" aria-label="The selected source's size over the trials; click a trial to show it"></canvas>
         <div class="legend" id="slegend"></div>
       </div>
       <div class="panel chart small">
         <div class="ptitle" id="atitle"></div>
-        <canvas id="act"></canvas>
+        <canvas id="act" role="img" aria-label="The selected source's activity per trial"></canvas>
       </div>
       <div class="panel">
         <div class="ptitle" id="mtitle">Mark</div>
@@ -162,7 +162,7 @@ details.defs li { margin: 3px 0; }
           <button data-l="Unsure">Unsure (u)</button>
           <button data-l="Not a spine">Not a spine (x)</button>
           <button data-l="">Clear (c)</button>
-          <input id="note" placeholder="note (saved with the mark)">
+          <input id="note" placeholder="note (saved with the mark)" aria-label="Note for the selected source">
           <span id="markstate"></span>
         </div>
         <div class="muted" id="marksinfo"></div>
