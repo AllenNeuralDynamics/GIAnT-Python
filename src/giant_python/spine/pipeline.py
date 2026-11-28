@@ -591,9 +591,11 @@ def make_spine_summary(  # noqa: C901
     unimaged_frac, unimaged_dilate, unimaged_max_share : float, int, float
         Pixels a trial did not image although its images have values there
         (a band of near-zero values at the edge of the scan, left when
-        online motion correction steps): below ``unimaged_frac`` of their
-        median over trials in every mean channel, connected to the trial's
-        missing pixels, and ``unimaged_dilate`` pixels around them
+        online motion correction steps): with each trial divided by its
+        brightness scale, below ``unimaged_frac`` of their usual level
+        (their 75th percentile over trials) in every mean channel,
+        connected to the trial's missing pixels (in any channel) or to the
+        frame's border, and ``unimaged_dilate`` pixels around them
         (:func:`~giant_python.spine.coverage.unimaged_pixels`). They are
         left out of every image of that trial, and so out of the windows.
         ``unimaged_frac`` 0 turns this off. A trial whose band would cover

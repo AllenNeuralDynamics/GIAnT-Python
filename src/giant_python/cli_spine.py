@@ -113,9 +113,11 @@ def add_spine_commands(subparsers) -> None:
         "--unimaged-frac",
         type=float,
         default=0.5,
-        help="Pixels below this share of their median over trials in every "
-        "mean channel, at the edge of a trial's scan, count as not imaged "
-        "in that trial and are left out (default 0.5; 0: off).",
+        help="Pixels below this share of their usual level (75th percentile "
+        "over trials, each trial scaled for the field's brightness) in "
+        "every mean channel, connected to a trial's missing pixels or the "
+        "frame's border, count as not imaged in that trial and are left out "
+        "(default 0.5; 0: off).",
     )
     readout.add_argument(
         "--unimaged-dilate",
