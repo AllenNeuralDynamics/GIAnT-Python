@@ -554,9 +554,12 @@ function renderField() {
   } else {
     // one contrast per image (from the first view of it), so trials compare
     const lk = [S.prod, S.path, $("fimg").value, sq].join("|");
-    if (!S.lim[lk]) { const v = finiteSorted(Array.from(a.subarray(0, H * W), x => sqrtv(x, sq)));
-      S.lim[lk] = [quantile(v, 0.005), quantile(v, 0.998)]; }
-    const [lo, hi] = S.lim[lk]; const sc = 255 / Math.max(hi - lo, 1e-9);
+    let lim = S.lim[lk];
+    if (!lim) { const v = finiteSorted(Array.from(a.subarray(0, H * W), x => sqrtv(x, sq)));
+      lim = [quantile(v, 0.005), quantile(v, 0.998)];
+      // kept only when the image had values (a trial without any would give NaN limits)
+      if (Number.isFinite(lim[0]) && Number.isFinite(lim[1])) S.lim[lk] = lim; }
+    const [lo, hi] = lim; const sc = 255 / Math.max(hi - lo, 1e-9);
     for (let i = 0; i < H * W; i++) { const x = a[i]; if (!Number.isFinite(x)) { d[i * 4 + 3] = 0; continue; }
       const g = Math.max(0, Math.min(255, (sqrtv(x, sq) - lo) * sc)); d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = g; d[i * 4 + 3] = 255; }
   }
