@@ -153,7 +153,9 @@ biases the kept mean by -0.055 SD and the variance to 0.89.
 * **Spots without a source** (``--mask-spots seeds``): SILo's seeds that kept
   no source (the plan file's unused seeds and the kinetics-rejected sources),
   a disk of ``margin + 1.5`` px in every frame. Off by default (see below). A
-  trial whose seeds cannot be placed (no across-trial map) is then refused.
+  trial whose seeds cannot be placed (no across-trial map) is then refused, and
+  so is a run that kept no plan file (``source_extraction/silo/plan``): its
+  unused seeds are unknown.
 
 Attributes: ``activityMaskK``, ``activityMaskMarginPx``,
 ``activityMaskWidenTau``, ``activityMaskShareFrames``, ``activityMaskSpots``,
@@ -204,8 +206,9 @@ robust SD of ``dF_ls - dF_denoised``), the number of events and the rate per
 minute of kept 200 Hz frames, the event sizes (the peak of ``dF_denoised`` in
 each event) in SILo's raw units and as dF/F, as quantiles, and the rates at 3,
 4, 5, 6 and 8 SDs (``ratesPerMin``); the synchrony (the share of events with
-another source's onset within 2 frames, observed and expected for
-independent sources); SILo's ``tau_s``, ``tau2_s`` and frame rate. Each
+another source's onset within 2 frames of the same trial, observed and
+expected for independent sources, both over the partners observed at the
+event); SILo's ``tau_s``, ``tau2_s`` and frame rate. Each
 trial's record adds ``labeledPixels`` (valid labeled pixels), for the source
 density.
 
@@ -219,7 +222,9 @@ injected, sizes 0.25-8) 75, 36, 27, 22 and 16. The rates and sizes therefore
 describe events above the detection limit. Sizes stay in raw units: photons
 need the session's gain from the registration statistics' photon model.
 A source with activity but no noise estimate (no finite ``dF_ls``) is listed
-with ``unavailable`` and null counts, not as a quiet source. An export without
+with ``unavailable`` and null counts, not as a quiet source. A path without
+``dF_denoised`` is listed with ``unavailable``; without ``F0`` the dF/F
+sizes are null and the rest stands. An export without
 ``--event-stats`` removes an earlier ``event_statistics.json`` from the output
 folder (it would describe another run).
 

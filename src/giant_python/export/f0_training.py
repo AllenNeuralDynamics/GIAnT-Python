@@ -178,6 +178,7 @@ class TrialJob:
     mask_tau200: float = 30.0
     spots_rc: Optional[np.ndarray] = None
     spots_unplaced: bool = False
+    seeds_unknown: bool = False
 
 
 class TrialSkipped(RuntimeError):
@@ -773,6 +774,11 @@ def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
             rule,
             job.mask_tau200,
         )
+    if rule.spots == "seeds" and job.seeds_unknown:
+        raise TrialSkipped(
+            "the run kept no SILo plan file, so its seeds without a source "
+            "are unknown: --mask-spots seeds would leave them unmasked"
+        )
     if rule.spots == "seeds" and job.spots_unplaced:
         raise TrialSkipped(
             "the seeds without a source cannot be placed in this trial (no "
@@ -924,6 +930,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
             job.mask_sigma = mask.get("sigma")
         if mask:
             job.mask_tau200 = mask["tau200"]
+            job.seeds_unknown = mask["seeds_unknown"]
             tmap = p.maps[t] if t < len(p.maps) else None
             if len(mask["spots"]):
                 if tmap is not None:
@@ -955,6 +962,9 @@ def _mask_inputs(run, p, st, x) -> dict:
     if p.sources.unused_seeds is not None:
         spots.append(np.asarray(p.sources.unused_seeds, float).reshape(-1, 2))
     out["spots"] = np.concatenate(spots)
+    # the unused seeds come from SILo's plan file, which a run that kept only
+    # its summaries does not have: unknown, not empty
+    out["seeds_unknown"] = p.sources.unused_seeds is None
     return out
 
 

@@ -464,6 +464,22 @@ def _noisy_traces(syn, sd: float = 2.0) -> None:
         g["events"][...] = np.where(jump > 5, jump, 0.0)
 
 
+def _plan_file(syn, unused=((8.0, 40.0),)) -> None:
+    """A minimal SILo plan file for path 1: the sources' seeds plus
+    ``unused`` seeds without a source (as giant silo keeps it in
+    source_extraction/silo/plan)."""
+    plan = syn["run"] / "source_extraction" / "silo" / "plan" / "path1.h5"
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    rc = np.vstack([CENTRES, np.asarray(unused, float)])
+    seeds = np.column_stack([np.ones(len(rc)), rc, np.ones(len(rc))])
+    pix = np.floor(CENTRES + 0.5).astype(int)
+    with h5py.File(plan, "w") as f:
+        g = f.create_group("sources")
+        g["seeds"] = seeds
+        g["rows"] = pix[:, 0]
+        g["cols"] = pix[:, 1]
+
+
 def test_temporal_mask_rule():
     """A crossing masks its frames, the widening after it and the shared
     frames on both sides; nothing else."""
@@ -496,6 +512,7 @@ def test_activity_mask_written(tmp_path):
 
     syn = write_session(tmp_path / "syn", "rigid", n80=300)
     _noisy_traces(syn)
+    _plan_file(syn)
     rule = MaskRule(
         k=2, margin_px=1, widen_tau=1, share_frames=6, spots="none"
     )
@@ -755,6 +772,7 @@ def test_mask_seeds_refused_without_a_map(tmp_path):
         a = f["Path1/frame_info/trial_alignment_affine"][()]
         a[..., 1] = np.nan  # trial 2 has no map
         f["Path1/frame_info/trial_alignment_affine"][...] = a
+    _plan_file(syn)
     s = _export(
         syn,
         tmp_path / "out",
@@ -771,3 +789,58 @@ def test_mask_seeds_refused_without_a_map(tmp_path):
         activity_mask=MaskRule(spots="none"),
     )
     assert all("error" not in q for q in s["trials"])
+
+
+def test_mask_seeds_refused_without_a_plan_file(tmp_path):
+    """Without SILo's plan file the unused seeds are unknown, not absent:
+    --mask-spots seeds is refused; the default (no spots) exports."""
+    from giant_python.export.f0_mask import MaskRule
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    s = _export(syn, tmp_path / "out", activity_mask=MaskRule(spots="seeds"))
+    for q in s["trials"]:
+        assert "plan file" in q["error"]
+    s = _export(syn, tmp_path / "none", activity_mask=MaskRule())
+    assert all("error" not in q for q in s["trials"])
+
+
+def test_event_statistics_without_denoised_traces_or_f0(tmp_path):
+    """Without dF_denoised the path is reported as unavailable; without F0
+    the counts and raw sizes remain and dF/F is null."""
+    from giant_python.export.f0_events import path_statistics
+    from giant_python.viewer.run import SiloRun
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    _noisy_traces(syn)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        del f["Path1/sources/temporal/F0"]
+    _export(syn, tmp_path / "a", event_stats=True)
+    j = json.loads((tmp_path / "a" / "event_statistics.json").read_text())
+    src = j["paths"][0]["sources"][0]
+    assert src["events"] > 0 and src["sizeRaw"] is not None
+    assert src["sizeDff"] is None and src["f0Median"] is None
+    run = SiloRun(syn["run"])
+    run.traces(1).pop("dF_denoised")
+    p = path_statistics(run, 1)
+    assert "dF_denoised" in p["unavailable"] and p["sources"] == []
+
+
+def test_synchrony_counts_only_observed_partners():
+    """A partner without a trace around an event neither coincides nor
+    counts towards chance; with full traces chance follows the rates."""
+    from giant_python.export.f0_events import synchrony
+
+    T = 1000
+    a = np.array([100, 300, 500])
+    b = np.array([101, 700])
+    full = np.ones((2, T), bool)
+    r = synchrony([([a, b], full)], 2)
+    assert r["events"] == 5 and r["observed"] == pytest.approx(2 / 5)
+    gap = full.copy()
+    gap[1, :600] = False  # b is not observed around a's events
+    b2 = b[1:]
+    r2 = synchrony([([a, b2], gap)], 2)
+    assert r2["events"] == 4 and r2["observed"] == 0.0
+    # only b2's event has an observed partner (a, rate 3 x 5 / 1000)
+    assert r2["expected"] == pytest.approx((3 * 5 / 1000) / 4, rel=1e-6)
