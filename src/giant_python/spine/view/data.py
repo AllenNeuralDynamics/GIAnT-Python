@@ -142,13 +142,19 @@ class _Lru:
             hit, val = self._hit(key)
             if hit:
                 return val
-            klock = self.making.setdefault(key, threading.Lock())
-        with klock:
-            with self.lock:
-                hit, val = self._hit(key)
-            if hit:
-                return val
-            try:
+            # one lock per key being made, kept (counted) until every
+            # request using it is done, so that no second lock can appear
+            # for the same key while one is in use
+            entry = self.making.get(key)
+            if entry is None:
+                entry = self.making[key] = [threading.Lock(), 0]
+            entry[1] += 1
+        try:
+            with entry[0]:
+                with self.lock:
+                    hit, val = self._hit(key)
+                if hit:
+                    return val
                 val = make()
                 with self.lock:
                     self.d[key] = val
@@ -159,10 +165,12 @@ class _Lru:
                     ):
                         old, _ = self.d.popitem(last=False)
                         self.sizes.pop(old, None)
-            finally:
-                with self.lock:
-                    self.making.pop(key, None)
-        return val
+                return val
+        finally:
+            with self.lock:
+                entry[1] -= 1
+                if entry[1] == 0 and self.making.get(key) is entry:
+                    del self.making[key]
 
     def clear(self):
         """Forget everything."""

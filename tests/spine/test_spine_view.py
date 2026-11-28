@@ -651,3 +651,37 @@ def test_cache_is_bounded_by_bytes():
     assert list(cache.d) == [1, 2, 3]
     cache.get("big", lambda: np.zeros(1000))
     assert list(cache.d) == ["big"]
+
+
+def test_cache_lock_stays_while_requests_wait():
+    """The lock of a key being made stays while any request still uses it,
+    even if the value is evicted meanwhile: a later request for the key
+    waits on the same lock instead of computing in parallel."""
+    import time as _t
+
+    from giant_python.spine.view.data import _Lru
+
+    cache = _Lru(1)  # every new value evicts the previous one
+    running = []
+    peak = []
+
+    def make():
+        """A slow value that records how many are being made at once."""
+        running.append(1)
+        peak.append(len(running))
+        _t.sleep(0.05)
+        running.pop()
+        return np.zeros(10)
+
+    def worker():
+        """Ask for the key, then for another (evicting it)."""
+        cache.get("k", make)
+        cache.get(object(), lambda: np.zeros(10))
+
+    ths = [threading.Thread(target=worker) for _ in range(6)]
+    for th in ths:
+        th.start()
+    for th in ths:
+        th.join()
+    assert max(peak) == 1
+    assert cache.making == {}
