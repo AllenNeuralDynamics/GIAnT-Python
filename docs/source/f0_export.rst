@@ -198,15 +198,25 @@ Event statistics (``--event-stats``)
 ------------------------------------
 
 ``event_statistics.json`` next to the trial files, per path: for each source
-its canvas position, footprint width, SNR, kinetics score, the number of events
-(onsets: first frames of runs of positive ``events``), the rate per minute of
-kept 200 Hz frames, and the event sizes (the peak of ``dF_denoised`` from an
-onset to the next) in SILo's raw units and as dF/F, as quantiles; the
-synchrony (the share of events with another source's onset within 2 frames,
-observed and expected for independent sources); SILo's ``tau_s``, ``tau2_s``
-and frame rate. Each trial's record adds ``labeledPixels`` (valid labeled
-pixels), for the source density. Sizes stay in raw units: photons need the
-session's gain from the registration statistics' photon model.
+its canvas position, footprint width, SNR, kinetics score and noise (the
+robust SD of ``dF_ls - dF_denoised``), the number of events and the rate per
+minute of kept 200 Hz frames, the event sizes (the peak of ``dF_denoised`` in
+each event) in SILo's raw units and as dF/F, as quantiles, and the rates at 3,
+4, 5, 6 and 8 SDs (``ratesPerMin``); the synchrony (the share of events with
+another source's onset within 2 frames, observed and expected for
+independent sources); SILo's ``tau_s``, ``tau2_s`` and frame rate. Each
+trial's record adds ``labeledPixels`` (valid labeled pixels), for the source
+density.
+
+An event is a run of kept frames where ``dF_denoised`` exceeds 6 noise SDs.
+SILo's ``events`` trace also holds the many small events it fits to noise,
+and ``dF_denoised`` crosses lower thresholds often without activity: on the
+GFP control 847983 (every kept source false) the median false rate is 62 per
+minute at 3 SDs (the activity mask's threshold, where masking noise costs
+little), 15 at 4, 3 at 5, 0.6 at 6 and 0 at 8; on the sparse copy (1 Hz
+injected, sizes 0.25-8) 75, 36, 27, 22 and 16. The rates and sizes therefore
+describe events above the detection limit. Sizes stay in raw units: photons
+need the session's gain from the registration statistics' photon model.
 
 Differences from the MATLAB exporter
 ------------------------------------

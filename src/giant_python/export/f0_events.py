@@ -3,47 +3,56 @@
 Written by ``giant export-f0 --event-stats`` as ``event_statistics.json``
 next to the trial files. Per path:
 
-* per source: position (canvas), footprint width, SNR, kinetics score, the
-  number of events and the rate per minute of kept 200 Hz frames, and the
-  event sizes (the peak of ``dF_denoised`` from an onset to the next) in
-  SILo's raw units and as dF/F (over ``F0`` at the peak), as quantiles;
+* per source: position (canvas), footprint width, SNR, kinetics score, its
+  noise, the number of events and the rate per minute of kept 200 Hz frames,
+  the event sizes (the peak of ``dF_denoised`` in each event) in SILo's raw
+  units and as dF/F (over ``F0`` at the peak), as quantiles, and the rates at
+  other thresholds (``ratesPerMin``: 3, 4, 5, 6 and 8 SDs);
 * synchrony: for each event, whether another source has an onset within
   ``sync_frames`` 200 Hz frames, against the share expected if sources were
   independent (each source's own rate);
 * SILo's kinetics constants (``tau_s``, ``tau2_s``) and frame rate.
 
-An onset is the first frame of a run of positive, finite ``events``. Sizes
-are in SILo's raw units: photons need the session's gain (the registration
-statistics' photon model), which this record does not assume.
+An event is a run of kept 200 Hz frames where ``dF_denoised`` exceeds ``k``
+times the source's noise (the robust SD of ``dF_ls - dF_denoised``), with
+``k`` 6 by default. SILo's ``events`` trace also holds the many small events
+it fits to noise, and ``dF_denoised`` crosses lower thresholds often without
+activity: on the GFP control 847983 (every kept source false) the median
+false rate is 62 per minute at 3 SDs (the activity mask's threshold, where
+masking noise costs little), 15 at 4, 3 at 5, 0.6 at 6 and 0 at 8. Events
+smaller than ``k`` SDs are not counted: the rates and sizes describe the
+events above the detection limit. Sizes are in SILo's raw units: photons need
+the session's gain (the registration statistics' photon model), which this
+record does not assume.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
+from .f0_mask import source_noise
+
 QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
+EVENT_K = 6.0
+RATE_KS = (3.0, 4.0, 5.0, 6.0, 8.0)
 
 
-def onsets(ev: np.ndarray, keep: np.ndarray) -> np.ndarray:
-    """Onset frames of one source: starts of runs of positive, finite
-    ``events`` within the kept frames."""
-    on = np.isfinite(ev) & (ev > 0) & keep
+def events(den: np.ndarray, threshold: float, keep: np.ndarray):
+    """``(starts, ends)`` (end exclusive) of the runs of kept frames where
+    ``den`` exceeds ``threshold``."""
+    on = np.isfinite(den) & (den > threshold) & keep
     if not on.any():
-        return np.zeros(0, np.int64)
-    prev = np.concatenate([[False], on[:-1]])
-    return np.flatnonzero(on & ~prev)
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    d = np.diff(np.concatenate([[0], on.astype(np.int8), [0]]))
+    return np.flatnonzero(d == 1), np.flatnonzero(d == -1)
 
 
-def event_sizes(den: np.ndarray, f0: np.ndarray, starts: np.ndarray):
-    """Peak of ``dF_denoised`` from each onset to the next (raw) and over
-    ``F0`` at the peak (dF/F)."""
+def event_sizes(den: np.ndarray, f0: np.ndarray, starts, ends):
+    """Peak of ``dF_denoised`` in each event (raw) and over ``F0`` at the
+    peak (dF/F)."""
     raw, dff = [], []
-    ends = np.concatenate([starts[1:], [den.size]])
     for a, b in zip(starts, ends):
-        seg = den[a:b]
-        if seg.size == 0 or not np.isfinite(seg).any():
-            continue
-        k = a + int(np.nanargmax(seg))
+        k = a + int(np.nanargmax(den[a:b]))
         raw.append(float(den[k]))
         if np.isfinite(f0[k]) and f0[k] > 0:
             dff.append(float(den[k] / f0[k]))
@@ -94,9 +103,12 @@ def synchrony(starts: list, n_frames: int, keep: np.ndarray, window: int):
     }
 
 
-def path_statistics(run, d: int, sync_frames: int = 2) -> dict:
+def path_statistics(
+    run, d: int, sync_frames: int = 2, k: float = EVENT_K
+) -> dict:
     """Event statistics of path ``d`` (one-based) of a SILo run
-    (:class:`~giant_python.viewer.run.SiloRun`)."""
+    (:class:`~giant_python.viewer.run.SiloRun`); events cross ``k`` noise
+    SDs."""
     p = run.path(d)
     hz = float(run.param("analyzeHz", 200.0) or 200.0)
     out = {
@@ -104,6 +116,7 @@ def path_statistics(run, d: int, sync_frames: int = 2) -> dict:
         "analyzeHz": hz,
         "tau_s": float(run.param("tau_s", np.nan)),
         "tau2_s": float(run.param("tau2_s", np.nan)),
+        "thresholdSD": float(k),
         "sources": [],
     }
     n = p.sources.n
@@ -111,30 +124,43 @@ def path_statistics(run, d: int, sync_frames: int = 2) -> dict:
         out["synchrony"] = synchrony([], 0, np.zeros(0, bool), sync_frames)
         return out
     tr = run.traces(d)
-    ev, den, f0 = tr["events"], tr["dF_denoised"], tr["F0"]
+    den, f0 = tr["dF_denoised"], tr["F0"]
     keep = ~np.asarray(p.discard, bool)
+    sigma = (
+        source_noise(tr["dF_ls"], den, p.discard)
+        if "dF_ls" in tr
+        else np.full(n, np.nan)
+    )
     minutes = keep.sum() / hz / 60.0
     starts = []
     for s in range(n):
-        st = onsets(ev[:, s], keep)
+        thr = k * sigma[s] if np.isfinite(sigma[s]) else np.inf
+        st, en = events(den[:, s], thr, keep)
         starts.append(st)
-        raw, dff = event_sizes(den[:, s], f0[:, s], st)
+        raw, dff = event_sizes(den[:, s], f0[:, s], st, en)
+        rates = {}
+        for kk in RATE_KS:
+            t_k = kk * sigma[s] if np.isfinite(sigma[s]) else np.inf
+            n_k = events(den[:, s], t_k, keep)[0].size
+            rates[f"{kk:g}"] = float(n_k / minutes) if minutes > 0 else None
         out["sources"].append(
             {
                 "rc": [float(v) for v in p.sources.rc[s]],
                 "width": float(p.sources.width[s]),
                 "snr": float(p.sources.snr[s]),
                 "kineticScore": float(p.sources.kinetic_score[s]),
+                "noise": float(sigma[s]),
                 "events": int(st.size),
                 "ratePerMin": (
                     float(st.size / minutes) if minutes > 0 else None
                 ),
                 "sizeRaw": _quantiles(raw),
                 "sizeDff": _quantiles(dff),
+                "ratesPerMin": rates,
                 "f0Median": float(np.nanmedian(f0[keep, s])),
             }
         )
     out["keptMinutes"] = float(minutes)
     out["synchronyFrames"] = int(sync_frames)
-    out["synchrony"] = synchrony(starts, ev.shape[0], keep, sync_frames)
+    out["synchrony"] = synchrony(starts, den.shape[0], keep, sync_frames)
     return out

@@ -539,21 +539,39 @@ def test_mask_and_event_stats_off_by_default(tmp_path):
 
 
 def test_event_statistics(tmp_path):
-    """event_statistics.json: every source's events, rate and sizes, and
+    """event_statistics.json: events are crossings of k noise SDs (SILo's
+    small noise events in its events trace do not count); rate, sizes and
     the synchrony against chance."""
     syn = write_session(tmp_path / "syn", "rigid", n80=300)
-    _noisy_traces(syn)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        g = f["Path1/sources/temporal"]
+        den = np.zeros(g["dF_denoised"].shape)  # (frames, channels, sources)
+        T = den.shape[0]
+        kern = np.exp(-np.arange(40) / 4.8)
+        starts = np.arange(30, T - 60, 100)  # well apart: one event each
+        for a in starts:
+            den[a : a + 40, 0, :] += 40.0 * kern[: min(40, T - a)][:, None]
+        rng = np.random.default_rng(3)
+        g["dF_denoised"][...] = den
+        g["dF_ls"][...] = den + rng.normal(0, 2.0, den.shape)
+        tiny = np.zeros_like(den)
+        tiny[::7] = 0.5  # SILo's small events: not activity
+        g["events"][...] = tiny
     _export(syn, tmp_path / "out", event_stats=True)
     j = json.loads((tmp_path / "out" / "event_statistics.json").read_text())
     p = j["paths"][0]
     assert p["path"] == 1 and len(p["sources"]) == CENTRES.shape[0]
+    assert p["thresholdSD"] == 6.0
     for src in p["sources"]:
-        assert src["events"] == 6 * N_TRIALS  # six spikes per trial
-        assert src["ratePerMin"] > 0
-        assert 20 <= src["sizeRaw"]["q50"] <= 80
-        assert src["sizeDff"]["q50"] == pytest.approx(
-            src["sizeRaw"]["q50"] / 50
+        assert src["noise"] == pytest.approx(2.0, rel=0.15)
+        assert src["events"] == starts.size
+        assert src["ratePerMin"] == pytest.approx(
+            starts.size / p["keptMinutes"]
         )
+        assert src["sizeRaw"]["q50"] == pytest.approx(40.0)
+        assert src["sizeDff"]["q50"] == pytest.approx(40.0 / 50)
+        assert src["ratesPerMin"]["3"] == pytest.approx(src["ratePerMin"])
     sy = p["synchrony"]
     assert 0 <= sy["observed"] <= 1 and 0 <= sy["expected"] <= 1
 
