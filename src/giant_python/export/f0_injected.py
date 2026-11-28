@@ -1,0 +1,455 @@
+"""GFP kind of the F0 network's training data: trials of a copy with
+injected events, whose ``activity`` is the injected photons as drawn.
+
+A copy made by :func:`giant_python.simulation.injection.inject_session`
+and registered (``giant register``) holds the original recording plus
+injected events. Its activity here is the copy's raw samples minus the
+original's, formed into the copy's registered 80 Hz frames exactly as the
+movie is, so that ``movie - activity`` is the original recording on the
+copy's grid, noise included: the training target is the recording itself
+and the injected events are in the input only. No SILo run is involved.
+
+Per trial the file has the layout of :mod:`~giant_python.export.
+f0_training` (slap2-f0's reader reads it unchanged), with:
+
+* ``activity``: the drawn injected photons at every pixel of the crop
+  (activity channel; zero in other written channels);
+* ``activity_expected`` (``expected=True``): their noiseless expectation;
+* ``mask/footprint_support``, ``sources/peak_row``, ``_col``: the injected
+  sources (footprints out to the injection's ``radius_sigmas``, plus 1 px
+  for the frames' interpolation);
+* attributes ``kind`` = ``gfp_injected``, ``injectionTruth``,
+  ``originalTrial``, ``injectedSources``, ``injectedEvents`` and, with the
+  expectation, ``drawnOverExpected`` (summed photons; 1 within Poisson
+  noise). The SILo QC attributes are NaN.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import asdict, replace
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from .. import __version__
+from ..viewer.trial import Session
+from .f0_training import (
+    EXPORTER,
+    NO_KERNEL,
+    NO_QC,
+    ExportOptions,
+    TrialJob,
+    TrialSkipped,
+    _arrays,
+    _attr_value,
+    _check_options,
+    _crop_box,
+    _frame_arrays,
+    _load,
+    _record,
+    _write,
+    write_summary,
+)
+
+KIND = "gfp_injected"
+
+
+def _injection_settings(truth: dict):
+    """The truth's :class:`~giant_python.simulation.injection.
+    InjectionSettings`."""
+    from ..simulation import injection as inj
+
+    return inj.InjectionSettings(
+        **{
+            k: tuple(v) if isinstance(v, list) else v
+            for k, v in truth["settings"].items()
+        }
+    )
+
+
+def injected_frames(
+    truth: dict,
+    settings,
+    copy_alignment,
+    d: int,
+    t: int,
+    flat: np.ndarray,
+    ds_lines,
+    dt: float,
+    device: str = "cpu",
+    expected: bool = False,
+):
+    """The injected photons of path ``d``, original trial ``t``, as drawn
+    (copy minus original raw samples) and, with ``expected``, their
+    noiseless expectation, formed into the copy's registered frames at the
+    frame lines ``ds_lines`` (kernel ``dt`` lines) and read at full-frame
+    pixels ``flat``: ``(frames, pixels)`` float32 each (expected None
+    without it), and the frame grid ``(rows, cols)``."""
+    from ..io.slap2_raster import (
+        INVALID_SAMPLE,
+        raster_layout,
+        read_raster_samples,
+    )
+    from ..simulation import injection as inj
+    from ..simulation.render import iter_registered_frames
+
+    detail = truth["paths"][d]["trials_detail"][t]
+    data_dir = Path(truth["origin"]["data_dir"])
+    copy_dir = Path(truth["origin"]["copy_dir"])
+    layout = raster_layout(data_dir / detail["filename"])
+    copy = replace(
+        layout,
+        files=tuple(str(copy_dir / Path(f).name) for f in layout.files),
+    )
+    c1 = layout.num_cycles
+    ch = settings.channel
+    orig = read_raster_samples(layout, (0, c1))[ch]
+    new = read_raster_samples(copy, (0, c1))[ch]
+    bad = orig == INVALID_SAMPLE
+    diff = np.where(bad, 0, new.astype(np.int64) - orig).astype(np.float32)
+    del new
+    layers = [np.where(bad, INVALID_SAMPLE, diff)]
+    if expected:
+        pth = truth["paths"][d]
+        ev = pth["events"]
+        sel = ev["trial"] == t
+        fpk = pth["frame_peak"]
+        events = inj.Events(
+            ev["source"][sel],
+            ev["trial"][sel],
+            ev["onset_line"][sel],
+            ev["size_class"][sel],
+            ev["size"][sel] / fpk[ev["source"][sel]],
+        )
+        pos = detail["positions_rc"]
+        fp = [
+            inj.GaussianFootprint(settings.sigma_px, settings.radius_sigmas)
+        ] * pos.shape[0]
+        lo, hi = (int(v) for v in detail["lines"])
+        al_orig = inj.read_alignment(detail["alignment"])
+        geo = inj.trial_geometry(layout, al_orig, (lo, hi))
+        traces = inj.event_traces(
+            events, pos.shape[0], (lo, hi), layout.line_period_s, settings
+        )
+        model = inj.SampleModel(
+            layout, geo, pos, fp, traces, settings.photon_scale
+        )
+        exp = np.zeros(orig.shape, np.float32)
+        for a in range(0, c1, 128):
+            cyc = np.arange(a, min(c1, a + 128))
+            exp[model.slots[:, None], cyc[None, :]] = model.expected(cyc).T
+        layers.append(np.where(bad, INVALID_SAMPLE, exp))
+        del exp
+    del orig, diff
+    samples = np.stack(layers).astype(np.float32)
+    del layers
+    al = inj.read_alignment(copy_alignment)
+    times = np.asarray(ds_lines, np.int64)
+    out = np.full(
+        (samples.shape[0], times.size, flat.size), np.nan, np.float32
+    )
+    grid = None
+    for idx, frames, _ in iter_registered_frames(
+        copy, samples, 0, al, times, dt, device, 64
+    ):
+        f = frames.cpu().numpy()
+        grid = (f.shape[2], f.shape[3])
+        out[:, idx] = f.reshape(f.shape[0], f.shape[1], -1)[:, :, flat]
+    return out[0], (out[1] if expected else None), grid
+
+
+def _settings(session: Session, settings, alignment_file) -> dict:
+    """The exporter's frame settings for a copy (SILo's SLAP2 defaults;
+    the activity channel is the injected one)."""
+    import h5py
+
+    with h5py.File(alignment_file, "r") as f:
+        n80 = int(np.asarray(f["DSframes"][()]).size)
+    with h5py.File(session.movie_file(0, 0), "r") as f:
+        pages = int(f[next(iter(f.keys()))].shape[0])
+    return {
+        "num_channels": max(1, pages // max(1, n80)),
+        "activity_channel": int(settings.channel) + 1,
+        "motion_thresh": 2.0,
+        "discard_initial_s": 0.0,
+        "nan_thresh": 0.33,
+        "ratio": 2.5,
+        "align_hz": 80.0,
+        "photon_scale": float(settings.photon_scale),
+    }
+
+
+def _support(pos, radius: float, crop: tuple, valid_crop) -> np.ndarray:
+    """Crop pixels within ``radius`` of an injected source (valid ones)."""
+    r0, r1, c0, c1 = crop
+    qr, qc = np.mgrid[r0:r1, c0:c1]
+    sup = np.zeros(qr.shape, bool)
+    for r, c in np.asarray(pos, np.float64).reshape(-1, 2):
+        sup |= np.hypot(qr - r, qc - c) <= radius
+    return sup & valid_crop
+
+
+def _export_trial(job, truth, settings, t_orig, device, expected):
+    """One trial of the GFP kind (see the module's description)."""
+    st = job.settings
+    stack, al, disc, valid = _load(job)
+    T, _, R, C = stack.shape
+    ach = st["activity_channel"]
+    crop = _crop_box(valid)
+    r0, r1, c0, c1 = crop
+    Y = stack[:, ach - 1].reshape(T, R * C).copy()
+    Y[disc] = np.nan
+    arrays = _arrays(job, stack, Y, None, None, valid, crop, disc, None)
+    del stack
+    qr, qc = np.mgrid[r0:r1, c0:c1]
+    flat = (qr * C + qc).ravel()
+    ds = np.asarray(al["ds_lines"], np.float64)[:T]
+    dt = float(math.ceil(np.mean(np.diff(ds)))) if ds.size > 1 else 134.0
+    drawn, exp, grid = injected_frames(
+        truth,
+        settings,
+        job.alignment_file,
+        job.path,
+        t_orig,
+        flat,
+        ds,
+        dt,
+        device,
+        expected,
+    )
+    if tuple(grid) != (R, C):
+        raise TrialSkipped(
+            f"copy frames {grid} differ from the movie's {(R, C)}"
+        )
+    chans = list(job.options.channels or (ach,))
+    act = arrays["activity"]
+    if ach in chans:
+        act[chans.index(ach)] = np.nan_to_num(drawn).reshape(
+            T, r1 - r0, c1 - c0
+        )
+    if exp is not None:
+        arrays["activity_expected"] = (
+            np.nan_to_num(exp)
+            .reshape(1, T, r1 - r0, c1 - c0)
+            .astype(np.float32)
+        )
+    detail = truth["paths"][job.path]["trials_detail"][t_orig]
+    pos = np.asarray(detail["positions_copy_rc"], np.float64).reshape(-1, 2)
+    vc = valid[r0:r1, c0:c1]
+    # the footprint's extent plus 1 px: frames interpolate between pixels
+    radius = float(settings.sigma_px) * float(settings.radius_sigmas) + 1.0
+    arrays["mask/footprint_support"] = _support(pos, radius, crop, vc).astype(
+        np.uint8
+    )
+    pr, pc = np.rint(pos[:, 0]).astype(int), np.rint(pos[:, 1]).astype(int)
+    inside = (pr >= r0) & (pr < r1) & (pc >= c0) & (pc < c1)
+    arrays["sources/peak_row"] = np.where(inside, pr - r0, -1).astype(np.int32)
+    arrays["sources/peak_col"] = np.where(inside, pc - c0, -1).astype(np.int32)
+    arrays.update(_frame_arrays(al, disc, Y, valid))
+    q = _record(job, T, crop, valid, None, dict(NO_KERNEL), dict(NO_QC), disc)
+    ev = truth["paths"][job.path]["events"]
+    q.update(
+        kind=KIND,
+        nSources=int(pos.shape[0]),
+        injectedSources=int(pos.shape[0]),
+        injectedEvents=int(np.sum(ev["trial"] == t_orig)),
+        originalTrial=int(t_orig),
+        injectionTruth=str(job.provenance.get("truth", "")),
+        movieDtLines=dt,
+        labeledPixels=int((arrays["mask/labeled"].astype(bool) & vc).sum()),
+    )
+    if exp is not None:
+        ok = np.isfinite(drawn) & np.isfinite(exp) & ~disc[:, None]
+        e = float(exp[ok].sum())
+        q["drawnOverExpected"] = (
+            float(drawn[ok].sum()) / e if e > 0 else np.nan
+        )
+    attrs = {k: _attr_value(v) for k, v in q.items() if k != "file"}
+    _write(job, arrays, attrs)
+    return q
+
+
+def export_injected(
+    copy_dir,
+    out_dir,
+    options: Optional[ExportOptions] = None,
+    device: str = "cpu",
+    expected: bool = False,
+    log=print,
+) -> dict:
+    """Export a registered injected copy as the GFP kind of F0 training
+    data (see the module's description).
+
+    Parameters
+    ----------
+    copy_dir : str or Path
+        The copy's folder: ``trial_table.h5`` (registered), ``raw/``,
+        ``motion_correction/`` and ``injection_truth.h5``.
+    out_dir : str or Path
+        Output folder (``Path<k>/trial_<NNN>.h5`` numbered by the copy's
+        trials, ``export_summary.json``).
+    options : ExportOptions, optional
+        ``channels``, ``var_fac``, ``deflate``, ``label``, ``giant_ref``,
+        ``paths`` and ``trials`` (the copy's one-based trials) apply; the
+        kernel, placement, blur, mask and event options do not (no SILo).
+    device : str
+        Where the copy's frames are formed (``cpu`` or ``cuda``).
+    expected : bool
+        Also write ``activity_expected`` and ``drawnOverExpected``.
+    log : callable
+
+    Returns
+    -------
+    dict
+        The summary written to ``export_summary.json``.
+    """
+    from ..simulation import injection as inj
+
+    options = options or ExportOptions()
+    _check_options(options)
+    copy_dir, out_dir = Path(copy_dir), Path(out_dir)
+    truth_path = copy_dir / inj.TRUTH_NAME
+    truth = inj.read_truth(truth_path)
+    settings = _injection_settings(truth)
+    originals = [int(t) for t in truth["origin"]["trials"]]
+    session = Session(
+        copy_dir / "trial_table.h5",
+        copy_dir / "motion_correction",
+        None,
+        copy_dir / "raw",
+    )
+    label = options.label or copy_dir.name
+    summary = {
+        "label": label,
+        "kind": KIND,
+        "injectionTruth": str(truth_path),
+        "giantRef": options.giant_ref,
+        "exporter": EXPORTER,
+        "exporterVersion": __version__,
+        "options": asdict(options),
+        "trials": [],
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = sorted(int(d) for d in truth["paths"])
+    if options.paths:
+        bad = sorted(set(options.paths) - set(paths))
+        if bad:
+            raise ValueError(f"paths {bad} are not among the copy's {paths}")
+        paths = sorted(set(options.paths))
+    cols = list(range(1, len(originals) + 1))
+    if options.trials:
+        bad = sorted(set(options.trials) - set(cols))
+        if bad:
+            raise ValueError(f"trials {bad} are not among the copy's {cols}")
+        cols = sorted(set(options.trials))
+    for d in paths:
+        st = _settings(session, settings, session.alignment_file(d - 1, 0))
+        for k in cols:
+            t_orig = originals[k - 1]
+            job = TrialJob(
+                path=d,
+                trial=k,
+                out_file=out_dir / f"Path{d}" / f"trial_{k:03d}.h5",
+                movie_file=session.movie_file(d - 1, k - 1),
+                alignment_file=session.alignment_file(d - 1, k - 1),
+                baseline_file=None,
+                lines_per_cycle=session.lines_per_cycle(d - 1, k - 1),
+                settings=st,
+                options=options,
+                provenance={"label": label, "truth": str(truth_path)},
+            )
+            t0 = time.time()
+            try:
+                q = _export_trial(
+                    job, truth, settings, t_orig, device, expected
+                )
+                q["seconds"] = round(time.time() - t0, 1)
+            except (TrialSkipped, OSError, ValueError, KeyError) as exc:
+                q = {"path": d, "trial": k, "error": str(exc)}
+                if job.out_file.exists():
+                    job.out_file.unlink()
+                    q["error"] += "; the earlier file was removed"
+            summary["trials"].append(q)
+            write_summary(out_dir, summary)
+            log(
+                f"[export-f0-injected] {label} path {d} trial {k} "
+                f"(original {t_orig}): "
+                + (q["error"] if "error" in q else f"{q['frames']} frames")
+            )
+    return summary
+
+
+def add_arguments(p) -> None:
+    """``giant export-f0-injected``'s arguments."""
+    p.add_argument(
+        "copy",
+        help="the injected copy's folder (trial_table.h5 registered, raw/, "
+        "motion_correction/, injection_truth.h5)",
+    )
+    p.add_argument("out", help="output folder (Path<k>/trial_<NNN>.h5)")
+    p.add_argument(
+        "--device",
+        default="cpu",
+        help="where the copy's frames are formed: cpu (default) or cuda",
+    )
+    p.add_argument(
+        "--expected",
+        action="store_true",
+        help="also write activity_expected (the noiseless injected signal)",
+    )
+    p.add_argument(
+        "--channels",
+        type=int,
+        nargs="+",
+        default=None,
+        help="one-based channels to write (default: the injected channel)",
+    )
+    p.add_argument(
+        "--var-fac",
+        choices=("mean", "full"),
+        default="mean",
+        help="varFacDS: per-pixel mean (default) or every frame",
+    )
+    p.add_argument(
+        "--deflate", type=int, default=1, help="HDF5 gzip level (default 1)"
+    )
+    p.add_argument(
+        "--label", default="", help="label (default: the copy's folder name)"
+    )
+    p.add_argument(
+        "--giant-ref", default="", help="GIAnT version or commit (metadata)"
+    )
+    p.add_argument(
+        "--paths", type=int, nargs="+", default=None, help="one-based paths"
+    )
+    p.add_argument(
+        "--trials",
+        type=int,
+        nargs="+",
+        default=None,
+        help="the copy's one-based trials (default all)",
+    )
+
+
+def run_command(args) -> int:
+    """Handle ``giant export-f0-injected``; nonzero if any trial failed."""
+    options = ExportOptions(
+        channels=tuple(args.channels) if args.channels else None,
+        var_fac=args.var_fac,
+        deflate=args.deflate,
+        label=args.label,
+        giant_ref=args.giant_ref,
+        paths=tuple(args.paths) if args.paths else None,
+        trials=tuple(args.trials) if args.trials else None,
+    )
+    summary = export_injected(
+        args.copy,
+        args.out,
+        options,
+        device=args.device,
+        expected=args.expected,
+    )
+    return int(any("error" in q for q in summary["trials"]))

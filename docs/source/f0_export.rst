@@ -208,6 +208,36 @@ and frame rate. Each trial's record adds ``labeledPixels`` (valid labeled
 pixels), for the source density. Sizes stay in raw units: photons need the
 session's gain from the registration statistics' photon model.
 
+GFP kind: injected copies (``giant export-f0-injected``)
+--------------------------------------------------------
+
+.. code-block:: text
+
+   giant export-f0-injected COPY OUT [--device cpu|cuda] [--expected]
+                            [--paths D ...] [--trials T ...] [--channels C ...]
+                            [--var-fac mean|full] [--label TEXT] [--giant-ref REF]
+
+``COPY`` is a copy with injected events made by ``giant_python.simulation.
+injection`` and registered (``trial_table.h5``, ``raw/``,
+``motion_correction/``, ``injection_truth.h5``; ``injection compare`` run, so
+that the truth has the sources' positions on the copy's grid). No SILo run is
+involved: the trial's ``activity`` is the copy's raw samples minus the
+original's, formed into the copy's registered 80 Hz frames as the movie is,
+so ``movie - activity`` is the original recording on the copy's grid, noise
+included. The training target is then the recording itself, and the injected
+events are in the input only. ``--expected`` adds ``activity_expected``, the
+noiseless injected signal, and ``drawnOverExpected`` (summed photons; 1
+within Poisson noise). ``mask/footprint_support`` and
+``sources/peak_{row,col}`` describe the injected sources (footprints out to
+the injection's ``radius_sigmas``, plus 1 px). Root attributes ``kind`` =
+``gfp_injected``, ``injectionTruth``, ``originalTrial``, ``injectedSources``
+and ``injectedEvents``; the SILo QC attributes are NaN (slap2-f0's
+``filter_trials`` keeps files without ``peakR``). Trials are the copy's
+(``--trials`` counts its columns); ``originalTrial`` names the recording's.
+On the dim copy of 847983 (path 1 trial 1) the activity equals the truth that
+the activity-mask check rendered on the GPU, and ``drawnOverExpected`` is
+1.0006; the CPU takes about 100 s per trial-path.
+
 Differences from the MATLAB exporter
 ------------------------------------
 

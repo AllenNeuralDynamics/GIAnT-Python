@@ -186,7 +186,7 @@ def seed_heights(
     h, w = act.shape
     for i, (r, c) in enumerate(zip(np.ravel(rows), np.ravel(cols))):
         r, c = int(r), int(c)
-        win = act[max(r - 1, 0): r + 2, max(c - 1, 0): c + 2].ravel()
+        win = act[max(r - 1, 0) : r + 2, max(c - 1, 0) : c + 2].ravel()
         win = np.sort(win[np.isfinite(win)])
         if win.size:
             out[i] = (win[-2] if win.size > 1 else win[-1]) - mu

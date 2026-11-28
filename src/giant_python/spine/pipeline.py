@@ -241,9 +241,7 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
             blocks=image_blocks(path_blocks, rows),
         )
         skip = ("counts", "var_share", "shared_v", "blocks", "brief_start")
-        arrays = {
-            k: r[k] for k in r if k not in skip and not k.endswith("_k")
-        }
+        arrays = {k: r[k] for k in r if k not in skip and not k.endswith("_k")}
         # trial positions as trial-table indices
         for test in ("step", "resid"):
             k = r[f"{test}_k"]
