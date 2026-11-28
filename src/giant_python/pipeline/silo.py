@@ -190,6 +190,30 @@ def check_plan_alignment(what: str, plan, params: SiloParams) -> None:
         )
 
 
+def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
+    """Refuse to collect with another seed threshold or seed acceptance
+    than the plan's: the summary records them, and the evidence test
+    judges the sources by their height above the threshold, or all of
+    them after the null seed thresholds (a folder made with the network's
+    earlier default, 8, is not collected with today's, 3)."""
+    used, given = float(plan.params.peak_th), float(params.peak_th)
+    if used != given:
+        raise ValueError(
+            f"{what} was seeded with peak_th={used:g}, these settings have "
+            f"{given:g}: run the stages again from localization with these "
+            f"settings (giant silo redoes them), or collect with "
+            f"--peak-th {used:g}"
+        )
+    used, given = plan.params.seed_acceptance, params.seed_acceptance
+    if used != given:
+        raise ValueError(
+            f"{what} was seeded with seed_acceptance={used!r}, these "
+            f"settings have {given!r}: run the stages again from the plan "
+            f"with these settings, or collect with --set "
+            f"seed_acceptance={used}"
+        )
+
+
 def check_plan_support(what: str, plan, params: SiloParams) -> None:
     """Refuse to extract with a footprint support other than the one the
     plan's zones were made for (``valid_kernel``: one per run)."""
@@ -1371,7 +1395,8 @@ def stream(  # noqa: C901
         Per trial: ``unit``, ``load`` and ``wait`` seconds (the wait is
         for the previous trial's solve), ``load_phases`` (the loader's
         wall seconds per phase: ``setup``, ``frames``, ``roi_svd``,
-        ``finish``), ``submitted`` and ``solved``
+        ``finish``, and ``layout``, the part of ``setup`` spent reading the
+        recording's layout), ``submitted`` and ``solved``
         (seconds since ``clock0`` when its subproblems went to the solver
         and when the last was solved; a trial solved in this process, with
         one solver process or batches, is solved when that returns), or
