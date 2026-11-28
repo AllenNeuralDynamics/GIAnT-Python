@@ -539,21 +539,39 @@ def test_mask_and_event_stats_off_by_default(tmp_path):
 
 
 def test_event_statistics(tmp_path):
-    """event_statistics.json: every source's events, rate and sizes, and
+    """event_statistics.json: events are crossings of k noise SDs (SILo's
+    small noise events in its events trace do not count); rate, sizes and
     the synchrony against chance."""
     syn = write_session(tmp_path / "syn", "rigid", n80=300)
-    _noisy_traces(syn)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        g = f["Path1/sources/temporal"]
+        den = np.zeros(g["dF_denoised"].shape)  # (frames, channels, sources)
+        T = den.shape[0]
+        kern = np.exp(-np.arange(40) / 4.8)
+        starts = np.arange(30, T - 60, 100)  # well apart: one event each
+        for a in starts:
+            den[a : a + 40, 0, :] += 40.0 * kern[: min(40, T - a)][:, None]
+        rng = np.random.default_rng(3)
+        g["dF_denoised"][...] = den
+        g["dF_ls"][...] = den + rng.normal(0, 2.0, den.shape)
+        tiny = np.zeros_like(den)
+        tiny[::7] = 0.5  # SILo's small events: not activity
+        g["events"][...] = tiny
     _export(syn, tmp_path / "out", event_stats=True)
     j = json.loads((tmp_path / "out" / "event_statistics.json").read_text())
     p = j["paths"][0]
     assert p["path"] == 1 and len(p["sources"]) == CENTRES.shape[0]
+    assert p["thresholdSD"] == 6.0
     for src in p["sources"]:
-        assert src["events"] == 6 * N_TRIALS  # six spikes per trial
-        assert src["ratePerMin"] > 0
-        assert 20 <= src["sizeRaw"]["q50"] <= 80
-        assert src["sizeDff"]["q50"] == pytest.approx(
-            src["sizeRaw"]["q50"] / 50
+        assert src["noise"] == pytest.approx(2.0, rel=0.15)
+        assert src["events"] == starts.size
+        assert src["ratePerMin"] == pytest.approx(
+            starts.size / p["keptMinutes"]
         )
+        assert src["sizeRaw"]["q50"] == pytest.approx(40.0)
+        assert src["sizeDff"]["q50"] == pytest.approx(40.0 / 50)
+        assert src["ratesPerMin"]["3"] == pytest.approx(src["ratePerMin"])
     sy = p["synchrony"]
     assert 0 <= sy["observed"] <= 1 and 0 <= sy["expected"] <= 1
 
@@ -615,3 +633,90 @@ def test_exact_kernel_refused_when_200hz_frames_are_wider(tmp_path):
             assert "wider than the movie's" in q["error"]
     s = _export(syn, tmp_path / "exporter", kernel="exporter")
     assert all("error" not in q for q in s["trials"])
+
+
+def _trial_frames(syn) -> np.ndarray:
+    """SILo's 200 Hz frames per trial of the synthetic run."""
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r") as f:
+        return np.ravel(f["Path1/frame_info/trial_num_frames"][()]).astype(int)
+
+
+def _set_traces(syn, den, ls=None) -> None:
+    """Replace dF_denoised (and dF_ls: den + noise SD 2 unless given)."""
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        g = f["Path1/sources/temporal"]
+        g["dF_denoised"][...] = den
+        if ls is None:
+            rng = np.random.default_rng(4)
+            ls = np.nan_to_num(den) + rng.normal(0, 2.0, den.shape)
+        g["dF_ls"][...] = ls
+
+
+def test_event_statistics_per_trial_and_observed_time(tmp_path):
+    """An event across a trial boundary counts once in each trial; a
+    trial without traces adds no observation time."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    n1, n2 = _trial_frames(syn)[:2]
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r") as f:
+        den = np.zeros(f["Path1/sources/temporal/dF_denoised"].shape)
+    den[n1 - 3 : n1 + 5, 0, :] = 40.0  # straddles the boundary
+    den[20:28, 0, :] = 40.0  # one more in trial 1
+    den[n1:, 0, 1] = np.nan  # source 1: trial 2 not extracted
+    _set_traces(syn, den)
+    _export(syn, tmp_path / "out", event_stats=True)
+    p = json.loads((tmp_path / "out" / "event_statistics.json").read_text())
+    s0, s1 = p["paths"][0]["sources"][:2]
+    assert s0["events"] == 3  # 2 in trial 1, 1 at the start of trial 2
+    assert s1["events"] == 2  # trial 2 has no trace for it
+    assert s1["observedMinutes"] == pytest.approx(
+        s0["observedMinutes"] * n1 / (n1 + n2), rel=0.02
+    )
+    assert s1["ratePerMin"] == pytest.approx(2 / s1["observedMinutes"])
+
+
+def test_mask_refuses_active_sources_without_noise(tmp_path):
+    """A source with activity but no dF_ls (no noise estimate) would stay
+    unmasked: the trial is refused."""
+    from giant_python.export.f0_mask import MaskRule
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r") as f:
+        den = f["Path1/sources/temporal/dF_denoised"][()]
+    ls = den + 0.0
+    ls[:, 0, 0] = np.nan
+    _set_traces(syn, den, ls)
+    s = _export(syn, tmp_path / "out", activity_mask=MaskRule())
+    for q in s["trials"]:
+        assert "no noise estimate" in q["error"] and "[0]" in q["error"]
+
+
+def test_mask_fractions_count_finite_samples(tmp_path):
+    """The masked shares count only finite samples of the activity
+    channel (a valid pixel may miss some frames)."""
+    from giant_python.export.f0_mask import MaskRule
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    _noisy_traces(syn)
+    mf = sorted(syn["moco"].glob("*_REGISTERED_DOWNSAMPLED-80Hz.h5"))[0]
+    with h5py.File(mf, "r+") as f:
+        key = next(iter(f.keys()))
+        a = f[key][()]  # (frames, cols, rows)
+        a[::5, :, :] = np.where(
+            np.random.default_rng(1).random(a[::5].shape) < 0.5, np.nan, a[::5]
+        )  # 10% of the samples missing: every pixel stays valid
+        f[key][...] = a
+    s = _export(
+        syn, tmp_path / "out", trials=(1,), activity_mask=MaskRule(k=2)
+    )
+    q = s["trials"][0]
+    with h5py.File(q["file"], "r") as f:
+        am = f["mask/activity"][()].astype(bool)
+        m = f["movie"][0]
+        valid = f["mask/valid"][()].astype(bool)
+    ok = np.isfinite(m) & valid[None]
+    assert valid.sum() > 0 and (~np.isfinite(m[:, valid])).any()
+    assert q["activityMaskFraction"] == pytest.approx(am[ok].mean())

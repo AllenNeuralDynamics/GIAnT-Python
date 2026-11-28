@@ -736,16 +736,16 @@ def _export_trial(job: TrialJob) -> dict:
     )
     q.update(_baseline_qc(job, arrays, crop))
     if o.activity_mask is not None:
-        q.update(_mask(job, H, al["ds_lines"], (R, C), crop, disc, arrays))
+        q.update(_mask(job, H, al["ds_lines"], (R, C), crop, disc, arrays, Y))
     attrs = {k: _attr_value(v) for k, v in q.items() if k != "file"}
     _write(job, arrays, attrs)
     return q
 
 
-def _mask(job, H, ds_lines, shape, crop, disc, arrays) -> dict:
+def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
     """Add ``mask/activity`` to the arrays; return the rule and the
-    masked shares (of the valid samples in kept frames; at the footprint
-    support) for the record."""
+    masked shares (of the finite activity-channel samples at valid pixels
+    in kept frames; at the footprint support) for the record."""
     rule = job.options.activity_mask
     T = disc.size
     tm = None
@@ -754,6 +754,15 @@ def _mask(job, H, ds_lines, shape, crop, disc, arrays) -> dict:
             raise TrialSkipped("the activity mask needs SILo's dF_ls traces")
         ach = job.settings["activity_channel"]
         c = min(ach, job.x200.shape[1]) - 1
+        x = np.asarray(job.x200[:, c, :], np.float64)
+        kept200 = ~np.asarray(job.discard200, bool)
+        active = (np.nan_to_num(x[kept200]) > 0).any(0)
+        blind = np.flatnonzero(active & ~np.isfinite(job.mask_sigma))
+        if blind.size:  # their activity would stay in the loss unmasked
+            raise TrialSkipped(
+                f"no noise estimate (dF_ls) for active source(s) "
+                f"{blind.tolist()}: the activity mask cannot cover them"
+            )
         tm = temporal_mask(
             job.x200[:, c, :],
             job.mask_sigma,
@@ -767,14 +776,17 @@ def _mask(job, H, ds_lines, shape, crop, disc, arrays) -> dict:
     arrays["mask/activity"] = am
     valid = arrays["mask/valid"].astype(bool)
     sup = arrays["mask/footprint_support"].astype(bool) & valid
-    kept = ~np.asarray(disc, bool)
+    r0, r1, c0, c1 = crop
+    R, C = shape
+    finite = np.isfinite(Y.reshape(T, R, C)[:, r0:r1, c0:c1])  # disc: NaN
     out = rule.attrs()
     for key, m in (
         ("activityMaskFraction", valid),
         ("activityMaskFractionSupport", sup),
     ):
-        n = int(m.sum()) * int(kept.sum())
-        out[key] = float(am[kept][:, m].sum() / n) if n else np.nan
+        ok = finite & m[None]
+        n = int(ok.sum())
+        out[key] = float(am[ok].sum() / n) if n else np.nan
     return out
 
 
