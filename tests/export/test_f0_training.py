@@ -720,3 +720,54 @@ def test_mask_fractions_count_finite_samples(tmp_path):
     ok = np.isfinite(m) & valid[None]
     assert valid.sum() > 0 and (~np.isfinite(m[:, valid])).any()
     assert q["activityMaskFraction"] == pytest.approx(am[ok].mean())
+
+
+def test_event_statistics_unavailable_and_stale_file(tmp_path):
+    """An active source without a noise estimate is reported as
+    unavailable, not as zero events; a rerun without --event-stats removes
+    the earlier statistics."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r") as f:
+        den = f["Path1/sources/temporal/dF_denoised"][()]
+    ls = den + np.random.default_rng(2).normal(0, 2.0, den.shape)
+    ls[:, 0, 0] = np.nan
+    _set_traces(syn, den, ls)
+    out = tmp_path / "out"
+    _export(syn, out, event_stats=True)
+    j = json.loads((out / "event_statistics.json").read_text())
+    s0, s1 = j["paths"][0]["sources"][:2]
+    assert s0["events"] is None and s0["ratePerMin"] is None
+    assert "no noise estimate" in s0["unavailable"]
+    assert s1["events"] > 0 and "unavailable" not in s1
+    _export(syn, out)  # statistics off: the earlier file is not this run's
+    assert not (out / "event_statistics.json").exists()
+
+
+def test_mask_seeds_refused_without_a_map(tmp_path):
+    """With --mask-spots seeds, a trial whose seeds cannot be placed (no
+    across-trial map) is refused rather than written without them."""
+    from giant_python.export.f0_mask import MaskRule
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        a = f["Path1/frame_info/trial_alignment_affine"][()]
+        a[..., 1] = np.nan  # trial 2 has no map
+        f["Path1/frame_info/trial_alignment_affine"][...] = a
+    s = _export(
+        syn,
+        tmp_path / "out",
+        ignore_sources=True,
+        activity_mask=MaskRule(spots="seeds"),
+    )
+    by_trial = {q["trial"]: q for q in s["trials"]}
+    assert "error" not in by_trial[1]
+    assert "cannot be placed" in by_trial[2]["error"]
+    s = _export(
+        syn,
+        tmp_path / "none",
+        ignore_sources=True,
+        activity_mask=MaskRule(spots="none"),
+    )
+    assert all("error" not in q for q in s["trials"])
