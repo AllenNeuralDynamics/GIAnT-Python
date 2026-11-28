@@ -243,9 +243,7 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
             blocks=image_blocks(path_blocks, rows),
         )
         skip = ("counts", "var_share", "shared_v", "blocks", "brief_start")
-        arrays = {
-            k: r[k] for k in r if k not in skip and not k.endswith("_k")
-        }
+        arrays = {k: r[k] for k in r if k not in skip and not k.endswith("_k")}
         # trial positions as trial-table indices
         for test in ("step", "resid"):
             k = r[f"{test}_k"]
@@ -271,7 +269,7 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
     return trends, summary
 
 
-def _check_coverage_settings(frac, dilate, min_window) -> None:
+def _check_coverage_settings(frac, dilate, min_window, max_share) -> None:
     """Refuse settings of the not-imaged pixels and windows that cannot
     work (ValueError)."""
     if not 0 <= frac < 1:
@@ -282,13 +280,18 @@ def _check_coverage_settings(frac, dilate, min_window) -> None:
         )
     if not 0 <= min_window <= 1:
         raise ValueError(f"min_window must be in [0, 1], not {min_window}")
+    if not 0 < max_share <= 1:
+        raise ValueError(
+            f"unimaged_max_share must be in (0, 1], not {max_share}"
+        )
 
 
-def _leave_out_unimaged(n, images: dict, frac, dilate, report, note):
+def _leave_out_unimaged(n, images: dict, opts: tuple, report, note):
     """Every image without the pixels its trial did not image
     (:func:`~giant_python.spine.coverage.unimaged_pixels`, from the mean
-    images), and those pixels ``(trials, rows, cols)`` (None when not
-    looked for)."""
+    images; ``opts`` = (frac, dilate, max_share)), and those pixels
+    ``(trials, rows, cols)`` (None when not looked for)."""
+    frac, dilate, max_share = opts
     if frac <= 0:
         return images, None
     means = [
@@ -300,7 +303,19 @@ def _leave_out_unimaged(n, images: dict, frac, dilate, report, note):
             "image are not looked for"
         )
         return images, None
-    un = unimaged_pixels(means, frac, dilate)
+    un, skipped = unimaged_pixels(
+        means, frac, dilate, max_share=max_share, with_skipped=True
+    )
+    if skipped.size:
+        report["paths"].setdefault(n, {})["unimaged_skipped"] = [
+            int(t) + 1 for t in skipped
+        ]
+        note(
+            f"Path{n}: in trial(s) "
+            f"{', '.join(str(int(t) + 1) for t in skipped)} the dark band "
+            f"would cover more than {max_share:g} of the imaged pixels; "
+            "nothing is left out there (check those trials' images)"
+        )
     per = un.reshape(un.shape[0], -1).sum(axis=1)
     if not per.any():
         return images, un
@@ -526,6 +541,7 @@ def make_spine_summary(  # noqa: C901
     gain_work_dir=None,
     unimaged_frac: float = 0.5,
     unimaged_dilate: int = 1,
+    unimaged_max_share: float = 0.25,
     min_window: float = 0.5,
     n_perm: int = 20000,
     fdr_q: float = 0.1,
@@ -572,7 +588,7 @@ def make_spine_summary(  # noqa: C901
     affine_base : {0, 1, None}
         Index base of the run's affine trial maps (see
         :meth:`~giant_python.spine.summary_io.RunSummary.trial_map`).
-    unimaged_frac, unimaged_dilate : float, int
+    unimaged_frac, unimaged_dilate, unimaged_max_share : float, int, float
         Pixels a trial did not image although its images have values there
         (a band of near-zero values at the edge of the scan, left when
         online motion correction steps): below ``unimaged_frac`` of their
@@ -580,7 +596,10 @@ def make_spine_summary(  # noqa: C901
         missing pixels, and ``unimaged_dilate`` pixels around them
         (:func:`~giant_python.spine.coverage.unimaged_pixels`). They are
         left out of every image of that trial, and so out of the windows.
-        ``unimaged_frac`` 0 turns this off.
+        ``unimaged_frac`` 0 turns this off. A trial whose band would cover
+        more than ``unimaged_max_share`` of its imaged pixels gets nothing
+        left out (reported): a band is a narrow strip, and something that
+        large cannot be told from a change of the scene.
     min_window : float
         Sources whose window keeps less than this share of their footprint
         weight on the pixels read out get NaN sizes (a window mostly
@@ -606,7 +625,9 @@ def make_spine_summary(  # noqa: C901
     if (baseline_dir is None) != (moco_dir is None):
         raise ValueError("give both --baseline-dir and --moco-dir, or neither")
     check_trend_settings(n_perm, fdr_q, max_brief, seed)
-    _check_coverage_settings(unimaged_frac, unimaged_dilate, min_window)
+    _check_coverage_settings(
+        unimaged_frac, unimaged_dilate, min_window, unimaged_max_share
+    )
     if gain_work_dir is not None and baseline_dir is None:
         raise ValueError("--gain-work-dir needs --baseline-dir")
     run = RunSummary(run_dir)
@@ -640,6 +661,7 @@ def make_spine_summary(  # noqa: C901
         unimaged={
             "frac": float(unimaged_frac),
             "dilate": int(unimaged_dilate),
+            "max_share": float(unimaged_max_share),
         },
         min_window=float(min_window),
     )
@@ -811,7 +833,11 @@ def make_spine_summary(  # noqa: C901
         if not images:
             raise ValueError(f"Path{n}: no per-trial images in the run")
         images, unimaged = _leave_out_unimaged(
-            n, images, unimaged_frac, unimaged_dilate, report, note
+            n,
+            images,
+            (unimaged_frac, unimaged_dilate, unimaged_max_share),
+            report,
+            note,
         )
         used, window = _trials_and_window(n, images, nfr, note)
         valid = common_valid([images[k][0] for k in window], used)
@@ -848,8 +874,9 @@ def make_spine_summary(  # noqa: C901
             else:
                 for name, (stack, _) in images.items():
                     r[name], r["n_pixels"] = project(stack, rs, valid)
-                _drop_small_windows(n, r, rs, valid, images, min_window,
-                                    report, note)
+                _drop_small_windows(
+                    n, r, rs, valid, images, min_window, report, note
+                )
             readout[set_name] = r
             gaps = _not_covered(r, images, window, used)
             if gaps:

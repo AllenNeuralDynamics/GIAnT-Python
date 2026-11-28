@@ -34,8 +34,12 @@ _EIGHT = np.ones((3, 3), bool)
 
 
 def unimaged_pixels(
-    channels, frac: float = 0.5, dilate: int = 1
-) -> np.ndarray:
+    channels,
+    frac: float = 0.5,
+    dilate: int = 1,
+    max_share: float = 0.25,
+    with_skipped: bool = False,
+):
     """Pixels each trial did not image, from its mean images.
 
     Parameters
@@ -53,31 +57,61 @@ def unimaged_pixels(
     dilate : int
         Pixels added around each trial's band (within its pixels with
         values).
+    max_share : float
+        A trial whose band would cover more than this share of its pixels
+        with values gets nothing marked: a band is a narrow strip (about 1%
+        of the pixels in the session this was found in), and something
+        that large, especially together with a change of the field's
+        brightness, cannot be told apart from a change of the scene in the
+        images alone.
+    with_skipped : bool
+        Also return the trials skipped for ``max_share``.
 
     Returns
     -------
     ndarray of bool, shape (trials, rows, cols)
         True where a trial has values but did not image the pixel.
+    skipped : ndarray of int
+        Only with ``with_skipped``: the trials (zero-based) whose band was
+        too large to mark.
     """
     chans = [np.asarray(c, dtype=np.float64) for c in channels]
     if not chans:
         raise ValueError("give at least one channel's mean images")
     shape = chans[0].shape
     out = np.zeros(shape, bool)
-    if frac <= 0:
+    skipped: list = []
+
+    def result():
+        """The mask, and the skipped trials if asked for."""
+        if with_skipped:
+            return out, np.asarray(skipped, np.int64)
         return out
+
+    if frac <= 0:
+        return result()
+    missing = _missing(chans)
+    dark = _dark(chans, missing, frac)
+    for t in range(shape[0]):
+        if missing[t].all() or not dark[t].any():
+            continue
+        band = _edge_band(dark[t], missing[t], dilate)
+        if band.sum() > max_share * np.count_nonzero(~missing[t]):
+            skipped.append(t)
+            continue
+        out[t] = band
+    return result()
+
+
+def _missing(chans: list) -> np.ndarray:
+    """Pixels missing in any channel (the channels must share a shape)."""
+    shape = chans[0].shape
+    missing = np.zeros(shape, bool)
     for c in chans:
         if c.shape != shape:
             raise ValueError("the channels' image stacks differ in shape")
-    # a pixel is missing where any channel lacks a value
-    missing = np.zeros(shape, bool)
-    for c in chans:
         missing |= ~np.isfinite(c)
-    dark = _dark(chans, missing, frac)
-    for t in range(shape[0]):
-        if not missing[t].all() and dark[t].any():
-            out[t] = _edge_band(dark[t], missing[t], dilate)
-    return out
+    return missing
 
 
 def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:

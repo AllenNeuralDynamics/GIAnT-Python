@@ -124,6 +124,14 @@ def add_spine_commands(subparsers) -> None:
         help="Pixels added around each trial's not-imaged band (default 1).",
     )
     readout.add_argument(
+        "--unimaged-max-share",
+        type=float,
+        default=0.25,
+        help="A trial whose dark band would cover more than this share of "
+        "its imaged pixels gets nothing left out, with a note (default "
+        "0.25).",
+    )
+    readout.add_argument(
         "--min-window",
         type=float,
         default=0.5,
@@ -227,6 +235,7 @@ def run_spine_command(args: argparse.Namespace) -> int:
         gain_work_dir=args.gain_work_dir,
         unimaged_frac=getattr(args, "unimaged_frac", 0.5),
         unimaged_dilate=getattr(args, "unimaged_dilate", 1),
+        unimaged_max_share=getattr(args, "unimaged_max_share", 0.25),
         min_window=getattr(args, "min_window", 0.5),
         n_perm=getattr(args, "n_perm", 20000),
         fdr_q=getattr(args, "fdr_q", 0.1),

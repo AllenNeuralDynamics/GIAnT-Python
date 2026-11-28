@@ -27,12 +27,14 @@ def test_band_at_the_scan_edge_is_found():
     ch1, ch2 = _stack(), _stack(level=1.0)
     for c, lvl in ((ch1, 0.2), (ch2, 0.02)):
         c[3:, :, 11:14] = lvl
-    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1)
+    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1, max_share=1.0)
     assert not un[:3].any()
     assert un[3:, :, 11:14].all()
     assert un[3:, :, 10].all() and not un[3:, :, :10].any()  # dilation
     assert not un[:, :, 14:].any()  # missing pixels are not marked
-    assert not unimaged_pixels([ch1, ch2], frac=0.5, dilate=0)[3:, :, 10].any()
+    assert not unimaged_pixels([ch1, ch2], frac=0.5, dilate=0, max_share=1.0)[
+        3:, :, 10
+    ].any()
 
 
 def test_dimming_inside_the_field_or_in_one_channel_is_kept():
@@ -42,7 +44,7 @@ def test_dimming_inside_the_field_or_in_one_channel_is_kept():
     ch1[3:, 5:7, 5:7] = 0.1  # interior, both channels
     ch2[3:, 5:7, 5:7] = 0.01
     ch1[3:, :, 12:14] = 0.1  # edge band in channel 1 only
-    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1)
+    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1, max_share=1.0)
     assert not un.any()
     assert not unimaged_pixels([ch1, ch2], frac=0.0).any()
 
@@ -51,7 +53,7 @@ def test_the_frame_border_counts_as_the_edge():
     """A band at the frame's border is found without missing pixels."""
     ch = np.full((4, 8, 8), 5.0)
     ch[2:, :, 6:] = 0.0
-    un = unimaged_pixels([ch], frac=0.5, dilate=0)
+    un = unimaged_pixels([ch], frac=0.5, dilate=0, max_share=1.0)
     assert un[2:, :, 6:].all() and un.sum() == 2 * 8 * 2
 
 
@@ -103,6 +105,7 @@ def test_readout_leaves_out_the_band(banded, tmp_path):
         banded["table"],
         tmp_path / "o",
         n_perm=0,
+        unimaged_max_share=0.5,
         progress=notes.append,
     )
     p = read_product(rep["output"])["paths"][1]
@@ -173,7 +176,7 @@ def test_a_dimmer_trial_is_not_a_band():
     assert not unimaged_pixels([ch1, ch2], frac=0.5).any()
     ch1[5, :, 12:14] = 0.0
     ch2[5, :, 12:14] = 0.0
-    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0)
+    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0, max_share=1.0)
     assert un[5, :, 12:14].all() and un.sum() == 12 * 2
 
 
@@ -184,8 +187,8 @@ def test_missing_pixels_of_any_channel_set_the_edge():
     ch1[:, :, 13] = np.nan  # channel 1 misses one more column
     ch1[3:, :, 11:13] = 0.1
     ch2[3:, :, 11:13] = 0.01
-    a = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1)
-    b = unimaged_pixels([ch2, ch1], frac=0.5, dilate=1)
+    a = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1, max_share=1.0)
+    b = unimaged_pixels([ch2, ch1], frac=0.5, dilate=1, max_share=1.0)
     np.testing.assert_array_equal(a, b)
     assert a[3:, :, 11:13].all() and not a[:, :, 13:].any()
 
@@ -210,15 +213,44 @@ def test_a_trial_without_values_does_not_stop_the_search():
     ch2[1] = np.nan
     ch1[3:, :, 11:14] = 0.2
     ch2[3:, :, 11:14] = 0.02
-    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0)
+    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0, max_share=1.0)
     assert un[3:, :, 11:14].all() and not un[1].any()
     assert un.sum() == 3 * 12 * 3
 
 
 def test_a_wide_band_does_not_set_the_brightness_scale():
-    """A band covering most of the field in two trials is found, and the
-    rest of the field is not marked in the other trials."""
+    """Without the share limit, a band covering most of the field in two
+    trials is found, and the rest of the field is not marked in the other
+    trials; with it (default), such trials are skipped."""
     ch = np.full((6, 10, 10), 10.0)
     ch[4:, :, 4:] = 0.2  # 60% of the pixels
-    un = unimaged_pixels([ch], frac=0.5, dilate=0)
+    un = unimaged_pixels([ch], frac=0.5, dilate=0, max_share=1.0)
     assert un[4:, :, 4:].all() and un.sum() == 2 * 10 * 6
+
+
+def test_a_band_too_large_to_tell_from_the_scene_is_not_marked():
+    """A brightness change together with a band over most of the field
+    cannot be told from a change of the scene: such trials get nothing
+    marked and are reported, rather than losing their windows."""
+    ch = np.full((6, 10, 10), 2.0)
+    ch[4:] = 10.0
+    ch[4:, :, 4:] = 0.2
+    un, skipped = unimaged_pixels([ch], frac=0.5, dilate=0, with_skipped=True)
+    assert not un.any()
+    assert skipped.size > 0
+    # a narrow band in the same situation is still found
+    ch = np.full((6, 10, 10), 2.0)
+    ch[4:] = 10.0
+    ch[4:, :, 9:] = 0.2
+    un, skipped = unimaged_pixels([ch], frac=0.5, dilate=0, with_skipped=True)
+    assert un[4:, :, 9:].all() and un.sum() == 2 * 10 and skipped.size == 0
+
+
+def test_wide_band_skipped_by_default():
+    """With the default share limit, a band over 60% of the field is
+    reported, not marked."""
+    ch = np.full((6, 10, 10), 10.0)
+    ch[4:, :, 4:] = 0.2
+    un, skipped = unimaged_pixels([ch], frac=0.5, with_skipped=True)
+    assert not un.any()
+    np.testing.assert_array_equal(skipped, [4, 5])

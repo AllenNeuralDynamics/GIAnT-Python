@@ -96,7 +96,12 @@ and ``--unimaged-dilate`` (1) pixels around them. These pixels are left out
 of every image of that trial, and so out of the common windows; the summary
 stores them (``unimaged``) and the report counts them per trial. Requiring
 every channel and the connection to the edge keeps activity and real
-dimming inside an ROI from being taken for a band. ``--unimaged-frac 0``
+dimming inside an ROI from being taken for a band. A trial whose band would
+cover more than ``--unimaged-max-share`` (0.25) of its imaged pixels gets
+nothing left out and is named in the report: a band is a narrow strip
+(about 1% of the pixels where it was found), and something that large,
+above all together with a change of the field's brightness, cannot be told
+apart from a change of the scene in the images alone. ``--unimaged-frac 0``
 turns this off.
 
 A source whose window keeps less than ``--min-window`` (0.5) of its
