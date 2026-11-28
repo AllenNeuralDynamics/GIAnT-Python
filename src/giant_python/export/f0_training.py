@@ -177,6 +177,7 @@ class TrialJob:
     mask_sigma: Optional[np.ndarray] = None
     mask_tau200: float = 30.0
     spots_rc: Optional[np.ndarray] = None
+    spots_unplaced: bool = False
 
 
 class TrialSkipped(RuntimeError):
@@ -772,6 +773,11 @@ def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
             rule,
             job.mask_tau200,
         )
+    if rule.spots == "seeds" and job.spots_unplaced:
+        raise TrialSkipped(
+            "the seeds without a source cannot be placed in this trial (no "
+            "across-trial map): --mask-spots seeds would leave them unmasked"
+        )
     am = activity_mask(H, tm, shape, crop, rule, job.spots_rc, n_frames=T)
     arrays["mask/activity"] = am
     valid = arrays["mask/valid"].astype(bool)
@@ -919,8 +925,11 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
         if mask:
             job.mask_tau200 = mask["tau200"]
             tmap = p.maps[t] if t < len(p.maps) else None
-            if tmap is not None and len(mask["spots"]):
-                job.spots_rc = _marker_rc(tmap, mask["spots"])
+            if len(mask["spots"]):
+                if tmap is not None:
+                    job.spots_rc = _marker_rc(tmap, mask["spots"])
+                else:  # refused in _mask if the rule masks spots
+                    job.spots_unplaced = True
         jobs.append(job)
     return jobs
 
@@ -1055,8 +1064,12 @@ def export_run(
         log(_line(label, q))
     summary["trials"].sort(key=lambda q: (q["path"], q["trial"]))
     write_summary(out_dir, summary)
+    stats_file = out_dir / "event_statistics.json"
     if options.event_stats:
         write_event_statistics(out_dir, run, paths, label, options)
+    elif stats_file.exists():  # an earlier export's: not this run's
+        stats_file.unlink()
+        log(f"[export-f0] {label}: removed the earlier event_statistics.json")
     return summary
 
 
