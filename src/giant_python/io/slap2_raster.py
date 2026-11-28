@@ -9,15 +9,34 @@ file reader, and decodes the online-motion fields of line headers, as
 Conventions: line indices within a cycle (``slot_line``) and global line
 numbers are one-based, as in MATLAB. Cycle indices are zero-based. Pixel IDs
 are one-based and row-major over the DMD (``(row - 1) * n_cols + col``).
+
+Samples behind the DMD curtain
+------------------------------
+The acquisition software blanks the DMD mirrors outside the acquisition
+path's curtain (``dmdCurtain``, fractions of the DMD width, sheared per DMD
+row by the DMD's ``lineShear``). The blanking is fixed on the DMD, while the
+online motion correction moves the pattern by each line's offsets, and the
+DMD has no motion padding in x. A raster superpixel that the x offset moves
+behind the curtain is still sampled, but receives no light: its samples are
+valid and near 0. :func:`unlit_samples` finds them with the software's own
+mask (before it is rounded to DMD mask blocks): the mirror at zero-based
+column ``m`` and row ``r`` is lit when ``c1 + 1/N <= m/(N - 1) - shear[r]/N
+<= c2 - 1/N`` (``N`` DMD columns), and a sample of the pixel at zero-based
+``(row, col)`` on a line with header offsets ``(x, y)`` sits at ``m = col +
+x``, ``r = row + y``. :func:`read_raster_samples` (``mask_unlit=True``) marks
+them invalid, so that frames give them no weight.
 """
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 from .slap2 import open_slap2_file
+
+log = logging.getLogger(__name__)
 
 INVALID_SAMPLE = -32768
 """Raw value marking a sample the acquisition did not record."""
@@ -67,6 +86,13 @@ class RasterLayout:
         Zero-based position of each raster slot within its line's samples.
     slot_pixel : ndarray of int
         One-based DMD pixel ID of each raster slot.
+    dmd_curtain : ndarray of float, optional
+        ``[c1, c2]``: the acquisition path's curtain (``dmdCurtain``) as
+        fractions of the DMD width; mirrors outside it are blanked. None when
+        the metadata do not record it (no sample is then taken as unlit).
+    line_shear : ndarray of float, optional
+        Shear of each DMD row in pixels (the DMD's ``lineShear``), which the
+        curtain follows; zeros when the metadata do not record it.
     """
 
     files: Tuple[str, ...]
@@ -87,6 +113,8 @@ class RasterLayout:
     slot_line: np.ndarray
     slot_pos: np.ndarray
     slot_pixel: np.ndarray
+    dmd_curtain: Optional[np.ndarray] = None
+    line_shear: Optional[np.ndarray] = None
 
     @property
     def num_cycles(self) -> int:
@@ -119,6 +147,44 @@ def _line_ids(ids, n_samples: int) -> np.ndarray:
 def _data_files(reader) -> list:
     """The ``DataFile`` objects of a reader, in cycle order."""
     return list(getattr(reader, "hDataFiles", None) or [reader])
+
+
+def _text(value) -> str:
+    """A metadata string; ``slap2_utils`` gives some as character codes."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return ""
+    return "".join(chr(int(c)) for c in np.asarray(value).ravel())
+
+
+def _dmd_curtain(meta, n_rows: int):
+    """The acquisition path's curtain and its DMD's line shear.
+
+    Returns ``(None, None)`` when the metadata do not record a curtain;
+    the shear is zeros when the DMD's ``lineShear`` is missing or does not
+    have one value per DMD row.
+    """
+    config = {}
+    for device in getattr(meta, "machineConfiguration", None) or []:
+        if isinstance(device, dict):
+            config[_text(device.get("instanceName"))] = (
+                device.get("configuration") or {}
+            )
+    path = config.get(_text(getattr(meta, "acquisitionPathName", "")))
+    if not isinstance(path, dict) or "dmdCurtain" not in path:
+        return None, None
+    curtain = np.asarray(path["dmdCurtain"], dtype=np.float64).ravel()
+    if curtain.size != 2 or not np.all(np.isfinite(curtain)):
+        return None, None
+    dmd = config.get(_text(path.get("hDmd")), {})
+    shear = np.asarray(
+        dmd.get("lineShear", []) if isinstance(dmd, dict) else [],
+        dtype=np.float64,
+    ).ravel()
+    if shear.size != n_rows or not np.all(np.isfinite(shear)):
+        shear = np.zeros(n_rows)
+    return curtain, shear
 
 
 def raster_layout(path: Union[str, Path]) -> RasterLayout:
@@ -168,6 +234,7 @@ def raster_layout(path: Union[str, Path]) -> RasterLayout:
     fast_zs = np.asarray(first.fastZs, dtype=np.float64).ravel()
     if fast_zs.size and fast_zs[0] == _PLACEHOLDER_Z:
         fast_zs = fast_zs[1:]
+    curtain, shear = _dmd_curtain(first.metaData, n_rows)
     return RasterLayout(
         files=tuple(str(df.datFileName) for df in files),
         file_cycles=np.array([int(df.numCycles) for df in files]),
@@ -189,6 +256,8 @@ def raster_layout(path: Union[str, Path]) -> RasterLayout:
         slot_line=np.concatenate(slot_line),
         slot_pos=np.concatenate(slot_pos),
         slot_pixel=np.concatenate(slot_pixel),
+        dmd_curtain=curtain,
+        line_shear=shear,
     )
 
 
@@ -207,6 +276,7 @@ def read_raster_samples(
     cycles: Tuple[int, int],
     slots: Union[np.ndarray, None] = None,
     chunk_cycles: int = 256,
+    mask_unlit: bool = False,
 ) -> np.ndarray:
     """Read raw raster samples of a range of cycles.
 
@@ -220,6 +290,11 @@ def read_raster_samples(
         Raster slots to read (default: all).
     chunk_cycles : int
         Cycles read from a file at a time, bounding temporary memory.
+    mask_unlit : bool
+        Set the samples taken behind the DMD curtain (see
+        :func:`unlit_samples`) to ``INVALID_SAMPLE`` in every channel, so
+        that frames formed from them give them no weight. Default: the raw
+        values.
 
     Returns
     -------
@@ -254,6 +329,18 @@ def read_raster_samples(
             for ch in range(layout.num_channels):
                 out[ch, :, dst + a : dst + b] = block[:, word[ch]].T
         del mm
+    if mask_unlit:
+        s, c = unlit_samples(layout, (c0, c1), slots)
+        out[:, s, c] = INVALID_SAMPLE
+        if s.size:
+            log.debug(
+                "%d samples of %d slots in cycles %d-%d are behind the DMD "
+                "curtain",
+                s.size,
+                np.unique(s).size,
+                c0,
+                c1 - 1,
+            )
     return out
 
 
@@ -306,3 +393,108 @@ def read_line_offsets(
         if layout.line_header_bytes > 32:
             z[sel] = raw[:, 32:36].copy().view(np.float32).ravel()
     return x, y, z
+
+
+def lit_mirrors(layout: RasterLayout, rows, cols) -> np.ndarray:
+    """Whether the DMD curtain leaves mirrors lit.
+
+    Parameters
+    ----------
+    layout : RasterLayout
+        The recording's layout, with ``dmd_curtain`` set.
+    rows, cols : array_like of int
+        Zero-based DMD rows and columns (broadcast together); rows outside
+        the DMD take the shear of the nearest row.
+
+    Returns
+    -------
+    ndarray of bool
+        True where ``c1 + 1/N <= col/(N - 1) - shear[row]/N <= c2 - 1/N``,
+        the acquisition software's curtain mask before it is rounded to DMD
+        mask blocks (``N`` DMD columns).
+    """
+    n = layout.n_cols
+    c1, c2 = (float(v) for v in layout.dmd_curtain)
+    shear = layout.line_shear
+    if shear is None:
+        shear = np.zeros(layout.n_rows)
+    rows = np.clip(np.asarray(rows, dtype=np.int64), 0, layout.n_rows - 1)
+    frac = np.asarray(cols, dtype=np.int64) / (n - 1) - shear[rows] / n
+    return (frac >= c1 + 1 / n) & (frac <= c2 - 1 / n)
+
+
+def unlit_samples(
+    layout: RasterLayout,
+    cycles: Tuple[int, int],
+    slots: Union[np.ndarray, None] = None,
+    block_slots: int = 2048,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Raster samples that the online offsets put behind the DMD curtain.
+
+    A sample of the pixel at zero-based ``(row, col)`` on a line whose header
+    records the offsets ``(x, y)`` was taken through the mirror at ``(row +
+    y, col + x)``; it is unlit where :func:`lit_mirrors` is False there. x
+    reaches the DMD on the line whose header first records it; y only
+    selects the row's shear, a fraction of a pixel per few tens of rows.
+
+    Parameters
+    ----------
+    layout : RasterLayout
+        The recording's layout.
+    cycles : (int, int)
+        Zero-based cycle range ``[c0, c1)``.
+    slots : ndarray of int, optional
+        Raster slots (default: all).
+    block_slots : int
+        Slots near the curtain tested at a time, bounding temporary memory.
+
+    Returns
+    -------
+    slot, cycle : ndarray of int
+        Positions in ``slots`` and cycles relative to ``c0`` of the unlit
+        samples; empty when the layout records no curtain.
+    """
+    empty = np.zeros(0, dtype=np.int64)
+    c0, c1 = int(cycles[0]), int(cycles[1])
+    if slots is None:
+        slots = np.arange(layout.slot_line.size)
+    slots = np.asarray(slots, dtype=np.int64)
+    if layout.dmd_curtain is None or c1 <= c0 or slots.size == 0:
+        return empty, empty
+    p = layout.lines_per_cycle
+    x, y, _ = read_line_offsets(layout, np.arange(c0 * p + 1, c1 * p + 1))
+    x = x.reshape(c1 - c0, p).astype(np.int64)
+    y = y.reshape(c1 - c0, p).astype(np.int64)
+    rows = (layout.slot_pixel[slots] - 1) // layout.n_cols
+    cols = (layout.slot_pixel[slots] - 1) % layout.n_cols
+    lines = layout.slot_line[slots] - 1
+    # lit columns of every DMD row (an interval: the mask is monotonic in
+    # the column); a slot whose columns stay inside all rows' intervals at
+    # its line's extreme x offsets is lit throughout
+    grid = lit_mirrors(
+        layout,
+        np.arange(layout.n_rows)[:, None],
+        np.arange(layout.n_cols)[None, :],
+    )
+    if grid.any(1).all():
+        lo = int(np.max(np.argmax(grid, 1)))
+        hi = int(np.min(layout.n_cols - 1 - np.argmax(grid[:, ::-1], 1)))
+    else:  # a row without lit mirrors: test every slot
+        lo, hi = layout.n_cols, -1
+    near = np.flatnonzero(
+        (cols + x.min(0)[lines] < lo) | (cols + x.max(0)[lines] > hi)
+    )
+    out_s, out_c = [], []
+    for a in range(0, near.size, block_slots):
+        idx = near[a : a + block_slots]
+        lit = lit_mirrors(
+            layout,
+            rows[idx][:, None] + y[:, lines[idx]].T,
+            cols[idx][:, None] + x[:, lines[idx]].T,
+        )
+        s, c = np.nonzero(~lit)
+        out_s.append(idx[s])
+        out_c.append(c)
+    if not out_s:
+        return empty, empty
+    return np.concatenate(out_s), np.concatenate(out_c)

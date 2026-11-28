@@ -5,7 +5,10 @@ boundary, invalid samples masked per channel, no online compensation): the
 frame at line time ``t`` weights each sample on line ``l`` by
 ``exp(-|t - l| / dt)`` for ``|t - l| <= max(3 dt, P)``, restricted to lines
 of the requested fast-z plane, and each pixel's value is the weighted mean of
-its samples. Frames are formed at the sampled pixels only.
+its samples. Frames are formed at the sampled pixels only. Registration and
+source extraction read the samples with ``read_raster_samples(...,
+mask_unlit=True)``, so samples taken behind the DMD curtain count as invalid
+(see :mod:`giant_python.io.slap2_raster`).
 
 Source extraction forms its frames with the same sums (``slap2FrameSums``
 with the exclusive boundary of getImages, see ``FrameFormer(exclusive=True)``

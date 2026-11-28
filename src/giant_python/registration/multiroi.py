@@ -606,7 +606,8 @@ def open_trial(dat_path, first_line, last_line, params, device):
     lo = max(1, int(min(init.min(), ds.min())) - dt_read)
     hi = min(layout.total_lines, int(max(init.max(), ds.max())) + dt_read)
     c0, c1 = (lo - 1) // p, (hi - 1) // p + 1
-    samples = read_raster_samples(layout, (c0, c1))
+    # samples behind the DMD curtain get no weight (see io.slap2_raster)
+    samples = read_raster_samples(layout, (c0, c1), mask_unlit=True)
     return layout, FrameFormer(layout, samples, c0, 1, device), init, ds, dtk
 
 

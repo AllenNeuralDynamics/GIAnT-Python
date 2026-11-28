@@ -11,18 +11,26 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import gaussian_filter, map_coordinates
 
-from giant_python.io.slap2_raster import RasterLayout
+from giant_python.io.slap2_raster import RasterLayout, lit_mirrors
 
 HEADER_WORDS = 68
 LINE_HEADER_BYTES = 40
 
 
-def make_layout(path: Path, n_cycles: int, seed: int = 0, p: int = 7):
+def make_layout(
+    path: Path,
+    n_cycles: int,
+    seed: int = 0,
+    p: int = 7,
+    curtain=None,
+    shear=None,
+):
     """Layout of a synthetic recording (the data file is not written).
 
     Pixels of the raster block (rows 8-27, columns 10-39 of a 36 x 50 DMD)
     are each assigned to 1-3 of the lines 2..p (line 1 has no samples), in
-    random order within a line.
+    random order within a line. ``curtain`` ([c1, c2]) and ``shear`` (per
+    DMD row, default zeros) set the layout's DMD curtain.
     """
     rng = np.random.default_rng(seed)
     n_rows, n_cols, n_ch = 36, 50, 2
@@ -63,6 +71,12 @@ def make_layout(path: Path, n_cycles: int, seed: int = 0, p: int = 7):
         slot_line=np.array(slot_line),
         slot_pos=np.array(slot_pos),
         slot_pixel=np.array(slot_pixel),
+        dmd_curtain=None if curtain is None else np.asarray(curtain, float),
+        line_shear=(
+            None
+            if curtain is None
+            else np.zeros(n_rows) if shear is None else np.asarray(shear)
+        ),
     )
 
 
@@ -138,7 +152,9 @@ def write_recording(
     With ``online = (x, y_header, y_dmd)`` (see :func:`online_offsets`) the
     headers record those offsets and the DMD pattern moves with them, as in
     GIAnT-MATLAB's transplant recordings: the sample is the scene at
-    ``(r + y_dmd(l) - m_r(l), c + x(l) - m_c(l))``.
+    ``(r + y_dmd(l) - m_r(l), c + x(l) - m_c(l))``. With a DMD curtain in
+    the layout, samples whose mirror ``(r + y_header(l), c + x(l))`` is
+    behind it get no light (expected count 0).
     """
     rng = np.random.default_rng(seed)
     p = layout.lines_per_cycle
@@ -177,6 +193,10 @@ def write_recording(
                 order=1,
                 mode="nearest",
             )
+            if layout.dmd_curtain is not None:
+                lam = lam * lit_mirrors(
+                    layout, pr[sel] + y_h[ln], pc[sel] + x_h[ln]
+                )
             for ch, gain in enumerate((1.0, 0.5)):
                 x = rng.poisson(gain * lam).astype(np.int16)
                 x[rng.random(x.size) < invalid] = -32768
