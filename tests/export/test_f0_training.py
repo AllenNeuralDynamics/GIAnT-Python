@@ -446,3 +446,154 @@ def test_channels_outside_the_movie_are_refused(tmp_path, channels):
             ]
         )
     assert e.value.code == 2
+
+
+# ------------------------------------------------- activity mask, events
+
+
+def _noisy_traces(syn, sd: float = 2.0) -> None:
+    """Give the synthetic run noisy dF_ls (noise SD ``sd`` around
+    dF_denoised) and an events trace at the denoised trace's jumps."""
+    es = syn["run"] / "source_extraction" / "experiment_summary.h5"
+    with h5py.File(es, "r+") as f:
+        g = f["Path1/sources/temporal"]
+        den = g["dF_denoised"][()]  # (frames, channels, sources)
+        rng = np.random.default_rng(5)
+        g["dF_ls"][...] = den + rng.normal(0, sd, den.shape)
+        jump = np.diff(den, axis=0, prepend=den[:1])
+        g["events"][...] = np.where(jump > 5, jump, 0.0)
+
+
+def test_temporal_mask_rule():
+    """A crossing masks its frames, the widening after it and the shared
+    frames on both sides; nothing else."""
+    from giant_python.export.f0_mask import MaskRule, temporal_mask
+
+    n200 = 500
+    lines200 = np.arange(n200) * 54.0
+    ds = np.arange(0, n200 * 54, 134.0)
+    den = np.zeros((n200, 2))
+    den[200:210, 0] = 10.0  # above 2 x 1 for 10 frames
+    den[300:310, 1] = 1.5  # below the threshold
+    rule = MaskRule(k=2, margin_px=0, widen_tau=1, share_frames=6)
+    tm = temporal_mask(
+        den, np.ones(2), lines200, np.zeros(n200, bool), ds, rule, 30
+    )
+    assert not tm[1].any()
+    f = np.flatnonzero(tm[0])
+    first = int(np.argmin(np.abs(ds - 200 * 54))) - 6
+    last = int(np.argmin(np.abs(ds - (209 + 30) * 54))) + 6
+    assert f.min() == first and f.max() == last and f.size == last - first + 1
+
+
+def test_activity_mask_written(tmp_path):
+    """mask/activity covers the sources' activity, never pixels far from a
+    footprint, and leaves quiet stretches; spots add to it; the rule and
+    the masked shares are recorded."""
+    from scipy import ndimage
+
+    from giant_python.export.f0_mask import MaskRule
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    _noisy_traces(syn)
+    rule = MaskRule(
+        k=2, margin_px=1, widen_tau=1, share_frames=6, spots="none"
+    )
+    s = _export(syn, tmp_path / "m", interp="cubic", activity_mask=rule)
+    s2 = _export(
+        syn,
+        tmp_path / "m2",
+        interp="cubic",
+        activity_mask=MaskRule(k=2, margin_px=1, spots="seeds"),
+    )
+    for q, q2 in zip(s["trials"], s2["trials"]):
+        assert "error" not in q
+        assert 0 < q["activityMaskFractionSupport"] < 1
+        assert q["activityMaskFraction"] < q["activityMaskFractionSupport"]
+        assert q2["activityMaskFraction"] >= q["activityMaskFraction"]
+        with h5py.File(q["file"], "r") as f:
+            am = f["mask/activity"][()].astype(bool)
+            a = f["activity"][0]
+            sup = f["mask/footprint_support"][()].astype(bool)
+            assert f["mask/activity"].dtype == np.uint8
+            assert f.attrs["activityMaskK"] == 2.0
+            assert f.attrs["activityMaskSpots"] == "none"
+        assert am.shape == a.shape
+        big = a > 0.2 * a.max()
+        assert big.any() and am[big].all()  # the events are masked
+        far = ~ndimage.binary_dilation(sup, iterations=3)
+        assert not am[:, far].any()  # nothing beyond footprint + margin
+        act = a.reshape(a.shape[0], -1).max(1) > 0
+        near = ndimage.binary_dilation(act, np.ones(41, bool))
+        if (~near).any():  # quiet stretches stay in the loss
+            assert not am[~near][:, sup].any()
+
+
+def test_mask_and_event_stats_off_by_default(tmp_path):
+    """Without the options neither the mask nor the statistics file."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    s = _export(syn, tmp_path / "out")
+    with h5py.File(s["trials"][0]["file"], "r") as f:
+        assert "mask/activity" not in f
+    assert not (tmp_path / "out" / "event_statistics.json").exists()
+
+
+def test_event_statistics(tmp_path):
+    """event_statistics.json: every source's events, rate and sizes, and
+    the synchrony against chance."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    _noisy_traces(syn)
+    _export(syn, tmp_path / "out", event_stats=True)
+    j = json.loads((tmp_path / "out" / "event_statistics.json").read_text())
+    p = j["paths"][0]
+    assert p["path"] == 1 and len(p["sources"]) == CENTRES.shape[0]
+    for src in p["sources"]:
+        assert src["events"] == 6 * N_TRIALS  # six spikes per trial
+        assert src["ratePerMin"] > 0
+        assert 20 <= src["sizeRaw"]["q50"] <= 80
+        assert src["sizeDff"]["q50"] == pytest.approx(
+            src["sizeRaw"]["q50"] / 50
+        )
+    sy = p["synchrony"]
+    assert 0 <= sy["observed"] <= 1 and 0 <= sy["expected"] <= 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"k": 0}, {"margin_px": -1}, {"share_frames": 1.5}, {"spots": "all"}],
+)
+def test_invalid_mask_rule_refused(tmp_path, bad):
+    """An invalid mask rule is refused before any trial."""
+    from giant_python.export.f0_mask import MaskRule
+
+    syn = write_session(tmp_path / "syn", "rigid", n80=200)
+    with pytest.raises(ValueError, match="mask"):
+        _export(syn, tmp_path / "out", activity_mask=MaskRule(**bad))
+
+
+def test_cli_mask_and_event_stats(tmp_path):
+    """giant export-f0 --activity-mask --event-stats writes both."""
+    syn = write_session(tmp_path / "syn", "rigid", n80=300)
+    _noisy_traces(syn)
+    out = tmp_path / "out"
+    rc = main(
+        [
+            "export-f0",
+            str(syn["run"]),
+            str(out),
+            "--table",
+            str(syn["run"] / "trial_table.h5"),
+            "--moco-dir",
+            str(syn["moco"]),
+            "--activity-mask",
+            "--mask-k",
+            "3",
+            "--mask-spots",
+            "none",
+            "--event-stats",
+        ]
+    )
+    assert rc == 0
+    with h5py.File(out / "Path1" / "trial_001.h5", "r") as f:
+        assert "mask/activity" in f and f.attrs["activityMaskK"] == 3.0
+    assert (out / "event_statistics.json").exists()
