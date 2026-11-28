@@ -86,8 +86,9 @@ from ..viewer.render import (
     place_footprints,
 )
 from ..viewer.run import SiloRun
-from ..viewer.trial import Session
-from . import f0_qc
+from ..viewer.trial import Session, _marker_rc
+from . import f0_events, f0_qc
+from .f0_mask import MaskRule, activity_mask, source_noise, temporal_mask
 
 EXPORTER = "giant_python.export.f0_training"
 INTERP_ORDER = {"linear": 1, "cubic": 3}
@@ -124,6 +125,12 @@ class ExportOptions:
         Trials exported at once in separate processes (each needs a few GB).
     ignore_sources : bool
         Export as if SILo had found no sources (zero activity).
+    activity_mask : MaskRule, optional
+        Write ``mask/activity`` (frames where the fine-tuning loss is
+        zeroed; :mod:`~giant_python.export.f0_mask`). None: not written.
+    event_stats : bool
+        Write ``event_statistics.json`` (:mod:`~giant_python.export.
+        f0_events`).
     """
 
     kernel: str = "exact"
@@ -138,6 +145,8 @@ class ExportOptions:
     trials: Optional[tuple] = None
     workers: int = 1
     ignore_sources: bool = False
+    activity_mask: Optional[MaskRule] = None
+    event_stats: bool = False
 
 
 @dataclass
@@ -165,6 +174,11 @@ class TrialJob:
     lines200: Optional[np.ndarray] = None
     discard200: Optional[np.ndarray] = None
     provenance: dict = field(default_factory=dict)
+    mask_sigma: Optional[np.ndarray] = None
+    mask_tau200: float = 30.0
+    spots_rc: Optional[np.ndarray] = None
+    spots_unplaced: bool = False
+    seeds_unknown: bool = False
 
 
 class TrialSkipped(RuntimeError):
@@ -499,6 +513,10 @@ def _write(job: TrialJob, arrays: dict, attrs: dict) -> None:
             chunks = None
             if name in ("movie", "activity"):
                 chunks = _movie_chunks(a.shape)
+            elif name == "mask/activity":
+                chunks = (min(256, a.shape[0]),) + tuple(
+                    min(64, n) for n in a.shape[1:]
+                )
             elif name == "varfac" and np.ndim(a) == 3:
                 chunks = (min(256, a.shape[0]),) + tuple(
                     min(64, n) for n in a.shape[1:]
@@ -712,10 +730,76 @@ def _export_trial(job: TrialJob) -> dict:
     del stack
     arrays.update(_frame_arrays(al, disc, Y, valid))
     q = _record(job, T, crop, valid, H, kern, qc, disc)
+    q["labeledPixels"] = int(
+        (
+            arrays["mask/labeled"].astype(bool)
+            & arrays["mask/valid"].astype(bool)
+        ).sum()
+    )
     q.update(_baseline_qc(job, arrays, crop))
+    if o.activity_mask is not None:
+        q.update(_mask(job, H, al["ds_lines"], (R, C), crop, disc, arrays, Y))
     attrs = {k: _attr_value(v) for k, v in q.items() if k != "file"}
     _write(job, arrays, attrs)
     return q
+
+
+def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
+    """Add ``mask/activity`` to the arrays; return the rule and the
+    masked shares (of the finite activity-channel samples at valid pixels
+    in kept frames; at the footprint support) for the record."""
+    rule = job.options.activity_mask
+    T = disc.size
+    tm = None
+    if H is not None:
+        if job.mask_sigma is None:
+            raise TrialSkipped("the activity mask needs SILo's dF_ls traces")
+        ach = job.settings["activity_channel"]
+        c = min(ach, job.x200.shape[1]) - 1
+        x = np.asarray(job.x200[:, c, :], np.float64)
+        kept200 = ~np.asarray(job.discard200, bool)
+        active = (np.nan_to_num(x[kept200]) > 0).any(0)
+        blind = np.flatnonzero(active & ~np.isfinite(job.mask_sigma))
+        if blind.size:  # their activity would stay in the loss unmasked
+            raise TrialSkipped(
+                f"no noise estimate (dF_ls) for active source(s) "
+                f"{blind.tolist()}: the activity mask cannot cover them"
+            )
+        tm = temporal_mask(
+            job.x200[:, c, :],
+            job.mask_sigma,
+            job.lines200,
+            job.discard200,
+            np.asarray(ds_lines, np.float64)[:T],
+            rule,
+            job.mask_tau200,
+        )
+    if rule.spots == "seeds" and job.seeds_unknown:
+        raise TrialSkipped(
+            "the run kept no SILo plan file, so its seeds without a source "
+            "are unknown: --mask-spots seeds would leave them unmasked"
+        )
+    if rule.spots == "seeds" and job.spots_unplaced:
+        raise TrialSkipped(
+            "the seeds without a source cannot be placed in this trial (no "
+            "across-trial map): --mask-spots seeds would leave them unmasked"
+        )
+    am = activity_mask(H, tm, shape, crop, rule, job.spots_rc, n_frames=T)
+    arrays["mask/activity"] = am
+    valid = arrays["mask/valid"].astype(bool)
+    sup = arrays["mask/footprint_support"].astype(bool) & valid
+    r0, r1, c0, c1 = crop
+    R, C = shape
+    finite = np.isfinite(Y.reshape(T, R, C)[:, r0:r1, c0:c1])  # disc: NaN
+    out = rule.attrs()
+    for key, m in (
+        ("activityMaskFraction", valid),
+        ("activityMaskFractionSupport", sup),
+    ):
+        ok = finite & m[None]
+        n = int(ok.sum())
+        out[key] = float(am[ok].sum() / n) if n else np.nan
+    return out
 
 
 def export_trial(job: TrialJob) -> dict:
@@ -816,6 +900,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
             if session.has_movie(d - 1, t)
         ]
     recs = _network_records(run)
+    mask = _mask_inputs(run, p, st, x) if options.activity_mask else {}
     jobs = []
     for t in trials:
         span = p.trial_span(t) if t < p.n_frames.size else slice(0, 0)
@@ -842,8 +927,56 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
             job.x200 = x[span] if x is not None else None
             job.lines200 = p.lines[span]
             job.discard200 = p.discard[span]
+            job.mask_sigma = mask.get("sigma")
+        if mask:
+            job.mask_tau200 = mask["tau200"]
+            job.seeds_unknown = mask["seeds_unknown"]
+            tmap = p.maps[t] if t < len(p.maps) else None
+            if len(mask["spots"]):
+                if tmap is not None:
+                    job.spots_rc = _marker_rc(tmap, mask["spots"])
+                else:  # refused in _mask if the rule masks spots
+                    job.spots_unplaced = True
         jobs.append(job)
     return jobs
+
+
+def _mask_inputs(run, p, st, x) -> dict:
+    """What the activity mask needs from the path: each source's noise
+    (activity channel; None without traces), SILo's decay constant in
+    200 Hz frames and the canvas positions of seeds without a source
+    (kinetics-rejected sources and the plan's unused seeds)."""
+    out = {"sigma": None, "spots": np.zeros((0, 2))}
+    hz = float(run.param("analyzeHz", 200.0) or 200.0)
+    tau = run.param("tau2_samps", None)
+    out["tau200"] = (
+        float(tau) if tau else float(run.param("tau2_s", 0.15)) * hz
+    )
+    if x is not None and p.sources.n:
+        ach = st["activity_channel"]
+        c = min(ach, x.shape[1]) - 1
+        ls = _ls_trace(run, p.path, c)
+        if ls is not None:
+            out["sigma"] = source_noise(ls, x[:, c, :], p.discard)
+    spots = [np.asarray(p.sources.rejected_rc, float).reshape(-1, 2)]
+    if p.sources.unused_seeds is not None:
+        spots.append(np.asarray(p.sources.unused_seeds, float).reshape(-1, 2))
+    out["spots"] = np.concatenate(spots)
+    # the unused seeds come from SILo's plan file, which a run that kept only
+    # its summaries does not have: unknown, not empty
+    out["seeds_unknown"] = p.sources.unused_seeds is None
+    return out
+
+
+def _ls_trace(run, d: int, c: int) -> Optional[np.ndarray]:
+    """``dF_ls`` of path ``d``, channel index ``c``, ``(frames,
+    sources)`` (None without it)."""
+    with h5py.File(run.experiment, "r") as f:
+        key = f"Path{d}/sources/temporal/dF_ls"
+        if key not in f:
+            return None
+        ds = f[key]
+        return np.asarray(ds[:, min(c, ds.shape[1] - 1), :], np.float32)
 
 
 def _json_safe(v):
@@ -941,7 +1074,33 @@ def export_run(
         log(_line(label, q))
     summary["trials"].sort(key=lambda q: (q["path"], q["trial"]))
     write_summary(out_dir, summary)
+    stats_file = out_dir / "event_statistics.json"
+    if options.event_stats:
+        write_event_statistics(out_dir, run, paths, label, options)
+    elif stats_file.exists():  # an earlier export's: not this run's
+        stats_file.unlink()
+        log(f"[export-f0] {label}: removed the earlier event_statistics.json")
     return summary
+
+
+def write_event_statistics(out_dir, run, paths, label, options) -> dict:
+    """``event_statistics.json``: per path, SILo's event statistics
+    (:func:`~giant_python.export.f0_events.path_statistics`)."""
+    stats = {
+        "label": label,
+        "giantRef": options.giant_ref,
+        "exporterVersion": __version__,
+        "paths": [
+            f0_events.path_statistics(run, d)
+            for d in paths
+            if not options.ignore_sources
+        ],
+    }
+    out = Path(out_dir) / "event_statistics.json"
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps(_json_safe(stats), indent=1))
+    tmp.replace(out)
+    return stats
 
 
 def _check_options(o: ExportOptions) -> None:
@@ -964,6 +1123,10 @@ def _check_options(o: ExportOptions) -> None:
         blur = math.nan
     if not (math.isfinite(blur) and blur >= 0):
         raise ValueError(f"blur {o.blur!r} is not a finite width >= 0 px")
+    if o.activity_mask is not None:
+        if not isinstance(o.activity_mask, MaskRule):
+            raise ValueError("activity_mask must be a MaskRule or None")
+        o.activity_mask.check()
 
 
 def _check_channels(channels, num_channels: int) -> None:
@@ -1116,6 +1279,52 @@ def add_arguments(p) -> None:
         action="store_true",
         help="export with zero activity (raw residual checks)",
     )
+    d = MaskRule()
+    p.add_argument(
+        "--activity-mask",
+        action="store_true",
+        help="write mask/activity: frames x pixels where the fine-tuning "
+        "loss is zeroed, from SILo's source-level fit (off by default)",
+    )
+    p.add_argument(
+        "--mask-k",
+        type=float,
+        default=d.k,
+        help=f"mask threshold on dF_denoised in noise SDs (default {d.k:g})",
+    )
+    p.add_argument(
+        "--mask-margin",
+        type=float,
+        default=d.margin_px,
+        help=f"mask dilation of each footprint (px, default {d.margin_px:g})",
+    )
+    p.add_argument(
+        "--mask-widen",
+        type=float,
+        default=d.widen_tau,
+        help="mask widening after each crossing, in decay constants "
+        f"(default {d.widen_tau:g})",
+    )
+    p.add_argument(
+        "--mask-share",
+        type=int,
+        default=d.share_frames,
+        help="mask frames added on both sides (samples shared by "
+        f"neighbouring frames; default {d.share_frames})",
+    )
+    p.add_argument(
+        "--mask-spots",
+        choices=("none", "seeds"),
+        default=d.spots,
+        help="also mask seeds without a source in every frame "
+        f"(default {d.spots})",
+    )
+    p.add_argument(
+        "--event-stats",
+        action="store_true",
+        help="write event_statistics.json (SILo's event rates, sizes, "
+        "widths and synchrony per path; off by default)",
+    )
 
 
 def run_command(args) -> int:
@@ -1133,6 +1342,18 @@ def run_command(args) -> int:
         trials=tuple(args.trials) if args.trials else None,
         workers=args.workers,
         ignore_sources=args.ignore_sources,
+        activity_mask=(
+            MaskRule(
+                k=args.mask_k,
+                margin_px=args.mask_margin,
+                widen_tau=args.mask_widen,
+                share_frames=args.mask_share,
+                spots=args.mask_spots,
+            )
+            if args.activity_mask
+            else None
+        ),
+        event_stats=args.event_stats,
     )
     summary = export_run(
         args.run,
