@@ -79,10 +79,13 @@ Pixels a trial did not image
 
 SLAP2's online motion correction moves the scan with the tissue. When it
 steps between trials (for example by 3 px), a strip at the end of an ROI
-falls outside the lit part of the scan for the following trials. The
-registered movies hold valid samples with almost no photons there, so every
-per-trial image has a band of values near 0 that looks imaged, and a window
-reaching into it reads a size that drops from that trial on.
+falls outside the lit part of the scan (behind the DMD curtain) for the
+following trials. Movies registered before GIAnT-Python#66 was fixed hold
+valid samples with almost no photons there, so every per-trial image has a
+band of values near 0 that looks imaged, and a window reaching into it reads
+a size that drops from that trial on. Registration now leaves those samples
+out, and the pixels are NaN; the rule below still finds bands in
+registrations made before the fix, in either codebase.
 
 Before the windows are set, ``giant spine readout`` finds such bands from
 the per-trial mean images: in a trial, pixels below ``--unimaged-frac``
