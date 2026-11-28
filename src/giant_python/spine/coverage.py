@@ -41,10 +41,12 @@ def unimaged_pixels(
     ----------
     channels : sequence of ndarray of shape (trials, rows, cols)
         The per-trial mean images of each channel (NaN where a trial has no
-        value).
+        value; a pixel missing in any channel counts as missing).
     frac : float
-        A pixel is dark in a trial when it is below ``frac`` of its median
-        over trials in every channel (0 finds nothing).
+        A pixel is dark in a trial when, with each trial divided by its
+        median over the pixels every trial has (a change of the whole
+        field's brightness), it is below ``frac`` of its median over trials
+        in every channel (0 finds nothing).
     dilate : int
         Pixels added around each trial's band (within its pixels with
         values).
@@ -54,8 +56,6 @@ def unimaged_pixels(
     ndarray of bool, shape (trials, rows, cols)
         True where a trial has values but did not image the pixel.
     """
-    from scipy import ndimage
-
     chans = [np.asarray(c, dtype=np.float64) for c in channels]
     if not chans:
         raise ValueError("give at least one channel's mean images")
@@ -63,32 +63,60 @@ def unimaged_pixels(
     out = np.zeros(shape, bool)
     if frac <= 0:
         return out
-    dark = np.ones(shape, bool)
     for c in chans:
         if c.shape != shape:
             raise ValueError("the channels' image stacks differ in shape")
+    # a pixel is missing where any channel lacks a value
+    missing = np.zeros(shape, bool)
+    for c in chans:
+        missing |= ~np.isfinite(c)
+    dark = _dark(chans, missing, frac)
+    for t in range(shape[0]):
+        if not missing[t].all() and dark[t].any():
+            out[t] = _edge_band(dark[t], missing[t], dilate)
+    return out
+
+
+def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
+    """Pixels below ``frac`` of their median over trials in every channel,
+    each trial first divided by its median over the pixels every trial has
+    (so that a change of the whole field's brightness is not dark)."""
+    shape = missing.shape
+    common = ~missing.any(axis=0)
+    dark = np.ones(shape, bool)
+    for c in chans:
+        scale = np.full(shape[0], np.nan)
+        for t in range(shape[0]):
+            v = c[t][common & ~missing[t]]
+            if v.size:
+                scale[t] = np.median(v)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rel = c / scale[:, None, None]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN pixels
-            med = np.nanmedian(c, axis=0)
+            med = np.nanmedian(rel, axis=0)
         with np.errstate(invalid="ignore"):
-            dark &= c < frac * med[None]
-    for t in range(shape[0]):
-        nan = ~np.isfinite(chans[0][t])
-        if nan.all() or not dark[t].any():
-            continue
-        # the frame's border counts as the scan's edge too
-        edge = np.pad(nan, 1, constant_values=True)
-        cand = np.pad(dark[t] & ~nan, 1, constant_values=False)
-        lab, _ = ndimage.label(cand | edge, structure=_EIGHT)
-        touching = np.unique(lab[edge])
-        band = np.isin(lab, touching[touching > 0]) & cand
-        band = band[1:-1, 1:-1]
-        if dilate > 0 and band.any():
-            band = ndimage.binary_dilation(
-                band, structure=_EIGHT, iterations=int(dilate)
-            )
-        out[t] = band & ~nan
-    return out
+            dark &= rel < frac * med[None]
+    return dark
+
+
+def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int):
+    """One trial's dark pixels connected (8 neighbours) to its missing
+    pixels or to the frame's border, and ``dilate`` pixels around them,
+    without the missing pixels."""
+    from scipy import ndimage
+
+    # the frame's border counts as the scan's edge too
+    edge = np.pad(missing, 1, constant_values=True)
+    cand = np.pad(dark & ~missing, 1, constant_values=False)
+    lab, _ = ndimage.label(cand | edge, structure=_EIGHT)
+    touching = np.unique(lab[edge])
+    band = (np.isin(lab, touching[touching > 0]) & cand)[1:-1, 1:-1]
+    if dilate > 0 and band.any():
+        band = ndimage.binary_dilation(
+            band, structure=_EIGHT, iterations=int(dilate)
+        )
+    return band & ~missing
 
 
 def window_weight_kept(rois: RoiSet, valid: np.ndarray) -> np.ndarray:

@@ -162,3 +162,41 @@ def test_coverage_settings_are_checked(tmp_path, kw, match):
     """Settings that cannot work are refused before anything is read."""
     with pytest.raises(ValueError, match=match):
         make_spine_summary(tmp_path, tmp_path / "t.h5", tmp_path / "o", **kw)
+
+
+def test_a_dimmer_trial_is_not_a_band():
+    """A trial whose whole field is dimmer (bleaching, laser power) is not
+    taken for a band, while a band in such a trial still is."""
+    ch1, ch2 = _stack(), _stack(level=1.0)
+    ch1[4:] *= 0.2
+    ch2[4:] *= 0.2
+    assert not unimaged_pixels([ch1, ch2], frac=0.5).any()
+    ch1[5, :, 12:14] = 0.0
+    ch2[5, :, 12:14] = 0.0
+    un = unimaged_pixels([ch1, ch2], frac=0.5, dilate=0)
+    assert un[5, :, 12:14].all() and un.sum() == 12 * 2
+
+
+def test_missing_pixels_of_any_channel_set_the_edge():
+    """The scan's edge is where any channel lacks a value, whatever the
+    channels' order, and no missing pixel is marked."""
+    ch1, ch2 = _stack(), _stack(level=1.0)
+    ch1[:, :, 13] = np.nan  # channel 1 misses one more column
+    ch1[3:, :, 11:13] = 0.1
+    ch2[3:, :, 11:13] = 0.01
+    a = unimaged_pixels([ch1, ch2], frac=0.5, dilate=1)
+    b = unimaged_pixels([ch2, ch1], frac=0.5, dilate=1)
+    np.testing.assert_array_equal(a, b)
+    assert a[3:, :, 11:13].all() and not a[:, :, 13:].any()
+
+
+def test_no_source_left_is_not_a_reference():
+    """When every source's sizes are NaN (all windows rejected), none is in
+    the normalization's reference set."""
+    from giant_python.spine.pipeline import _normalize
+
+    nan = np.full((4, 3), np.nan)
+    images = {"mean_ch1": (None, {"covers": "field"})}
+    norm = _normalize({"mean_ch1": nan}, images, ["mean_ch1"], np.arange(4))
+    assert not norm["ok"].any()
+    assert np.isnan(norm["mean_ch1"]).all()

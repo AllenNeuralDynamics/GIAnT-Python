@@ -169,7 +169,8 @@ def _normalize(r: dict, images: dict, window: list, used) -> dict:
         rows = np.isfinite(vals).any(axis=1)
         cov = np.isfinite(vals[rows]).all(axis=0) & rows.any()
         cover[name] = (rows, cov)
-        pos = np.all(vals[rows] > 0, axis=0)
+        # no trial with a value (every window rejected): nothing is positive
+        pos = np.all(vals[rows] > 0, axis=0) & rows.any()
         ok &= pos if name in window else (pos | ~cov)
     norm: dict = {"ok": ok}
     for name in images:
