@@ -393,6 +393,8 @@ async function loadPath(n, near, view, was) {
   }
   let data;
   try {
+    await markQueue; // marks made before the switch are saved before the sources are read
+    if (g !== S.gen.path) return;
     data = await api.sources(S.prod, n);
   } catch (e) {
     if (g === S.gen.path) {
@@ -966,8 +968,10 @@ function setMark(label) {
     try {
       const marks = await api.mark(req.prod, req.path, req.src, req.label, req.note);
       req.data.marks = marks;
+      // the same summary and path loaded again meanwhile: its sources take these marks too
+      if (S.data && req.data !== S.data && req.prod === S.prod && req.path === S.path) S.data.marks = marks;
       if (`${req.prod}|${req.path}|${req.src}` === S.noteFor && $("note").value === req.note) S.noteDirty = false;
-      if (req.data === S.data) { showMark(); drawOverlay(); buildTable(); }
+      if (S.data && req.prod === S.prod && req.path === S.path) { showMark(); drawOverlay(); buildTable(); }
       status(req.label === null ? "note saved" : req.label ? `marked ${req.label}` : "mark cleared");
     } catch (e) { status(e.message, true); }
   });

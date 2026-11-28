@@ -106,14 +106,26 @@ def trial_blocks_of(acquisition: np.ndarray) -> np.ndarray:
     return trial_blocks(acquisition)
 
 
-class _Lru:
-    """A small least-recently-used cache; a value being made is made once,
-    and concurrent requests for it wait for it."""
+def _nbytes(val) -> int:
+    """Bytes of the arrays in a cached value (an array or a dict of them)."""
+    if isinstance(val, np.ndarray):
+        return int(val.nbytes)
+    if isinstance(val, dict):
+        return sum(_nbytes(v) for v in val.values())
+    return 0
 
-    def __init__(self, size: int):
-        """Keep up to ``size`` entries."""
-        self.size = size
+
+class _Lru:
+    """A least-recently-used cache bounded by the bytes of its arrays; a
+    value being made is made once, and concurrent requests for it wait for
+    it. The newest value is always kept, even when it alone exceeds the
+    budget."""
+
+    def __init__(self, max_bytes: int):
+        """Keep values up to ``max_bytes`` in total."""
+        self.max_bytes = int(max_bytes)
         self.d: OrderedDict = OrderedDict()
+        self.sizes: dict = {}
         self.lock = threading.Lock()
         self.making: dict = {}
 
@@ -140,9 +152,13 @@ class _Lru:
                 val = make()
                 with self.lock:
                     self.d[key] = val
+                    self.sizes[key] = _nbytes(val)
                     self.d.move_to_end(key)
-                    while len(self.d) > self.size:
-                        self.d.popitem(last=False)
+                    while len(self.d) > 1 and (
+                        sum(self.sizes.values()) > self.max_bytes
+                    ):
+                        old, _ = self.d.popitem(last=False)
+                        self.sizes.pop(old, None)
             finally:
                 with self.lock:
                     self.making.pop(key, None)
@@ -152,6 +168,7 @@ class _Lru:
         """Forget everything."""
         with self.lock:
             self.d.clear()
+            self.sizes.clear()
 
 
 class SpineProduct:
@@ -161,14 +178,18 @@ class SpineProduct:
     activity) are read at once; the per-trial images per request.
     """
 
-    def __init__(self, path, name: str | None = None, cache: int = 8):
+    def __init__(
+        self, path, name: str | None = None, cache_bytes: int = 2 * 1024**3
+    ):
         """Open ``path`` (checked for the format)."""
         self.file = Path(path)
         self.name = name or self.file.stem
         self._mtime = None
         self._small: dict = {}
         self._lock = threading.Lock()
-        self._cache = _Lru(cache)
+        # normalized and blurred stacks of every image of a typical session
+        # (780125: 6 images x 2 views x 42 MB) fit in the default 2 GB
+        self._cache = _Lru(cache_bytes)
         # bumped when the file is read again: cache keys carry it, so a
         # result computed from the old file is never served for the new
         self._gen = 0

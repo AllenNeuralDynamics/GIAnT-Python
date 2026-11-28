@@ -638,3 +638,16 @@ def test_cache_makes_a_value_once_for_concurrent_requests():
         th.join()
     assert out == ["v"] * 5 and len(calls) == 1
     assert cache.making == {}
+
+
+def test_cache_is_bounded_by_bytes():
+    """Values are evicted, oldest first, once their arrays exceed the
+    budget; the newest stays even when it alone is larger."""
+    from giant_python.spine.view.data import _Lru
+
+    cache = _Lru(3000)
+    for k in range(4):
+        cache.get(k, lambda: {"a": np.zeros(125)})  # 1000 bytes each
+    assert list(cache.d) == [1, 2, 3]
+    cache.get("big", lambda: np.zeros(1000))
+    assert list(cache.d) == ["big"]
