@@ -4,24 +4,29 @@ injected events, whose ``activity`` is the injected photons as drawn.
 A copy made by :func:`giant_python.simulation.injection.inject_session`
 and registered (``giant register``) holds the original recording plus
 injected events. Its activity here is the copy's raw samples minus the
-original's, formed into the copy's registered 80 Hz frames exactly as the
-movie is, so that ``movie - activity`` is the original recording on the
-copy's grid, noise included: the training target is the recording itself
-and the injected events are in the input only. No SILo run is involved.
+original's, formed into the copy's registered 80 Hz frames exactly as
+registration forms the movie (kernel ``ceil(line rate / alignHz)`` lines,
+resampling weights from channel 0's valid samples), so that ``movie -
+activity`` is the original recording on the copy's grid, noise included:
+the training target is the recording itself and the injected events are in
+the input only. No SILo run is involved.
 
 Per trial the file has the layout of :mod:`~giant_python.export.
 f0_training` (slap2-f0's reader reads it unchanged), with:
 
 * ``activity``: the drawn injected photons at every pixel of the crop
   (activity channel; zero in other written channels);
-* ``activity_expected`` (``expected=True``): their noiseless expectation;
-* ``mask/footprint_support``, ``sources/peak_row``, ``_col``: the injected
-  sources (footprints out to the injection's ``radius_sigmas``, plus 1 px
-  for the frames' interpolation);
+* ``activity_expected`` (``expected=True``): the noiseless expectation of
+  this trial's events (footprints rebuilt from the truth; image footprints
+  cannot be and are refused);
+* ``mask/footprint_support``: pixels within each injected footprint's radius
+  plus 1 px (the frames' interpolation); ``sources/peak_row``, ``_col``:
+  each footprint's peak pixel;
 * attributes ``kind`` = ``gfp_injected``, ``injectionTruth``,
-  ``originalTrial``, ``injectedSources``, ``injectedEvents`` and, with the
-  expectation, ``drawnOverExpected`` (summed photons; 1 within Poisson
-  noise). The SILo QC attributes are NaN.
+  ``originalTrial``, ``injectedSources``, ``injectedEvents``,
+  ``movieDtLines`` (the kernel) and, with the expectation,
+  ``drawnOverExpected`` (summed photons over frames whose kernel stays in
+  the trial; 1 within Poisson noise). The SILo QC attributes are NaN.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from .f0_training import (
     TrialSkipped,
     _arrays,
     _attr_value,
+    _check_channels,
     _check_options,
     _crop_box,
     _frame_arrays,
@@ -70,6 +76,40 @@ def _injection_settings(truth: dict):
     )
 
 
+def injected_footprints(truth_path: dict, need_model: bool):
+    """Each injected source's footprint, rebuilt from the truth's recorded
+    parameters (Gaussians); with ``need_model`` an image footprint, which
+    the truth keeps only as a sampled patch, is refused."""
+    from ..simulation import injection as inj
+
+    out = []
+    for prm in truth_path["footprint"]["params"]:
+        kind = prm.get("kind")
+        if kind == "gaussian":
+            sr, sc = (float(v) for v in prm["sigma_rc"])
+            out.append(
+                inj.GaussianFootprint(
+                    sigma_px=sr,
+                    radius_sigmas=float(prm["radius_px"]) / max(sr, sc),
+                    sigma_c_px=sc,
+                )
+            )
+        elif need_model:
+            raise ValueError(
+                f"footprint kind {kind!r} cannot be rebuilt from the truth: "
+                "export without --expected"
+            )
+        else:
+            out.append(None)
+    return out
+
+
+def kernel_lines(layout, align_hz: float) -> int:
+    """The registration's frame kernel in lines, ``ceil(line rate /
+    alignHz)`` (:func:`giant_python.registration.multiroi.open_trial`)."""
+    return int(math.ceil((1.0 / layout.line_period_s) / float(align_hz)))
+
+
 def injected_frames(
     truth: dict,
     settings,
@@ -78,16 +118,19 @@ def injected_frames(
     t: int,
     flat: np.ndarray,
     ds_lines,
-    dt: float,
+    align_hz: float,
     device: str = "cpu",
     expected: bool = False,
 ):
     """The injected photons of path ``d``, original trial ``t``, as drawn
     (copy minus original raw samples) and, with ``expected``, their
-    noiseless expectation, formed into the copy's registered frames at the
-    frame lines ``ds_lines`` (kernel ``dt`` lines) and read at full-frame
-    pixels ``flat``: ``(frames, pixels)`` float32 each (expected None
-    without it), and the frame grid ``(rows, cols)``."""
+    noiseless expectation (this trial's events), formed into the copy's
+    registered frames as registration forms the movie (kernel
+    :func:`kernel_lines`, resampling weights from channel 0's valid
+    samples) at the frame lines ``ds_lines``, read at full-frame pixels
+    ``flat``. Returns ``(drawn, expected or None, grid, dt)``: ``(frames,
+    pixels)`` float32 arrays, the frame grid ``(rows, cols)`` and the
+    kernel in lines."""
     from ..io.slap2_raster import (
         INVALID_SAMPLE,
         raster_layout,
@@ -104,14 +147,22 @@ def injected_frames(
         layout,
         files=tuple(str(copy_dir / Path(f).name) for f in layout.files),
     )
+    dt = kernel_lines(layout, align_hz)
     c1 = layout.num_cycles
     ch = settings.channel
-    orig = read_raster_samples(layout, (0, c1))[ch]
+    orig_all = read_raster_samples(layout, (0, c1))
+    orig = orig_all[ch]
     new = read_raster_samples(copy, (0, c1))[ch]
     bad = orig == INVALID_SAMPLE
     diff = np.where(bad, 0, new.astype(np.int64) - orig).astype(np.float32)
     del new
-    layers = [np.where(bad, INVALID_SAMPLE, diff)]
+    layers = []
+    if ch != 0:  # channel 0's valid samples set the resampling weights
+        layers.append(
+            np.where(orig_all[0] == INVALID_SAMPLE, INVALID_SAMPLE, 0.0)
+        )
+    del orig_all
+    layers.append(np.where(bad, INVALID_SAMPLE, diff))
     if expected:
         pth = truth["paths"][d]
         ev = pth["events"]
@@ -125,9 +176,7 @@ def injected_frames(
             ev["size"][sel] / fpk[ev["source"][sel]],
         )
         pos = detail["positions_rc"]
-        fp = [
-            inj.GaussianFootprint(settings.sigma_px, settings.radius_sigmas)
-        ] * pos.shape[0]
+        fp = injected_footprints(pth, True)
         lo, hi = (int(v) for v in detail["lines"])
         al_orig = inj.read_alignment(detail["alignment"])
         geo = inj.trial_geometry(layout, al_orig, (lo, hi))
@@ -146,49 +195,50 @@ def injected_frames(
     del orig, diff
     samples = np.stack(layers).astype(np.float32)
     del layers
+    first = samples.shape[0] - (2 if expected else 1)  # the drawn layer
     al = inj.read_alignment(copy_alignment)
     times = np.asarray(ds_lines, np.int64)
     out = np.full(
-        (samples.shape[0], times.size, flat.size), np.nan, np.float32
+        (samples.shape[0] - first, times.size, flat.size), np.nan, np.float32
     )
     grid = None
     for idx, frames, _ in iter_registered_frames(
         copy, samples, 0, al, times, dt, device, 64
     ):
-        f = frames.cpu().numpy()
+        f = frames.cpu().numpy()[first:]
         grid = (f.shape[2], f.shape[3])
         out[:, idx] = f.reshape(f.shape[0], f.shape[1], -1)[:, :, flat]
-    return out[0], (out[1] if expected else None), grid
+    return out[0], (out[1] if expected else None), grid, dt
 
 
-def _settings(session: Session, settings, alignment_file) -> dict:
+def _settings(settings, alignment_file) -> dict:
     """The exporter's frame settings for a copy (SILo's SLAP2 defaults;
-    the activity channel is the injected one)."""
+    channels and frame rate from the trial's alignment file; the activity
+    channel is the injected one)."""
     import h5py
 
     with h5py.File(alignment_file, "r") as f:
-        n80 = int(np.asarray(f["DSframes"][()]).size)
-    with h5py.File(session.movie_file(0, 0), "r") as f:
-        pages = int(f[next(iter(f.keys()))].shape[0])
+        n_ch = int(np.ravel(f["numChannels"][()])[0])
+        hz = float(np.ravel(f["alignHz"][()])[0]) if "alignHz" in f else 80.0
     return {
-        "num_channels": max(1, pages // max(1, n80)),
+        "num_channels": n_ch,
         "activity_channel": int(settings.channel) + 1,
         "motion_thresh": 2.0,
         "discard_initial_s": 0.0,
         "nan_thresh": 0.33,
-        "ratio": 2.5,
-        "align_hz": 80.0,
+        "ratio": 200.0 / hz,
+        "align_hz": hz,
         "photon_scale": float(settings.photon_scale),
     }
 
 
-def _support(pos, radius: float, crop: tuple, valid_crop) -> np.ndarray:
-    """Crop pixels within ``radius`` of an injected source (valid ones)."""
+def _support(pos, radii, crop: tuple, valid_crop) -> np.ndarray:
+    """Crop pixels within each injected source's radius (valid ones)."""
     r0, r1, c0, c1 = crop
     qr, qc = np.mgrid[r0:r1, c0:c1]
     sup = np.zeros(qr.shape, bool)
-    for r, c in np.asarray(pos, np.float64).reshape(-1, 2):
-        sup |= np.hypot(qr - r, qc - c) <= radius
+    for (r, c), rad in zip(np.asarray(pos, np.float64).reshape(-1, 2), radii):
+        sup |= np.hypot(qr - r, qc - c) <= rad
     return sup & valid_crop
 
 
@@ -207,8 +257,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
     qr, qc = np.mgrid[r0:r1, c0:c1]
     flat = (qr * C + qc).ravel()
     ds = np.asarray(al["ds_lines"], np.float64)[:T]
-    dt = float(math.ceil(np.mean(np.diff(ds)))) if ds.size > 1 else 134.0
-    drawn, exp, grid = injected_frames(
+    drawn, exp, grid, dt = injected_frames(
         truth,
         settings,
         job.alignment_file,
@@ -216,7 +265,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         t_orig,
         flat,
         ds,
-        dt,
+        st["align_hz"],
         device,
         expected,
     )
@@ -236,15 +285,25 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
             .reshape(1, T, r1 - r0, c1 - c0)
             .astype(np.float32)
         )
-    detail = truth["paths"][job.path]["trials_detail"][t_orig]
+    pth = truth["paths"][job.path]
+    detail = pth["trials_detail"][t_orig]
     pos = np.asarray(detail["positions_copy_rc"], np.float64).reshape(-1, 2)
     vc = valid[r0:r1, c0:c1]
-    # the footprint's extent plus 1 px: frames interpolate between pixels
-    radius = float(settings.sigma_px) * float(settings.radius_sigmas) + 1.0
-    arrays["mask/footprint_support"] = _support(pos, radius, crop, vc).astype(
+    prm = pth["footprint"]["params"]
+    # each footprint's extent plus 1 px: frames interpolate between pixels
+    radii = [float(q["radius_px"]) + 1.0 for q in prm]
+    arrays["mask/footprint_support"] = _support(pos, radii, crop, vc).astype(
         np.uint8
     )
-    pr, pc = np.rint(pos[:, 0]).astype(int), np.rint(pos[:, 1]).astype(int)
+    # the footprint's peak, not its centre (image footprints may be off
+    # centre): the recorded peak pixel's offset from the source position
+    off = np.asarray(pth["peak_pixel_rc"], np.float64).reshape(
+        -1, 2
+    ) - np.asarray(pth["positions_rc"], np.float64).reshape(-1, 2)
+    gauss = np.array([q.get("kind") == "gaussian" for q in prm])
+    off[gauss] = 0.0
+    peak = pos + off
+    pr, pc = np.rint(peak[:, 0]).astype(int), np.rint(peak[:, 1]).astype(int)
     inside = (pr >= r0) & (pr < r1) & (pc >= c0) & (pc < c1)
     arrays["sources/peak_row"] = np.where(inside, pr - r0, -1).astype(np.int32)
     arrays["sources/peak_col"] = np.where(inside, pc - c0, -1).astype(np.int32)
@@ -262,7 +321,13 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         labeledPixels=int((arrays["mask/labeled"].astype(bool) & vc).sum()),
     )
     if exp is not None:
-        ok = np.isfinite(drawn) & np.isfinite(exp) & ~disc[:, None]
+        # frames whose kernel stays inside the trial: elsewhere the drawn
+        # photons may include a neighbouring injected trial of the file,
+        # which activity_expected (this trial's events) does not model
+        lo, hi = (int(v) for v in detail["lines"])
+        reach = max(3 * dt, int(job.lines_per_cycle or 0))
+        inner = (ds - reach > lo) & (ds + reach < hi)
+        ok = np.isfinite(drawn) & np.isfinite(exp) & (~disc & inner)[:, None]
         e = float(exp[ok].sum())
         q["drawnOverExpected"] = (
             float(drawn[ok].sum()) / e if e > 0 else np.nan
@@ -346,7 +411,8 @@ def export_injected(
             raise ValueError(f"trials {bad} are not among the copy's {cols}")
         cols = sorted(set(options.trials))
     for d in paths:
-        st = _settings(session, settings, session.alignment_file(d - 1, 0))
+        st = _settings(settings, session.alignment_file(d - 1, cols[0] - 1))
+        _check_channels(options.channels, st["num_channels"])
         for k in cols:
             t_orig = originals[k - 1]
             job = TrialJob(

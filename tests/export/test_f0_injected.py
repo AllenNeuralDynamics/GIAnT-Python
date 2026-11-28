@@ -110,3 +110,66 @@ def test_cli_and_selection(copy, tmp_path):
     with pytest.raises(SystemExit) as e:
         main(["export-f0-injected", str(copy), str(out), "--trials", "3"])
     assert e.value.code == 2
+
+
+def test_target_is_the_original_on_the_copys_grid(copy, tmp_path):
+    """movie - activity equals the original's samples formed with the
+    copy's registration (its kernel and resampling weights): the injected
+    events leave nothing in the target."""
+    from giant_python.export.f0_injected import kernel_lines
+    from giant_python.io.slap2_raster import read_raster_samples
+    from giant_python.simulation.render import iter_registered_frames
+
+    s = export_injected(copy, tmp_path / "out", ExportOptions(trials=(1,)))
+    q = s["trials"][0]
+    truth = inj.read_truth(copy / inj.TRUTH_NAME)
+    layout = slap2_raster.raster_layout("unused")  # the patched layout
+    al = inj.read_alignment(
+        copy / "motion_correction" / "E1T1DMD1_ALIGNMENTDATA.h5"
+    )
+    with h5py.File(q["file"], "r") as f:
+        m, a = f["movie"][0], f["activity"][0]
+        r0, c0 = (int(v) for v in np.ravel(f.attrs["cropOriginRC"]))
+        dt = float(f.attrs["movieDtLines"])
+        disc = f["frame/discard"][()].astype(bool)
+    assert dt == kernel_lines(layout, 80.0)
+    orig = read_raster_samples(layout, (0, layout.num_cycles))[:1].astype(
+        np.float32
+    )
+    times = np.asarray(al.ds_frames, np.int64)[: m.shape[0]]
+    ref = np.full((times.size,) + al.shape, np.nan, np.float32)
+    for idx, frames, _ in iter_registered_frames(
+        layout, orig, 0, al, times, int(dt)
+    ):
+        ref[idx] = frames[0].numpy()
+    R, C = m.shape[1:]
+    ref = ref[:, r0 : r0 + R, c0 : c0 + C]
+    ok = np.isfinite(m) & np.isfinite(ref) & ~disc[:, None, None]
+    assert ok.mean() > 0.5
+    np.testing.assert_allclose((m - a)[ok], ref[ok], atol=1e-2 * np.nanmax(a))
+    assert truth["paths"][1]["events"]["source"].size > 0
+
+
+@pytest.mark.parametrize("channels", [(0,), (3,)])
+def test_channels_outside_the_movie_are_refused(copy, tmp_path, channels):
+    """Channels are one-based and within the alignment file's numChannels."""
+    with pytest.raises(ValueError, match="channels"):
+        export_injected(
+            copy, tmp_path / "out", ExportOptions(channels=channels)
+        )
+
+
+def test_footprints_rebuilt_from_the_truth():
+    """Gaussian footprints come back with their recorded widths and radius;
+    an image footprint is refused when its model is needed."""
+    from giant_python.export.f0_injected import injected_footprints
+
+    g = {"kind": "gaussian", "sigma_rc": [1.0, 2.0], "radius_px": 8.0}
+    fp = injected_footprints({"footprint": {"params": [g]}}, True)[0]
+    assert fp.sigma == (1.0, 2.0) and fp.radius == pytest.approx(8.0)
+    img = {"kind": "image", "center_rc": [1.0, 1.0], "radius_px": 3.0}
+    assert injected_footprints({"footprint": {"params": [img]}}, False) == [
+        None
+    ]
+    with pytest.raises(ValueError, match="image"):
+        injected_footprints({"footprint": {"params": [img]}}, True)
