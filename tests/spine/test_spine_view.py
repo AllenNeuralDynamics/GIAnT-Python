@@ -699,3 +699,18 @@ def test_mark_refused_when_the_source_moved(product, tmp_path):
         0, 1, 1, "Growing", "", row=float(rs.rows[1]), col=float(rs.cols[1])
     )
     assert got["by_source"][1]["label"] == "Growing"
+
+
+def test_change_needs_only_its_own_cache_entry(product):
+    """change() reads everything it needs from the change record, so it
+    does not reload the normalized stack (no thrashing when the two do not
+    fit together in the cache)."""
+    store = SpineStore([(None, product)])
+    pr = store.products[0]
+    pr.change_prep(1, "mean_ch1")
+    calls = []
+    real = pr.normalized
+    pr.normalized = lambda *a: calls.append(a) or real(*a)
+    for t in (-1, 0, 2):
+        pr.change(1, "mean_ch1", t, "average")
+    assert calls == []

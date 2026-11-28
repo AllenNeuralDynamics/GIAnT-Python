@@ -332,7 +332,8 @@ class SpineProduct:
 
     def change_prep(self, n: int, image: str) -> dict:
         """The change views' inputs: the blurred normalized trials, their
-        mean and the brightness (``blurred``, ``mean``, ``brightness``)."""
+        mean, the brightness and the trials with values (``blurred``,
+        ``mean``, ``brightness``, ``trials``)."""
 
         def make():
             """Blur and set the brightness."""
@@ -356,6 +357,9 @@ class SpineProduct:
                 "blurred": blurred.astype(np.float32),
                 "mean": mean.astype(np.float32),
                 "brightness": bright.astype(np.float32),
+                # kept here, so that change() needs no second cache entry
+                # (the two could evict each other for large sessions)
+                "trials": nz["trials"],
             }
 
         self.small()
@@ -389,7 +393,7 @@ class SpineProduct:
         the earlier ones; ``vs`` 'average' or 'previous'."""
         cp = self.change_prep(n, image)
         bl = cp["blurred"]
-        trials = self.normalized(n, image)["trials"]
+        trials = cp["trials"]
         blocks = self.blocks(n)
         with np.errstate(invalid="ignore", divide="ignore"):
             if trial < 0:
