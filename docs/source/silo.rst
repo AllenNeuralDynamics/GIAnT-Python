@@ -55,7 +55,7 @@ default, and
 ``to_matlab()`` gives the ``params`` struct that the summary and the trial
 table record. On the command line a few fields
 have their own options (``--peak-th``, ``--min-kinetic-score``,
-``--footprint-variance``, ``--valid-kernel``, ``--localization-baseline``,
+``--min-source-event-rate``, ``--footprint-variance``, ``--valid-kernel``, ``--localization-baseline``,
 ``--no-trial-peaks``, ``--activity-channel``); any field can be set with
 ``--set name=value`` or a JSON file (``--params``).
 :class:`~giant_python.models.params.SiloExecution` says how to run (worker
@@ -98,6 +98,91 @@ these options existed (with MATLAB's fit); ``seed_fit='matlab'`` with
 ``seed_merge_px=0`` keeps those current. The ported function
 :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`, and the
 standalone per-trial localization, keep MATLAB's fit as their own default.
+
+Seed thresholds for dim sources
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MATLAB's seed threshold counts in robust SDs of the combined activity
+image itself (``peak_th``), so it rises with the number of pixels that
+carry real activity. GIAnT-Python#51 added options for seeding more of the
+dim sources; none is MATLAB's. Since 2026-11-28 the network baseline
+seeds at MATLAB's threshold 3 (it was 8) with the evidence test
+``min_source_event_rate`` 2 for the sources seeded below ``peak_th`` + 2
+(``evidence_margin``; below); ``--peak-th 8 --min-source-event-rate 0``
+gives the earlier defaults. With the moving
+median (MATLAB's SILo) the evidence test is off, and the other options
+are off with either baseline:
+
+* ``seed_acceptance='null'`` sets the plan's threshold from the null of
+  the combined image instead: each trial's bootstrap null image (the noise
+  movie the localization already draws, calibrated as the trial's image;
+  kept in the localization files with ``localization_keep_null``, which
+  this turns on) is combined as the data (aligned, averaged, scaled, its
+  5 x 5 median subtracted), and the threshold's centre and scale are that
+  null's median and robust SD, its level where the null's candidates
+  exceed it ``seed_false_per_field`` times per path (an exponential tail
+  fitted to the null's 50 largest candidates per path where it has fewer;
+  :func:`~giant_python.extraction.raster.seeding.null_threshold`).
+  ``peak_th`` then sets only the per-trial peaks. It needs
+  ``localization_null='bootstrap'`` (the network baseline's default).
+  ``seed_acceptance='null_sd'`` keeps only that null's scale: ``peak_th``
+  counts in robust SDs of the combined null, no tail is extrapolated.
+* ``seed_amplitude_rule='pixel'`` changes the seeding's final test of each
+  fitted peak. MATLAB's (``'matlab'``) requires the fitted Gaussian's mean
+  over a 2 x 2 pixel square to reach the threshold, which drops sharp
+  peaks (the activity image's peaks are narrower than a pixel) whose own
+  pixel is well above it; ``'pixel'`` requires the Gaussian's value on the
+  pixel its centre falls in.
+* ``min_source_snr`` and ``min_source_event_rate`` add an evidence test
+  to the kinetics test after extraction: a source whose SNR (the solver's:
+  the SD of its denoised activity over its noise, averaged over trials) is
+  below ``min_source_snr``, or whose trace has fewer than
+  ``min_source_event_rate`` events of the kinetics test per minute (over
+  the minutes of its frames that were not discarded), is removed with the
+  sources the kinetics test rejects (``sources/rejected/weak`` marks them
+  in the summary, ``rejected/SNR`` and ``rejected/event_rate`` hold their
+  values). It is meant for permissive seeding (a lower ``peak_th``): the
+  kinetics test cannot judge a source with fewer than 5 events and keeps
+  it. The criterion is a rate, not a count: false sources on the GFP
+  control (2.35 minutes) have 0-7 events, so a fixed count would pass them
+  in a long recording. The test judges only the sources seeded below
+  ``peak_th + evidence_margin`` robust SDs (default margin 2; None judges
+  every source): a source's seed height is the second-largest value of the
+  3 x 3 neighbourhood of its pixel in the combined image, in the robust
+  SDs the threshold counts
+  (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
+  seeds are kept whatever their evidence. The null seed thresholds do not
+  count in those units: with them the test judges every source. ``min_source_event_rate`` is 2
+  by default with the network baseline (0, off, with the moving median);
+  ``min_source_snr`` is off with both.
+
+The bootstrap null holds the photon noise of each trial's model only: on
+the GFP control (no activity, registered with older code) the calibrated
+activity images of bright pixels are wider than their null (about twice,
+in the upper tail; 5 false seeds per path where ``seed_false_per_field``
+promised 1e-6), so the promised false seeds are a lower bound and GFP data
+are the reference for the false-source rate. With kept null images each
+trial-path draws its null movies from its own seed, so that the trials'
+nulls are independent.
+
+Evaluated on injected dim-source ground truth (GFP session 847983, 2.35
+minutes) and on three recordings (180 s each; GIAnT-Python#58 and #51):
+with the network baseline, threshold 3 and 2 events per minute below
+height 5 find isolated sources at 0.28 x the standard event sizes in all
+cases (62% at threshold 8) and dim neighbours of bright sources at 0.28 /
+0.5 x in 42% / 75% (0% / 50%), at 5 false sources per path on the GFP
+control (none at threshold 8; 22 at threshold 3 without the evidence
+test, 3 without the exemption). On the recordings they keep 2.1-3.0 times
+the sources of threshold 8 (the rule removes none of those), at 1.6-3.0
+times the extraction CPU. Without the exemption of strong seeds the rate
+would remove 10 / 3 of threshold 8's sources on the dense recording
+(780125), whose events their new neighbours share; the exemption keeps
+about 6 more seeds per path beside bright injected sources on the dim
+copy.
+The null modes behaved like a lower ``peak_th``, since the image's robust
+SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
+a much brighter one mostly have no maximum of their own in the activity
+image, and no threshold seeds them.
 
 Footprint support
 ~~~~~~~~~~~~~~~~~
@@ -179,13 +264,18 @@ setting                       ``'median'``     ``'network'``
 ``localization_baseline``     ``'median'``     ``'network'``
 ``localization_surround``     True             False
 ``localization_null``         ``'none'``       ``'bootstrap'``
-``peak_th``                   3                8
+``peak_th``                   3                3
+``min_source_event_rate``     0                2
 ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
 ============================  ===============  ======================
 
 The localization settings are those recommended for the network's baseline
 (slap2-F0-network#6: no surround, the bootstrap null, the variance floor
-kept, threshold 8). ``baseline_mode`` is the solver's: 'gain' holds the
+kept). The seed threshold was 8 there; since 2026-11-28 it is 3, as with
+the moving median, with the evidence test ``min_source_event_rate`` 2
+for the sources seeded below ``peak_th`` + 2 (above, "Seed thresholds for
+dim sources"). ``baseline_mode`` is the
+solver's: 'gain' holds the
 network's baseline times one gain per pixel, fitted once after the first
 activity fit (N1 of the SILo port's baseline test, within its tolerances
 of refitting MATLAB's baseline model starting from the network's, at
@@ -292,6 +382,25 @@ container (:mod:`giant_python.extraction.raster.container`). A trial in
 which no selected pixel has a sample gets a ``.skip.json`` marker instead
 (MATLAB has no such case handled).
 
+By default each selected pixel of the consensus frame is read at its own
+position in the trial through the across-trial map. With an affine or
+patchwise map every pixel then has its own sub-pixel position, so every
+frame goes through the loader's general bilinear interpolation, and the
+interpolation's blur differs slightly from pixel to pixel.
+Solving each trial on its own pixel grid instead (the trial grid,
+``solve_grid='trial'``: each subproblem moved into the trial by one
+whole-pixel shift and read through the loader's fast path, its footprints
+mapped back to the consensus frame) was built
+and measured for GIAnT-Python#52, and removed: on 32 cores the loads took
+no less time (the interpolation runs in parallel within a load), sources
+and traces were the same, but the per-trial position jitter rose by 0.02
+to 0.14 px and the footprints mapped back were smoothed (7-8 % lower at
+the peak pixel). The footprint fit stays about half anchored to its
+source's whole pixel, so a sub-pixel position that the map changes from
+trial to trial moves the fitted position; on the consensus grid that
+position is the same in every trial. The code is in the history of pull
+request #57 (last in commit 36ed58f).
+
 **dispatch**: the session's subproblems, in path, trial and subproblem
 order, are cut into ``--machines`` contiguous parts of about equal
 estimated work (pixels x frames x (sources + 1)); each part is a job file
@@ -313,6 +422,16 @@ while the previous trial's subproblems are solved in a pool of
 ``--solver-workers`` processes of ``--solver-threads`` threads. It writes the
 same results files as the staged run (and containers only with
 ``--save-subproblems DIR``), and ends with the collect stage.
+
+Loading a trial usually takes longer than solving the previous one, so the
+loader sets the pace. ``--load-workers N`` (``SiloExecution.load_workers``,
+default 4; 1 loads each trial while the previous one is solved, as MATLAB)
+loads up to N trials of a path at once, in threads of the main
+process, ahead of the solver; ``--load-memory-gb`` caps the data of the
+trials loaded and not yet handed to the solver (estimated from the bytes
+per line of the trials loaded so far; a trial holds about
+``(channels + 1) * pixels * frames * 4`` bytes, twice while its subproblems
+are cut out). The loads and the results are the same as with one worker.
 
 File contracts
 --------------
@@ -430,7 +549,8 @@ or small region below:
   lines (``P`` lines per cycle from the raw header, else ``3 dt``), leaving
   out SILo's discarded frames. The F0 network's training-data exporter
   (slap2-F0-network ``exportF0TrainingData.m``) uses the movie's own
-  ``dt``, ``ceil(mean(diff(DSframes)))`` (``--kernel exporter``). The
+  ``dt``, ``ceil(mean(diff(DSframes)))`` (``--kernel exporter``; the
+  current training targets were made with it). The
   200 Hz frames are themselves averages (``dt200 =
   ceil(mean(diff(lines)))``), so this smooths fast events twice: on
   noiseless injected GFP events it keeps 0.93-0.95 of an event's 80 Hz
