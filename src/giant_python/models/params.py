@@ -1203,7 +1203,9 @@ class SiloParams:
         }
         if self.evidence_test:
             margin = self.evidence_margin
-            out["evidenceMargin"] = float(np.inf if margin is None else margin)
+            out["evidenceMargin"] = float(
+                np.inf if margin is None else margin
+            )
         for name, (key, matlab) in _PYTHON_ONLY.items():
             value = getattr(self, name)
             if value == matlab:
