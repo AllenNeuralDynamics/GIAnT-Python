@@ -6,11 +6,13 @@ Run by :func:`~giant_python.pipeline.silo_collect.collect` after the
 summaries are written: the kept sources of each path are grouped into spots
 (linked within ``spot_link_px``), each multi-source spot gets its sources'
 event-train correlation and, from the registered movies, the event test, and
-``experiment_summary.h5`` gets per path:
+``experiment_summary.h5`` gets per path (sizes as MATLAB's ``size()`` and
+the README give them; this column-major file's h5py shapes are reversed,
+1 x kept sources and 1 x spots):
 
-* ``sources/spatial/spot_id`` (1 x kept sources): each source's spot
+* ``sources/spatial/spot_id`` (kept sources x 1): each source's spot
   (one-based);
-* ``sources/spots/`` (1 x spots each): ``label`` (int8, an index into the
+* ``sources/spots/`` (spots x 1 each): ``label`` (int8, an index into the
   group's ``labels`` attribute,
   :data:`~giant_python.extraction.raster.spots.LABELS`),
   ``n_sources``, ``event_corr``, ``n_events``, ``K``, ``power``,
