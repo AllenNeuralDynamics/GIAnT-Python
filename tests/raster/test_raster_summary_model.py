@@ -383,28 +383,33 @@ def test_raster_round_trip_without_snr(written, tmp_path):  # noqa: F811
 
 
 def test_raster_path_without_frames(tmp_path):
-    """A raster path without frames (no trial loaded) has no global trace
-    and no sources; it is written back and reads the same."""
+    """A raster path without frames (no trial loaded) has no global trace,
+    no sources and ROI masks without traces; it is written back and reads
+    the same."""
     plan = make_plan()
     result = PathResult(
         plan=plan,
         trials=[None, None, None],
         alignment=[None, None, None],
-        roi_labels=[],
-        roi_masks=[],
+        roi_labels=["soma"],
+        roi_masks=[np.ones((H, W), bool)],
     )
     params = SiloParams(f0_im_trim_s=None).to_matlab(C, 80.0, 4, "a", "b")
     exp = tmp_path / "experiment_summary.h5"
     write_summaries(exp, tmp_path / "per.h5", [result], params, N_TRIALS, C, 1)
     s = ExperimentSummary.from_h5(exp)
     p = s.paths[0]
-    assert p.global_f is None and p.sources == [] and p.user_rois == []
+    assert p.global_f is None and p.sources == []
+    assert [r.label for r in p.user_rois] == ["soma"]
+    assert p.user_rois[0].f is None and p.user_rois[0].fsvd is None
+    assert p.user_rois[0].mask.shape == (1, H, W)
     np.testing.assert_array_equal(p.frame_info.trial_num_frames.ravel(), 0)
     out = tmp_path / "rewritten.h5"
     s.to_h5(out)
     with h5py.File(out, "r") as f:
         assert f["Path1/sources/temporal/dF_ls"].shape == (0, C, 0)
-        assert f["Path1/user_rois/F"].shape == (0, C, 0)
+        assert "F" not in f["Path1/user_rois"]
+        assert f["Path1/user_rois/mask"].shape == (1, 1, H, W)
         assert "global" not in f["Path1"]
     _equal(ExperimentSummary.from_h5(out), s)
 
@@ -422,3 +427,19 @@ def test_files_without_the_flag_are_refused(tmp_path):
     _band_summary().to_h5(new)
     with h5py.File(new, "r") as f:
         assert int(np.asarray(f["row_major"][()]).ravel()[0]) == 1
+
+
+def test_partial_roi_traces_are_refused(tmp_path):
+    """ROIs of which only some have a trace cannot be written."""
+    from giant_python.models.experiment_summary import UserRoi
+
+    s = _band_summary()
+    p = s.paths[0]
+    p.annotation_enabled = True
+    mask = np.ones((1, H, W), bool)
+    p.user_rois = [
+        UserRoi(label="a", mask=mask, f=p.global_f.copy()),
+        UserRoi(label="b", mask=mask),
+    ]
+    with pytest.raises(ValueError, match="UserRoi.f"):
+        s.to_h5(tmp_path / "x.h5")

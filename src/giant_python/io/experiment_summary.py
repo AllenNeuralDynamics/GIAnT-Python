@@ -254,6 +254,25 @@ def _source_arrays(path: PathSummary) -> dict:
     return out
 
 
+def _roi_arrays(rois: list) -> dict:
+    """The ROIs' stacked arrays. Without any trace (raster SILo's path
+    without frames writes labels and masks only) ``F`` and ``Fsvd`` are
+    left out; a trace missing for only some ROIs is an error."""
+    out = {
+        "mask": _stack_required_arrays(
+            (roi.mask for roi in rois), "UserRoi.mask"
+        ),
+        "labels": [roi.label for roi in rois],
+    }
+    if all(roi.f is None and roi.fsvd is None for roi in rois):
+        return out
+    out["F"] = _stack_required_arrays((roi.f for roi in rois), "UserRoi.f")
+    out["Fsvd"] = _stack_optional_arrays(
+        (roi.fsvd for roi in rois), out["F"], "UserRoi.fsvd"
+    )
+    return out
+
+
 def _encode_path(path: PathSummary) -> dict:
     """Expose band-schema arrays for persistence, without scientific changes.
 
@@ -293,20 +312,7 @@ def _encode_path(path: PathSummary) -> dict:
     if not path.annotation_enabled and path.user_rois:
         raise ValueError("Set annotation_enabled=True to serialize user ROIs")
     if path.user_rois:
-        out["user_rois"] = {
-            "mask": _stack_required_arrays(
-                (roi.mask for roi in path.user_rois), "UserRoi.mask"
-            ),
-            "labels": [roi.label for roi in path.user_rois],
-            "F": _stack_required_arrays(
-                (roi.f for roi in path.user_rois), "UserRoi.f"
-            ),
-        }
-        out["user_rois"]["Fsvd"] = _stack_optional_arrays(
-            (roi.fsvd for roi in path.user_rois),
-            out["user_rois"]["F"],
-            "UserRoi.fsvd",
-        )
+        out["user_rois"] = _roi_arrays(path.user_rois)
     else:
         if path._empty_roi_arrays:
             empty = path._empty_roi_arrays
@@ -390,7 +396,8 @@ def _write_path_group(f: h5py.File, path: PathSummary) -> None:
     roi_group = group.create_group("user_rois")
     roi_group.attrs["annotation_enabled"] = bool(path.annotation_enabled)
     for key in ("mask", "F", "Fsvd"):
-        roi_group.create_dataset(key, data=rois[key])
+        if key in rois:
+            roi_group.create_dataset(key, data=rois[key])
     roi_group.create_dataset(
         "labels",
         data=np.asarray(rois["labels"], dtype=object).reshape(-1, 1),
