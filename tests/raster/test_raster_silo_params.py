@@ -44,6 +44,7 @@ MATLAB_ALGORITHM = dict(
     seed_fit="matlab",
     seed_merge_px=0.0,
     valid_kernel=3,
+    f0_im_trim_s=None,
 )
 
 MATLAB_FIELDS = {
@@ -213,7 +214,7 @@ def test_to_matlab_has_matlabs_fields_types_and_values(tmp_path):
 def test_python_only_settings_are_recorded_when_not_matlabs():
     """MATLAB's algorithm has MATLAB's fields only; other settings add one
     each, the defaults (fixed-variance footprint fit, local seed fit with
-    merging) too."""
+    merging, F0 images) too."""
     assert set(SiloParams(**MATLAB_ALGORITHM).to_matlab(2, 80.0)) == set(
         MATLAB_FIELDS
     )
@@ -221,6 +222,7 @@ def test_python_only_settings_are_recorded_when_not_matlabs():
         "footprintVariance",
         "seedFit",
         "seedMergePx",
+        "F0imTrim_s",
     }
     m = SiloParams(
         localization_baseline="network",
@@ -228,6 +230,7 @@ def test_python_only_settings_are_recorded_when_not_matlabs():
         localization_peak_th=8.0,
         seed_fit="matlab",
         seed_merge_px=0.0,
+        f0_im_trim_s=None,
     ).to_matlab(2, 80.0)
     assert m["footprintVariance"] == "fixed"
     assert m["localizationBaseline"] == "network"

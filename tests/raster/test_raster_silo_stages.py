@@ -18,6 +18,7 @@ from giant_python.cli_silo import params_from_args, parse_numbers
 from giant_python.extraction.raster import trial as trial_mod
 from giant_python.extraction.raster import trial_data as trial_data_mod
 from giant_python.extraction.raster.localization import RasterLocalization
+from giant_python.extraction.raster.plan import read_plan
 from giant_python.extraction.raster.results import read_results
 from giant_python.extraction.raster.trial import RegisteredTrial
 from giant_python.extraction.raster.trial_data import TrialData
@@ -210,7 +211,7 @@ def _data(path):
     return {
         k: {
             n: getattr(v[2], n)
-            for n in ("footprints", "events", "ls", "f0", "snr")
+            for n in ("footprints", "events", "ls", "f0", "snr", "f0_image")
         }
         for k, v in r.results.items()
     }
@@ -262,6 +263,24 @@ def test_streamed_and_staged_runs_agree(tmp_path, fake):
         0 <= r["submitted"] <= r["solved"] <= report["total"] for r in loaded
     )
     streamed = _all_results(s1)
+    # every subproblem has its F0 image, and the summaries the trials' F0
+    # images on the selected pixels of the extracted trials (not trial 3)
+    assert all(v["f0_image"] is not None for v in streamed.values())
+    per = load_struct_h5(s1.out_dir / "per_trial_summary.h5")
+    plan = read_plan(s1.plan_file(0))
+    f0 = np.asarray(per["Path1"]["visualizations"]["per_trial_F0_im"])
+    assert f0.shape == np.shape(
+        per["Path1"]["visualizations"]["per_trial_mean_im"]
+    )
+    act = f0[:, 0, 0]  # trials, rows, cols (activity channel 1)
+    for t in range(N_TRIALS):
+        if t == 2:
+            assert np.isnan(act[t]).all()
+        else:
+            np.testing.assert_array_equal(np.isfinite(act[t]), plan.sel)
+            assert (act[t][plan.sel] > 0).all()
+    exp_s = load_struct_h5(exp)
+    assert "F0_im" in exp_s["Path1"]["visualizations"]
     # trial 3 is short: its results file has its record and no subproblems
     short = read_results(s1.results_file(0, 2))
     assert short.attrs["extracted"] == 0 and not short.results
