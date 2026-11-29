@@ -511,10 +511,14 @@ def test_mask_widening_uses_the_activity_channel_decay():
     from giant_python.export.f0_training import _mask_inputs
 
     class Run:
+        """A run with only the given params (as SiloRun.param reads them)."""
+
         def __init__(self, params):
+            """Keep the params."""
             self.params = params
 
         def param(self, name, default=None):
+            """A param, the default when missing or empty."""
             v = self.params.get(name, default)
             return default if v is None or v == "" else v
 
