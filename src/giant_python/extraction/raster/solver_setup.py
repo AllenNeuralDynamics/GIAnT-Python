@@ -91,7 +91,8 @@ def _check_numbers(params) -> None:
 def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
     """The frames a trial's F0 image averages: those kept (not discarded
     for motion), less ``trim_s`` seconds at each end, where the baseline
-    fit is biased; all kept frames when the trim would leave none
+    fit is biased (``round(trim_s * analyze_hz)`` frames, halves rounded
+    up as MATLAB does); all kept frames when the trim would leave none
     (GIAnT-MATLAB's ``F0imTrim_s``, ``processAllTrials_Async.m``).
 
     Parameters
@@ -106,7 +107,8 @@ def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
     ndarray of bool, shape (frames,)
     """
     keep = ~np.asarray(discard, dtype=bool).ravel()
-    n_trim = int(round(float(trim_s) * float(analyze_hz)))
+    # MATLAB's round (half away from zero), as the spine readout's trim
+    n_trim = int(math.floor(float(trim_s) * float(analyze_hz) + 0.5))
     trimmed = keep.copy()
     if n_trim > 0:
         trimmed[:n_trim] = False

@@ -47,6 +47,9 @@ def test_f0_image_frames_trim_the_kept_frames():
     # a trial too short for the trim is averaged whole (its kept frames)
     np.testing.assert_array_equal(f0_image_frames(discard, 1.0, 200), ~discard)
     assert not f0_image_frames(np.ones(5, bool), 0.0, 200).any()
+    # half a frame rounds up (MATLAB's round, the spine readout's trim)
+    fr = f0_image_frames(np.zeros(20, bool), 0.0125, 200.0)  # 2.5 frames
+    assert fr[3:17].all() and not fr[:3].any() and not fr[17:].any()
 
 
 def test_solver_averages_its_final_baseline(fixture):  # noqa: F811
