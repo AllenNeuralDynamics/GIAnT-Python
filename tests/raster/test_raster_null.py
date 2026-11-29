@@ -457,3 +457,29 @@ def test_noise_model_raises_null_unavailable():
     with pytest.raises(NullUnavailable, match="too few imaged pixels"):
         noise_model(r, b, np.ones_like(r), np.arange(400), (20, 20))
     assert issubclass(NullUnavailable, ValueError)
+
+
+def test_trial_without_calibration_pixels_is_left_out():
+    """A trial whose noise model can be measured but whose null calibration
+    has no eligible pixel (a 2-pixel-wide imaged stripe: no pixel has a full
+    3 x 3 neighbourhood) is left out of localization, as a trial without
+    valid pixels."""
+    from giant_python.extraction.raster.null import noise_model
+
+    rng = np.random.default_rng(4)
+    t, rows, cols = 400, 20, 60
+    base = np.full((t, rows, cols), np.nan, np.float32)
+    base[:, 9:11, 5:55] = np.linspace(4.0, 40.0, 50)[None, None, :]
+    movie = (base + 2 * rng.standard_normal(base.shape)).astype(np.float32)
+    vidx = np.flatnonzero(np.isfinite(base[0]).ravel())
+    flat_m = movie.reshape(t, -1)[:, vidx]
+    flat_b = base.reshape(t, -1)[:, vidx]
+    noise_model(
+        flat_m - flat_b, flat_b, np.ones_like(flat_b), vidx, (rows, cols)
+    )
+    p = RasterLocalizationParams(null="bootstrap")
+    with pytest.warns(UserWarning, match="null calibration"):
+        loc = localize_sources(movie, None, p, base, find_peaks=True)
+    assert not loc.valid.any()
+    assert np.isnan(loc.act_im).all() and np.isnan(loc.summary).all()
+    assert loc.peaks.shape == (0, 4)
