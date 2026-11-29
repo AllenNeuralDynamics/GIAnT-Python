@@ -7,13 +7,26 @@ GIAnT-Python is a Python package for processing glutamate imaging data, with adv
 
 Currently implemented: **SLAP2 raster registration** (a port of GIAnT-MATLAB's MultiRoiRegistration, on the CPU or a CUDA GPU), **SILo source extraction for SLAP2 raster (multi-ROI) recordings** (a port of GIAnT-MATLAB's SILo, on one machine or as stages to scatter), and **SLAP2 Band Scan processing**: **BandSILo source extraction and Band Scan ROI annotation** from pre-registered recordings. Additional functionality is available in [GIAnT-MATLAB](https://github.com/AllenNeuralDynamics/GIAnT-MATLAB), and efforts are underway to port it into GIAnT-Python.
 
+The methods are described in two bioRxiv preprints. [GIAnT: a Glutamate Imaging Analysis Toolbox](https://doi.org/10.64898/2026.08.07.743580) (Xie et al., 2026) presents motion correction and source extraction for glutamate imaging and their validation against simulations and expansion microscopy. [Measuring neuronal input-output operations in vivo with random access projection microscopy](https://doi.org/10.64898/2026.11.05.764682) (Xie et al., 2026) presents the SLAP2 microscope, whose raster (multi-ROI) and Band Scan recordings this package processes. Full references are under [Citation](#citation).
+
 New in this release: SILo source extraction for SLAP2 raster recordings, with an optional baseline from the F0 network. For what changed relative to GIAnT-MATLAB, how the results compare and what is still open, see the [release notes](#release-notes-slap2-source-extraction-in-python-november-2026).
 
 ## Requirements and scope
 
-Provide a trial table (SLAP2 trial tables can be built in Python, below), raw recordings with sidecars, reference TIFFs, alignment files, and the band registration lookup table. Python does not organize recordings. Raster recordings can be registered and source-extracted in Python (below); band registration and its lookup table still come from GIAnT-MATLAB. SILo for recordings other than SLAP2 raster, WMF seeding, standalone deconvolution, general trial-table writing and config-file loading are not supported.
+GIAnT-Python processes SLAP2 recordings. It reads a session folder as the SLAP2 acquisition software wrote it:
 
-Analysis trials come from the supplied table; Python does not split or merge them.
+- **Raw recordings:** the `.dat` files, one per trial and imaging path (`<acquisition>_DMD<path>-TRIAL<number>.dat`; a continuous acquisition is written as `-CYCLE-` files instead).
+- **Sidecars:** the `.meta` files that SLAP2 writes beside the `.dat` files. There is one per acquisition and imaging path (`<acquisition>_DMD<path>.meta`), shared by all trials of that acquisition. It is a MATLAB v7.3 (HDF5) file holding the acquisition's settings: the ROIs and DMD patterns, the plan that says which pixels each scanned line samples, the line period, the channels saved, and the clock reference from which trial times are computed. A `.dat` file cannot be decoded without its `.meta` file, and the reader looks for it under the `.dat` file's name without the trial suffix, so the two must stay in one folder under their original names.
+- **Reference stacks:** the `*-REFERENCE*.tif` files of each imaging path, anywhere below the session folder (usually in a `refStack` subfolder). The trial table stores them, and Band Scan processing reads them.
+
+Each session also needs a **trial table** (`trial_table.h5`), the file that organizes its recordings. It lists every `.dat` file with its epoch, trial and imaging path, the lines to read from it, the reference stacks, the trial times, and the folders for inputs (`datadr`) and results (`savedr`). For SLAP2 sessions GIAnT-Python builds the trial table (below), as GIAnT-MATLAB's `buildTrialTableSLAP2` does; trial tables for other microscopes (GIAnT-MATLAB's `buildTrialTable`) cannot be built in Python. Recording files are never renamed, moved or regrouped, and the analysis trials are those of the table: later steps do not split or merge them.
+
+The steps after the trial table depend on the scan mode:
+
+- **Raster (multi-ROI) recordings** are registered and source-extracted in Python (below) and need no further inputs.
+- **Band Scan recordings** are registered with GIAnT-MATLAB's `BandRegistration`, which is not ported. BandSILo then needs its outputs: each trial's alignment file (`*_ALIGNMENTDATA.h5`) and the band registration lookup table (`bandRegLookupTable.h5`).
+
+Not supported: SILo for recordings other than SLAP2 raster, WMF seeding, standalone deconvolution, trial tables for other microscopes, and config-file loading.
 
 ## Installation
 
@@ -133,12 +146,154 @@ With the defaults the activity image agrees with MATLAB to float32 rounding, and
 
 ## Results and cautions
 
-The returned `ExperimentSummary` is also saved to disk. Access imaging paths through `summary.paths`; each path contains sources, ROIs, visualizations, frame information, depths, and global fluorescence. Arrays are eager and may share storage. `path_index` is zero-based; disk groups start at `Path1`.
+BandSILo returns an `ExperimentSummary`, which is also saved to disk (its fields are described under [Output: the experiment summary](#output-the-experiment-summary)). Access imaging paths through `summary.paths`; each path contains sources, ROIs, visualizations, frame information, depths, and global fluorescence. Arrays are eager and may share storage. `path_index` is zero-based; disk groups start at `Path1`.
 
 - Extraction saves least-squares `dF_ls`, convolution-constrained `dF_denoised`, and fitted `events`. Source activity uses channel zero; other channels and missing observations are NaN. Events are not automatically neuronal spikes, and smoother traces do not establish improved SNR.
 - ROI `Fsvd` is written as NaN unless supplied explicitly; BandSILo does not compute it. Disabled or empty annotations produce zero-ROI datasets.
 - Acquisition line indices are one-based; spatial coordinates are zero-based `[z, y, x]`. Saved offline shifts follow the MATLAB SILo alignment-displacement sign.
 - **Use a fresh output location for each analysis.** Updating an existing summary preserves unrelated paths and existing root parameters/layout flags; writes are not atomic replacement or resume.
+
+## Output: the experiment summary
+
+Source extraction writes its results to `source_extraction/experiment_summary.h5` under the trial table's `savedr`. BandSILo and raster SILo write the same groups, in GIAnT-MATLAB's schema; a field that only one of them writes is marked *band* or *raster* below. Raster SILo also writes `per_trial_summary.h5` beside it, with the quantities that differ between trials.
+
+### Reading the file
+
+- `giant_python.io.load_struct_h5(path)` returns the file as nested dictionaries of NumPy arrays, each in the dimension order listed below, whichever program wrote the file.
+- BandSILo returns the same content as an `ExperimentSummary` object (see [Results and cautions](#results-and-cautions)), and `ExperimentSummary.from_h5(path)` reads a BandSILo file back. It does not read raster SILo files.
+- With `h5py`, MATLAB or another HDF5 reader, check the flag `/row_major` first. BandSILo writes `1`: `h5py` shapes are as listed. Raster SILo writes `0`, GIAnT-MATLAB's layout: MATLAB's `h5read` returns the listed sizes, and `h5py` shows the dimensions in reverse order (`dF_ls` as total frames x channels x sources).
+
+### Conventions
+
+- **Paths.** `Path{n}` is one group per imaging path (DMD), in trial-table order and numbered from 1.
+- **Frames.** The `total frames` axis holds the frames of all analysis trials of a path, one trial after the other in trial-table order. `frame_info/trial_num_frames` gives each trial's number of frames, so its cumulative sum cuts any trace into trials. The frame rate is `params/analyzeHz` (200 Hz by default for raster SILo, 100 Hz for BandSILo). Frames discarded for motion (`frame_info/discard_frames`) are NaN in the traces.
+- **Coordinates.** Positions are `[z_loc, y_loc, x_loc]`, zero-based, in the order of the image axes (fastz, rows, cols). `z_loc` is an index into the fastz axis, not a depth. `frame_line_idxs` is one-based, SLAP2's convention.
+- **Channels.** BandSILo extracts activity from the first channel and leaves the other channels NaN. Raster SILo finds sources on the channel named by `params/activityChannel` (one-based) and writes traces for every recorded channel.
+- **Units (raster SILo).** Traces and `F0` are in the raw counts of the registered movie, in which each pixel is the weighted mean of its raw SLAP2 samples. A footprint sums to 1 over its pixels, so a trace is the source's fluorescence summed over its footprint. Dividing a trace by the same source's `F0` gives dF/F; because `F0` is the baseline under the footprint, this ratio depends on the footprint's extent (see [Known limitations and biases](#known-limitations-and-biases)).
+
+### Layout
+
+```
+experiment_summary.h5
+├── row_major                              layout flag: 1 from BandSILo, 0 from raster SILo
+├── params/                                the run's settings
+└── Path{n}/
+    ├── Z_depths                           (fastz x 1)
+    ├── sources/
+    │   ├── spatial/
+    │   │   ├── profiles                   (sources x fastz x rows x cols)
+    │   │   └── coords                     (sources x 3 [z_loc, y_loc, x_loc])
+    │   ├── temporal/
+    │   │   ├── dF_ls                      (sources x channels x total frames)
+    │   │   ├── dF_denoised                (sources x channels x total frames)
+    │   │   ├── events                     (sources x channels x total frames)
+    │   │   ├── F0                         (sources x channels x total frames)
+    │   │   ├── SNR                        (sources x 1)
+    │   │   ├── kinetic_score              (sources x 1; raster)
+    │   │   └── kinetic_n_events           (sources x 1; raster)
+    │   └── rejected/                      (raster; only when sources were removed)
+    │       ├── seed_coords                (removed x 3 [z_loc, y_loc, x_loc])
+    │       ├── kinetic_score              (removed x 1)
+    │       ├── kinetic_n_events           (removed x 1)
+    │       ├── weak                       (removed x 1; with the evidence test)
+    │       ├── SNR                        (removed x 1; with the evidence test)
+    │       └── event_rate                 (removed x 1; with the evidence test)
+    ├── user_rois/
+    │   ├── labels                         (rois x 1)
+    │   ├── mask                           (rois x fastz x rows x cols)
+    │   ├── F                              (rois x channels x total frames)
+    │   └── Fsvd                           (rois x channels x total frames)
+    ├── visualizations/
+    │   ├── mean_im                        (channels x fastz x rows x cols)
+    │   ├── act_im                         (fastz x rows x cols)
+    │   ├── act_im_peaks                   (sources x 3 [z_loc, y_loc, x_loc])
+    │   └── F0_im                          (channels x fastz x rows x cols; raster)
+    ├── global/
+    │   └── F                              (channels x total frames)
+    └── frame_info/
+        ├── trial_num_frames               (trials x 1)
+        ├── frame_line_idxs                (total frames x 1)
+        ├── discard_frames                 (total frames x 1)
+        ├── offlineXshifts                 (total frames x 1)
+        ├── offlineYshifts                 (total frames x 1)
+        ├── offlineZshifts                 (total frames x 1; band)
+        ├── onlineXshifts                  (total frames x 1)
+        ├── onlineYshifts                  (total frames x 1)
+        ├── onlineZshifts                  (total frames x 1)
+        ├── trial_alignment_affine         (trials x 2 x 3; raster)
+        └── trial_alignment_displacement   (trials x 2 x rows x cols; raster, patchwise alignment)
+```
+
+### Fields
+
+Paths below are relative to `Path{n}/` unless they start at the root.
+
+| Field | Size | Type | Description |
+| --- | --- | --- | --- |
+| `/row_major` | 1 x 1 | uint8 | Layout flag: `1` = sizes below match the `h5py` shape; `0` = they match MATLAB's `size()`, and `h5py` shows them reversed. |
+| `/params` | — | group | The run's settings under GIAnT-MATLAB's names, for example `analyzeHz`, `tau_s` and `peakth`. Raster SILo also records the settings that GIAnT-MATLAB does not have, such as `baselineSource`, `interTrialAlignment`, `validKernel` and `seedFit`. |
+| root attributes | — | strings | *Raster, with the F0 network's baseline.* `baseline_source`, `baseline_mode` and `localization_baseline` name the baseline that was used; `network_baseline` and `localization_network_baseline` (JSON) list, for each trial and path, the baseline file and the network checkpoint used by extraction and by source finding. |
+| `Z_depths` | fastz x 1 | float | Depth of each imaging plane. |
+| `sources/spatial/profiles` | sources x fastz x rows x cols | float | Footprint of each source: its weight at every pixel, averaged over the trials in which it was fitted. Raster SILo's footprints sum to 1. |
+| `sources/spatial/coords` | sources x 3 | float | Centre of each source, the footprint-weighted centroid of `profiles`. |
+| `sources/temporal/dF_ls` | sources x channels x total frames | float | Change in fluorescence from a least-squares fit of the footprints to the data, without a model of the time course. |
+| `sources/temporal/dF_denoised` | sources x channels x total frames | float | Change in fluorescence from the fitted model: the events convolved with the indicator's decay. |
+| `sources/temporal/events` | sources x channels x total frames | float | Fitted event amplitudes, nonnegative. |
+| `sources/temporal/F0` | sources x channels x total frames | float | Baseline of each source, the fluorescence under its footprint without activity. |
+| `sources/temporal/SNR` | sources x 1 | float | Signal-to-noise ratio of each source. From raster SILo: the SD of its denoised activity over its noise, averaged over trials. |
+| `sources/temporal/kinetic_score` | sources x 1 | float | *Raster.* Result of the kinetics test: the average of the source's strongest transients one decay time constant (`params/tau_s`) after their peak, relative to the peak and divided by the indicator's exp(-1). About 1 for the indicator's kinetics, about 0 for one-frame transients, NaN with fewer than 5 transients. |
+| `sources/temporal/kinetic_n_events` | sources x 1 | integer | *Raster.* Number of transients averaged for `kinetic_score`. |
+| `sources/rejected` | — | group | *Raster.* Candidate sources that were fitted and then removed, by the kinetics test or by the evidence test. The group exists only when any were removed. They were fitted together with the kept sources, so the kept sources' traces are those of the joint fit. Their traces are not saved. |
+| `sources/rejected/seed_coords` | removed x 3 | float | Pixel at which each removed source was seeded. |
+| `sources/rejected/kinetic_score`, `kinetic_n_events` | removed x 1 | float, integer | As under `sources/temporal`. |
+| `sources/rejected/weak` | removed x 1 | 0/1 | `1` if the evidence test removed the source (too low an SNR or too few events per minute), `0` if the kinetics test did. Written with `SNR` and `event_rate` when the evidence test is on, which is the default with the network baseline. |
+| `sources/rejected/SNR`, `event_rate` | removed x 1 | float | The removed source's SNR and its events per minute. |
+| `user_rois/labels` | rois x 1 | string | Labels of the manually drawn ROIs, from `annotations/annotations.h5`. Raster SILo writes the `user_rois` group only when the session has annotations; BandSILo always writes it, with zero ROIs when there are none. |
+| `user_rois/mask` | rois x fastz x rows x cols | 0/1 | Mask of each ROI. |
+| `user_rois/F` | rois x channels x total frames | float | Fluorescence of each ROI. |
+| `user_rois/Fsvd` | rois x channels x total frames | float | ROI signal after the SVD projection. NaN from BandSILo, which does not compute it. |
+| `visualizations/mean_im` | channels x fastz x rows x cols | float | Mean registered image of each channel. From raster SILo it is NaN outside the imaged pixels. |
+| `visualizations/act_im` | fastz x rows x cols | float | Activity image in which sources were found, combined over trials. |
+| `visualizations/act_im_peaks` | sources x 3 | float | Peak of the activity image at which each kept source was seeded; `z_loc` is 0. |
+| `visualizations/F0_im` | channels x fastz x rows x cols | float | *Raster.* Baseline image: the mean over trials of each pixel's baseline (`per_trial_F0_im` in the per-trial file). NaN outside the analyzed pixels. Not written with `f0_im_trim_s=None`. |
+| `global/F` | channels x total frames | float | Fluorescence of the whole field. |
+| `frame_info/trial_num_frames` | trials x 1 | integer | Frames contributed by each analysis trial; 0 for a trial without data. |
+| `frame_info/frame_line_idxs` | total frames x 1 | integer | Raw line index of each frame, one-based (SLAP2's line numbering). |
+| `frame_info/discard_frames` | total frames x 1 | 0/1 | Frames excluded from the analysis, for example for motion. |
+| `frame_info/offlineXshifts`, `offlineYshifts` | total frames x 1 | float | Displacement of each frame found by registration, in pixels, with GIAnT-MATLAB's sign convention. From raster SILo it includes the trial's shift to the common frame. |
+| `frame_info/offlineZshifts` | total frames x 1 | float | *Band.* Axial motion found by registration. Raster SILo writes it only when the registration estimated axial motion. |
+| `frame_info/onlineXshifts`, `onlineYshifts`, `onlineZshifts` | total frames x 1 | float | Offsets applied by SLAP2's online motion correction during the recording. |
+| `frame_info/trial_alignment_affine` | trials x 2 x 3 | float | *Raster.* Map `A` from the common frame, in which sources are defined, to each trial's registered image, in zero-based pixels: `[row; col]_trial = A[:, 0:2] @ [row; col] + A[:, 2]`. A shift with rigid alignment; with patchwise alignment only the affine part of the map. NaN for trials that were not aligned. |
+| `frame_info/trial_alignment_displacement` | trials x 2 x rows x cols | float | *Raster, patchwise alignment (the default).* The full map as a displacement field: the common-frame pixel `[row, col]` is read from the trial's registered image at `[row, col] + displacement[trial, :, row, col]`. NaN for trials that were not aligned. |
+
+### `per_trial_summary.h5`
+
+Raster SILo writes this file; BandSILo does not. Its trial axis has one entry for every analysis trial of the trial table, and trials without data are NaN. Images and positions are in the common frame.
+
+```
+per_trial_summary.h5
+├── row_major                              0
+└── Path{n}/
+    ├── sources/
+    │   ├── spatial/
+    │   │   ├── per_trial_profiles         (trials x sources x fastz x rows x cols)
+    │   │   └── per_trial_coords           (trials x sources x 3 [z_loc, y_loc, x_loc])
+    │   └── temporal/
+    │       └── per_trial_SNR              (trials x sources)
+    ├── user_rois/                         (with user ROIs)
+    │   ├── per_trial_F0                   (rois x channels x trials)
+    │   └── per_trial_F0_coverage          (rois x trials)
+    └── visualizations/
+        ├── per_trial_mean_im              (trials x channels x fastz x rows x cols)
+        ├── per_trial_act_im               (trials x fastz x rows x cols)
+        ├── per_trial_act_im_peaks         (trials x max_peaks x 3 [z_loc, y_loc, x_loc])
+        ├── per_trial_num_peaks            (trials x 1)
+        └── per_trial_F0_im                (trials x channels x fastz x rows x cols)
+```
+
+`per_trial_profiles`, `per_trial_coords` and `per_trial_SNR` are each trial's footprints, centres and SNR, of which the experiment summary holds the averages. `per_trial_act_im_peaks` lists the peaks of each trial's activity image, padded with NaN to the largest count, and `per_trial_num_peaks` gives the count. `per_trial_F0_im` is each analyzed pixel's baseline averaged over the trial, leaving out `f0_im_trim_s` (1 s) at each end; `user_rois/per_trial_F0` is its mean over each ROI's mask, and `per_trial_F0_coverage` the share of the mask's pixels that have a value.
+
+The inputs (`trial_table.h5`, `*_ALIGNMENTDATA.h5`, `annotations.h5`, `bandRegLookupTable.h5`) are described field by field in [File formats](docs/source/file_formats.rst).
 
 ## Release notes: SLAP2 source extraction in Python (November 2026)
 
@@ -152,7 +307,7 @@ GIAnT-Python now processes SLAP2 raster (multi-ROI) recordings from raw data to 
 4. **Extraction** fits each source's shape (its *footprint*) and its activity over time, separating the activity of neighbours. A test of each trace's time course then rejects candidates whose transients decay faster than the indicator can; candidates with too few transients to judge are kept.
 5. **Inspection**: `giant view` shows the sources on the activity images and, for each trial, the movie, the fitted activity and what the fit left unexplained.
 
-The output files have GIAnT-MATLAB's layout, so code that reads `experiment_summary.h5` works unchanged. Without the baseline of step 2, GIAnT-Python follows GIAnT-MATLAB's method. It differs in seeding, footprints and alignment, which can each be set to GIAnT-MATLAB's behaviour, and in running its fits until they have settled where GIAnT-MATLAB stops after a fixed number of steps. Matched settings therefore give closely agreeing results, not identical ones.
+The output files have GIAnT-MATLAB's layout, so code that reads `experiment_summary.h5` works unchanged; the fields are described under [Output: the experiment summary](#output-the-experiment-summary). Without the baseline of step 2, GIAnT-Python follows GIAnT-MATLAB's method. It differs in seeding, footprints and alignment, which can each be set to GIAnT-MATLAB's behaviour, and in running its fits until they have settled where GIAnT-MATLAB stops after a fixed number of steps. Matched settings therefore give closely agreeing results, not identical ones.
 
 ### What changed relative to GIAnT-MATLAB
 
@@ -231,6 +386,16 @@ Documentation provenance.[^documentation]
 - [File formats, coordinates, and MATLAB interoperability](docs/source/file_formats.rst)
 - [Architecture and module ownership](docs/source/architecture.rst)
 - [SILo for SLAP2 raster recordings: commands, stages and file contracts](docs/source/silo.rst)
+
+## Citation
+
+If you use GIAnT, please cite:
+
+> Xie, M. E., Friedrich, J., Wirsching, E., Shibu, C. J., Seyedolmohadesin, M., Ouellette, N., Wang, T., Svoboda, K., Charles, A. S., & Podgorski, K. (2026). *GIAnT: a Glutamate Imaging Analysis Toolbox*. bioRxiv. https://doi.org/10.64898/2026.08.07.743580
+
+For SLAP2 recordings, please also cite the microscope:
+
+> Xie, M. E., Seyedolmohadesin, M., He, M., Li, L., Hao, Y. A., Flickinger, D., Gibiser, R., King, J., Driessen, K., Park, J., Peene, R. C., Loeffler, H., Nguyen, K., Tom, M., Williford, A., Swapp, J., Tononi, G., Cirelli, C., Lin, M. Z., Kimmel, B. E., Glaser, J., Golub, M. D., Charles, A. S., Svoboda, K., Jaindl, G., & Podgorski, K. (2026). *Measuring neuronal input-output operations in vivo with random access projection microscopy*. bioRxiv. https://doi.org/10.64898/2026.11.05.764682
 
 ## Support
 
