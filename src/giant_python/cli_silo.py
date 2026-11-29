@@ -133,6 +133,19 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         "solver's; 'model' is MATLAB's).",
     )
     g.add_argument(
+        "--f0-im-trim-s",
+        type=float,
+        default=None,
+        help="Per-trial F0 images (each pixel's final baseline averaged "
+        "over the trial's kept frames, for spine size): seconds left out "
+        "at each end of a trial (default 1).",
+    )
+    g.add_argument(
+        "--no-f0-images",
+        action="store_true",
+        help="No per-trial F0 images (GIAnT-MATLAB main's summaries).",
+    )
+    g.add_argument(
         "--valid-kernel",
         type=int,
         default=None,
@@ -452,6 +465,17 @@ def _value(text: str):
         return text
 
 
+def _f0_image_options(args: argparse.Namespace, values: dict) -> None:
+    """``--f0-im-trim-s`` and ``--no-f0-images`` into ``values``."""
+    trim = getattr(args, "f0_im_trim_s", None)
+    if getattr(args, "no_f0_images", False):
+        if trim is not None:
+            raise ValueError("give --f0-im-trim-s or --no-f0-images, not both")
+        values["f0_im_trim_s"] = None
+    elif trim is not None:
+        values["f0_im_trim_s"] = trim
+
+
 def params_from_args(args: argparse.Namespace) -> SiloParams:
     """SiloParams from ``--params``, ``--set`` and the explicit options."""
     values: dict = {}
@@ -482,6 +506,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         values["baseline_source"] = args.baseline
     if getattr(args, "no_trial_peaks", False):
         values["trial_peaks"] = False
+    _f0_image_options(args, values)
     if getattr(args, "baseline_dir", None) or getattr(args, "f0_ckpt", None):
         # the network's baselines given: they are the default
         values.setdefault("baseline_source", "network")

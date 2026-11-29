@@ -1406,7 +1406,7 @@ def stream(  # noqa: C901
     solve_times = {}
     from ..extraction.raster.plan import read_plan
     from ..extraction.raster.results import TrialRecord
-    from .silo_solve import results_attrs, solve_hash
+    from .silo_solve import results_attrs, solve_hash, with_f0_frames
 
     sp = params.solver_params()
     options = execution.solver_options()
@@ -1506,7 +1506,13 @@ def stream(  # noqa: C901
                     )
                 extracted = trial.frame_lines.size >= params.min_frames
                 subs = (
-                    trial_subproblems(plan, trial, sp, tb) if extracted else []
+                    with_f0_frames(
+                        trial_subproblems(plan, trial, sp, tb),
+                        trial.discard,
+                        params,
+                    )
+                    if extracted
+                    else []
                 )
                 attrs = results_attrs(
                     _ContainerView(
