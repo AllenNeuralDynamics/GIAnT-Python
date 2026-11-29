@@ -119,7 +119,12 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
             [bool(x) for x in tr.get("call", [False] * len(q_best))]
         )
         order = np.lexsort((-t_best, q_best, ~call))
-        picked += [int(k) for k in order if np.isfinite(q_best[k])][:top]
+        marked = set(picked)
+        picked += [
+            int(k)
+            for k in order
+            if np.isfinite(q_best[k]) and int(k) not in marked
+        ][:top]
     seen: list = []
     for k in picked:
         if k not in seen:

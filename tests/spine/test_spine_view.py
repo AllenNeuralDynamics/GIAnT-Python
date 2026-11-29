@@ -781,6 +781,9 @@ def test_pick_sources_takes_the_calls_first():
     }
     src = {"n": 4, "trends": {"f0": tr}, "marks": {"by_source": {"0": {}}}}
     assert pick_sources(src, "f0", 3) == [0, 3, 2, 1]
+    # a marked call does not take one of the top places
+    src["marks"] = {"by_source": {"3": {}}}
+    assert pick_sources(src, "f0", 1) == [3, 2]
     assert primary_image(["f0_net", "f0_gain"], "f0_net") == "f0_net"
     assert primary_image(["f0_net", "f0_gain"], "gone") == "f0_gain"
     assert primary_image(["f0_net", "f0_gain"]) == "f0_gain"
