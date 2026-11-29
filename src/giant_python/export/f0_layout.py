@@ -143,7 +143,9 @@ def _dim_pairs(first: np.ndarray, both_zero: np.ndarray, n_valid: np.ndarray):
     return np.flatnonzero(dim), float(limit)
 
 
-def pulse_statistics(samples, nxt: np.ndarray) -> dict:
+def pulse_statistics(
+    samples, nxt: np.ndarray, line_start=None, line_end=None
+) -> dict:
     """Single-photon pulses measured on dim pairs of consecutive samples.
 
     A photon's pulse falls into one sample, or is split between a sample
@@ -154,6 +156,12 @@ def pulse_statistics(samples, nxt: np.ndarray) -> dict:
     + x_b``, and it is split when both are non-zero, by the fraction
     ``x_a / (x_a + x_b)``.
 
+    A line can hold samples that are not raster slots (their positions are
+    gaps in ``slot_pos``), and a pulse can be split with such a sample
+    unseen. A pair is therefore used only when the sample before ``a`` and
+    the one after ``b`` are either slots or do not exist, because ``a``
+    starts or ``b`` ends the line.
+
     Parameters
     ----------
     samples : torch.Tensor of int16
@@ -162,6 +170,10 @@ def pulse_statistics(samples, nxt: np.ndarray) -> dict:
     nxt : ndarray of int
         Each slot's next slot on its line, -1 for none
         (:func:`giant_python.registration.stats.gain.next_slots`).
+    line_start, line_end : ndarray of bool, optional
+        Whether each slot is the first, or the last, sample of its line.
+        Default: a slot that no slot precedes starts its line and one that
+        none follows ends it (lines of raster slots only).
 
     Returns
     -------
@@ -182,6 +194,14 @@ def pulse_statistics(samples, nxt: np.ndarray) -> dict:
     prev = np.full(n_slots, -1, dtype=np.int64)
     prev[second] = first
     before, after = prev[first], nxt[second]
+    # the pair's outer neighbours must be seen, or not exist
+    seen = np.ones(first.size, dtype=bool)
+    if line_start is not None:
+        seen &= (before >= 0) | np.asarray(line_start, dtype=bool)[first]
+    if line_end is not None:
+        seen &= (after >= 0) | np.asarray(line_end, dtype=bool)[second]
+    first, second = first[seen], second[seen]
+    before, after = before[seen], after[seen]
     out = {
         "height_single": np.zeros((n_ch, HEIGHT_BINS), np.int64),
         "height_split": np.zeros((n_ch, HEIGHT_BINS), np.int64),
@@ -323,7 +343,14 @@ def trial_layout(
     stats = slot_statistics(
         samples[:, torch.from_numpy(slots).to(samples.device)]
     )
-    pulses = pulse_statistics(samples, np.where(plane, nxt_all, -1))
+    last_pos = layout.n_per_channel[layout.slot_line - 1] - 1
+    line_end = layout.slot_pos == last_pos
+    pulses = pulse_statistics(
+        samples,
+        np.where(plane, nxt_all, -1),
+        layout.slot_pos == 0,
+        line_end,
+    )
     p = layout.lines_per_cycle
     dt = int(source.dt)
     attrs = {
@@ -361,6 +388,7 @@ def trial_layout(
         "slots/pos": layout.slot_pos[slots].astype(np.int32),
         "slots/pixel": at[slots].astype(np.int32),
         "slots/next": nxt.astype(np.int32),
+        "slots/line_end": line_end[slots].astype(np.uint8),
         "slots/mean": stats["mean"],
         "slots/zero_share": stats["zero_share"],
         "slots/valid_share": stats["valid_share"],

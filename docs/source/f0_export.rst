@@ -301,6 +301,9 @@ dataset                        shape, type            content
 ``slots/pos``                  (slot,) int32          position of the slot among its line's samples
 ``slots/pixel``                (slot,) int32          the slot's raw pixel, an index into ``pixels``
 ``slots/next``                 (slot,) int32          the slot sampled right after it on its line (-1: none)
+``slots/line_end``             (slot,) uint8          1 if it is its line's last sample; a slot without a
+                                                      next that is not, is followed by a sample outside the
+                                                      file (not on the raster, or outside the window)
 ``slots/index``                (slot,) int64          the slot's index in the recording's raster
 ``slots/mean``                 (channel, slot)        mean of the slot's valid samples over the trial
 ``slots/zero_share``           (channel, slot)        share of its valid samples that are 0
@@ -339,7 +342,9 @@ their cycles, so that two pulses rarely coincide; a recording with fewer
 than 64 such pairs uses its dimmest 5% and records their zero share): a
 cycle in which the pair is not zero while the samples before and after it
 on the line are zero holds one whole pulse, of height ``x_a + x_b``, split
-when both are non-zero, by ``x_a / (x_a + x_b)``. Pulses of the pair's later
+when both are non-zero, by ``x_a / (x_a + x_b)``. A pair next to a sample
+that is not a raster slot is not used (a pulse split with that sample would
+be counted truncated). Pulses of the pair's later
 slot that are split leave the pair and are not counted, so the share of
 split pulses among the counted ones is ``p / (2 - p)`` for a split
 probability ``p``. On 780125 (channel 1): 2.7 million pulses, mean height

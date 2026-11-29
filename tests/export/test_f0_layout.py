@@ -256,6 +256,47 @@ def test_pulse_statistics_recover_the_pulses():
     assert abs(np.nanmean(stats["mean"][0, slot_line <= 30]) - 2.2) < 0.1
 
 
+def test_pairs_next_to_unseen_samples_are_left_out():
+    """A line with a sample that is not a raster slot: a pulse split with
+    it would be counted truncated, so the pairs beside the gap are not
+    used."""
+    rng = np.random.default_rng(2)
+    # one line of six samples; the one at position 3 is not a raster slot
+    slot_line = np.ones(5, dtype=np.int64)
+    slot_pos = np.array([0, 1, 2, 4, 5])
+    nxt = next_slots(slot_line, slot_pos)
+    assert list(nxt) == [1, 2, -1, 4, -1]
+    x = (rng.random((5, 2000)) < 0.02) * 100
+    samples = torch.from_numpy(x.astype(np.int16))[None]
+    naive = pulse_statistics(samples, nxt)
+    assert naive["pairs"][0] == 3
+    out = pulse_statistics(samples, nxt, slot_pos == 0, slot_pos == 5)
+    # (0, 1) only: the sample after 2 and the one before 4 are unseen
+    assert out["pairs"][0] == 1
+    alone = x[2] == 0
+    assert out["pair_cycles"][0] == alone.sum()
+    one = (x[0] > 0) ^ (x[1] > 0)
+    assert out["height_single"][0].sum() == (one & alone).sum()
+    both = (x[0] > 0) & (x[1] > 0)
+    assert out["height_split"][0].sum() == (both & alone).sum()
+
+
+def test_layout_file_marks_line_ends(patched, tmp_path):
+    """``slots/line_end`` tells a line's last sample from a slot whose next
+    sample is not a slot of the file."""
+    layout, table, _ = patched
+    export_layouts(table, tmp_path)
+    lay = read_layout(tmp_path / "E1T1DMD1_F0LAYOUT.h5")
+    idx = lay["slots/index"]
+    last = (
+        layout.slot_pos[idx]
+        == layout.n_per_channel[layout.slot_line[idx] - 1] - 1
+    )
+    assert np.array_equal(lay["slots/line_end"].astype(bool), last)
+    # the synthetic lines hold raster slots only: no next means a line end
+    assert np.array_equal(lay["slots/next"] < 0, last)
+
+
 def test_pulse_statistics_without_dim_pairs():
     """Bright recordings fall back on their dimmest pairs and say so."""
     rng = np.random.default_rng(1)
