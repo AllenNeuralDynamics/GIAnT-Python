@@ -266,6 +266,7 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``::
        │   └── F                            (rois x channels x total frames)
        ├── visualizations/
        │   ├── mean_im                      (channels x fastz x rows x cols)
+       │   ├── F0_im                        (channels x fastz x rows x cols; F0 images only)
        │   ├── act_im                       (fastz x rows x cols)
        │   └── act_im_peaks                 (sources x 3 [z_loc, y_loc, x_loc])
        ├── global/
@@ -298,8 +299,12 @@ data are represented by NaN slices::
        │   └── spatial/
        │       ├── per_trial_profiles       (trials x sources x fastz x rows x cols)
        │       └── per_trial_coords         (trials x sources x 3 [z_loc, y_loc, x_loc])
+       ├── user_rois/                       (F0 images only)
+       │   ├── per_trial_F0                 (rois x channels x trials)
+       │   └── per_trial_F0_coverage        (rois x trials)
        └── visualizations/
            ├── per_trial_mean_im            (trials x channels x fastz x rows x cols)
+           ├── per_trial_F0_im              (trials x channels x fastz x rows x cols; F0 images only)
            ├── per_trial_act_im             (trials x fastz x rows x cols)
            ├── per_trial_act_im_peaks       (trials x max_peaks x 3 [z_loc, y_loc, x_loc])
            └── per_trial_num_peaks          (trials x 1)
@@ -839,6 +844,12 @@ SNR values are serialized as NaN.
      - channels x fastz x rows x cols
      - numeric
      - Mean registered image per channel / Z slice.
+   * - ``Path{n}/visualizations/F0_im``
+     - channels x fastz x rows x cols
+     - single
+     - Mean over trials of ``per_trial_F0_im`` (raster SILo with F0 images,
+       ``f0_im_trim_s``; GIAnT-MATLAB's spine-size branch). NaN outside the
+       selected pixels and for channels not analyzed.
    * - ``Path{n}/visualizations/act_im``
      - fastz x rows x cols
      - numeric
@@ -939,6 +950,24 @@ data have NaN slices. Coordinates use **0-indexed**
      - trials x channels x fastz x rows x cols
      - numeric
      - Trial-aligned mean registered image per channel / Z slice.
+   * - ``Path{n}/visualizations/per_trial_F0_im``
+     - trials x channels x fastz x rows x cols
+     - single
+     - Each selected pixel's final baseline (F0) averaged over the trial's
+       kept frames, less ``f0_im_trim_s`` (1 s) at each end; the mean over
+       the subproblems that hold the pixel. NaN outside the selected pixels,
+       for channels not analyzed and for trials without extraction. Raster
+       SILo with F0 images (GIAnT-MATLAB's spine-size branch).
+   * - ``Path{n}/user_rois/per_trial_F0``
+     - rois x channels x trials
+     - double
+     - Mean of ``per_trial_F0_im`` over each user ROI's mask (pixels with a
+       value).
+   * - ``Path{n}/user_rois/per_trial_F0_coverage``
+     - rois x trials
+     - double
+     - Share of each ROI's mask pixels with an F0 value in the activity
+       channel.
    * - ``Path{n}/visualizations/per_trial_act_im``
      - trials x fastz x rows x cols
      - numeric

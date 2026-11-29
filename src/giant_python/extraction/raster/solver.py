@@ -191,6 +191,9 @@ class SubproblemResult:
     baseline : ndarray of shape (channels, pixels, frames) or None
     info : dict
         Per fit: iterations, loss, convergence and seconds.
+    f0_image : ndarray of shape (channels, pixels) or None
+        Each pixel's final baseline averaged over the subproblem's
+        ``f0_frames`` (None without them).
     """
 
     footprints: np.ndarray
@@ -200,6 +203,7 @@ class SubproblemResult:
     snr: np.ndarray
     baseline: np.ndarray | None = None
     info: dict = field(default_factory=dict)
+    f0_image: np.ndarray | None = None
 
 
 def estimate_photon_scale(y: np.ndarray, finv: np.ndarray) -> float:
@@ -541,9 +545,28 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 snr=snr[i],
                 baseline=np.stack(base) if opt.keep_baseline else None,
                 info=info[i],
+                f0_image=_f0_image(base, subs[i].f0_frames),
             )
         )
     return results
+
+
+def _f0_image(base: list, frames) -> np.ndarray | None:
+    """Each channel's final baseline (pixels x frames) averaged over
+    ``frames`` (channels x pixels); None without frames."""
+    if frames is None:
+        return None
+    frames = np.asarray(frames, dtype=bool).ravel()
+    n_t = np.asarray(base[0]).shape[1]
+    if frames.size != n_t:
+        raise ValueError(
+            f"f0_frames has {frames.size} frames; the subproblem has {n_t}"
+        )
+    if not frames.any():
+        return np.full((len(base), np.asarray(base[0]).shape[0]), np.nan)
+    return np.stack(
+        [np.asarray(b, dtype=np.float64)[:, frames].mean(axis=1) for b in base]
+    )
 
 
 def solve_subproblems(
@@ -611,6 +634,11 @@ class TrialResult:
         Over the trial's selected pixels, in column-major order.
     events, ls, f0 : ndarray of shape (channels, sources, frames)
     snr : ndarray of shape (sources,)
+    f0_image : ndarray of shape (channels, pixels) or None
+        Each selected pixel's final baseline averaged over the trial's
+        kept frames: the mean over the subproblems that hold the pixel
+        (NaN where none does); None when the subproblems have no F0
+        images.
     """
 
     footprints: np.ndarray
@@ -618,6 +646,7 @@ class TrialResult:
     ls: np.ndarray
     f0: np.ndarray
     snr: np.ndarray
+    f0_image: np.ndarray | None = None
 
 
 def _check_placement(index, count: int, size: int, what: str) -> None:
@@ -648,7 +677,10 @@ def assemble_results(
 
     Each subproblem's ``pixels`` and ``sources`` say where its footprints
     and traces go. Footprints and SNR do not depend on the scale; events,
-    least squares and F0 go back to movie units.
+    least squares and F0 go back to movie units. The F0 images of
+    subproblems that share a pixel are averaged (in network gain modes
+    each has its own gain there); there is a trial F0 image only when
+    every subproblem has one.
     """
     if len(subs) != len(results) or not results:
         raise ValueError(
@@ -660,6 +692,9 @@ def assemble_results(
     shape = (n_ch, n_sources, n_t)
     ev, ls, f0 = (np.full(shape, np.nan) for _ in range(3))
     snr = np.full(n_sources, np.nan)
+    with_image = all(r.f0_image is not None for r in results)
+    img_sum = np.zeros((n_ch, n_pixels))
+    img_n = np.zeros(n_pixels)
     for sb, r in zip(subs, results):
         if sb.pixels is None or sb.sources is None:
             raise ValueError(
@@ -683,12 +718,26 @@ def assemble_results(
         ls[:, sb.sources] = r.ls
         f0[:, sb.sources] = r.f0
         snr[sb.sources] = r.snr
+        if with_image:
+            img = np.asarray(r.f0_image, dtype=np.float64)
+            if img.shape != (n_ch, r.footprints.shape[0]):
+                raise ValueError(
+                    f"a result's f0_image is {img.shape}; its channels and "
+                    f"pixels give {(n_ch, r.footprints.shape[0])}"
+                )
+            img_sum[:, sb.pixels] += img
+            img_n[sb.pixels] += 1
+    image = None
+    if with_image:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            image = np.where(img_n > 0, img_sum / img_n, np.nan) * photon_scale
     return TrialResult(
         footprints=h,
         events=ev * photon_scale,
         ls=ls * photon_scale,
         f0=f0 * photon_scale,
         snr=snr,
+        f0_image=image,
     )
 
 
@@ -704,6 +753,8 @@ class TrialActivity:
         in MATLAB).
     f0 : ndarray of shape (channels, sources, frames)
     snr : ndarray of shape (sources,)
+    f0_image : ndarray of shape (channels, pixels) or None
+        As :attr:`TrialResult.f0_image`.
     """
 
     footprints: np.ndarray
@@ -712,6 +763,7 @@ class TrialActivity:
     ls: np.ndarray
     f0: np.ndarray
     snr: np.ndarray
+    f0_image: np.ndarray | None = None
 
 
 def conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
@@ -755,4 +807,5 @@ def process_result(
         ls=ls,
         f0=trial.f0,
         snr=trial.snr,
+        f0_image=trial.f0_image,
     )

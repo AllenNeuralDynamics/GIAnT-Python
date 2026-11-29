@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import os
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Union
@@ -388,6 +389,7 @@ def _write_path(  # noqa: C901
     profile_sum = np.zeros((sel_rows.size, n_kept))
     n_profile = 0
     per_trial_fp: dict = {}
+    f0_trials: dict = {}
     off = 0
     for t in range(n_trials):
         n = int(counts[t])
@@ -423,6 +425,8 @@ def _write_path(  # noqa: C901
             if rec.roi_fsvd.size:
                 rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
         act = out.activity
+        if act is not None and act.f0_image is not None:
+            f0_trials[t] = act.f0_image
         if act is None and temporal:
             # a trial loaded but not extracted: NaN, as MATLAB's arrays
             slab = np.full((n, num_channels, n_kept), np.nan)
@@ -489,6 +493,22 @@ def _write_path(  # noqa: C901
         f"{name}/visualizations/mean_im",
         mean_im.transpose(2, 0, 1)[:, None],
     )
+    f0_stack = _f0_stack(
+        f0_trials,
+        n_trials,
+        (sel_rows, sel_cols),
+        (h, w),
+        num_channels,
+        ordered,
+    )
+    if f0_stack is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            f0_im = np.nanmean(f0_stack, axis=0)  # all-NaN pixels: NaN
+        ew.put(
+            f"{name}/visualizations/F0_im",
+            f0_im.astype(np.float32).transpose(2, 0, 1)[:, None],
+        )
     ew.put(
         f"{name}/visualizations/act_im",
         np.asarray(plan.act_im, dtype=np.float64)[None],
@@ -553,7 +573,16 @@ def _write_path(  # noqa: C901
             )
 
     _write_per_trial(
-        pw, name, result, n_trials, kept, per_trial_fp, snr, write_sources
+        pw,
+        name,
+        result,
+        n_trials,
+        kept,
+        per_trial_fp,
+        snr,
+        write_sources,
+        f0_stack,
+        int(ordered[0]),
     )
 
 
@@ -586,6 +615,67 @@ def _peaks_to_consensus(plan, t: int, peaks: np.ndarray) -> np.ndarray:
     return peaks[:, 1:3] - shift
 
 
+def _f0_stack(f0_trials, n_trials, pixels, shape, num_channels, ordered):
+    """The trials' F0 images ``(trials, rows, cols, channels)`` (float32,
+    file channel order) from each trial's ``f0_image`` (analyzed channels
+    in analysis order x selected pixels); NaN outside the selected pixels,
+    for channels not analyzed and for trials without one. None when no
+    trial has one."""
+    if not f0_trials:
+        return None
+    rows, cols = pixels
+    h, w = shape
+    stack = np.full((n_trials, h, w, num_channels), np.nan, np.float32)
+    for t, img in f0_trials.items():
+        img = np.asarray(img, dtype=np.float64)
+        if img.shape[1] != rows.size:
+            raise ValueError(
+                f"trial {t}: an F0 image of {img.shape[1]} pixels; the plan "
+                f"selects {rows.size}"
+            )
+        for c in range(img.shape[0]):
+            stack[t, rows, cols, int(ordered[c])] = img[c]
+    return stack
+
+
+def _user_roi_f0(masks, f0_stack, activity_index):
+    """Each user ROI's mean F0 over its mask per channel and trial
+    ``(rois, channels, trials)`` and the share of its mask pixels with an
+    F0 value in the activity channel ``(rois, trials)``
+    (GIAnT-MATLAB's ``user_rois/per_trial_F0`` and
+    ``per_trial_F0_coverage``)."""
+    n_trials, h, w, n_ch = f0_stack.shape
+    n_rois = len(masks)
+    mean = np.full((n_rois, n_ch, n_trials), np.nan)
+    coverage = np.zeros((n_rois, n_trials))
+    flat = f0_stack.reshape(n_trials, h * w, n_ch)
+    for r, mask in enumerate(masks):
+        m = np.asarray(mask, dtype=bool)
+        if m.shape != (h, w) or not m.any():
+            continue
+        vals = flat[:, m.ravel(), :].astype(np.float64)  # trials, px, ch
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean[r] = np.nanmean(vals, axis=1).T
+        coverage[r] = np.isfinite(vals[:, :, activity_index]).mean(axis=1)
+    return mean, coverage
+
+
+def _write_f0(pw: _Writer, name: str, masks, f0_stack, activity_index):
+    """The per-trial summary's F0 images and the user ROIs' F0 (nothing
+    without F0 images)."""
+    if f0_stack is None:
+        return
+    pw.put(
+        f"{name}/visualizations/per_trial_F0_im",
+        f0_stack.transpose(0, 3, 1, 2)[:, :, None],
+    )
+    if masks:
+        roi_f0, coverage = _user_roi_f0(masks, f0_stack, activity_index)
+        pw.put(f"{name}/user_rois/per_trial_F0", roi_f0)
+        pw.put(f"{name}/user_rois/per_trial_F0_coverage", coverage)
+
+
 def _write_per_trial(
     pw: _Writer,
     name: str,
@@ -595,8 +685,12 @@ def _write_per_trial(
     per_trial_fp: dict,
     snr: np.ndarray,
     write_sources: bool,
+    f0_stack: Optional[np.ndarray] = None,
+    activity_index: int = 0,
 ) -> None:
-    """Write one path's group of the per-trial summary."""
+    """Write one path's group of the per-trial summary (with the trials'
+    F0 images and the user ROIs' F0 when ``f0_stack`` is given;
+    ``activity_index`` is the zero-based file channel of the activity)."""
     plan = result.plan
     h, w = plan.shape
     act_aligned = np.full((n_trials, h, w), np.nan)
@@ -613,6 +707,7 @@ def _write_per_trial(
         mean_aligned.transpose(0, 3, 1, 2)[:, :, None],
     )
     pw.put(f"{name}/visualizations/per_trial_act_im", act_aligned[:, None])
+    _write_f0(pw, name, result.roi_masks, f0_stack, activity_index)
     peaks = (
         plan.trial_peaks if result.trial_peaks is None else result.trial_peaks
     )

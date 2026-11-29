@@ -148,6 +148,7 @@ def written(tmp_path):
         footprint_variance="model",
         seed_fit="matlab",
         seed_merge_px=0.0,
+        f0_im_trim_s=None,
     ).to_matlab(C, 80.0, 4, "a", "b")
     exp, per = tmp_path / "experiment_summary.h5", tmp_path / "per.h5"
     write_summaries(exp, per, [result, None], params, N_TRIALS, C, 2)

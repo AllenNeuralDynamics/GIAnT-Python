@@ -491,11 +491,13 @@ class SiloParams:
     GIAnT-MATLAB main's ``setParams('SILo')`` for SLAP2 (``isSLAP2``), with
     its modality defaults resolved (``peakth`` 3, ``minKineticScore`` 0.2,
     ``photonScale`` 25); the footprint fit's variance term is the solver's
-    default (``footprint_variance='model'`` gives MATLAB's loss), and the
-    footprints' support is 5 x 5 (``valid_kernel=3`` is MATLAB's). MATLAB's
-    names are given in brackets; :meth:`to_matlab` returns the ``params``
-    struct that SILo saves. The stages' own parameter types are derived
-    with :meth:`plan_params`, :meth:`load_params`, :meth:`solver_params` and
+    default (``footprint_variance='model'`` gives MATLAB's loss), the
+    footprints' support is 5 x 5 (``valid_kernel=3`` is MATLAB's), and the
+    summaries hold per-trial F0 images (``f0_im_trim_s=None`` leaves them
+    out, as MATLAB main does). MATLAB's names are given in brackets;
+    :meth:`to_matlab` returns the ``params`` struct that SILo saves. The
+    stages' own parameter types are derived with :meth:`plan_params`,
+    :meth:`load_params`, :meth:`solver_params` and
     :meth:`localization_params`.
 
     ``baseline_source`` chooses the baseline of the whole run, and with it
@@ -714,6 +716,15 @@ class SiloParams:
     min_frames : int
         Trials with fewer frames are loaded but not source-extracted
         (MATLAB's ``minFrames``).
+    f0_im_trim_s : float or None
+        Per-trial F0 images: each selected pixel's final baseline averaged
+        over the trial's kept frames, leaving out this many seconds at
+        each end, where the baseline fit is biased (a trial too short for
+        the trim is averaged whole). The summaries then hold
+        ``visualizations/per_trial_F0_im`` and ``F0_im`` and the user
+        ROIs' ``per_trial_F0`` (GIAnT-MATLAB's spine-size branch,
+        ``F0imTrim_s``), the resting brightness that spine sizes are read
+        from. None: no F0 images (GIAnT-MATLAB main). Default 1.
     user_rois : bool
         Read the session's ``annotations/annotations.h5`` (soma masks and
         user ROIs; ``drawUserRois``). ROIs are never drawn here: without a
@@ -776,6 +787,7 @@ class SiloParams:
     min_source_event_rate: Optional[float] = None
     evidence_margin: Optional[float] = 2.0
     min_frames: int = 100
+    f0_im_trim_s: Optional[float] = 1.0
     user_rois: bool = True
 
     def __post_init__(self) -> None:
@@ -839,6 +851,7 @@ class SiloParams:
                 raise ValueError(f"{name} must be a bool")
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
         self._seed_defaults()
+        self._check_f0_images()
         self._solver_defaults()
         _choice(
             "inter_trial_alignment",
@@ -867,6 +880,11 @@ class SiloParams:
         ].items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, value)
+
+    def _check_f0_images(self) -> None:
+        """Reject an F0 image trim that is not a nonnegative number."""
+        if self.f0_im_trim_s is not None:
+            _nonnegative("f0_im_trim_s", self.f0_im_trim_s)
 
     def _seed_defaults(self) -> None:
         """Take the seed fit's defaults from the plan stage (one default)."""
@@ -1313,7 +1331,13 @@ _STAGE_FIELDS_ADDED = {
         "valid_kernel": 3,
     },
     "prepare": {"baseline_source": "median"},
-    "solve": {"baseline_mode": "fit", "valid_kernel": 3},
+    "solve": {
+        "baseline_mode": "fit",
+        "valid_kernel": 3,
+        # per-trial F0 images (results files without them stay current
+        # for runs that do not make them)
+        "f0_im_trim_s": None,
+    },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
 
@@ -1365,6 +1389,7 @@ _PYTHON_ONLY = {
     "seed_false_per_field": ("seedFalsePerField", 1.0),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
+    "f0_im_trim_s": ("F0imTrim_s", None),
 }
 
 

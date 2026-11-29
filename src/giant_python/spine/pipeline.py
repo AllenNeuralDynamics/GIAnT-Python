@@ -10,8 +10,9 @@ Inputs:
   files and the motion-correction folder they were predicted from.
 
 Images: the run's per-trial mean images (``mean_ch<c>``), the run's own
-per-trial F0 images where it has them (``f0_silo_ch<c>``, GIAnT-MATLAB's
-spine-size branch), and the network's per-trial F0 images (``f0_net``).
+per-trial F0 images where it has them (``f0_silo_ch<c>``: raster
+``giant silo`` runs and GIAnT-MATLAB's spine-size branch), and the
+network's per-trial F0 images (``f0_net``).
 The network images take minutes (every trial's baseline is read); they are
 cached per path under a key of their inputs' identities and settings, so a
 rerun with other readout settings reuses them.

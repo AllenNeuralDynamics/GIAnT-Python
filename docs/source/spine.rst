@@ -36,7 +36,13 @@ frame:
     example 2 in some external recordings) includes activity.
 ``f0_silo_ch<c>``
     The run's own per-trial F0 images, where the run has them
-    (``per_trial_F0_im``, GIAnT-MATLAB's spine-size branch).
+    (``per_trial_F0_im``: raster ``giant silo`` runs make them by default,
+    ``--f0-im-trim-s``, as GIAnT-MATLAB's spine-size branch does). Each
+    selected pixel's final baseline averaged over the trial's kept frames,
+    less 1 s at each end; in a run with the network's baseline (N1) that is
+    the network's baseline times the solver's gain, the same quantity as
+    ``f0_gain`` but averaged at the analysis rate, with no baseline files
+    or work folder needed.
 ``f0_net``
     The network's baseline averaged over each trial's kept frames: frames
     SiLo discards for motion (from the alignment file's ``recNegErr``) and
