@@ -429,3 +429,31 @@ def test_tied_brightness_end_to_end():
     counts = info["null"]["counts"]
     assert counts.size >= 2 and counts.min() >= 500
     assert counts[0] * (1 - 0.995) >= 2.5  # several values above the q99.5
+
+
+@pytest.mark.parametrize("t", [1, 5])
+def test_trial_too_short_for_the_null_is_left_out(t):
+    """A trial of a few frames (no pixel has enough frames for the noise
+    model) is left out of localization with a warning, as a trial without
+    valid pixels, instead of failing SILo."""
+    rng = np.random.default_rng(9)
+    base = np.full((t, 30, 30), 16.0, np.float32)
+    movie = (base + 4 * rng.standard_normal(base.shape)).astype(np.float32)
+    p = RasterLocalizationParams(null="bootstrap")
+    with pytest.warns(UserWarning, match="left out of localization"):
+        loc = localize_sources(movie, None, p, base, find_peaks=True)
+    assert not loc.valid.any()
+    assert np.isnan(loc.act_im).all() and np.isnan(loc.summary).all()
+    assert loc.peaks.shape == (0, 4)
+
+
+def test_noise_model_raises_null_unavailable():
+    """The noise model's refusal is a NullUnavailable (a ValueError)."""
+    from giant_python.extraction.raster.null import NullUnavailable
+
+    rng = np.random.default_rng(1)
+    r = rng.standard_normal((3, 400)).astype(np.float32)
+    b = np.full_like(r, 10.0)
+    with pytest.raises(NullUnavailable, match="too few imaged pixels"):
+        noise_model(r, b, np.ones_like(r), np.arange(400), (20, 20))
+    assert issubclass(NullUnavailable, ValueError)

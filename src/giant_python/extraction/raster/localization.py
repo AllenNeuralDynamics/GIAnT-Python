@@ -429,6 +429,19 @@ def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return s
 
 
+def _left_out(shape2d, find_peaks: bool, reason) -> RasterLocalization:
+    """The localization of a trial left out of seeding: no valid pixels, a
+    NaN activity image (as a trial without valid pixels; SILo's valid trials
+    then leave it out). Used when the bootstrap null cannot be measured, e.g.
+    for a trial of a single frame."""
+    warnings.warn(f"Trial left out of localization: {reason}")
+    empty = np.full(shape2d, np.nan)
+    peaks = np.zeros((0, 4)) if find_peaks else None
+    return RasterLocalization(
+        empty, empty.copy(), peaks, np.zeros(shape2d, bool)
+    )
+
+
 def localize_sources(  # noqa: C901
     movie: np.ndarray,
     var_factor: np.ndarray | None = None,
@@ -536,10 +549,13 @@ def localize_sources(  # noqa: C901
     # high-pass in time (before the spatial filter, to avoid edge artifacts)
     y -= imb
     if p.null == "bootstrap":
-        from .null import noise_model
+        from .null import NullUnavailable, noise_model
 
         noise_frames = np.flatnonzero((~nans).any(axis=(1, 2)))[:1000]
-        noise = noise_model(y, imb, vf_raw, vidx, shape[1:], noise_frames)
+        try:
+            noise = noise_model(y, imb, vf_raw, vidx, shape[1:], noise_frames)
+        except NullUnavailable as exc:
+            return _left_out(movie.shape[1:], find_peaks, exc)
 
     with np.errstate(invalid="ignore"):
         std = np.sqrt(
@@ -561,11 +577,14 @@ def localize_sources(  # noqa: C901
     del imf, flat
     info["sd_u"] = sd_u
     if p.null == "bootstrap":
-        from .null import null_calibration
+        from .null import NullUnavailable, null_calibration
 
-        sk, info["null"] = null_calibration(
-            sk, imb, vf_raw, std, nans, valid, vidx, noise, p, sd_u
-        )
+        try:
+            sk, info["null"] = null_calibration(
+                sk, imb, vf_raw, std, nans, valid, vidx, noise, p, sd_u
+            )
+        except NullUnavailable as exc:
+            return _left_out(movie.shape[1:], find_peaks, exc)
         del imb, vf, vf_raw, std
 
     summary = summary_image(sk, valid)
