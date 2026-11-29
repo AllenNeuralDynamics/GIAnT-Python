@@ -1,7 +1,8 @@
 File formats
 ============
 
-This reference describes Python BandSILo outputs and the external
+This reference describes the outputs of Python BandSILo and raster SILo and
+the external
 `GIAnT-MATLAB <https://github.com/AllenNeuralDynamics/GIAnT-MATLAB>`_
 schemas used to interpret pre-registered inputs. The full external field
 reference is retained even where Python does not consume or emit a field.
@@ -28,7 +29,10 @@ data emits NaNs, not fabricated fits.
 Raster SILo (:doc:`silo`) writes ``experiment_summary.h5`` and
 ``per_trial_summary.h5`` in GIAnT-MATLAB's schema, column-major
 (``row_major`` 0), as MATLAB's ``saveExperimentSummaryH5`` and
-``savePerTrialSummaryH5`` do; the band schema below does not apply to them.
+``savePerTrialSummaryH5`` do. The trees and field tables below cover both
+producers and mark the fields that only one of them writes; the write
+behavior described above (zero-ROI datasets, NaN ``Fsvd``,
+``annotation_enabled``) is BandSILo's.
 Python BandSILo does not emit ``per_trial_summary.h5``. Band registration products and the band
 lookup table are **external inputs**, not Python-generated outputs. Python
 loads existing trial tables; raster registration rewrites only their
@@ -46,7 +50,8 @@ HDF5 layout
 
 The implemented codecs use `h5py <https://www.h5py.org/>`_. New Python band
 summary and annotation files set ``row_major`` to ``1``: the logical
-dimensions below then match each dataset's h5py ``shape``. MATLAB files set
+dimensions below then match each dataset's h5py ``shape``. MATLAB files, and
+raster SILo's summaries, set
 ``row_major`` to ``0`` or omit it; their dimension tuples follow MATLAB
 ``size()``. The shared decoder inspects the flag and reverses multidimensional
 axes as needed to recover logical orientation.
@@ -242,10 +247,11 @@ Experiment summary
 Source extraction (Source Identification by Activity Localization; SILo)
 writes ``experiment_summary.h5`` with extracted sources and experiment data.
 The ``total frames`` axis stitches trials from that path in time. The models
-are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``::
+are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``.
+*band* and *raster* mark what only BandSILo or only raster SILo writes::
 
    experiment_summary.h5
-   ├── row_major
+   ├── row_major                            1 from BandSILo, 0 from raster SILo
    ├── params/
    └── Path{n}/
        ├── Z_depths                         (fastz x 1)
@@ -255,40 +261,88 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``::
        │   │   ├── dF_denoised              (sources x channels x total frames)
        │   │   ├── events                   (sources x channels x total frames)
        │   │   ├── F0                       (sources x channels x total frames)
-       │   │   └── SNR                      (sources x 1)
-       │   └── spatial/
-       │       ├── profiles                 (sources x fastz x rows x cols)
-       │       └── coords                   (sources x 3 [z_loc, y_loc, x_loc])
-       ├── user_rois/                       [attribute: annotation_enabled]
+       │   │   ├── SNR                      (sources x 1)
+       │   │   ├── kinetic_score            (sources x 1; raster)
+       │   │   └── kinetic_n_events         (sources x 1; raster)
+       │   ├── spatial/
+       │   │   ├── profiles                 (sources x fastz x rows x cols)
+       │   │   ├── coords                   (sources x 3 [z_loc, y_loc, x_loc])
+       │   │   └── spot_id                  (sources x 1; raster)
+       │   ├── spots/                       (raster; one entry per spot) [attributes: labels, settings]
+       │   │   ├── label                    (spots x 1)
+       │   │   ├── n_sources                (spots x 1)
+       │   │   ├── event_corr               (spots x 1)
+       │   │   ├── n_events                 (spots x 1)
+       │   │   ├── K                        (spots x 1)
+       │   │   ├── power                    (spots x 1)
+       │   │   ├── bic_gain                 (spots x 1)
+       │   │   ├── cloud_major_px           (spots x 1)
+       │   │   ├── cloud_minor_px           (spots x 1)
+       │   │   ├── center_row               (spots x 1)
+       │   │   └── center_col               (spots x 1)
+       │   └── rejected/                    (raster; only when sources were removed)
+       │       ├── seed_coords              (removed x 3 [z_loc, y_loc, x_loc])
+       │       ├── kinetic_score            (removed x 1)
+       │       ├── kinetic_n_events         (removed x 1)
+       │       ├── weak                     (removed x 1; with the evidence test)
+       │       ├── SNR                      (removed x 1; with the evidence test)
+       │       └── event_rate               (removed x 1; with the evidence test)
+       ├── user_rois/                       [attribute: annotation_enabled (band)]
        │   ├── labels                       (rois x 1)
        │   ├── mask                         (rois x fastz x rows x cols)
-       │   ├── Fsvd                         (rois x channels x total frames; NaN unless supplied)
+       │   ├── Fsvd                         (rois x channels x total frames; NaN from BandSILo unless supplied)
        │   └── F                            (rois x channels x total frames)
        ├── visualizations/
        │   ├── mean_im                      (channels x fastz x rows x cols)
-       │   ├── F0_im                        (channels x fastz x rows x cols; F0 images only)
+       │   ├── F0_im                        (channels x fastz x rows x cols; raster, F0 images only)
        │   ├── act_im                       (fastz x rows x cols)
-       │   └── act_im_peaks                 (sources x 3 [z_loc, y_loc, x_loc])
+       │   └── act_im_peaks                 (peaks x 3 [z_loc, y_loc, x_loc])
        ├── global/
        │   └── F                            (channels x total frames)
        └── frame_info/
            ├── offlineXshifts               (total frames x 1)
            ├── offlineYshifts               (total frames x 1)
-           ├── offlineZshifts               (total frames x 1)
+           ├── offlineZshifts               (total frames x 1; band, raster only with axial motion)
            ├── onlineXshifts                (total frames x 1)
            ├── onlineYshifts                (total frames x 1)
            ├── onlineZshifts                (total frames x 1)
            ├── trial_num_frames             (trials x 1)
            ├── frame_line_idxs              (total frames x 1)
-           └── discard_frames               (total frames x 1)
+           ├── discard_frames               (total frames x 1)
+           ├── trial_alignment_affine       (trials x 2 x 3; raster)
+           └── trial_alignment_displacement (trials x 2 x rows x cols; raster, patchwise alignment)
 
-Per-trial summary: unsupported external reference
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Raster SILo's root also carries attributes when a run's baseline is not
+MATLAB's algorithm throughout: ``baseline_source``, ``baseline_mode`` and
+``localization_baseline``. Two further attributes (JSON) are each written
+only when their stage used the network's baseline, so either can be absent:
+``network_baseline`` when extraction did, ``localization_network_baseline``
+when source finding did (see :doc:`silo`).
 
-**Python BandSILo does not emit this file.** The external format holds fields
-that vary across analysis trials. Its trial axis matches the reference trial
-table (all analysis trials); trials without alignment or source-extraction
-data are represented by NaN slices::
+Per-trial summary (raster SILo)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Raster SILo writes this file; Python BandSILo does not.** It holds the
+fields that vary across analysis trials. Its trial axis matches the trial
+table (all analysis trials). Two kinds of fields are missing for different
+trials:
+
+* The images and peaks (``per_trial_mean_im``, ``per_trial_act_im``,
+  ``per_trial_act_im_peaks``) come from source finding and alignment. They
+  are NaN for a trial that was not imaged or not aligned.
+* The source fields (``per_trial_profiles``, the row and column of
+  ``per_trial_coords``, ``per_trial_SNR``) and ``per_trial_F0_im`` come from
+  extraction. They are NaN for a trial that was not source-extracted, for
+  example one with fewer than ``min_frames`` frames, although such a trial
+  can have frames, images and peaks.
+
+Three fields are never NaN: ``z_loc`` of ``per_trial_coords`` is 0 for every
+trial and source, and ``per_trial_num_peaks`` and ``per_trial_F0_coverage``
+are 0 where there is nothing to count. The padding rows of
+``per_trial_act_im_peaks`` are NaN in all three columns. ``frame_info/trial_num_frames`` of the experiment summary
+counts the frames loaded for a trial; it does not say whether the trial was
+extracted. A trial was extracted when its slice of ``per_trial_profiles`` is
+not NaN::
 
    per_trial_summary.h5
    ├── row_major
@@ -336,8 +390,8 @@ Field descriptions
 ------------------
 
 These tables retain the full external reference fields alongside Python
-outputs. Registration outputs are inputs to Python; all per-trial-summary
-fields are external-reference only. The layout flag has the same meaning in
+outputs. Band registration outputs are inputs to Python; the per-trial
+summary is written by raster SILo only. The layout flag has the same meaning in
 each table: ``1`` means the listed dimensions match h5py ``shape``; ``0`` or
 absence means MATLAB layout.
 
@@ -770,10 +824,12 @@ Experiment summary fields
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Pixel/plane coordinates are **0-indexed** ``[z_loc, y_loc, x_loc]``;
-``frame_line_idxs`` remains **1-indexed**. The Python writer emits every
-dataset in the summary tree, including ``SNR`` and ``offlineZshifts``.
-External summaries may omit SNR or Z shifts when unavailable. Missing model
-SNR values are serialized as NaN.
+``frame_line_idxs`` remains **1-indexed**. BandSILo's writer emits every
+dataset of the summary tree that is not marked *raster*, including ``SNR``
+and ``offlineZshifts``; missing model SNR values are serialized as NaN.
+Raster SILo writes the fields not marked *band* and leaves out those that do
+not apply to a run, as the descriptions say. External summaries may omit SNR
+or Z shifts when unavailable.
 
 .. list-table:: ``experiment_summary.h5``
    :header-rows: 1
@@ -786,26 +842,40 @@ SNR values are serialized as NaN.
    * - ``row_major``
      - 1 x 1
      - uint8
-     - Layout flag.
+     - Layout flag: 1 from BandSILo, 0 from raster SILo.
    * - ``params``
      - —
      - group/struct
-     - Analysis parameters. External MATLAB ``activityChannel``, if present,
-       is 1-indexed into ``numChannels``. Python activity extraction uses
-       channel zero, not this reference selector.
-   * - ``Path{n}``
+     - Analysis parameters. Raster SILo writes the ``params`` struct that
+       GIAnT-MATLAB's SILo saves (``activityChannel`` is 1-indexed into
+       ``numChannels``) and adds a setting without a MATLAB name only when it
+       departs from MATLAB's algorithm. BandSILo writes its own settings; its
+       activity extraction uses channel zero, not ``activityChannel``.
+   * - root attributes
+     - —
+     - strings
+     - *Raster, when the baseline is not MATLAB's algorithm throughout.*
+       ``baseline_source``, ``baseline_mode`` and ``localization_baseline``
+       name the baseline used. ``network_baseline`` (JSON) lists, per trial and
+       path, the baseline file and network checkpoint that extraction used, and
+       ``localization_network_baseline`` those that localization used. Each of
+       the two is written only when its stage used the network's baseline, so
+       either can be absent.
+   * - ``Path{n}/``
      - —
      - group
      - One group per imaging path.
    * - ``Path{n}/Z_depths``
      - fastz x 1
      - numeric
-     - Z depths per imaging plane (SLAP2).
+     - Z depths per imaging plane (SLAP2). Raster SILo writes it only when the
+       depth is known.
    * - ``Path{n}/frame_info/offlineXshifts``
      - total frames x 1
      - numeric
      - Offline registration X displacement per frame, using the public
-       alignment sign convention above.
+       alignment sign convention above. From raster SILo it includes the
+       trial's shift to the common frame.
    * - ``Path{n}/frame_info/offlineYshifts``
      - total frames x 1
      - numeric
@@ -814,7 +884,9 @@ SNR values are serialized as NaN.
      - total frames x 1
      - numeric
      - Offline registration Z displacement per frame. Emitted by Python
-       BandSILo; optional in the external schema when 3D alignment is absent.
+       BandSILo; raster SILo writes it only when the registration estimated
+       axial motion; optional in the external schema when 3D alignment is
+       absent.
    * - ``Path{n}/frame_info/onlineXshifts``
      - total frames x 1
      - numeric
@@ -830,16 +902,38 @@ SNR values are serialized as NaN.
    * - ``Path{n}/frame_info/trial_num_frames``
      - trials x 1
      - integer
-     - Number of frames contributed by each analysis trial.
+     - Number of frames contributed by each analysis trial. Raster SILo: one
+       entry per trial of the trial table, 0 for a trial without data.
+       BandSILo: one entry per trial that contributed frames; trials without
+       frames are left out, so the entries need not line up with the trial
+       table.
    * - ``Path{n}/frame_info/frame_line_idxs``
      - total frames x 1
      - integer
-     - Raw line index (SLAP2) or frame index (other microscopes in the
-       external schema) for each stitched-series frame; 1-indexed.
+     - Raw line index (SLAP2) or frame index (other microscopes in the external
+       schema) for each stitched-series frame; 1-indexed.
    * - ``Path{n}/frame_info/discard_frames``
      - total frames x 1
      - bool or uint8
-     - Frame excluded from analysis, for example by motion censoring.
+     - Frame excluded from analysis, for example by motion censoring. Apply
+       this flag instead of relying on NaN: raster SILo sets ``dF_ls`` and
+       ``dF_denoised`` to NaN at these frames in every channel, ``events`` only
+       in the activity channel, and leaves ``F0`` as fitted.
+   * - ``Path{n}/frame_info/trial_alignment_affine``
+     - trials x 2 x 3
+     - numeric
+     - *Raster.* Per-trial affine map ``A`` from the common (across-trial
+       aligned) frame to that trial's registered image, in 0-indexed pixels:
+       ``[row; col]_trial = A(:, 1:2) * [row; col] + A(:, 3)``. A shift for
+       rigid alignment; for patchwise alignment only the affine part of the
+       map. NaN for trials that were not aligned.
+   * - ``Path{n}/frame_info/trial_alignment_displacement``
+     - trials x 2 x rows x cols
+     - single
+     - *Raster, patchwise alignment (the default).* The full map as a
+       displacement field: common-frame pixel ``[row; col]`` is read from the
+       trial's registered image at ``[row; col] + displacement(trial, :, row,
+       col)``. NaN for trials that were not aligned.
    * - ``Path{n}/visualizations/mean_im``
      - channels x fastz x rows x cols
      - numeric
@@ -847,18 +941,21 @@ SNR values are serialized as NaN.
    * - ``Path{n}/visualizations/F0_im``
      - channels x fastz x rows x cols
      - single
-     - Mean over trials of ``per_trial_F0_im`` (raster SILo with F0 images,
-       ``f0_im_trim_s``; GIAnT-MATLAB's spine-size branch). NaN outside the
-       selected pixels and for channels not analyzed.
+     - *Raster.* Mean over trials of ``per_trial_F0_im`` (raster SILo with F0
+       images, ``f0_im_trim_s``; GIAnT-MATLAB's spine-size branch). NaN outside
+       the selected pixels and for channels not analyzed.
    * - ``Path{n}/visualizations/act_im``
      - fastz x rows x cols
      - numeric
      - Activity / localization summary image.
    * - ``Path{n}/visualizations/act_im_peaks``
-     - sources x 3
+     - peaks x 3
      - numeric
-     - Activity-image peak locations ``[z_loc, y_loc, x_loc]``, 0-indexed;
-       Python uses source row/column coordinates with ``z_loc`` fixed at ``0``.
+     - Activity-image peak locations ``[z_loc, y_loc, x_loc]``, 0-indexed.
+       Raster SILo: one row per kept source, in the order of the sources, with
+       ``z_loc`` 0. BandSILo: every detected peak, before the fit orders the
+       sources and drops weak ones, so the rows do not correspond to the
+       sources; ``z_loc`` is the peak's plane.
    * - ``Path{n}/global/F``
      - channels x total frames
      - numeric
@@ -866,7 +963,9 @@ SNR values are serialized as NaN.
    * - ``Path{n}/user_rois/labels``
      - rois x 1
      - string
-     - User-defined ROI labels (UTF-8 strings in Python summary output).
+     - User-defined ROI labels (UTF-8 strings in Python summary output). Raster
+       SILo writes the ``user_rois`` group only when the session has
+       annotations.
    * - ``Path{n}/user_rois/mask``
      - rois x fastz x rows x cols
      - uint8 or bool
@@ -874,8 +973,9 @@ SNR values are serialized as NaN.
    * - ``Path{n}/user_rois/Fsvd``
      - rois x channels x total frames
      - numeric
-     - ROI SVD / projection signals. Emitted as NaN unless explicitly
-       supplied through the model; not computed by BandSILo or copied from ``F``.
+     - ROI SVD / projection signals. From BandSILo emitted as NaN unless
+       explicitly supplied through the model; not computed by BandSILo or
+       copied from ``F``.
    * - ``Path{n}/user_rois/F``
      - rois x channels x total frames
      - numeric
@@ -883,54 +983,130 @@ SNR values are serialized as NaN.
    * - ``Path{n}/user_rois`` attribute ``annotation_enabled``
      - scalar attribute
      - bool
-     - Python annotation policy: distinguishes disabled from enabled-but-empty
-       annotations. Both produce zero-ROI ``labels``, ``mask``, ``Fsvd``, and
-       ``F`` datasets with the remaining dimensions intact.
+     - *Band.* Python annotation policy: distinguishes disabled from
+       enabled-but-empty annotations. Both produce zero-ROI ``labels``,
+       ``mask``, ``Fsvd``, and ``F`` datasets with the remaining dimensions
+       intact.
    * - ``Path{n}/sources/spatial/profiles``
      - sources x fastz x rows x cols
      - numeric
-     - Spatial component / pixel weights per source, averaged across trials
-       with footprints.
+     - Spatial component / pixel weights per source. Raster SILo: the average
+       of the footprints fitted in each trial, summing to 1. BandSILo: one
+       footprint per source, fitted to all trials together.
    * - ``Path{n}/sources/spatial/coords``
      - sources x 3
      - numeric
-     - Source centers, one ``[z_loc, y_loc, x_loc]`` per row, 0-indexed.
+     - Source centers, one ``[z_loc, y_loc, x_loc]`` per row, 0-indexed. Raster
+       SILo: the footprint-weighted centroid of ``profiles``. BandSILo: the
+       centre of the Gaussian fitted to the source.
+   * - ``Path{n}/sources/spatial/spot_id``
+     - sources x 1
+     - integer
+     - *Raster.* The spot each kept source belongs to, numbered from 1 (kept
+       sources whose centres lie within ``spot_link_px``, single linkage). See
+       :doc:`silo`.
    * - ``Path{n}/sources/temporal/dF_ls``
      - sources x channels x total frames
      - numeric
-     - Least-squares fluorescence change (absolute or scaled); Python uses
-       baseline re-estimation and processes activity channel zero only.
+     - Least-squares fluorescence change (absolute or scaled). BandSILo uses
+       baseline re-estimation and processes activity channel zero only; raster
+       SILo also fills the other channels it analyzed.
    * - ``Path{n}/sources/temporal/dF_denoised``
      - sources x channels x total frames
      - numeric
      - Fitted convolution fluorescence change, saved alongside least squares
-       without a second baseline subtraction. Missing optional model data
-       serialize as NaN.
+       without a second baseline subtraction. BandSILo's trace contains the
+       decay of each trial's fitted initial state, which its ``events`` leave
+       out. Missing optional model data serialize as NaN.
    * - ``Path{n}/sources/temporal/events``
      - sources x channels x total frames
      - numeric
-     - Nonnegative fitted event amplitudes; excludes each trial's initial
-       state. Discarded frames and non-activity channels are NaN.
+     - Nonnegative fitted event amplitudes; BandSILo's exclude each trial's
+       initial state. Discarded frames are NaN in the activity channel;
+       BandSILo's other channels are NaN.
    * - ``Path{n}/sources/temporal/F0``
      - sources x channels x total frames
      - numeric
-     - Baseline estimate used for normalization; based on QR, not the
-       transient model.
+     - Baseline estimate used for normalization. BandSILo: based on QR, not the
+       transient model. Raster SILo: the source's baseline under its footprint,
+       not blanked at discarded frames.
    * - ``Path{n}/sources/temporal/SNR``
      - sources x 1
      - numeric
-     - Per-source signal-to-noise ratio metric. Python emits this dataset
-       (NaN for missing model values); optional in external summaries.
+     - Per-source signal-to-noise ratio metric. Python BandSILo emits this
+       dataset (NaN for missing model values); raster SILo writes the mean over
+       trials; optional in external summaries.
+   * - ``Path{n}/sources/temporal/kinetic_score``
+     - sources x 1
+     - numeric
+     - *Raster.* Kinetics test: the average of the source's strongest
+       transients one decay time constant (``tau_s``) after their peak,
+       relative to the peak and divided by the indicator's exp(-1). About 1 for
+       the indicator's kinetics, about 0 for one-frame transients, NaN with
+       fewer than 5 transients.
+   * - ``Path{n}/sources/temporal/kinetic_n_events``
+     - sources x 1
+     - integer
+     - *Raster.* Number of transients averaged for ``kinetic_score``.
+   * - ``Path{n}/sources/spots``
+     - —
+     - group
+     - *Raster.* The spot annotation, one entry per spot: ``label`` (int8,
+       zero-based index into the group's ``labels`` attribute), ``n_sources``,
+       ``event_corr``, ``n_events``, ``K``, ``power``, ``bic_gain``,
+       ``cloud_major_px``, ``cloud_minor_px``, ``center_row``, ``center_col``
+       (each spots x 1), with the settings in the attribute ``settings``
+       (JSON). Sources and traces are not changed. See :doc:`silo`.
+   * - ``Path{n}/sources/rejected``
+     - —
+     - group
+     - *Raster.* Sources fitted and then removed by the kinetics test or the
+       evidence test; written only when any were removed. They were fitted
+       together with the saved sources, whose traces are those of the joint
+       fit.
+   * - ``Path{n}/sources/rejected/seed_coords``
+     - removed x 3
+     - numeric
+     - Seed positions ``[z_loc, y_loc, x_loc]``, 0-indexed, as
+       ``visualizations/act_im_peaks``.
+   * - ``Path{n}/sources/rejected/kinetic_score``
+     - removed x 1
+     - numeric
+     - Their ``kinetic_score``.
+   * - ``Path{n}/sources/rejected/kinetic_n_events``
+     - removed x 1
+     - integer
+     - Their ``kinetic_n_events``.
+   * - ``Path{n}/sources/rejected/weak``
+     - removed x 1
+     - int8
+     - 1 if the evidence test removed the source (``min_source_snr``,
+       ``min_source_event_rate``), 0 if the kinetics test did. Written with
+       ``SNR`` and ``event_rate`` when the evidence test is on; not in MATLAB's
+       schema.
+   * - ``Path{n}/sources/rejected/SNR``
+     - removed x 1
+     - numeric
+     - The removed sources' SNR (with the evidence test).
+   * - ``Path{n}/sources/rejected/event_rate``
+     - removed x 1
+     - numeric
+     - The removed sources' events per minute (with the evidence test).
 
-Per-trial summary fields: unsupported external reference
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Per-trial summary fields
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Python does not emit this file.** The reference trial axis includes all
-analysis trials in the trial table. Trials without alignment or extraction
-data have NaN slices. Coordinates use **0-indexed**
-``[z_loc, y_loc, x_loc]``.
+**Raster SILo writes this file; Python BandSILo does not.** The trial axis
+includes all analysis trials in the trial table. The images and peaks are
+NaN for a trial that was not imaged or not aligned; the source fields and
+``per_trial_F0_im`` are NaN for a trial that was not source-extracted, which
+can still have frames, images and peaks. ``z_loc`` of ``per_trial_coords``
+(0), ``per_trial_num_peaks`` (0) and ``per_trial_F0_coverage`` (0) are never
+NaN; the padding rows of ``per_trial_act_im_peaks`` are NaN in all three
+columns.
+Coordinates use **0-indexed** ``[z_loc, y_loc, x_loc]``.
 
-.. list-table:: ``per_trial_summary.h5`` (external-reference only)
+.. list-table:: ``per_trial_summary.h5``
    :header-rows: 1
    :widths: 30 22 10 38
 
