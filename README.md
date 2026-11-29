@@ -168,7 +168,8 @@ Source extraction writes its results to `source_extraction/experiment_summary.h5
 ### Conventions
 
 - **Paths.** `Path{n}` is one group per imaging path (DMD), in trial-table order and numbered from 1.
-- **Frames.** The `total frames` axis holds the frames of all analysis trials of a path, one trial after the other in trial-table order. `frame_info/trial_num_frames` gives each trial's number of frames, so its cumulative sum cuts any trace into trials. The frame rate is `params/analyzeHz` (200 Hz by default for raster SILo, 100 Hz for BandSILo). Frames discarded for motion (`frame_info/discard_frames`) are NaN in the traces.
+- **Frames.** The `total frames` axis holds the frames of a path's analysis trials, one trial after the other in trial-table order. `frame_info/trial_num_frames` gives the number of frames of each trial, so its cumulative sum cuts any trace into trials. Raster SILo lists every trial of the trial table, with 0 for a trial without data. BandSILo lists only the trials that contributed frames, so after a skipped trial its entries no longer line up with the rows of the trial table. The frame rate is `params/analyzeHz` (200 Hz by default for raster SILo, 100 Hz for BandSILo).
+- **Discarded frames.** `frame_info/discard_frames` flags the frames excluded from the analysis, for example for motion. Apply this flag to the traces instead of relying on NaN. Raster SILo sets `dF_ls` and `dF_denoised` to NaN at these frames in every channel and `events` only in the activity channel, and it leaves `F0` as fitted. BandSILo flags the frames at which a source's fluorescence is NaN.
 - **Coordinates.** Positions are `[z_loc, y_loc, x_loc]`, zero-based, in the order of the image axes (fastz, rows, cols). `z_loc` is an index into the fastz axis, not a depth. `frame_line_idxs` is one-based, SLAP2's convention.
 - **Channels.** BandSILo extracts activity from the first channel and leaves the other channels NaN. Raster SILo finds sources on the channel named by `params/activityChannel` (one-based) and writes traces for every recorded channel.
 - **Units (raster SILo).** Traces and `F0` are in the raw counts of the registered movie, in which each pixel is the weighted mean of its raw SLAP2 samples. A footprint sums to 1 over its pixels, so a trace is the source's fluorescence summed over its footprint. Dividing a trace by the same source's `F0` gives dF/F; because `F0` is the baseline under the footprint, this ratio depends on the footprint's extent (see [Known limitations and biases](#known-limitations-and-biases)).
@@ -221,7 +222,7 @@ experiment_summary.h5
     ├── visualizations/
     │   ├── mean_im                        (channels x fastz x rows x cols)
     │   ├── act_im                         (fastz x rows x cols)
-    │   ├── act_im_peaks                   (sources x 3 [z_loc, y_loc, x_loc])
+    │   ├── act_im_peaks                   (peaks x 3 [z_loc, y_loc, x_loc])
     │   └── F0_im                          (channels x fastz x rows x cols; raster)
     ├── global/
     │   └── F                              (channels x total frames)
@@ -246,11 +247,11 @@ Paths below are relative to `Path{n}/` unless they start at the root.
 | Field | Size | Type | Description |
 | --- | --- | --- | --- |
 | `/row_major` | 1 x 1 | uint8 | Layout flag: `1` = sizes below match the `h5py` shape; `0` = they match MATLAB's `size()`, and `h5py` shows them reversed. |
-| `/params` | — | group | The run's settings under GIAnT-MATLAB's names, for example `analyzeHz`, `tau_s` and `peakth`. Raster SILo also records the settings that GIAnT-MATLAB does not have, such as `baselineSource`, `interTrialAlignment`, `validKernel` and `seedFit`. |
+| `/params` | — | group | The run's settings, for example `analyzeHz` and `peakth`. Raster SILo writes GIAnT-MATLAB's `params` struct under its names (`tau_s`, `activityChannel`, ...) and adds the settings that GIAnT-MATLAB does not have, such as `baselineSource`, `interTrialAlignment`, `validKernel` and `seedFit`. BandSILo writes its own settings (`decayTau_s`, `trace_max_iter`, ...). |
 | root attributes | — | strings | *Raster, with the F0 network's baseline.* `baseline_source`, `baseline_mode` and `localization_baseline` name the baseline that was used; `network_baseline` and `localization_network_baseline` (JSON) list, for each trial and path, the baseline file and the network checkpoint used by extraction and by source finding. |
 | `Z_depths` | fastz x 1 | float | Depth of each imaging plane. |
-| `sources/spatial/profiles` | sources x fastz x rows x cols | float | Footprint of each source: its weight at every pixel, averaged over the trials in which it was fitted. Raster SILo's footprints sum to 1. |
-| `sources/spatial/coords` | sources x 3 | float | Centre of each source, the footprint-weighted centroid of `profiles`. |
+| `sources/spatial/profiles` | sources x fastz x rows x cols | float | Footprint of each source: its weight at every pixel. Raster SILo fits a footprint in each trial and saves their average, which sums to 1. BandSILo fits one footprint per source to all trials together. |
+| `sources/spatial/coords` | sources x 3 | float | Centre of each source. Raster SILo: the footprint-weighted centroid of `profiles`. BandSILo: the centre of the Gaussian fitted to the source, which can differ from the centroid of its footprint. |
 | `sources/spatial/spot_id` | sources x 1 | integer | *Raster.* The spot each source belongs to, numbered from 1. A spot is a set of kept sources whose centres lie within 2.5 px of one another (single linkage); a source without such a neighbour is a spot of one. |
 | `sources/temporal/dF_ls` | sources x channels x total frames | float | Change in fluorescence from a least-squares fit of the footprints to the data, without a model of the time course. |
 | `sources/temporal/dF_denoised` | sources x channels x total frames | float | Change in fluorescence from the fitted model: the events convolved with the indicator's decay. |
@@ -280,12 +281,12 @@ Paths below are relative to `Path{n}/` unless they start at the root.
 | `user_rois/Fsvd` | rois x channels x total frames | float | ROI signal after the SVD projection. NaN from BandSILo, which does not compute it. |
 | `visualizations/mean_im` | channels x fastz x rows x cols | float | Mean registered image of each channel. From raster SILo it is NaN outside the imaged pixels. |
 | `visualizations/act_im` | fastz x rows x cols | float | Activity image in which sources were found, combined over trials. |
-| `visualizations/act_im_peaks` | sources x 3 | float | Peak of the activity image at which each kept source was seeded; `z_loc` is 0. |
+| `visualizations/act_im_peaks` | peaks x 3 | float | Peaks of the activity image used as seeds. Raster SILo: one row per kept source, in the order of the sources, with `z_loc` 0. BandSILo: every detected peak, before the fit orders the sources and drops weak ones, so the rows do not correspond to the sources; `z_loc` is the peak's plane. |
 | `visualizations/F0_im` | channels x fastz x rows x cols | float | *Raster.* Baseline image: the mean over trials of each pixel's baseline (`per_trial_F0_im` in the per-trial file). NaN outside the analyzed pixels. Not written with `f0_im_trim_s=None`. |
 | `global/F` | channels x total frames | float | Fluorescence of the whole field. |
-| `frame_info/trial_num_frames` | trials x 1 | integer | Frames contributed by each analysis trial; 0 for a trial without data. |
+| `frame_info/trial_num_frames` | trials x 1 | integer | Frames contributed by each analysis trial. Raster SILo: one entry per trial of the trial table, 0 for a trial without data. BandSILo: one entry per trial that contributed frames; trials without frames are left out. |
 | `frame_info/frame_line_idxs` | total frames x 1 | integer | Raw line index of each frame, one-based (SLAP2's line numbering). |
-| `frame_info/discard_frames` | total frames x 1 | 0/1 | Frames excluded from the analysis, for example for motion. |
+| `frame_info/discard_frames` | total frames x 1 | 0/1 | Frames excluded from the analysis, for example for motion. Not every trace is NaN at these frames (see Conventions). |
 | `frame_info/offlineXshifts`, `offlineYshifts` | total frames x 1 | float | Displacement of each frame found by registration, in pixels, with GIAnT-MATLAB's sign convention. From raster SILo it includes the trial's shift to the common frame. |
 | `frame_info/offlineZshifts` | total frames x 1 | float | *Band.* Axial motion found by registration. Raster SILo writes it only when the registration estimated axial motion. |
 | `frame_info/onlineXshifts`, `onlineYshifts`, `onlineZshifts` | total frames x 1 | float | Offsets applied by SLAP2's online motion correction during the recording. |
