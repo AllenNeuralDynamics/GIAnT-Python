@@ -160,7 +160,9 @@ def injected_frames(
     c0 = max(0, (int(times.min()) - reach - 1) // pl)
     c1 = min(layout.num_cycles, (int(times.max()) + reach - 1) // pl + 1)
     ch = settings.channel
-    orig_all = read_raster_samples(layout, (c0, c1))
+    # validity as registration reads it: samples behind the DMD curtain are
+    # invalid (see io.slap2_raster)
+    orig_all = read_raster_samples(layout, (c0, c1), mask_unlit=True)
     orig = orig_all[ch]
     new = read_raster_samples(copy, (c0, c1))[ch]
     bad = orig == INVALID_SAMPLE
