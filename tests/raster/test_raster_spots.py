@@ -319,3 +319,57 @@ def test_event_corr_uses_the_activity_channel(tmp_path):
         params = SiloParams(activity_channel=ch, spot_event_test=False)
         _annotate_path(None, params, st, summary, 0, None, None, False, None)
         assert list(read_spots(summary, 1)["label"]) == [label]
+
+
+def test_truncated_files_are_refused(tmp_path):
+    """A baseline (or movie) without every frame asked for is an error,
+    not frames left unfilled."""
+    import tifffile
+
+    from giant_python.pipeline.silo_spots import _read_pixels
+
+    pages = np.ones((6, 5, 7), np.float32)
+    h5 = tmp_path / "b.h5"
+    with h5py.File(h5, "w") as f:
+        f["baseline"] = pages
+    tif = tmp_path / "b.tif"
+    tifffile.imwrite(tif, pages)
+    for path in (h5, tif):
+        assert _read_pixels(path, 1, 0, [1], [1], n_frames=6).shape == (6, 1)
+        with pytest.raises(ValueError, match="too few"):
+            _read_pixels(path, 1, 0, [1], [1], n_frames=7)
+
+
+def test_reannotation_uses_the_recorded_run(tmp_path):
+    """silo-spots reads the run's own activity channel and annotates the
+    paths the summary has (here only Path2)."""
+    from giant_python.pipeline.silo_spots import annotate_spots
+
+    rng = np.random.default_rng(8)
+    n = 4000
+    shared = (rng.random(n) < 0.02).astype(float)
+    ev = np.zeros((n, 2, 2))
+    ev[:, 0] = (rng.random((n, 2)) < 0.02).astype(float)
+    ev[:, 1, 0] = shared
+    ev[:, 1, 1] = shared
+    summary = tmp_path / "experiment_summary.h5"
+    with h5py.File(summary, "w") as f:
+        f["Path2/sources/spatial/coords"] = np.array(
+            [[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]]
+        )
+        f["Path2/sources/temporal/events"] = ev
+        f["params/activityChannel"] = np.array([[2.0]])
+        f["params/baselineMode"] = np.array([b"fit"])
+        f["params/localizationBaseline"] = np.array([b"median"])
+
+    class _Session:
+        """The summary's folder; no movies."""
+
+        out_dir = tmp_path
+        n_paths = 2
+
+    params = SiloParams(spot_event_test=False)  # activity channel 1
+    report = annotate_spots(_Session(), params)
+    assert read_spots(summary, 1) is None
+    assert list(read_spots(summary, 2)["label"]) == ["merge"]
+    assert report["Path2"]["merge"] == 1

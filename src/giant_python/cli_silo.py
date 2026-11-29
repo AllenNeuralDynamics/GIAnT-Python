@@ -453,7 +453,9 @@ def add_silo_commands(subparsers) -> None:
         help="Annotate the spots (sources linked within spot_link_px) of an "
         "existing experiment_summary.h5: single / merge / continuum / "
         "close_pair / undecided, from event-train correlation and single "
-        "events' positions in the registered movies.",
+        "events' positions in the registered movies. The signal settings "
+        "(activity channel, motion discards, baselines) are the run's own, "
+        "from the summary; the spot options apply.",
     )
     _add_session(spots)
     _add_science(spots)

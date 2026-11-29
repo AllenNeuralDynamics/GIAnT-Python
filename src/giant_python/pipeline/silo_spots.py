@@ -27,6 +27,7 @@ pixels over ``baseline_window_s``), and SILo's motion discards.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import time
@@ -91,6 +92,7 @@ def _read_pixels(
                 else int(n_frames)
             )
             n_c, n_r = ds.shape[1], ds.shape[2]
+            _check_pages(path, ds.shape[0], pages_per_frame, page0, n)
             out = np.empty((n, rows.size), np.float32)
             step = _BLOCK * pages_per_frame
             for a in range(0, n * pages_per_frame, step):
@@ -100,6 +102,14 @@ def _read_pixels(
                 k0 = a // pages_per_frame
                 out[k0 : k0 + blk.shape[0]] = take(blk, n_r, n_c)
             return out
+
+
+def _check_pages(path, n_pages, pages_per_frame, page0, n) -> None:
+    """A file must hold every page of the ``n`` frames asked for."""
+    if n > 0 and page0 + (n - 1) * pages_per_frame >= n_pages:
+        raise ValueError(
+            f"{Path(path).name}: {n_pages} pages, too few for {n} frames"
+        )
 
 
 def _read_tiff_pixels(path, pages_per_frame, page0, n_frames, take):
@@ -112,6 +122,7 @@ def _read_tiff_pixels(path, pages_per_frame, page0, n_frames, take):
         pages = tf.pages
         n_pages = len(pages)
         n = n_pages // pages_per_frame if n_frames is None else int(n_frames)
+        _check_pages(path, n_pages, pages_per_frame, page0, n)
         out = None
         for k in range(n):
             page = pages[page0 + k * pages_per_frame].asarray()
@@ -395,6 +406,55 @@ def _pool(workers: int):
     )
 
 
+# settings of the event test's signal that a summary records (``params``)
+_RECORDED = (
+    ("activity_channel", "activityChannel", int),
+    ("motion_thresh", "motionThresh", float),
+    ("discard_initial_s", "discardInitial_s", float),
+    ("baseline_window_s", "baselineWindow_Glu_s", float),
+)
+
+
+def _recorded_run(summary, params: SiloParams):
+    """``params`` with the signal settings the summary's run recorded
+    (:data:`_RECORDED`), and whether that run used the network's baselines
+    (``localizationBaseline``, ``baselineMode``); the spot settings stay."""
+
+    def value(g, key):
+        """A recorded scalar, or None."""
+        if g is None or key not in g:
+            return None
+        v = np.asarray(g[key][()]).ravel()
+        if v.size == 0:
+            return None
+        v = v[0]
+        return v.decode() if isinstance(v, bytes) else v
+
+    with h5py.File(summary, "r") as f:
+        g = f.get("params")
+        changes = {}
+        for field, key, cast in _RECORDED:
+            v = value(g, key)
+            if v is not None:
+                changes[field] = cast(v)
+        loc, mode = value(g, "localizationBaseline"), value(g, "baselineMode")
+    if loc is None and mode is None:
+        network = params.needs_network_baseline
+    else:
+        network = loc == "network" or (mode is not None and mode != "fit")
+    return dataclasses.replace(params, **changes), network
+
+
+def _path_numbers(summary) -> int:
+    """The largest path number of a summary (its paths need not all be
+    there: a path without results is left out)."""
+    with h5py.File(summary, "r") as f:
+        ids = [
+            int(k[4:]) for k in f if k.startswith("Path") and k[4:].isdigit()
+        ]
+    return max(ids, default=0)
+
+
 def annotate_spots(
     session: SiloSession,
     params: SiloParams,
@@ -413,7 +473,10 @@ def annotate_spots(
     results : list, optional
         The collected paths (``PathResult`` or None), for their plans'
         across-trial maps; None reads the maps the summary records (an
-        existing summary annotated again, ``giant silo-spots``).
+        existing summary annotated again, ``giant silo-spots``), and the
+        event test then reads the signal the run recorded (activity
+        channel, motion discards, the network's baselines or the median's
+        window) whatever ``params`` say.
     baseline_dir : str or Path, optional
         The network's baselines (the moving median of the movie otherwise).
     verbose : bool
@@ -429,22 +492,18 @@ def annotate_spots(
 
     settings = settings_of(params)
     summary = session.out_dir / "experiment_summary.h5"
-    bdir = (
-        baseline_folder(session, baseline_dir)
-        if params.needs_network_baseline
-        else None
-    )
     report = {}
     t0 = time.perf_counter()
     if results is None:
-        with h5py.File(summary, "r") as f:
-            n_paths = sum(1 for k in f if k.startswith("Path"))
+        params, network = _recorded_run(summary, params)
         # the summary's own paths; those the session has no files of keep
         # the correlation test alone
-        results = [None] * n_paths
+        results = [None] * _path_numbers(summary)
         from_summary = True
     else:
+        network = params.needs_network_baseline
         from_summary = False
+    bdir = baseline_folder(session, baseline_dir) if network else None
     pool = _pool(workers) if params.spot_event_test else None
     try:
         for d, res in enumerate(results):
