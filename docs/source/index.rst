@@ -10,11 +10,13 @@ extraction and Band Scan ROI annotation** from a pre-registered trial table.
 
 Additional functionality is available in
 `GIAnT-MATLAB <https://github.com/AllenNeuralDynamics/GIAnT-MATLAB>`_,
-and efforts are underway to port it into GIAnT-Python. Organization, band
-registration, SILo for recordings other than SLAP2 raster and
-general-purpose deconvolution stages are not yet implemented in Python. The current workflow requires existing raw
-recordings, reference TIFFs, alignment files and the band registration
-lookup table.
+and efforts are underway to port it into GIAnT-Python. Trial tables for
+microscopes other than SLAP2, band registration, SILo for recordings other
+than SLAP2 raster and general-purpose deconvolution stages are not yet
+implemented in Python. Processing starts from a SLAP2 session folder: the raw
+``.dat`` recordings with their ``.meta`` metadata files and the reference
+stacks. Band Scan processing also needs the alignment files and the band
+registration lookup table written by GIAnT-MATLAB's ``BandRegistration``.
 
 .. toctree::
    :maxdepth: 2
