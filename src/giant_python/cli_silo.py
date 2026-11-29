@@ -11,7 +11,10 @@ so that they can be scattered over machines:
 * ``giant silo-solve JOB``: one job's results files (needs only the job file
   and the containers it names);
 * ``giant silo-collect TABLE``: the kinetics test, ``experiment_summary.h5``,
-  ``per_trial_summary.h5`` and the trial table's fields.
+  ``per_trial_summary.h5`` and the trial table's fields, and the spot
+  annotation (:mod:`~giant_python.pipeline.silo_spots`);
+* ``giant silo-spots TABLE``: the spot annotation of an existing
+  ``experiment_summary.h5`` again (for example one made before it existed).
 
 Scientific settings are :class:`~giant_python.models.params.SiloParams`
 fields: a few have their own options, any can be set with ``--set
@@ -45,6 +48,7 @@ SILO_COMMANDS = (
     "silo-dispatch",
     "silo-solve",
     "silo-collect",
+    "silo-spots",
 )
 
 
@@ -444,6 +448,20 @@ def add_silo_commands(subparsers) -> None:
     )
     _add_baseline_files(col, predict=False)
 
+    spots = subparsers.add_parser(
+        "silo-spots",
+        help="Annotate the spots (sources linked within spot_link_px) of an "
+        "existing experiment_summary.h5: single / merge / continuum / "
+        "close_pair / undecided, from event-train correlation and single "
+        "events' positions in the registered movies. The signal settings "
+        "(activity channel, motion discards, baselines) are the run's own, "
+        "from the summary; the spot options apply.",
+    )
+    _add_session(spots)
+    _add_science(spots)
+    _add_execution(spots, solver=False)
+    _add_baseline_files(spots, predict=False)
+
 
 def _add_units(parser: argparse.ArgumentParser) -> None:
     """Selection of trial-paths."""
@@ -544,7 +562,7 @@ def _session(args: argparse.Namespace):
 
     inputs = (
         "collect"
-        if args.command in ("silo-dispatch", "silo-collect")
+        if args.command in ("silo-dispatch", "silo-collect", "silo-spots")
         else "all"
     )
     return SiloSession.open(
@@ -664,6 +682,18 @@ def run_silo_command(args: argparse.Namespace) -> int:  # noqa: C901
                 ex,
                 update_table=not args.no_table_update,
                 baseline_dir=args.baseline_dir,
+            )
+        )
+    elif args.command == "silo-spots":
+        from .pipeline.silo_spots import annotate_spots
+
+        _print(
+            annotate_spots(
+                session,
+                params,
+                baseline_dir=args.baseline_dir,
+                verbose=ex.verbose,
+                workers=ex.workers,
             )
         )
     return 0

@@ -303,6 +303,124 @@ others (``silo-plan``, ``silo-dispatch``, ``silo-collect``) need
 ``--baseline network`` (or the same ``--params``). Each stage refuses files
 made with another baseline than its settings say.
 
+Spots of several sources
+------------------------
+
+SILo can give one spot of the activity image several sources. Whether they
+are several synapses, one synapse cut in two, or one extended object cannot
+be read from the activity image, so every run annotates its spots
+(:mod:`giant_python.pipeline.silo_spots`, after the summaries are written;
+``giant silo-spots TABLE`` annotates an existing summary again). The
+annotation does not change the sources or their traces: SILo keeps every
+source, since together they fit the movie, and an analysis that counts
+synapses or wants one trace per object can merge a spot's sources
+afterwards.
+
+**Spots and labels.** Kept sources whose centroids lie within
+``spot_link_px`` (2.5 px) form a spot (single linkage). Each spot gets one
+label (:data:`giant_python.extraction.raster.spots.LABELS`), in this order:
+
+* ``single``: one source;
+* ``close_pair``: the spot's single events form separate clusters: sources
+  about 2 px apart or more that fire independently;
+* ``merge``: one source cut in two: the sources' event trains (SILo's
+  events, smoothed over 3 frames) correlate at ``spot_split_corr`` (0.3) or
+  more, or the single events form one cloud no wider than a point source's
+  (intrinsic SD up to ``spot_compact_px``, 0.45 px);
+* ``continuum``: one cloud of single events, wider than a point source's,
+  although the test had at least ``spot_min_power`` (0.8) to see the
+  sources as separate points: one object whose events occur at varying
+  positions (for example over a spine head or a stretch of dendrite), or
+  sources less than about 1.5 px apart, which no test here separates from
+  a continuum;
+* ``undecided``: fewer than ``spot_min_events`` (15) strong events, or too
+  little power.
+
+**The event test** (``spot_event_test``). For each multi-source spot, in
+every trial: the registered 80 Hz movie minus the baseline (the network's,
+or a running median of the pixels over ``baseline_window_s`` with the
+moving median), with SILo's motion discards; events are peaks of the spot's
+Gaussian-weighted two-frame trace at least ``spot_min_snr`` (6) robust SDs
+high, at least 3 frames apart. Each event's image (the mean of its two
+frames) is fitted with a Gaussian of fixed width (1.4 px) and a constant,
+weighted by each pixel's noise, and its position mapped to the canvas
+through the trial's across-trial map. A mixture of Gaussians is fitted to
+the positions of the events within the spot (its sources' extent plus
+1.5 px), each with its own error covariance (extreme deconvolution, Bovy
+et al. 2011) plus a broad component for mislocalized events; the number of
+components ``K`` (1-3) is chosen by BIC. The error of an event's position is
+modelled as ``(0.60 x the fit's standard error)^2 + 0.40^2`` px^2 per axis,
+calibrated on injected point sources. The power is the share of simulated
+event sets (the spot's own event count, errors and outlier share, events
+drawn from point sources at the spot's source positions) for which the
+same fit finds ``K >= 2``.
+
+**Outputs** (``experiment_summary.h5``, per path): ``sources/spatial/spot_id``
+(each kept source's spot, one-based) and ``sources/spots/`` with
+``label`` (an index into the group's ``labels`` attribute), ``n_sources``,
+``event_corr``, ``n_events``, ``K``, ``power``, ``cloud_major_px``,
+``cloud_minor_px`` (the one-component fit's intrinsic SDs), ``center_row``
+and ``center_col`` (zero-based canvas), and the settings (attribute
+``settings``). :func:`giant_python.pipeline.silo_spots.read_spots` reads
+them. The event test reads each trial's movie at the spots' pixels once
+and runs the trials, then the spots' power simulations, in ``workers``
+processes (the labels do not depend on their number): 65 s for a dense
+180 s recording (780125, 2 paths, 94 multi-source spots) with 6 workers,
+249 s with one.
+
+**Analyses behind it** (GIAnT-Python#51, 2026-11-28). The question came from
+large spots with several sources (for example 878030 path 1, three sources
+1.7-2.0 px apart): are the events' positions clustered at sites, or a
+continuum?
+
+* Ground truth, injected into the GFP control 847983 (5 trials, 2 paths,
+  three event-size scales). The dim-source set has point sources and pairs
+  (a dim source 2-4 px from a three times brighter one). The extended set
+  has, per path, three units of each kind and scale: point sources; wide
+  sources (Gaussian footprint of 2 px, every event the same); continua (12
+  point sources spread uniformly over a disk of radius 1 or 1.5 px, each
+  keeping 1/12 of its events, so that the unit fires like one source but
+  each event elsewhere); and independent equal pairs 1.5 and 2 px apart.
+* SILo at the network defaults gives wide sources one source (5-6 of 6 per
+  scale), but splits continua into 2-3 sources about as often as 1.5 px
+  pairs (at 1 x, radius 1.5 px: 4 of 6). The splitting follows the
+  events' varying positions, not the spot's size.
+* The event test (SNR >= 6) gave one component in all 31 injected single
+  sources (and in 2 of 2 that SILo had split); it resolved 2 px pairs in 10
+  of 11 at the larger scales, and found one component in every continuum,
+  also where its power was 0.93-1.00. It does not separate 1.5 px pairs from
+  continua.
+* Event-train correlation is 0.3-0.76 for one source cut in two and
+  0.03-0.17 for continua and pairs. Re-solving a group of sources as one
+  source and comparing the fits (the solver's chi-square) always favours
+  the split, by 10-30 per extra parameter (extra footprints absorb misfit as
+  well as a second source), with overlapping values for one source cut in
+  two, continua and pairs: not a usable merge rule.
+* The annotation itself on the extended set's multi-source spots (5
+  trials, 2.3 minutes): every ``close_pair`` is an injected pair (7 of 7;
+  2 px pairs: 6 of 15, the rest ``undecided``); ``merge``: 4 of 5 are one
+  source cut in two (point and wide sources), one a 1.5 px pair;
+  ``continuum``: 1, a continuum; most continua stay ``undecided`` (10 of
+  11). With 15-75 strong events per spot the power to see sources 1.5-2 px
+  apart as separate points is mostly low, so short recordings leave most
+  multi-source spots undecided; longer recordings have more events. Separate
+  clusters must lower the BIC by at least 6 (strong evidence; injected single
+  sources and continua never came below +6, and a spot with a smaller gain
+  is not called a close pair).
+* Real recordings (878030, 885233, 180 s, network baseline, threshold 3):
+  none of 28 multi-source spots with enough strong events had separate
+  clusters; the six where the test had power 0.83-0.97 have one cloud of
+  0.4-0.9 px (single-source spots: 0.41-0.48 px) and event-train correlation
+  0.12-0.22, as the injected continua; a few two-source spots are as
+  compact as one source.
+
+Limits: only multi-source spots with at least 15 strong events can be
+decided (6 of 37 in those recordings were also powered); sources less than
+about 1.5 px apart count as a continuum; the error model is calibrated on
+the GFP control, whose registration noise may be lower than a recording
+with activity; the annotation of spots linked over long chains of sources
+(dense dendrites) describes the whole chain.
+
 Stages
 ------
 
@@ -462,6 +580,8 @@ row and column orientation) or JSON; each has ``format`` and
 Differences from MATLAB
 -----------------------
 
+* Every summary holds the spot annotation (``sources/spots``, above); MATLAB
+  has none.
 * The iterative fits run to convergence (MATLAB's fmincon stops at
   iteration caps), and the footprint fit holds its variance at its start
   by default; see :mod:`giant_python.extraction.raster.solver`.

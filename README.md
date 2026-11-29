@@ -120,6 +120,8 @@ To inspect runs by eye, `giant view RUN [RUN ...]` serves a local page (http://1
 
 `giant export-f0 RUN OUT` writes training data for the F0 network from a run: per trial and path, the registered movie and the fitted activity on the same grid (the training target is movie - activity), with QC values, in the layout slap2-F0-network's reader takes. It replaces slap2-F0-network's MATLAB exporter for GIAnT-Python runs, renders the 200 Hz traces into the 80 Hz frames without smoothing them twice (`--kernel exact`) and moves the footprints through SILo's own across-trial maps. See [Training data for the F0 network](docs/source/f0_export.rst).
 
+Every run also annotates spots of several sources (sources within 2.5 px) in `experiment_summary.h5`: `merge` (one source cut in two), `continuum` (one object whose events occur at varying positions), `close_pair` (separate sources), `undecided`; the sources and traces are unchanged, so an analysis can merge a spot's sources afterwards. `giant silo-spots TABLE` annotates an existing summary. See [Spots of several sources](docs/source/silo.rst).
+
 Two seeding settings are not MATLAB's and are on by default: `seed_fit='local'` runs the Gaussian seed fits locally and to convergence, which takes seconds per path instead of minutes; `seed_merge_px=1.5` rejects a residual peak that ends within 1.5 pixels of another one, so a source that falls between pixels is not seeded two or three times. `--set seed_fit=matlab --set seed_merge_px=0` gives MATLAB's seeding.
 
 ## Raster SILo localization (multi-ROI)
