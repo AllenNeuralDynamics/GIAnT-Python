@@ -304,3 +304,40 @@ def test_registration_leaves_out_the_strip(
             gone[name] = np.isnan(f["data"][:, c, r]).mean(0)
     assert np.all(gone["curtain"] > 0.9)
     assert gone["curtain"].mean() > gone["plain"].mean() + 0.05
+
+
+def test_reg_stats_follow_the_alignment_file(
+    curtain_recording, tmp_path, monkeypatch
+):
+    """``giant reg-stats`` forms the frames as the registration did:
+    without the samples behind the curtain where the alignment file records
+    ``slap2/unlitMasked``, with them in files registered before."""
+    from giant_python.registration.stats.io import read_stats, stats_path
+    from giant_python.pipeline.reg_stats import trial_stats
+
+    layout = curtain_recording[0]
+    monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
+    movie = tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
+    adata = tmp_path / "E1T1DMD1_ALIGNMENTDATA.h5"
+    last = layout.total_lines - 200
+    params = multiroi.MultiRoiRegistrationParams(maxshift=6)
+    multiroi.register_trial(layout.files[0], 1, last, movie, adata, params)
+    with h5py.File(adata) as f:
+        assert int(np.asarray(f["slap2/unlitMasked"]).ravel()[0]) == 1
+    masks = []
+    opened = multiroi.open_trial
+
+    def spy(*args, **kwargs):
+        masks.append(args[5] if len(args) > 5 else kwargs["mask_unlit"])
+        return opened(*args, **kwargs)
+
+    monkeypatch.setattr(multiroi, "open_trial", spy)
+    cmd = tmp_path / "cmd.h5"
+    trial_stats(layout.files[0], 1, last, movie, adata, cmd, "cpu", {})
+    a, b = read_stats(stats_path(movie)), read_stats(cmd)
+    for k in a["gain"]:
+        np.testing.assert_array_equal(a["gain"][k], b["gain"][k], err_msg=k)
+    with h5py.File(adata, "r+") as f:  # as registered before the mask
+        del f["slap2/unlitMasked"]
+    trial_stats(layout.files[0], 1, last, movie, adata, cmd, "cpu", {})
+    assert masks == [True, False]

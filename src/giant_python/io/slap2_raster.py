@@ -465,12 +465,21 @@ def unlit_samples(
     slots = np.asarray(slots, dtype=np.int64)
     if layout.dmd_curtain is None or c1 <= c0 or slots.size == 0:
         return empty, empty
-    from ..registration.compensation import line_offsets
+    from ..registration.compensation import Y_LEAD, dmd_y
 
     p = layout.lines_per_cycle
-    offsets = line_offsets(layout, (c0 * p + 1, c1 * p))
-    x = offsets.x[c0 * p : c1 * p].reshape(c1 - c0, p)
-    y = offsets.y_eff[c0 * p : c1 * p].reshape(c1 - c0, p)
+    # the cycles' headers and a margin for the lead of y switches: the y on
+    # the DMD is exact on the cycles' lines, as from line_offsets
+    pad = max(Y_LEAD) + 1
+    lo = max(1, c0 * p + 1 - pad)
+    hi = min(layout.total_lines, c1 * p + pad)
+    x, y, _ = read_line_offsets(layout, np.arange(lo, hi + 1))
+    x, y = x.astype(np.int64), y.astype(np.int64)
+    switch = np.flatnonzero((np.diff(x) != 0) | (np.diff(y) != 0)) + 2
+    y = dmd_y(x, y, switch, Y_LEAD)
+    a = c0 * p + 1 - lo
+    x = x[a : a + (c1 - c0) * p].reshape(c1 - c0, p)
+    y = y[a : a + (c1 - c0) * p].reshape(c1 - c0, p)
     rows = (layout.slot_pixel[slots] - 1) // layout.n_cols
     cols = (layout.slot_pixel[slots] - 1) % layout.n_cols
     lines = layout.slot_line[slots] - 1

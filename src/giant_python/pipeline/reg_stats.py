@@ -56,9 +56,11 @@ def read_alignment(path: Union[str, Path]) -> dict:
         ``ds`` (int64 frame times), ``motion`` ``(frames, 2)``,
         ``n_channels``, ``align_hz``, ``trim_rows``, ``trim_cols`` (one-based),
         ``out_shape`` (rows, cols), ``compensated``, ``compensation`` (the
-        saved ``slap2/onlineCompensation`` record when enabled, else None)
-        and ``settings`` (the recorded registration settings, MATLAB names,
-        or None).
+        saved ``slap2/onlineCompensation`` record when enabled, else None),
+        ``unlit_masked`` (whether the frames left out the samples behind
+        the DMD curtain, ``slap2/unlitMasked``; False in files registered
+        before it was recorded) and ``settings`` (the recorded registration
+        settings, MATLAB names, or None).
     """
     with h5py.File(path, "r") as f:
         row_major = "row_major" in f and bool(np.asarray(f["row_major"]).any())
@@ -76,6 +78,7 @@ def read_alignment(path: Union[str, Path]) -> dict:
             "compensated": bool(
                 _scalar(f, "slap2/onlineCompensation/enabled", 0)
             ),
+            "unlit_masked": bool(_scalar(f, "slap2/unlitMasked", 0)),
             "settings": None,
         }
         out["compensation"] = (
@@ -162,8 +165,10 @@ def _source(dat, first, last, alignment, params, device):
     from ..registration.multiroi import open_trial
     from ..registration.sources import make_source
 
+    # the samples as the registration formed its frames: without those
+    # behind the DMD curtain only where it left them out
     layout, former, init, ds, dtk = open_trial(
-        dat, first, last, params, device
+        dat, first, last, params, device, alignment["unlit_masked"]
     )
     if not np.array_equal(ds, alignment["ds"]):
         raise ValueError(

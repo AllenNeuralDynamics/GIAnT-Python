@@ -203,7 +203,8 @@ not consumed by BandSILo::
        ├── viewC            (MultiRoiRegistration only)
        ├── viewR            (MultiRoiRegistration only)
        ├── trimRows         (MultiRoiRegistration only)
-       └── trimCols         (MultiRoiRegistration only)
+       ├── trimCols         (MultiRoiRegistration only)
+       └── unlitMasked      (MultiRoiRegistration only)
 
 GIAnT-Python's registration also writes ``<trial_stem>_REGSTATS-80Hz.h5``
 next to the movie: per-trial summary statistics (:doc:`reg_stats`), in a
@@ -597,6 +598,13 @@ BandRegistration-only. The ``slap2`` group is populated only for SLAP2.
      - 1 x nDSframes
      - numeric
      - Online motion-correction Z shift from the microscope.
+   * - ``slap2/unlitMasked``
+     - 1 x 1
+     - bool
+     - MultiRoiRegistration-only: whether the frames left out the samples
+       taken behind the DMD curtain (see ``giant_python.io.slap2_raster``).
+       Missing in files registered before it was introduced, whose frames
+       kept them.
 
 Band registration lookup fields
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
