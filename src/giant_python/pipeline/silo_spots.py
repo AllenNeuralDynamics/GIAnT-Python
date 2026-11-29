@@ -14,7 +14,8 @@ event-train correlation and, from the registered movies, the event test, and
   group's ``labels`` attribute,
   :data:`~giant_python.extraction.raster.spots.LABELS`),
   ``n_sources``, ``event_corr``, ``n_events``, ``K``, ``power``,
-  ``cloud_major_px``, ``cloud_minor_px``, ``center_row``, ``center_col``
+  ``cloud_major_px``, ``cloud_minor_px``, ``bic_gain``, ``center_row``,
+  ``center_col``
   (zero-based canvas); the group's ``settings`` attribute holds the settings
   (JSON).
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import time
+import warnings
 from pathlib import Path
 from typing import Optional
 
@@ -53,6 +55,7 @@ def settings_of(params: SiloParams) -> sp.SpotSettings:
         min_snr=params.spot_min_snr,
         min_events=params.spot_min_events,
         min_power=params.spot_min_power,
+        compact_px=params.spot_compact_px,
     )
 
 
@@ -209,35 +212,64 @@ def _delta_f(session, params, inputs, rows, cols):
     return x - _running_median(x, window)
 
 
+_KEYS = ("r", "c", "se_r", "se_c")
+
+
+def _trial_events(job):
+    """Events (canvas positions and errors) of each spot in one trial, or
+    None when the trial cannot be tested (a pool task)."""
+    session, params, settings, d, t, warp, spots, baseline_dir = job
+    inputs = _trial_inputs(session, d, t, warp, baseline_dir)
+    if inputs is None:
+        return None
+    centres, slices, rows, cols = _windows(warp, t, spots, settings)
+    x = _delta_f(session, params, inputs, rows, cols)
+    out = []
+    for j, s in enumerate(spots):
+        sel = slices[j]
+        ev = sp.localize_events(
+            x[:, sel],
+            rows[sel].astype(float),
+            cols[sel].astype(float),
+            centres[j],
+            s["extent"] + settings.trim_px,
+            settings,
+        )
+        r, c = (
+            _to_canvas(warp, t, ev["r"], ev["c"])
+            if ev["r"].size
+            else (ev["r"], ev["c"])
+        )
+        out.append(dict(zip(_KEYS, (r, c, ev["se_r"], ev["se_c"]))))
+    return out
+
+
 def _spot_events(
-    session, params, settings, d, warp, spots, baseline_dir, verbose
+    session,
+    params,
+    settings,
+    d,
+    warp,
+    spots,
+    baseline_dir,
+    verbose,
+    pool=None,
 ):
     """Events (canvas positions and errors) of each multi-source spot of
-    path ``d`` (zero-based), from every trial that can be tested."""
-    keys = ("r", "c", "se_r", "se_c")
-    out = [{k: [] for k in keys} for _ in spots]
-    for t in range(session.n_trials):
-        inputs = (
-            _trial_inputs(session, d, t, warp, baseline_dir) if spots else None
-        )
-        if inputs is None:
+    path ``d`` (zero-based), from every trial that can be tested (the
+    trials in ``pool`` when given; the result does not depend on it)."""
+    jobs = [
+        (session, params, settings, d, t, warp, spots, baseline_dir)
+        for t in range(session.n_trials)
+    ]
+    trials = (pool.map if pool is not None else map)(_trial_events, jobs)
+    out = [{k: [] for k in _KEYS} for _ in spots]
+    for t, per_spot in enumerate(trials):
+        if per_spot is None:
             continue
-        centres, slices, rows, cols = _windows(warp, t, spots, settings)
-        x = _delta_f(session, params, inputs, rows, cols)
-        for j, s in enumerate(spots):
-            sel = slices[j]
-            ev = sp.localize_events(
-                x[:, sel],
-                rows[sel].astype(float),
-                cols[sel].astype(float),
-                centres[j],
-                s["extent"] + settings.trim_px,
-                settings,
-            )
-            if ev["r"].size:
-                r, c = _to_canvas(warp, t, ev["r"], ev["c"])
-                for k, v in zip(keys, (r, c, ev["se_r"], ev["se_c"])):
-                    out[j][k].extend(np.asarray(v).tolist())
+        for j, ev in enumerate(per_spot):
+            for k in _KEYS:
+                out[j][k].extend(np.asarray(ev[k]).tolist())
         if verbose:
             print(
                 f"spots path {d + 1} trial {t + 1}: {len(spots)} spots",
@@ -246,12 +278,100 @@ def _spot_events(
     return [{k: np.asarray(v, float) for k, v in o.items()} for o in out]
 
 
+class SummaryWarp:
+    """The across-trial maps a summary records (``frame_info``), with
+    :class:`~giant_python.extraction.raster.alignment.TrialWarp`'s
+    ``coords``: zero-based canvas pixel ``(r, c)`` lies at ``A @ [r, c, 1]``
+    in the trial (``trial_alignment_affine``), or at ``(r, c)`` plus the
+    displacement field there (``trial_alignment_displacement``, bilinear,
+    edge values beyond it)."""
+
+    def __init__(self, affine: np.ndarray, field=None) -> None:
+        """Maps ``(trials, 2, 3)`` and fields ``(trials, 2, rows, cols)``."""
+        self.affine = np.asarray(affine, np.float64).reshape(-1, 2, 3)
+        self.field = None if field is None else np.asarray(field, np.float64)
+
+    @classmethod
+    def read(cls, summary, name: str) -> Optional["SummaryWarp"]:
+        """A path's maps from ``experiment_summary.h5`` (None without)."""
+        with h5py.File(summary, "r") as f:
+            fi = f"{name}/frame_info"
+            if f"{fi}/trial_alignment_affine" not in f:
+                return None
+            a = np.asarray(f[f"{fi}/trial_alignment_affine"][()])
+            a = a.transpose(tuple(range(a.ndim))[::-1])
+            fld = None
+            if f"{fi}/trial_alignment_displacement" in f:
+                fld = np.asarray(f[f"{fi}/trial_alignment_displacement"][()])
+                fld = fld.transpose(tuple(range(fld.ndim))[::-1])
+        return cls(a, fld)
+
+    @property
+    def n_trials(self) -> int:
+        """Number of trials."""
+        return self.affine.shape[0]
+
+    @property
+    def aligned(self) -> np.ndarray:
+        """Which trials have a map."""
+        if self.field is not None:
+            return np.isfinite(self.field.reshape(self.n_trials, -1)).all(1)
+        return np.isfinite(self.affine.reshape(self.n_trials, -1)).all(1)
+
+    def coords(self, trial: int, rows, cols):
+        """Trial-image positions of canvas positions."""
+        r = np.asarray(rows, np.float64)
+        c = np.asarray(cols, np.float64)
+        if self.field is not None:
+            f = self.field[trial]
+            fr = ndimage.map_coordinates(
+                f[0], [np.ravel(r), np.ravel(c)], order=1, mode="nearest"
+            )
+            fc = ndimage.map_coordinates(
+                f[1], [np.ravel(r), np.ravel(c)], order=1, mode="nearest"
+            )
+            return r + fr.reshape(r.shape), c + fc.reshape(c.shape)
+        a = self.affine[trial]
+        return (
+            a[0, 0] * r + a[0, 1] * c + a[0, 2],
+            a[1, 0] * r + a[1, 1] * c + a[1, 2],
+        )
+
+
+def _event_test_job(job):
+    """One spot's event test (a pool task)."""
+    events, source_rc, settings, seed = job
+    return sp.event_test(events, source_rc, settings, seed=seed)
+
+
+def _event_tests(jobs: list, pool=None) -> list:
+    """The spots' event tests, in ``pool`` when given (the results do not
+    depend on it: each spot has its own seed)."""
+    if pool is None or len(jobs) < 2:
+        return [_event_test_job(j) for j in jobs]
+    return list(pool.map(_event_test_job, jobs, chunksize=2))
+
+
+def _pool(workers: int):
+    """Spawned worker processes, or None for one."""
+    if int(workers) <= 1:
+        return None
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+
+    return ProcessPoolExecutor(
+        max_workers=int(workers),
+        mp_context=multiprocessing.get_context("spawn"),
+    )
+
+
 def annotate_spots(
     session: SiloSession,
     params: SiloParams,
-    results: list,
+    results: Optional[list] = None,
     baseline_dir=None,
     verbose: bool = False,
+    workers: int = 1,
 ) -> dict:
     """Group, test and label each path's spots; write them into
     ``experiment_summary.h5``.
@@ -260,12 +380,15 @@ def annotate_spots(
     ----------
     session : SiloSession
     params : SiloParams
-    results : list
+    results : list, optional
         The collected paths (``PathResult`` or None), for their plans'
-        across-trial maps.
+        across-trial maps; None reads the maps the summary records (an
+        existing summary annotated again, ``giant silo-spots``).
     baseline_dir : str or Path, optional
         The network's baselines (the moving median of the movie otherwise).
     verbose : bool
+    workers : int
+        Processes for the event tests: trials, then spots.
 
     Returns
     -------
@@ -283,80 +406,108 @@ def annotate_spots(
     )
     report = {}
     t0 = time.perf_counter()
-    for d, res in enumerate(results):
-        name = f"Path{d + 1}"
+    if results is None:
         with h5py.File(summary, "r") as f:
-            if f"{name}/sources/spatial/coords" not in f:
-                continue
-            rc = np.asarray(
-                f[f"{name}/sources/spatial/coords"][()], np.float64
-            )[1:3].T
-            ev = np.asarray(
-                f[f"{name}/sources/temporal/events"][()][:, 0, :], np.float64
-            ).T
-        lab = sp.link_groups(rc, settings.link_px)
-        n_spots = int(lab.max()) + 1 if lab.size else 0
-        members = [np.flatnonzero(lab == g) for g in range(n_spots)]
-        multi = [g for g in range(n_spots) if members[g].size >= 2]
-        spots = []
-        for g in multi:
-            src = rc[members[g]]
-            c = src.mean(0)
-            spots.append(
-                dict(
-                    g=g, center=c, extent=float(np.max(np.hypot(*(src - c).T)))
-                )
+            n_paths = sum(1 for k in f if k.startswith("Path"))
+        results = [None] * max(n_paths, session.n_paths)
+        from_summary = True
+    else:
+        from_summary = False
+    pool = _pool(workers) if params.spot_event_test else None
+    try:
+        for d, res in enumerate(results):
+            name = f"Path{d + 1}"
+            warp = (
+                SummaryWarp.read(summary, name)
+                if from_summary
+                else (res.plan.warp if res is not None else None)
             )
-        events = [None] * len(spots)
-        if params.spot_event_test and spots and res is not None:
-            try:
-                events = _spot_events(
-                    session,
-                    params,
-                    settings,
-                    d,
-                    res.plan.warp,
-                    spots,
-                    bdir,
-                    verbose,
-                )
-            except (
-                OSError,
-                KeyError,
-            ) as e:  # movies or baselines missing: the test is skipped
-                if verbose:
-                    print(
-                        f"spots path {d + 1}: event test skipped ({e})",
-                        flush=True,
-                    )
-                events = [None] * len(spots)
-        out = [
-            sp.SpotResult(members[g], "single", center=rc[members[g]].mean(0))
-            for g in range(n_spots)
-        ]
-        for s, e in zip(spots, events):
-            g = s["g"]
-            corr = sp.event_train_corr(ev[members[g]])
-            test = (
-                sp.event_test(e, rc[members[g]], settings, seed=g)
-                if e is not None
-                else {}
+            counts = _annotate_path(
+                session,
+                params,
+                settings,
+                summary,
+                d,
+                warp,
+                bdir,
+                verbose,
+                pool,
             )
-            out[g] = sp.SpotResult(
-                members[g],
-                sp.spot_label(members[g].size, corr, test, settings),
-                corr,
-                test.get("n_events", 0),
-                test.get("K", 0),
-                test.get("power", float("nan")),
-                test.get("cloud_major", float("nan")),
-                test.get("cloud_minor", float("nan")),
-                s["center"],
-            )
-        _write(summary, name, lab, out, settings)
-        report[name] = {k: sum(o.label == k for o in out) for k in sp.LABELS}
+            if counts is not None:
+                report[name] = counts
+    finally:
+        if pool is not None:
+            pool.shutdown()
     report["seconds"] = time.perf_counter() - t0
     return report
+
+
+def _annotate_path(
+    session, params, settings, summary, d, warp, bdir, verbose, pool
+):
+    """Group, test, label and write one path's spots (``d`` zero-based);
+    the number of spots per label, or None for a path without sources."""
+    name = f"Path{d + 1}"
+    with h5py.File(summary, "r") as f:
+        if f"{name}/sources/spatial/coords" not in f:
+            return None
+        rc = np.asarray(f[f"{name}/sources/spatial/coords"][()], np.float64)
+        rc = rc[1:3].T
+        ev = np.asarray(
+            f[f"{name}/sources/temporal/events"][()][:, 0, :], np.float64
+        ).T
+    lab = sp.link_groups(rc, settings.link_px)
+    n_spots = int(lab.max()) + 1 if lab.size else 0
+    members = [np.flatnonzero(lab == g) for g in range(n_spots)]
+    spots = []
+    for g in range(n_spots):
+        if members[g].size >= 2:
+            src = rc[members[g]]
+            c = src.mean(0)
+            extent = float(np.max(np.hypot(*(src - c).T)))
+            spots.append(dict(g=g, center=c, extent=extent))
+    events = [None] * len(spots)
+    if params.spot_event_test and spots and warp is not None:
+        try:
+            events = _spot_events(
+                session, params, settings, d, warp, spots, bdir, verbose, pool
+            )
+        except Exception as e:  # noqa: BLE001
+            # an annotation never stops a run: without readable movies or
+            # baselines the spots keep the correlation test alone
+            warnings.warn(
+                f"spot annotation of path {d + 1}: event test skipped "
+                f"({type(e).__name__}: {e})"
+            )
+            events = [None] * len(spots)
+    out = [
+        sp.SpotResult(members[g], "single", center=rc[members[g]].mean(0))
+        for g in range(n_spots)
+    ]
+    jobs = [
+        (e, rc[members[s["g"]]], settings, s["g"])
+        for s, e in zip(spots, events)
+        if e is not None
+    ]
+    done = iter(_event_tests(jobs, pool))
+    tests = [next(done) if e is not None else {} for e in events]
+    for s, test in zip(spots, tests):
+        g = s["g"]
+        corr = sp.event_train_corr(ev[members[g]])
+        out[g] = sp.SpotResult(
+            members[g],
+            sp.spot_label(members[g].size, corr, test, settings),
+            event_corr=corr,
+            n_events=test.get("n_events", 0),
+            K=test.get("K", 0),
+            power=test.get("power", float("nan")),
+            cloud_major=test.get("cloud_major", float("nan")),
+            cloud_minor=test.get("cloud_minor", float("nan")),
+            bic_gain=test.get("bic_gain", float("nan")),
+            center=s["center"],
+        )
+    _write(summary, name, lab, out, settings)
+    return {k: sum(o.label == k for o in out) for k in sp.LABELS}
 
 
 def _write(
@@ -404,6 +555,9 @@ def _write(
         s.create_dataset(
             "cloud_minor_px",
             data=row([o.cloud_minor for o in out], np.float64),
+        )
+        s.create_dataset(
+            "bic_gain", data=row([o.bic_gain for o in out], np.float64)
         )
         s.create_dataset(
             "center_row", data=row([o.center[0] for o in out], np.float64)

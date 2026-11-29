@@ -330,7 +330,12 @@ def collect(
         from .silo_spots import annotate_spots
 
         spots = annotate_spots(
-            session, params, results, baseline_dir, verbose=ex.verbose
+            session,
+            params,
+            results,
+            baseline_dir,
+            verbose=ex.verbose,
+            workers=ex.workers,
         )
     t2 = time.perf_counter()
     if update_table:

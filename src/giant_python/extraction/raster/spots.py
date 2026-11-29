@@ -21,26 +21,36 @@ tests, without changing the sources or their traces:
    movie minus its baseline (:func:`localize_events`), and a mixture of
    Gaussians fitted to their positions with each event's own error
    (:func:`mixture_fit`, an extreme-deconvolution fit with a broad
-   component for mislocalized events); the number of components ``K`` by
-   BIC, and the power to find ``K >= 2`` were the spot's sources separate
-   points (:func:`separation_power`).
+   component for mislocalized events): the number of components ``K`` by
+   BIC, the intrinsic spread of the events' cloud (its major SD with the
+   errors removed), and the power to find ``K >= 2`` were the spot's
+   sources separate points (:func:`separation_power`).
 
-Labels (:data:`LABELS`): 'single' (one source), 'resolved' (``K >= 2``),
-'split' (event trains correlate at ``split_corr`` or more: one source cut in
-two), 'continuum' (``K = 1`` although the test had at least ``min_power``
-to see the sources as separate points: one extended object, or sources
-closer than about 1.5 px), 'undecided' (too few strong events, or too
-little power).
+Labels (:data:`LABELS`), in this order of precedence:
+
+* 'single': one source;
+* 'close_pair': ``K >= 2``, the events form separate clusters (sources
+  about 2 px apart or more that fire independently);
+* 'merge': one source cut in two, which analyses may merge: the sources'
+  event trains correlate at ``split_corr`` or more, or the events form one
+  cloud no wider than ``compact_px`` (a point source's);
+* 'continuum': ``K = 1`` although the test had at least ``min_power`` to
+  see the sources as separate points: one extended object whose events
+  occur at varying positions, or sources closer than about 1.5 px. SILo's
+  several sources describe where the events fall and help to fit the movie;
+  an analysis may merge their traces;
+* 'undecided': too few strong events, or too little power.
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import least_squares
 
-LABELS = ("single", "resolved", "split", "continuum", "undecided")
+LABELS = ("single", "close_pair", "merge", "continuum", "undecided")
 _MAD = 1.4826
 
 # position error model of single events, calibrated on injected point
@@ -71,6 +81,13 @@ class SpotSettings:
         Events needed for the event test.
     min_power : float
         Power needed to call a spot with one event cluster a continuum.
+    compact_px : float
+        Intrinsic major SD (px) up to which one event cloud counts as one
+        point source (injected point sources: 0.23-0.41 px; continua of
+        radius 1-1.5 px: 0.45-0.8 px).
+    bic_margin : float
+        BIC difference that separate clusters need (6: strong evidence;
+        injected single sources and continua never came below +6).
     trim_px : float
         Events farther than this beyond the spot's sources are left out.
     sigma_px : float
@@ -84,6 +101,8 @@ class SpotSettings:
     min_snr: float = 6.0
     min_events: int = 15
     min_power: float = 0.8
+    compact_px: float = 0.45
+    bic_margin: float = 6.0
     trim_px: float = 1.5
     sigma_px: float = 1.4
     n_sim: int = 20
@@ -206,6 +225,16 @@ def localize_events(
     -------
     dict of arrays ``frame, snr, r, c, se_r, se_c`` (one entry per event).
     """
+    with warnings.catch_warnings():
+        # all-NaN pixels and frames (discards, pixels outside the image)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return _localize(
+            x, rr, cc, center, radius, settings, weight_sd, n_frames
+        )
+
+
+def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
+    """:func:`localize_events` itself."""
     out = {k: [] for k in ("frame", "snr", "r", "c", "se_r", "se_c")}
     x = np.asarray(x, dtype=np.float64)
     if x.ndim != 2 or x.shape[0] < n_frames + 2 or x.shape[1] < 9:
@@ -351,9 +380,12 @@ def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
     return best
 
 
-def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0):
-    """Fits with K = 1..kmax (at most one per 8 events); returns the fit
-    with the lowest BIC and all fits.
+def mixture_fit(
+    x, S, center, kmax=3, n_init=6, iters=200, seed=0, bic_margin=0.0
+):
+    """Fits with K = 1..kmax (at most one per 8 events); returns the chosen
+    fit and all fits: the one-component fit unless a fit with more
+    components has a BIC lower by at least ``bic_margin``, then the lowest.
 
     Parameters
     ----------
@@ -363,6 +395,8 @@ def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0):
         Their error covariances (:func:`error_cov`).
     center : (float, float)
         Centre of the outlier component (the spot's centre).
+    bic_margin : float
+        BIC difference needed to prefer more than one component.
     """
     rng = np.random.default_rng(seed)
     n = x.shape[0]
@@ -375,12 +409,24 @@ def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0):
         fits.append(
             MixtureFit(K, ll, -2 * ll + p * np.log(n), al, mu, V, a_out)
         )
-    return min(fits, key=lambda f: f.bic), fits
+    more = [f for f in fits[1:] if f.bic <= fits[0].bic - bic_margin]
+    return (min(more, key=lambda f: f.bic) if more else fits[0]), fits
 
 
-def separation_power(points, S, outlier, center, n_sim=20, seed=0):
-    """P(K >= 2 by BIC) for events drawn equally from point sources at
-    ``points`` with the events' own errors ``S`` and outlier share."""
+def bic_gain(fits) -> float:
+    """BIC of one component minus the lowest BIC with more (NaN without
+    such a fit): positive values favour separate clusters."""
+    if len(fits) < 2:
+        return float("nan")
+    return float(fits[0].bic - min(f.bic for f in fits[1:]))
+
+
+def separation_power(
+    points, S, outlier, center, n_sim=20, seed=0, bic_margin=0.0
+):
+    """P(K >= 2, by BIC with ``bic_margin``) for events drawn equally from
+    point sources at ``points`` with the events' own errors ``S`` and
+    outlier share."""
     pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
     if pts.shape[0] < 2:
         return float("nan")
@@ -403,6 +449,7 @@ def separation_power(points, S, outlier, center, n_sim=20, seed=0):
             n_init=3,
             iters=150,
             seed=int(rng.integers(1 << 30)),
+            bic_margin=bic_margin,
         )
         hits += best.K >= 2
     return hits / n_sim
@@ -427,6 +474,8 @@ class SpotResult:
         Power to see the sources as separate points (NaN when not run).
     cloud_major, cloud_minor : float
         Intrinsic SDs (px) of the one-component fit along its axes.
+    bic_gain : float
+        BIC of one component minus the lowest with more (:func:`bic_gain`).
     center : ndarray (2,)
     """
 
@@ -438,6 +487,7 @@ class SpotResult:
     power: float = float("nan")
     cloud_major: float = float("nan")
     cloud_minor: float = float("nan")
+    bic_gain: float = float("nan")
     center: np.ndarray = field(default_factory=lambda: np.full(2, np.nan))
 
 
@@ -449,8 +499,9 @@ def event_test(
     ``events`` holds ``r, c, se_r, se_c`` (all trials); the events used are
     those within ``trim_px`` of the circle around the sources' mean that
     holds them all. Returns ``n_events`` and, with at least
-    ``min_events``, ``K``, ``cloud_major``, ``cloud_minor`` and (only when
-    ``K == 1``) ``power``.
+    ``min_events``, ``K`` (more than one component only with a BIC lower by
+    ``bic_margin``), ``bic_gain``, ``cloud_major``, ``cloud_minor`` and
+    (only when ``K == 1``) ``power``.
     """
     src = np.asarray(source_rc, dtype=np.float64).reshape(-1, 2)
     center = src.mean(0)
@@ -468,16 +519,25 @@ def event_test(
     S = error_cov(
         np.asarray(events["se_r"])[keep], np.asarray(events["se_c"])[keep]
     )
-    best, fits = mixture_fit(x, S, center, seed=seed)
+    best, fits = mixture_fit(
+        x, S, center, seed=seed, bic_margin=settings.bic_margin
+    )
     w, v = np.linalg.eigh(fits[0].covs[0])
     out.update(
         K=int(best.K),
+        bic_gain=bic_gain(fits),
         cloud_major=float(np.sqrt(max(w[1], 0))),
         cloud_minor=float(np.sqrt(max(w[0], 0))),
     )
     if best.K == 1:
         out["power"] = separation_power(
-            src, S, fits[0].outlier, center, settings.n_sim, seed
+            src,
+            S,
+            fits[0].outlier,
+            center,
+            settings.n_sim,
+            seed,
+            settings.bic_margin,
         )
     return out
 
@@ -488,10 +548,13 @@ def spot_label(
     """A spot's label (:data:`LABELS`) from its tests."""
     if n_sources < 2:
         return "single"
-    if test.get("K", 0) >= 2:
-        return "resolved"
+    k = test.get("K", 0)
+    if k >= 2:
+        return "close_pair"
     if np.isfinite(event_corr) and event_corr >= settings.split_corr:
-        return "split"
-    if test.get("K", 0) == 1 and test.get("power", 0.0) >= settings.min_power:
+        return "merge"
+    if k == 1 and test.get("cloud_major", np.inf) <= settings.compact_px:
+        return "merge"
+    if k == 1 and test.get("power", 0.0) >= settings.min_power:
         return "continuum"
     return "undecided"

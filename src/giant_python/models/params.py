@@ -714,19 +714,21 @@ class SiloParams:
         the combined image's robust SDs above ``peak_th``). Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
-    spot_min_events, spot_min_power
+    spot_min_events, spot_min_power, spot_compact_px
         The spot annotation that collect adds to the summary
-        (:mod:`~giant_python.pipeline.silo_spots`): kept sources within
-        ``spot_link_px`` form a spot; a spot's sources whose event trains
-        correlate at ``spot_split_corr`` or more are one source cut in two
-        ('split'); with ``spot_event_test`` single events of each
-        multi-source spot (peaks ``spot_min_snr`` robust SDs high) are
-        localized in the registered movie, and with at least
-        ``spot_min_events`` of them their positions decide between two
-        event clusters ('resolved') and one ('continuum', when the test
-        had ``spot_min_power`` to see the sources as separate points;
-        'undecided' otherwise). The annotation does not change the sources
-        or their traces. Not MATLAB options.
+        (:mod:`~giant_python.pipeline.silo_spots`,
+        :mod:`~giant_python.extraction.raster.spots`): kept sources within
+        ``spot_link_px`` form a spot. With ``spot_event_test`` single
+        events of each multi-source spot (peaks ``spot_min_snr`` robust
+        SDs high) are localized in the registered movie; with at least
+        ``spot_min_events`` of them their positions decide between
+        separate clusters ('close_pair') and one cloud. A spot is 'merge'
+        (one source cut in two) when its sources' event trains correlate at
+        ``spot_split_corr`` or more or its one cloud is no wider than
+        ``spot_compact_px``; 'continuum' when one cloud was found although
+        the test had ``spot_min_power`` to see the sources as separate
+        points; 'undecided' otherwise. The annotation does not change the
+        sources or their traces. Not MATLAB options.
     min_frames : int
         Trials with fewer frames are loaded but not source-extracted
         (MATLAB's ``minFrames``).
@@ -806,6 +808,7 @@ class SiloParams:
     spot_min_snr: float = 6.0
     spot_min_events: int = 15
     spot_min_power: float = 0.8
+    spot_compact_px: float = 0.45
     min_frames: int = 100
     f0_im_trim_s: Optional[float] = 1.0
     user_rois: bool = True
@@ -896,7 +899,7 @@ class SiloParams:
 
     def _check_spots(self) -> None:
         """Checks of the spot annotation's settings."""
-        for name in ("spot_link_px", "spot_min_snr"):
+        for name in ("spot_link_px", "spot_min_snr", "spot_compact_px"):
             _positive(name, getattr(self, name))
         _positive("spot_min_events", self.spot_min_events, integer=True)
         for name in ("spot_split_corr", "spot_min_power"):
