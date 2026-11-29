@@ -51,6 +51,12 @@ from .gains import (
 )
 from .images import F0Stack, file_identity, network_f0_stack, stack_key
 from .product import FORMAT_VERSION, _code_version, write_product
+from .qc import (
+    primary_image,
+    structural_change,
+    structural_image,
+    window_motion,
+)
 from .readout import common_valid, mask_mean, norm_log, project
 from .rois import masks_roiset, sources_roiset
 from .summary_io import RunSummary
@@ -182,11 +188,17 @@ def _normalize(r: dict, images: dict, window: list, used) -> dict:
     return norm
 
 
-def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
+def _trends(
+    n, norm: dict, acq, opts: dict, workers, say, note, activity_channel=1
+) -> tuple:
     """The trend tests of every image's normalized source sizes
     (:func:`~giant_python.spine.trends.trend_tests`), over the trials in
     which the image has values. ``say`` gets progress lines, ``note`` the
     notes stored with the summary (trials without acquisition numbers).
+    Every other image also gets the structural channel's change beyond its
+    trend at the image's own beyond-trend split (``structural_d``;
+    :func:`~giant_python.spine.qc.structural_change`), when the run has a
+    channel other than ``activity_channel``.
 
     Returns
     -------
@@ -221,6 +233,8 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
             "no acquisition number; the brief test leaves them out of its "
             "runs and their neighbours"
         )
+    struct = structural_image([k for k in norm if k != "ok"], activity_channel)
+    resid_k: dict = {}
     for name, vals in norm.items():
         if name == "ok":
             continue
@@ -241,7 +255,9 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
             seed=opts["seed"],
             workers=workers,
             blocks=image_blocks(path_blocks, rows),
+            min_change=opts["min_change"],
         )
+        resid_k[name] = (rows, r["resid_k"])
         skip = ("counts", "var_share", "shared_v", "blocks", "brief_start")
         arrays = {k: r[k] for k in r if k not in skip and not k.endswith("_k")}
         # trial positions as trial-table indices
@@ -266,6 +282,14 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note) -> tuple:
             "var_share": round(float(r["var_share"]), 4),
             "counts": r["counts"],
         }
+    if struct is not None and struct in trends:
+        for name, (rows, k) in resid_k.items():
+            if name == struct:
+                continue
+            trends[name]["arrays"]["structural_d"] = structural_change(
+                norm[struct][rows], norm["ok"], k
+            )
+            trends[name]["attrs"]["structural_image"] = struct
     return trends, summary
 
 
@@ -352,6 +376,54 @@ def _drop_small_windows(n, r, rs, valid, images, min_window, report, note):
         f"Path{n}: {small.size} source(s) keep less than {min_window:g} of "
         f"their footprint weight in the window (NaN sizes): "
         f"{', '.join(str(x) for x in nums)}"
+    )
+
+
+def _sized_images(norm: dict) -> list:
+    """The images with at least one finite normalized size (an image can
+    keep its key with none, e.g. one that covers no window)."""
+    return [
+        k
+        for k, v in norm.items()
+        if k != "ok" and np.isfinite(np.asarray(v, np.float64)).any()
+    ]
+
+
+def _window_motion(run, n, affine_base, rs, valid, used, shape, note):
+    """The sources' window motion beyond each trial's shift
+    (:func:`~giant_python.spine.qc.window_motion`); NaN, with a note, when
+    the run has no trial maps."""
+    try:
+        # the index base only moves an affine map's translation, which the
+        # column removes
+        tmap = run.trial_map(n, 0 if affine_base is None else affine_base)
+    except (KeyError, ValueError) as err:
+        note(f"Path{n}: no window-motion column ({err})")
+        return np.full(len(rs), np.nan)
+    return window_motion(tmap, rs, valid, used, shape)
+
+
+def _report_calls(n, image, rec, rs, opts, report, note):
+    """Report a path's calls in its default image: the sources (one-based
+    ids) whose change beyond the shared trend passes ``q <= fdr_q`` and is
+    at least ``min_change``."""
+    arr = rec["arrays"]
+    call = np.asarray(arr["call"], bool)
+    d = np.asarray(arr["resid_d"], np.float64)
+    ids = np.asarray(rs.ids)
+    up = [int(i) + 1 for i in ids[call & (d > 0)]]
+    down = [int(i) + 1 for i in ids[call & (d < 0)]]
+    report["paths"].setdefault(n, {})["calls"] = {
+        "image": image,
+        "fdr_q": opts["fdr_q"],
+        "min_change": opts["min_change"],
+        "up": up,
+        "down": down,
+    }
+    note(
+        f"Path{n}: {len(up) + len(down)} call(s) in {image} (change beyond "
+        f"the shared trend, q <= {opts['fdr_q']:g}, at least "
+        f"{100 * opts['min_change']:g}%): {len(up)} up, {len(down)} down"
     )
 
 
@@ -549,6 +621,7 @@ def make_spine_summary(  # noqa: C901
     seed: int = 1,
     workers: int | None = None,
     progress=None,
+    min_change: float = 0.1,
 ) -> dict:
     """Read out spine sizes from a run and write a ``spine_summary`` file.
 
@@ -614,6 +687,11 @@ def make_spine_summary(  # noqa: C901
         Threads for the permutations (the results do not depend on it).
     progress : callable, optional
         Called with a message string.
+    min_change : float
+        Smallest relative change beyond the shared trend that makes a call
+        (with ``q <= fdr_q``; :func:`~giant_python.spine.trends.trend_tests`).
+        The report lists each path's calls in its default image
+        (:func:`~giant_python.spine.qc.primary_image`).
 
     Returns
     -------
@@ -626,7 +704,7 @@ def make_spine_summary(  # noqa: C901
     """
     if (baseline_dir is None) != (moco_dir is None):
         raise ValueError("give both --baseline-dir and --moco-dir, or neither")
-    check_trend_settings(n_perm, fdr_q, max_brief, seed)
+    check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change)
     _check_coverage_settings(
         unimaged_frac, unimaged_dilate, min_window, unimaged_max_share
     )
@@ -655,6 +733,7 @@ def make_spine_summary(  # noqa: C901
         "fdr_q": float(fdr_q),
         "max_brief": int(max_brief),
         "seed": int(seed),
+        "min_change": float(min_change),
     }
     settings = dict(
         f0_settings,
@@ -879,6 +958,9 @@ def make_spine_summary(  # noqa: C901
                 _drop_small_windows(
                     n, r, rs, valid, images, min_window, report, note
                 )
+                r["align_px"] = _window_motion(
+                    run, n, affine_base, rs, valid, used, shape, note
+                )
             readout[set_name] = r
             gaps = _not_covered(r, images, window, used)
             if gaps:
@@ -893,15 +975,45 @@ def make_spine_summary(  # noqa: C901
                 continue
             normalized[set_name] = _normalize(r, images, window, used)
             trends[set_name], summ = _trends(
-                n, normalized[set_name], acq, trend_opts, workers, say, note
+                n,
+                normalized[set_name],
+                acq,
+                trend_opts,
+                workers,
+                say,
+                note,
+                run.activity_channel(),
             )
             report["paths"].setdefault(n, {})["trends"] = summ
+            # the default image is one with sizes (an image with fewer than
+            # three trials has no trend tests, and so no calls)
+            prim = primary_image(
+                _sized_images(normalized[set_name]), run.activity_channel()
+            )
+            if prim is not None and prim in trends[set_name]:
+                _report_calls(
+                    n,
+                    prim,
+                    trends[set_name][prim],
+                    rs,
+                    trend_opts,
+                    report,
+                    note,
+                )
         activity = {}
         if "sources" in rois:
             activity["sources"] = run.activity(n)
         content[n] = {
             "shape": shape,
             "activity_channel": run.activity_channel(),
+            "primary_image": (
+                primary_image(
+                    _sized_images(normalized["sources"]),
+                    run.activity_channel(),
+                )
+                if "sources" in normalized
+                else None
+            ),
             "trials": {
                 "table_index": np.arange(len(stems)),
                 "acquisition": acq,

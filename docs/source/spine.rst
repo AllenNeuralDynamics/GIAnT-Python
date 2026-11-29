@@ -150,6 +150,42 @@ q-values come from Benjamini-Hochberg across the tested sources of a path;
 the report counts the sources with ``q <= --fdr-q`` (0.1) per test and
 direction. ``--n-perm 0`` gives the statistics without p.
 
+Calls and quality columns
+-------------------------
+
+A source is *called* when its change beyond the shared trend has
+``q <= --fdr-q`` and a relative size of at least ``--min-change`` (10%).
+The step and brief tests also see the shared trend, so in a session with a
+strong trend most sources pass them; they are shown for context. The calls
+of each path's default image are listed in the report: ``f0_gain`` when the
+readout has the run's gains, else ``f0_net``, else the run's own F0 or the
+activity channel's mean (``primary_image`` in the summary). Two columns
+help judge a call:
+
+``structural_d``
+    The change beyond its own trend that a structural channel (the run's
+    first channel other than the activity channel, usually ``mean_ch2``)
+    shows at the same split. A change of a spine's volume shows in both
+    channels, a change of the indicator's brightness only in the activity
+    channel; a change of focus also shows in both.
+``align_px``
+    How much the source's window moves between trials beyond the trial's
+    overall shift: the spread across trials of the trial map's
+    displacement averaged over the window, minus its median over the frame
+    (pixels). It is 0 for rigid alignment. A change at a source with a
+    large value depends more on the alignment.
+
+These choices follow a validation on one SLAP2 session (39 trials) and a
+GFP control with injected events. Within a trial, the measurement noise of
+a size is about 0.25%; across a few consecutive trials sizes vary by about
+2.5%, and across the session by about 5%, partly together with the
+structural channel. With the gains applied (``f0_gain``) the readout took
+up about 0.1 of the injected activity and did not follow trial-to-trial
+changes of it, while ``f0_net`` read strongly active sources 2-4% small.
+Trims of 0 to 2 s gave the same trial means. Patchwise alignment gave less
+spread than rigid alignment, and the size difference between the two grew
+with ``align_px``.
+
 On GIAnT-MATLAB's own normalized sizes, the statistics, splits, brief runs
 and the shared trend agree with ``spineTrends.m`` and
 ``spineTrendsResid.m`` at single precision, and the p-values within Monte
@@ -195,7 +231,10 @@ session, given as files or as ``NAME=FILE``. The page shows:
 - its size over the trials in every image, with the 10-90% band of all
   sources, its part of the shared trend and, with several summaries, the
   nearest source of the next one; and its activity per trial;
-- a sortable table of the trend tests of the image chosen under "Sizes".
+- a sortable table of the trend tests of the image chosen under "Sizes"
+  (the summary's default image at first), with the calls, the structural
+  channel's change at the same split and the window motion, sorted by
+  calls first.
 
 Keys: left and right move between trials, ``a`` shows the mean, ``n`` and
 ``p`` step through the sources in the table's order, ``r`` switches to the
@@ -212,5 +251,6 @@ again on the page's next request.
 with the data embedded, for reading without the data or the server (under
 16 MB for a typical session). It holds the sources' sizes, tests and marks
 (``--marks``, read only), the field's mean of trials in every image, and
-the crops of the marked sources and of the ``--top`` (30) per path with the
-smallest q (or of ``--sources``), in the F0 images (``--crop-images``).
+the crops of the marked sources and of ``--top`` (30) more per path, the
+calls first and then the smallest q (or of ``--sources``), in the F0 images
+(``--crop-images``).

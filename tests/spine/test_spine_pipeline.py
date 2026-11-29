@@ -541,9 +541,7 @@ def test_readout_runs_the_trend_tests(session, tmp_path):
         rec["brief_first"][run], rows[direct["brief_start"][run]]
     )
     assert (rec["brief_first"][~run] == -1).all()
-    np.testing.assert_array_equal(
-        rec["brief_len"][tested & ~run], 0
-    )
+    np.testing.assert_array_equal(rec["brief_len"][tested & ~run], 0)
     assert rec["attrs"]["n_perm"] == 200
     assert rec["attrs"]["var_share"] == pytest.approx(direct["var_share"])
     summ = rep["paths"][1]["trends"]["f0_net"]
@@ -564,6 +562,10 @@ def test_readout_refuses_bad_trend_settings(session, tmp_path):
     with pytest.raises(ValueError, match="fdr_q"):
         make_spine_summary(
             session["run"], session["table"], tmp_path / "o", fdr_q=2.0
+        )
+    with pytest.raises(ValueError, match="min_change"):
+        make_spine_summary(
+            session["run"], session["table"], tmp_path / "o", min_change=1.5
         )
     assert not (tmp_path / "o").exists()
 
@@ -606,7 +608,7 @@ def test_unnumbered_trials_follow_the_path_not_the_image():
     vals = np.random.default_rng(0).normal(size=(6, 4)) * 0.1
     norm = {"img": vals.copy(), "ok": np.ones(4, bool)}
     norm["img"][[0, 1]] = np.nan  # the image covers trials 2-5 only
-    opts = dict(n_perm=0, fdr_q=0.1, max_brief=3, seed=1)
+    opts = dict(n_perm=0, fdr_q=0.1, max_brief=3, seed=1, min_change=0.1)
     acq = np.array([3, 4, -1, -1, -1, -1])
     tr, _ = _trends(1, norm, acq, opts, 1, lambda m: None, lambda m: None)
     np.testing.assert_array_equal(
@@ -619,3 +621,115 @@ def test_unnumbered_trials_follow_the_path_not_the_image():
     np.testing.assert_array_equal(
         tr["img"]["arrays"]["blocks"], [-1, -1, 0, -1, 1, 1]
     )
+
+
+def test_readout_calls_and_quality_columns(session, tmp_path, capsys):
+    """The default image and its calls go into the summary and the report;
+    every image but the structural one gets the structural channel's change
+    at its own split; the windows' motion beyond the trials' shifts is 0
+    for shifts."""
+    from giant_python.spine.qc import structural_change
+
+    kw = dict(
+        baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1
+    )
+    rep = make_spine_summary(
+        session["run"], session["table"], tmp_path / "o", n_perm=200, **kw
+    )
+    p = read_product(rep["output"])["paths"][1]
+    assert p["primary_image"] == "f0_net"
+    np.testing.assert_allclose(
+        p["readout"]["sources"]["align_px"], 0, atol=1e-9
+    )
+    norm = p["normalized"]["sources"]
+    tr = p["trends"]["sources"]
+    assert "structural_d" not in tr["mean_ch2"]
+    for name in ("f0_net", "mean_ch1", "f0_silo_ch1"):
+        rec = tr[name]
+        assert rec["attrs"]["structural_image"] == "mean_ch2"
+        assert rec["attrs"]["min_change"] == pytest.approx(0.1)
+        rows = rec["trials"]
+        k = np.full(len(rec["tested"]), -1)
+        has = rec["resid_after"] >= 0
+        k[has] = np.searchsorted(rows, rec["resid_after"][has]) + 1
+        np.testing.assert_allclose(
+            rec["structural_d"],
+            structural_change(norm["mean_ch2"][rows], norm["ok"], k),
+        )
+        expect = (
+            rec["tested"]
+            & (rec["resid_q"] <= 0.1)
+            & (np.abs(np.expm1(np.nan_to_num(rec["resid_d"]))) >= 0.1)
+        )
+        np.testing.assert_array_equal(rec["call"], expect)
+    calls = rep["paths"][1]["calls"]
+    assert calls["image"] == "f0_net" and calls["min_change"] == 0.1
+    ids = read_product(rep["output"])["paths"][1]["rois"]["sources"].ids
+    c = tr["f0_net"]["call"]
+    d = tr["f0_net"]["resid_d"]
+    assert calls["up"] == [int(i) + 1 for i in ids[c & (d > 0)]]
+    assert calls["down"] == [int(i) + 1 for i in ids[c & (d < 0)]]
+    assert rep["paths"][1]["trends"]["f0_net"]["counts"]["call"] == {
+        "up": len(calls["up"]),
+        "down": len(calls["down"]),
+    }
+    # the minimum change is a setting of the command (and of the key)
+    args = [
+        str(session["run"]),
+        "--table",
+        str(session["table"]),
+        "--out-dir",
+        str(tmp_path / "cli"),
+        "--n-perm",
+        "0",
+        "--min-change",
+        "0.25",
+        "--quiet",
+    ]
+    assert main(["spine", "readout"] + args) == 0
+    out = json.loads(capsys.readouterr().out)["output"]
+    pr = read_product(out)
+    assert pr["attrs"]["settings"]["trends"]["min_change"] == 0.25
+    assert pr["paths"][1]["primary_image"] == "f0_silo_ch1"
+
+
+def test_window_motion_needs_no_affine_base(tmp_path):
+    """Affine maps without a given index base still get the column (the
+    base moves only the translation)."""
+    a = np.zeros((syn.N_TRIALS, 2, 3))
+    for t, ang in enumerate((0.0, 0.01, -0.01, 0.02)):
+        c, s_ = np.cos(ang), np.sin(ang)
+        a[t] = [[c, -s_, syn.SHIFTS[t][0]], [s_, c, syn.SHIFTS[t][1]]]
+    s = syn.make_session(tmp_path / "a", affine=a)
+    rep = make_spine_summary(s["run"], s["table"], tmp_path / "a" / "o")
+    m = read_product(rep["output"])["paths"][1]["readout"]["sources"][
+        "align_px"
+    ]
+    assert np.isfinite(m).all() and (m > 0).all()
+
+
+def test_default_image_without_trend_tests(tmp_path, monkeypatch):
+    """With too few trials for the trend tests, the default image still
+    comes from the images with sizes (here the run's F0 of activity
+    channel 2), and no calls are reported."""
+    import giant_python.spine.pipeline as pl
+
+    monkeypatch.setattr(pl, "_trends", lambda *a, **k: ({}, {}))
+    s = syn.make_session(tmp_path, activity_channel=2)
+    rep = make_spine_summary(s["run"], s["table"], tmp_path / "o")
+    p = read_product(rep["output"])["paths"][1]
+    assert "f0_silo_ch2" in p["normalized"]["sources"]
+    assert p["primary_image"] == "f0_silo_ch2"
+    assert "calls" not in rep["paths"][1]
+
+
+def test_default_image_needs_finite_sizes(tmp_path):
+    """An image that covers no window keeps its key with only NaN sizes;
+    it is not the default (here the run's F0 limited to a corner, so the
+    activity channel's mean takes its place)."""
+    s = syn.make_session(tmp_path, f0_silo_box=(slice(0, 2), slice(0, 2)))
+    rep = make_spine_summary(s["run"], s["table"], tmp_path / "o", n_perm=50)
+    p = read_product(rep["output"])["paths"][1]
+    assert np.isnan(p["normalized"]["sources"]["f0_silo_ch1"]).all()
+    assert p["primary_image"] == "mean_ch1"
+    assert rep["paths"][1]["calls"]["image"] == "mean_ch1"

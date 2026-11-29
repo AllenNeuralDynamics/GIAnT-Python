@@ -191,8 +191,8 @@ def make_session(
         }
         if with_f0_silo:
             f0 = np.stack([imgs, imgs * 0.1], axis=1)[:, :, None]
-            per[f"Path{p}"]["visualizations"]["per_trial_F0_im"] = (
-                _in_box(f0, f0_silo_box)
+            per[f"Path{p}"]["visualizations"]["per_trial_F0_im"] = _in_box(
+                f0, f0_silo_box
             )
         for t in range(N_TRIALS):
             stem = f"E1T{t + 1}DMD{p}"

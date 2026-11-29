@@ -10,7 +10,9 @@ run's consensus frame, zero-based coordinates)::
                           and the windows images leave without a value,
                           and its notes)
     /Path<n>/             attrs: rows, cols, n_trials, activity_channel
-                          (one-based file channel of the run's activity)
+                          (one-based file channel of the run's activity),
+                          primary_image (the image whose tests make the
+                          calls; :func:`~giant_python.spine.qc.primary_image`)
       trials/table_index  (T,) zero-based trial of the trial table
       trials/acquisition  (T,) acquisition trial number (from the raw file)
       trials/num_frames   (T,) extraction frames of the run (0 = not
@@ -38,6 +40,10 @@ run's consensus frame, zero-based coordinates)::
       readout/sources/weight_kept  (R,) share of each footprint's weight on
                                 the valid pixels (sizes NaN below the
                                 min_window setting)
+      readout/sources/align_px  (R,) the window's motion beyond each
+                                trial's overall shift, spread across the
+                                trials used (pixels;
+                                :func:`~giant_python.spine.qc.window_motion`)
       readout/user_any/<name>   (T, R) user ROIs as GIAnT-MATLAB's
                                 user_rois/per_trial_F0 (every pixel with a
                                 value in the trial)
@@ -55,7 +61,9 @@ run's consensus frame, zero-based coordinates)::
       trends/<set>/<name>/      trend tests of normalized/<set>/<name>
                                 (:mod:`~giant_python.spine.trends`);
                                 attrs: n_perm, fdr_q, max_brief, seed,
-                                var_share (of the shared mode)
+                                min_change, var_share (of the shared
+                                mode), structural_image (with
+                                structural_d)
         trials                  (T',) zero-based trials tested (the
                                 image's trials with values)
         blocks                  (T,) block of consecutive acquisition
@@ -79,6 +87,13 @@ run's consensus frame, zero-based coordinates)::
                                 the trials tested, NaN elsewhere)
         shared_loading, shared_r  (R,) each source's part of it and the
                                 correlation of its sizes with it
+        call                    (R,) bool: resid_q <= fdr_q and a relative
+                                change |exp(resid_d) - 1| >= min_change
+        structural_d            (R,) the structural channel's change
+                                beyond its trend at this image's
+                                resid_after split (log units; images other
+                                than the structural one, when the run has
+                                a channel other than the activity channel)
 """
 
 from __future__ import annotations
@@ -92,7 +107,7 @@ import numpy as np
 from .rois import RoiSet
 
 FORMAT = "giant_python.spine_summary"
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 
 _IMAGE_OPTS = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
 
@@ -139,6 +154,13 @@ def read_roiset(g: h5py.Group, shape: tuple) -> RoiSet:
     )
 
 
+def _attr_str(v) -> str | None:
+    """A string attribute as str (None when absent)."""
+    if v is None:
+        return None
+    return v.decode() if isinstance(v, bytes) else str(v)
+
+
 def _write_root_attrs(f, settings, inputs, run_dir, report) -> None:
     """The file's attributes (format, provenance, settings, inputs and the
     readout's report)."""
@@ -162,6 +184,16 @@ def _write_trends(g: h5py.Group, trends: dict) -> None:
                 t[k] = np.asarray(arr)
             for k, v in rec["attrs"].items():
                 t.attrs[k] = v
+
+
+def _write_path_attrs(g: h5py.Group, p: dict) -> None:
+    """A path group's attributes (frame size, trials, activity channel and
+    default image)."""
+    g.attrs["rows"], g.attrs["cols"] = p["shape"]
+    g.attrs["n_trials"] = len(p["trials"]["table_index"])
+    g.attrs["activity_channel"] = int(p.get("activity_channel", 1))
+    if p.get("primary_image"):
+        g.attrs["primary_image"] = str(p["primary_image"])
 
 
 def _write_unimaged(g: h5py.Group, unimaged) -> None:
@@ -189,7 +221,8 @@ def write_product(
         ``valid``, ``rois`` (set -> RoiSet), ``readout`` (set -> name ->
         array), ``normalized`` (set -> name -> array, plus ``ok``),
         ``activity`` (set -> name -> array) and optionally ``trends``
-        (set -> name -> {``arrays``: name -> array, ``attrs``: dict}).
+        (set -> name -> {``arrays``: name -> array, ``attrs``: dict}),
+        ``activity_channel`` and ``primary_image``.
     settings, inputs : dict
         JSON-serializable records of the settings and the input files.
     run_dir : str or Path
@@ -201,9 +234,7 @@ def write_product(
         _write_root_attrs(f, settings, inputs, run_dir, report)
         for n, p in sorted(paths.items()):
             g = f.create_group(f"Path{n}")
-            g.attrs["rows"], g.attrs["cols"] = p["shape"]
-            g.attrs["n_trials"] = len(p["trials"]["table_index"])
-            g.attrs["activity_channel"] = int(p.get("activity_channel", 1))
+            _write_path_attrs(g, p)
             for k, v in p["trials"].items():
                 g[f"trials/{k}"] = np.asarray(v)
             for k, v in p["reference"].items():
@@ -265,6 +296,7 @@ def read_product(path) -> dict:
             p: dict = {
                 "shape": shape,
                 "activity_channel": int(g.attrs.get("activity_channel", 1)),
+                "primary_image": _attr_str(g.attrs.get("primary_image")),
             }
             for grp in ("trials", "reference", "images"):
                 p[grp] = {k: g[grp][k][()] for k in g.get(grp, {})}
