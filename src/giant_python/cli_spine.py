@@ -154,6 +154,13 @@ def add_spine_commands(subparsers) -> None:
         help="FDR level of the trend tests' counts (default 0.1).",
     )
     readout.add_argument(
+        "--min-change",
+        type=float,
+        default=0.1,
+        help="Smallest relative change beyond the shared trend that makes a "
+        "call, with q <= --fdr-q (default 0.1).",
+    )
+    readout.add_argument(
         "--max-brief",
         type=int,
         default=3,
@@ -242,6 +249,7 @@ def run_spine_command(args: argparse.Namespace) -> int:
         n_perm=getattr(args, "n_perm", 20000),
         fdr_q=getattr(args, "fdr_q", 0.1),
         max_brief=getattr(args, "max_brief", 3),
+        min_change=getattr(args, "min_change", 0.1),
         seed=getattr(args, "seed", 1),
         workers=getattr(args, "workers", None),
         progress=say,

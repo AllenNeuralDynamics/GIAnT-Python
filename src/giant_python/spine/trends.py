@@ -38,6 +38,14 @@ removed and the step test is run again on what is left (``resid``), as in
 source's beyond-trend statistic and p depend on which sources are tested;
 its step and brief statistics and p do not.
 
+A source is *called* (``call``) when its change beyond the shared trend has
+``q <= fdr_q`` and a relative size ``|exp(resid_d) - 1|`` of at least
+``min_change`` (default 10%). The step and brief tests see the shared trend
+too, so most sources of a session with a strong trend pass them; they are
+kept for context. On 780125 the per-trial measurement noise of a size is
+about 0.25% and its spread within a few consecutive trials about 2.5%, so
+10% asks for a change several times what short-term fluctuations give.
+
 Differences from the MATLAB scripts: the permutations come from numpy's
 generator seeded per source (``(seed, source)``), so p agrees with MATLAB's
 within Monte Carlo error; all tests of one source use the same trial
@@ -124,11 +132,16 @@ def image_blocks(path_blocks, rows) -> np.ndarray:
     return np.cumsum(new).astype(np.int64)
 
 
-def check_trend_settings(n_perm, fdr_q, max_brief, seed) -> None:
+def check_trend_settings(
+    n_perm, fdr_q, max_brief, seed, min_change=0.1
+) -> None:
     """Refuse settings the tests cannot use (ValueError): ``n_perm`` must
-    be at least 0, ``max_brief`` at least 1, ``fdr_q`` in (0, 1] and
+    be at least 0, ``max_brief`` at least 1, ``fdr_q`` in (0, 1],
     ``seed`` at least 0 (numpy's seed sequences take no negative
-    numbers)."""
+    numbers) and ``min_change`` in [0, 1) (a shrinking spine cannot change
+    by 100% or more)."""
+    if not 0 <= min_change < 1:
+        raise ValueError(f"min_change must be in [0, 1), not {min_change}")
     if int(n_perm) != n_perm or n_perm < 0:
         raise ValueError(f"n_perm must be a whole number >= 0, not {n_perm}")
     if int(max_brief) != max_brief or max_brief < 1:
@@ -506,6 +519,7 @@ def trend_tests(
     progress=None,
     unknown_consecutive: bool = True,
     blocks=None,
+    min_change: float = 0.1,
 ) -> dict:
     """The step, brief and beyond-trend tests of every source.
 
@@ -539,6 +553,9 @@ def trend_tests(
         The trials' blocks, given instead of deriving them from
         ``acquisition`` (:func:`image_blocks` for a subset of a path's
         trials).
+    min_change : float
+        Smallest relative change beyond the shared trend that makes a call
+        (``call``), in [0, 1).
 
     Returns
     -------
@@ -556,12 +573,15 @@ def trend_tests(
         * ``resid_*``: the step test beyond the shared trend;
         * ``shared_loading`` (``L . v``) and ``shared_r`` (correlation of
           the source's sizes with ``v``);
+        * ``call`` (bool): a change beyond the shared trend with
+          ``resid_q <= fdr_q`` and a relative size ``|exp(resid_d) - 1|``
+          of at least ``min_change``;
 
         and ``shared_v`` (trials,), ``var_share``, ``blocks`` (trials,) and
         ``counts``: per test the sources with p < 0.05 and with
-        ``q <= fdr_q``, up and down.
+        ``q <= fdr_q``, up and down, and the calls up and down.
     """
-    check_trend_settings(n_perm, fdr_q, max_brief, seed)
+    check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change)
     L = np.asarray(norm, dtype=np.float64).T  # (sources, trials)
     n_src, T = L.shape
     tested = np.asarray(ok, bool).ravel() & np.isfinite(L).all(axis=1)
@@ -620,5 +640,16 @@ def trend_tests(
                 "fdr_up": int(np.count_nonzero((q <= fdr_q) & (t > 0))),
                 "fdr_down": int(np.count_nonzero((q <= fdr_q) & (t < 0))),
             }
+    with np.errstate(invalid="ignore"):
+        d = out["resid_d"]
+        out["call"] = (
+            tested
+            & (out["resid_q"] <= fdr_q)
+            & (np.abs(np.expm1(d)) >= min_change)
+        )
+        counts["call"] = {
+            "up": int(np.count_nonzero(out["call"] & (d > 0))),
+            "down": int(np.count_nonzero(out["call"] & (d < 0))),
+        }
     out["counts"] = counts
     return out

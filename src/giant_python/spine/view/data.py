@@ -238,9 +238,11 @@ class SpineProduct:
     def _read_path(g) -> dict:
         """One path's small groups."""
         shape = (int(g.attrs["rows"]), int(g.attrs["cols"]))
+        prim = g.attrs.get("primary_image")
         p: dict = {
             "shape": shape,
             "activity_channel": int(g.attrs.get("activity_channel", 1)),
+            "primary_image": None if prim is None else _decode(prim),
             "trials": {k: g["trials"][k][()] for k in g["trials"]},
             "images": {},
             "valid": g["valid"][()].astype(bool),
@@ -486,6 +488,7 @@ class SpineStore:
                     "n_sources": len(p["rois"].get("sources", [])),
                     "n_user": len(p["rois"].get("user", [])),
                     "activity_channel": p["activity_channel"],
+                    "primary_image": p.get("primary_image"),
                     "has_activity_image": "act_im" in p["reference"],
                 }
             out.append(
@@ -521,6 +524,7 @@ class SpineStore:
                 "rows": [],
                 "cols": [],
                 "n_pixels": [],
+                "align_px": [],
                 "ok": [],
                 "normalized": {},
                 "trends": {},
@@ -547,6 +551,11 @@ class SpineStore:
             "n_pixels": p["readout"]
             .get("sources", {})
             .get("n_pixels", np.zeros(len(rs)))
+            .tolist(),
+            # summaries before format 4 have no window-motion column
+            "align_px": p["readout"]
+            .get("sources", {})
+            .get("align_px", np.full(len(rs), np.nan))
             .tolist(),
             "ok": norm.get("ok", np.zeros(len(rs), bool)).tolist(),
             "normalized": {

@@ -174,6 +174,7 @@ details.defs li { margin: 3px 0; }
     <summary>What is shown</summary>
     <ul>
       <li><b>Size</b>: each source's readout of a per-trial image in its fixed window (the mean footprint over the pixels with a value in every trial), normalized as <code>spineTrends.m</code>: log, minus each trial's median over the sources, minus the source's own mean; shown as % against that mean.</li>
+      <li><b>Call</b>: a change beyond the shared trend with q ≤ the FDR level and at least the summary's minimum change (10% by default); the table opens sorted by calls, then by that q. <b>ch2 %</b> (or the run's other structural channel): that channel's change beyond its own trend at the same split; a change of a spine's volume shows there too, a change of the indicator's brightness does not (a change of focus does). <b>align px</b>: how much the window moves between trials beyond the trial's overall shift (spread across trials); a change at a source with a large value depends more on the alignment.</li>
       <li><b>Step</b>: the largest t of a change between the trials before and after a split (after trial: the last trial before it); <b>brief</b>: the strongest change of 1–3 trials that comes back, against the 2 trials on each side; <b>beyond trend</b>: the step test once the source's part of the shared trend (first singular vector over the sources) is removed. p from random trial orders of the source, q from Benjamini–Hochberg per path; bold where q ≤ the FDR level.</li>
       <li><b>Field</b>: each trial divided by its median (bleach-normalized), or their mean. <b>Change</b>: trials blurred 0.7 px, against the mean of all trials or the previous trial in the same block of consecutive acquisitions; at the mean, the last block against the earlier ones (one block: second half against first); brightness follows the mean image. <b>Activity</b>: the run's activity image as a robust z.</li>
       <li><b>Crops</b>: the window (footprint weights; contours at 50% and 10% of the peak; hatched: pixels left out because some trial has no value there), then the mean and every trial, on one contrast.</li>
@@ -187,7 +188,7 @@ details.defs li { margin: 3px 0; }
 "use strict";
 const $ = id => document.getElementById(id);
 const S = { meta: null, prod: 0, path: null, trial: -1, src: -1, data: null, roi: null, crops: null, field: null,
-  lim: {}, view: { s: 1, ox: 0, oy: 0 }, order: [], sortKey: "step_p", sortDir: 1, cropsKey: "", fieldKey: "",
+  lim: {}, view: { s: 1, ox: 0, oy: 0 }, order: [], sortKey: "call", sortDir: -1, cropsKey: "", fieldKey: "",
   // request counters: a response is used only if no newer request of its kind was made meanwhile
   gen: { path: 0, field: 0, roi: 0, crops: 0, size: 0 } };
 const MARK_VAR = { "Growing": "--grow", "Shrinking": "--shrink", "Unsure": "--unsure", "Not a spine": "--notspine" };
@@ -373,7 +374,8 @@ async function loadPath(n, near, view, was) {
   const imgs = pm.images.map(x => [x.name, x.name]);
   fillSelect($("fimg"), imgs, true);
   fillSelect($("cimg"), imgs, true);
-  const prefer = PREFER;
+  // the summary's own default image first (format 4), then the usual order
+  const prefer = pm.primary_image ? [pm.primary_image, ...PREFER] : PREFER;
   const sizeImgs = pm.normalized.map(x => [x, x]);
   const hadSimg = $("simg").value;
   fillSelect($("simg"), sizeImgs, true);
@@ -820,7 +822,10 @@ async function drawSize() {
     const bt = briefTrials(tr, k);
     tt += bt.length ? `; ${b(tr.brief_p[k], tr.brief_q[k], `brief ${fmtPct(pct(tr.brief_d[k]))}% at ${trialList(bt)} (p ${fmtP(tr.brief_p[k])})`)}` : "; no brief change";
     tt += tr.resid_after[k] >= 0 ? `; ${b(tr.resid_p[k], tr.resid_q[k], `beyond trend ${fmtPct(pct(tr.resid_d[k]))}% after ${acqOf(tr.resid_after[k])} (p ${fmtP(tr.resid_p[k])})`)}` : "; no step beyond the trend";
+    if (isCall(tr, k)) tt += " — <b>call</b>";
+    if (tr.structural_d && Number.isFinite(num(tr.structural_d[k]))) tt += `; ${esc(String(tr.attrs.structural_image || "ch2").replace(/^mean_/, ""))} ${fmtPct(pct(tr.structural_d[k]))}% at that split`;
   } else if (tr) tt += " (not tested: not in the reference set)";
+  const apk = num((S.data.align_px || [])[k]); if (Number.isFinite(apk)) tt += `; window motion ${apk.toFixed(2)} px`;
   $("stitle").innerHTML = tt;
 }
 function alignOther(y, acqOther) {
@@ -885,15 +890,21 @@ const COLS = [
   ["src", "Src"], ["mark", "Mark"], ["ok", "ok"],
   ["step_d", "%"], ["step_after", "after"], ["step_p", "p"], ["step_q", "q"],
   ["brief_d", "%"], ["brief_first", "at"], ["brief_p", "p"], ["brief_q", "q"],
-  ["resid_d", "%"], ["resid_after", "after"], ["resid_p", "p"], ["resid_q", "q"],
+  ["resid_d", "%"], ["resid_after", "after"], ["resid_p", "p"], ["resid_q", "q"], ["call", "call"],
+  ["structural_d", "ch2 %"], ["align_px", "align px"],
   ["shared_r", "r trend"], ["n_pixels", "px"],
 ];
+// summaries before format 4 have no calls, structural change or window motion
+const isCall = (tr, k) => !!(tr && tr.call && tr.call[k]);
 function rowVal(k, key, tr) {
   if (key === "src") return S.data.ids[k] + 1;
   if (key === "mark") { const m = markOf(k); return m ? m.label : ""; }
   if (key === "ok") return S.data.ok[k] ? 1 : 0;
   if (key === "n_pixels") return S.data.n_pixels[k];
+  if (key === "align_px") return num((S.data.align_px || [])[k]);
   if (!tr) return NaN;
+  // calls first, each group by its beyond-trend q (smaller q sorts as larger)
+  if (key === "call") { const q = num(tr.resid_q[k]); return (isCall(tr, k) ? 2 : 0) + (Number.isFinite(q) ? 1 - Math.min(q, 1) : 0); }
   const v = tr[key] ? tr[key][k] : NaN;
   return v === null ? NaN : v;
 }
@@ -902,9 +913,12 @@ function buildTable() {
   const tr = S.data.trends[$("simg").value];
   const tb = $("srctable");
   const q = tr ? tr.attrs.fdr_q : 0.1;
-  let html = `<thead><tr><th class="grp" colspan="3"></th><th class="grp" colspan="4">step</th><th class="grp" colspan="4">brief</th><th class="grp" colspan="4">beyond shared trend</th><th class="grp" colspan="2"></th></tr><tr>`;
+  let html = `<thead><tr><th class="grp" colspan="3"></th><th class="grp" colspan="4">step</th><th class="grp" colspan="4">brief</th><th class="grp" colspan="5">beyond shared trend</th><th class="grp" colspan="2">QC</th><th class="grp" colspan="2"></th></tr><tr>`;
+  // the structural channel's name in its column (ch2 unless the run says otherwise)
+  const sname = tr && tr.attrs && tr.attrs.structural_image ? String(tr.attrs.structural_image).replace(/^mean_/, "") : "ch2";
   // a button in each header, so that sorting works from the keyboard too
-  for (const [key, name] of COLS) html += `<th data-k="${key}"><button type="button" title="Sort by this column">${name}${S.sortKey === key ? (S.sortDir > 0 ? " ▲" : " ▼") : ""}</button></th>`;
+  for (const [key, name0] of COLS) { const name = key === "structural_d" ? `${esc(sname)} %` : name0;
+    html += `<th data-k="${key}"><button type="button" title="Sort by this column">${name}${S.sortKey === key ? (S.sortDir > 0 ? " ▲" : " ▼") : ""}</button></th>`; }
   html += "</tr></thead><tbody>";
   const idx = [...Array(S.data.n).keys()];
   const key = S.sortKey;
@@ -927,6 +941,9 @@ function buildTable() {
       else at = acqOf(tr[`${t}_after`][k]);
       r += cell(fmtPct(pct(tr[`${t}_d`][k])), pass) + cell(at) + cell(fmtP(tr[`${t}_p`][k]), pass) + cell(fmtP(tr[`${t}_q`][k]), pass);
     }
+    r += tested ? cell(isCall(tr, k) ? "✓" : "", isCall(tr, k) ? "pass" : "") : cell("", "nt");
+    r += cell(tested && tr.structural_d ? fmtPct(pct(tr.structural_d[k])) : "");
+    const ap = num((S.data.align_px || [])[k]); r += cell(Number.isFinite(ap) ? ap.toFixed(2) : "");
     r += cell(tested && Number.isFinite(tr.shared_r[k]) ? tr.shared_r[k].toFixed(2) : "") + cell(num(S.data.n_pixels[k])) + "</tr>";
     html += r;
   }

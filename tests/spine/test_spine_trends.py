@@ -132,6 +132,9 @@ def test_image_blocks_keep_the_paths_boundaries():
         (dict(fdr_q=2.0), "fdr_q"),
         (dict(fdr_q=0.0), "fdr_q"),
         (dict(seed=-3), "seed"),
+        (dict(min_change=-0.1), "min_change"),
+        (dict(min_change=1.0), "min_change"),
+        (dict(min_change=float("nan")), "min_change"),
     ],
 )
 def test_trend_settings_are_checked(kw, match):
@@ -410,3 +413,49 @@ def test_trial_orders_are_seeded_permutations():
     np.testing.assert_array_equal(o, trial_orders(1, 7, 50, 9))
     assert not np.array_equal(o, trial_orders(1, 8, 50, 9))
     assert trial_orders(1, 7, 0, 9).shape == (0, 9)
+
+
+def test_calls_need_q_and_the_minimum_change():
+    """A call is a change beyond the shared trend with q <= fdr_q and a
+    relative size of at least min_change, in either direction; a small
+    change that the test finds is not called, an untested source never."""
+    rng = np.random.default_rng(3)
+    T, n_src = 20, 40
+    # a shared drift orthogonal to the planted steps' shape, so that
+    # removing it leaves the steps whole
+    step = (np.arange(T) >= 10) - 0.5
+    drift = np.linspace(-0.2, 0.2, T)
+    drift -= (drift @ step) / (step @ step) * step
+    x = rng.normal(size=(T, n_src)) * 0.005 + drift[:, None] * rng.normal(
+        size=n_src
+    )
+    x[10:, 0] += 0.2  # +22%
+    x[10:, 1] += 0.04  # +4%, far above the noise
+    x[10:, 2] -= 0.2  # -18%
+    x = x - x.mean(0)
+    ok = np.ones(n_src, bool)
+    ok[5] = False
+    kw = dict(n_perm=2000, workers=2)
+    r = trend_tests(x, ok, np.arange(T), **kw)
+    assert r["resid_q"][:3].max() <= 0.1
+    assert r["call"][0] and r["call"][2] and not r["call"][1]
+    assert not r["call"][5] and not r["tested"][5]
+    # the rule, source by source
+    expect = (
+        r["tested"]
+        & (r["resid_q"] <= 0.1)
+        & (np.abs(np.expm1(np.nan_to_num(r["resid_d"]))) >= 0.1)
+    )
+    np.testing.assert_array_equal(r["call"], expect)
+    up = int((r["call"] & (r["resid_d"] > 0)).sum())
+    down = int((r["call"] & (r["resid_d"] < 0)).sum())
+    assert r["counts"]["call"] == {"up": up, "down": down}
+    assert up >= 1 and down >= 1
+    # a lower minimum calls the small change too; the statistics are the same
+    r3 = trend_tests(x, ok, np.arange(T), min_change=0.03, **kw)
+    assert r3["call"][1]
+    np.testing.assert_array_equal(r3["resid_p"], r["resid_p"])
+    # without p there are no calls
+    r0 = trend_tests(x, ok, np.arange(T), n_perm=0)
+    assert not r0["call"].any()
+    assert r0["counts"]["call"] == {"up": 0, "down": 0}

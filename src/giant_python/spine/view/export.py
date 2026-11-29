@@ -82,8 +82,12 @@ def pack(arr: np.ndarray, kind: str) -> dict:
     return {"shape": list(arr.shape), "layers": layers}
 
 
-def primary_image(names) -> str | None:
-    """The image the table leads with (the viewer's default)."""
+def primary_image(names, recorded: str | None = None) -> str | None:
+    """The image the table leads with (the viewer's default): the
+    summary's own default (``recorded``, its ``primary_image``) when it has
+    sizes for it, else the first of the preferred images."""
+    if recorded and recorded in names:
+        return recorded
     for nm in _PREFER:
         if nm in names:
             return nm
@@ -91,10 +95,10 @@ def primary_image(names) -> str | None:
 
 
 def pick_sources(src: dict, image: str | None, top: int) -> list:
-    """Source indices for the crops: the marked ones and the ``top`` with
-    the smallest q over the step, brief and beyond-trend tests of
-    ``image``; ties (q at the floor of the permutations) go to the larger
-    statistic among the tests that give that q."""
+    """Source indices for the crops: the marked ones and ``top`` more:
+    the calls of ``image`` first, then the smallest q over its step, brief
+    and beyond-trend tests; ties (q at the floor of the permutations) go
+    to the larger statistic among the tests that give that q."""
     picked = [int(k) for k in src.get("marks", {}).get("by_source", {})]
     tr = src.get("trends", {}).get(image) if image else None
     if tr and top > 0:
@@ -111,7 +115,10 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
         # the smallest q, and the largest statistic among the tests at it
         q_best = q.min(axis=0)
         t_best = np.where(q == q_best[None, :], t_abs, -np.inf).max(axis=0)
-        order = np.lexsort((-t_best, q_best))
+        call = np.array(
+            [bool(x) for x in tr.get("call", [False] * len(q_best))]
+        )
+        order = np.lexsort((-t_best, q_best, ~call))
         picked += [int(k) for k in order if np.isfinite(q_best[k])][:top]
     seen: list = []
     for k in picked:
@@ -249,7 +256,11 @@ def export_html(
             ids = list(src["ids"])
             ks = [ids.index(s - 1) for s in sources if s - 1 in ids]
         else:
-            ks = pick_sources(src, primary_image(info["normalized"]), top)
+            ks = pick_sources(
+                src,
+                primary_image(info["normalized"], info.get("primary_image")),
+                top,
+            )
         cimgs = _crop_images(names, crop_images)
         for k in ks:
             data["rois"][f"{n}|{k}"] = store.roi(0, n, k)

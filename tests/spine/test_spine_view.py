@@ -714,3 +714,73 @@ def test_change_needs_only_its_own_cache_entry(product):
     for t in (-1, 0, 2):
         pr.change(1, "mean_ch1", t, "average")
     assert calls == []
+
+
+def test_default_image_calls_and_window_motion_reach_the_page(product):
+    """The page gets the summary's default image, the calls and structural
+    change of each image's tests, and the windows' motion."""
+    store = SpineStore([(None, product)])
+    p1 = store.meta()["products"][0]["paths"][1]
+    assert p1["primary_image"] == "f0_net"
+    src = store.sources(0, 1)
+    assert len(src["align_px"]) == src["n"]
+    assert src["trends"]["f0_net"]["attrs"]["structural_image"] == "mean_ch2"
+    assert len(src["trends"]["f0_net"]["call"]) == src["n"]
+    assert len(src["trends"]["f0_net"]["structural_d"]) == src["n"]
+    from importlib.resources import files
+
+    page = (
+        files("giant_python.spine.view")
+        .joinpath("page.html")
+        .read_text(encoding="utf-8")
+    )
+    for key in ('["call", "call"]', '"structural_d"', '"align_px"'):
+        assert key in page
+
+
+def test_summaries_before_format_4_still_load(product, tmp_path):
+    """Without the default image, the calls or the window motion (format
+    3), the page gets None for the image and NaN (null) motion."""
+    import shutil
+
+    import h5py
+
+    copy = tmp_path / "v3.h5"
+    shutil.copy(product, copy)
+    with h5py.File(copy, "r+") as f:
+        for n in ("Path1", "Path2"):
+            g = f[n]
+            del g.attrs["primary_image"]
+            del g["readout/sources/align_px"]
+            for name in g["trends/sources"]:
+                t = g[f"trends/sources/{name}"]
+                for k in ("call", "structural_d"):
+                    if k in t:
+                        del t[k]
+    store = SpineStore([(None, copy)])
+    assert store.meta()["products"][0]["paths"][1]["primary_image"] is None
+    src = store.sources(0, 1)
+    assert np.isnan(np.array(src["align_px"], float)).all()
+    assert "call" not in src["trends"]["f0_net"]
+    assert read_product(copy)["paths"][1]["primary_image"] is None
+
+
+def test_pick_sources_takes_the_calls_first():
+    """The export's crops go to the marked sources, then to the calls (by
+    q), then to the smallest q."""
+    from giant_python.spine.view.export import pick_sources, primary_image
+
+    tr = {
+        "step_q": [0.5, 1e-4, 0.2, 0.9],
+        "step_t": [1.0, 6.0, 2.0, 1.0],
+        "brief_q": [0.9, 0.9, 0.9, 0.9],
+        "brief_t": [1.0, 1.0, 1.0, 1.0],
+        "resid_q": [0.9, 0.9, 0.05, 0.01],
+        "resid_t": [1.0, 1.0, 3.0, 4.0],
+        "call": [False, False, True, True],
+    }
+    src = {"n": 4, "trends": {"f0": tr}, "marks": {"by_source": {"0": {}}}}
+    assert pick_sources(src, "f0", 3) == [0, 3, 2, 1]
+    assert primary_image(["f0_net", "f0_gain"], "f0_net") == "f0_net"
+    assert primary_image(["f0_net", "f0_gain"], "gone") == "f0_gain"
+    assert primary_image(["f0_net", "f0_gain"]) == "f0_gain"
