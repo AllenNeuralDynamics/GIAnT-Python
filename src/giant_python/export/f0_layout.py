@@ -12,7 +12,8 @@ recordings; this module writes what it needs, one small file per trial and
 imaging path, ``<stem>_F0LAYOUT.h5``:
 
 * which samples every raw pixel gets (the raster's slots: line within the
-  cycle, position on the line, pixel) and how the trial's frames were formed
+  cycle, position on the line, pixel, and the slot that shares photon pulses
+  with it) and how the trial's frames were formed
   (frame lines, kernel, the frames' motion, the registration window);
 * each slot's mean and share of zeros, per channel;
 * the single-photon pulses of the trial: histograms of the pulse heights and
@@ -47,7 +48,7 @@ from ..io.slap2_raster import INVALID_SAMPLE
 
 log = logging.getLogger(__name__)
 
-LAYOUT_VERSION = 1
+LAYOUT_VERSION = 2
 """Version of the file layout."""
 
 HEIGHT_BINS = 1024
@@ -72,6 +73,49 @@ PAIR_CHUNK = 2048
 """Pairs whose samples are compared at once."""
 
 _REGISTERED = "_REGISTERED_DOWNSAMPLED-"
+
+
+def sharing_slots(layout) -> tuple:
+    """Which consecutive samples share photon pulses.
+
+    A pulse on the boundary between two consecutive samples of a line is
+    split between them only where the scan runs on from one pixel to its
+    neighbour. Where it jumps to another part of the raster (from one ROI
+    to the next), the two samples share nothing: on a GFP recording
+    (847983) consecutive samples of neighbouring pixels correlate by
+    0.17-0.22, those across a jump by -0.01.
+
+    Parameters
+    ----------
+    layout : RasterLayout
+        The recording's layout.
+
+    Returns
+    -------
+    nxt : ndarray of int
+        For each slot, the slot that shares pulses with it: the one sampled
+        right after it on its line if that is a pixel within one row and
+        one column of its own, else -1.
+    start, end : ndarray of bool
+        Whether nothing precedes, or follows, the slot that could share a
+        pulse with it: it starts or ends its line, or the scan jumps there.
+        A slot beside a sample that is not a raster slot (a gap in
+        ``slot_pos``) is neither: that sample is not seen.
+    """
+    from ..registration.stats.gain import next_slots
+
+    nxt = next_slots(layout.slot_line, layout.slot_pos)
+    row = (layout.slot_pixel - 1) // layout.n_cols
+    col = (layout.slot_pixel - 1) % layout.n_cols
+    to = np.maximum(nxt, 0)
+    near = (np.abs(row[to] - row) <= 1) & (np.abs(col[to] - col) <= 1)
+    jump = (nxt >= 0) & ~near
+    after_jump = np.zeros(nxt.size, dtype=bool)
+    after_jump[nxt[jump]] = True
+    last_pos = layout.n_per_channel[layout.slot_line - 1] - 1
+    start = (layout.slot_pos == 0) | after_jump
+    end = (layout.slot_pos == last_pos) | jump
+    return np.where(jump, -1, nxt), start, end
 
 
 def layout_path(movie_path: Union[str, Path]) -> Path:
@@ -301,8 +345,6 @@ def trial_layout(
     """
     from ..pipeline.reg_stats import _source, read_alignment
     from ..pipeline.reg_stats import registration_params
-    from ..registration.stats.gain import next_slots
-
     import torch
 
     al = read_alignment(adata)
@@ -329,7 +371,7 @@ def trial_layout(
     plane = layout.line_fast_z[layout.slot_line - 1] == former.z_idx
     at = np.minimum(np.searchsorted(ids, layout.slot_pixel), ids.size - 1)
     slots = np.flatnonzero(plane & (ids[at] == layout.slot_pixel))
-    nxt_all = next_slots(layout.slot_line, layout.slot_pos)
+    nxt_all, line_start, line_end = sharing_slots(layout)
     renumber = np.full(layout.slot_line.size, -1, dtype=np.int64)
     renumber[slots] = np.arange(slots.size)
     nxt = nxt_all[slots]
@@ -338,13 +380,8 @@ def trial_layout(
     stats = slot_statistics(
         samples[:, torch.from_numpy(slots).to(samples.device)]
     )
-    last_pos = layout.n_per_channel[layout.slot_line - 1] - 1
-    line_end = layout.slot_pos == last_pos
     pulses = pulse_statistics(
-        samples,
-        np.where(plane, nxt_all, -1),
-        layout.slot_pos == 0,
-        line_end,
+        samples, np.where(plane, nxt_all, -1), line_start, line_end
     )
     p = layout.lines_per_cycle
     dt = int(source.dt)
