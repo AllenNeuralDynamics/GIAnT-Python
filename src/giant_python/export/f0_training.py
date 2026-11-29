@@ -176,6 +176,7 @@ class TrialJob:
     provenance: dict = field(default_factory=dict)
     mask_sigma: Optional[np.ndarray] = None
     mask_tau200: float = 4.8
+    mask_tau_seconds: float = 0.024
     spots_rc: Optional[np.ndarray] = None
     spots_unplaced: bool = False
     seeds_unknown: bool = False
@@ -792,9 +793,10 @@ def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
     R, C = shape
     finite = np.isfinite(Y.reshape(T, R, C)[:, r0:r1, c0:c1])  # disc: NaN
     out = rule.attrs()
-    # the decay constant the widening used (SILo frames): the rule's
-    # widen_tau alone does not say how long the widening was
-    out["activityMaskTauFrames"] = float(job.mask_tau200)
+    # the decay constant the widening used, in seconds (not frames, whose
+    # rate is the run's): the rule's widen_tau alone does not say how long
+    # the widening was
+    out["activityMaskTauSeconds"] = float(job.mask_tau_seconds)
     for key, m in (
         ("activityMaskFraction", valid),
         ("activityMaskFractionSupport", sup),
@@ -933,6 +935,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
             job.mask_sigma = mask.get("sigma")
         if mask:
             job.mask_tau200 = mask["tau200"]
+            job.mask_tau_seconds = mask["tau_seconds"]
             job.seeds_unknown = mask["seeds_unknown"]
             tmap = p.maps[t] if t < len(p.maps) else None
             if len(mask["spots"]):
@@ -957,6 +960,7 @@ def _mask_inputs(run, p, st, x) -> dict:
     out["tau200"] = (
         float(tau) if tau else float(run.param("tau_s", 0.024)) * hz
     )
+    out["tau_seconds"] = out["tau200"] / hz
     if x is not None and p.sources.n:
         ach = st["activity_channel"]
         c = min(ach, x.shape[1]) - 1

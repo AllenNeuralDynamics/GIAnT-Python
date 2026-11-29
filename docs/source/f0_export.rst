@@ -159,11 +159,11 @@ biases the kept mean by -0.055 SD and the variance to 0.89.
   unused seeds are unknown.
 
 Attributes: ``activityMaskK``, ``activityMaskMarginPx``,
-``activityMaskWidenTau``, ``activityMaskTauFrames`` (the decay constant the
-widening used, in 200 Hz frames), ``activityMaskShareFrames``,
+``activityMaskWidenTau``, ``activityMaskTauSeconds`` (the decay constant the
+widening used, in seconds), ``activityMaskShareFrames``,
 ``activityMaskSpots``, ``activityMaskFraction`` (of the valid samples in kept
 frames) and ``activityMaskFractionSupport`` (at the footprint support). Files
-without ``activityMaskTauFrames`` were written before the widening used the
+without ``activityMaskTauSeconds`` were written before the widening used the
 activity channel's decay: they widen by channel 2's ``tau2`` (0.15 s).
 
 The defaults were chosen on GFP 847983 (5 trials x 2 paths, SILo at the dev
