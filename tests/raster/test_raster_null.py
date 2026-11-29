@@ -429,3 +429,57 @@ def test_tied_brightness_end_to_end():
     counts = info["null"]["counts"]
     assert counts.size >= 2 and counts.min() >= 500
     assert counts[0] * (1 - 0.995) >= 2.5  # several values above the q99.5
+
+
+@pytest.mark.parametrize("t", [1, 5])
+def test_trial_too_short_for_the_null_is_left_out(t):
+    """A trial of a few frames (no pixel has enough frames for the noise
+    model) is left out of localization with a warning, as a trial without
+    valid pixels, instead of failing SILo."""
+    rng = np.random.default_rng(9)
+    base = np.full((t, 30, 30), 16.0, np.float32)
+    movie = (base + 4 * rng.standard_normal(base.shape)).astype(np.float32)
+    p = RasterLocalizationParams(null="bootstrap")
+    with pytest.warns(UserWarning, match="left out of localization"):
+        loc = localize_sources(movie, None, p, base, find_peaks=True)
+    assert not loc.valid.any()
+    assert np.isnan(loc.act_im).all() and np.isnan(loc.summary).all()
+    assert loc.peaks.shape == (0, 4)
+
+
+def test_noise_model_raises_null_unavailable():
+    """The noise model's refusal is a NullUnavailable (a ValueError)."""
+    from giant_python.extraction.raster.null import NullUnavailable
+
+    rng = np.random.default_rng(1)
+    r = rng.standard_normal((3, 400)).astype(np.float32)
+    b = np.full_like(r, 10.0)
+    with pytest.raises(NullUnavailable, match="too few imaged pixels"):
+        noise_model(r, b, np.ones_like(r), np.arange(400), (20, 20))
+    assert issubclass(NullUnavailable, ValueError)
+
+
+def test_trial_without_calibration_pixels_is_left_out():
+    """A trial whose noise model can be measured but whose null calibration
+    has no eligible pixel (a 2-pixel-wide imaged stripe: no pixel has a full
+    3 x 3 neighbourhood) is left out of localization, as a trial without
+    valid pixels."""
+    from giant_python.extraction.raster.null import noise_model
+
+    rng = np.random.default_rng(4)
+    t, rows, cols = 400, 20, 60
+    base = np.full((t, rows, cols), np.nan, np.float32)
+    base[:, 9:11, 5:55] = np.linspace(4.0, 40.0, 50)[None, None, :]
+    movie = (base + 2 * rng.standard_normal(base.shape)).astype(np.float32)
+    vidx = np.flatnonzero(np.isfinite(base[0]).ravel())
+    flat_m = movie.reshape(t, -1)[:, vidx]
+    flat_b = base.reshape(t, -1)[:, vidx]
+    noise_model(
+        flat_m - flat_b, flat_b, np.ones_like(flat_b), vidx, (rows, cols)
+    )
+    p = RasterLocalizationParams(null="bootstrap")
+    with pytest.warns(UserWarning, match="null calibration"):
+        loc = localize_sources(movie, None, p, base, find_peaks=True)
+    assert not loc.valid.any()
+    assert np.isnan(loc.act_im).all() and np.isnan(loc.summary).all()
+    assert loc.peaks.shape == (0, 4)

@@ -36,6 +36,12 @@ import time
 
 import numpy as np
 
+
+class NullUnavailable(ValueError):
+    """A trial has too few pixels with enough frames for the noise model or
+    the null calibration (a trial of a few frames, or almost unimaged)."""
+
+
 _N_BINS = 12
 _MIN_BIN_VALUES = 500  # null values per brightness bin, at least
 _TAIL_Q = 0.995
@@ -140,7 +146,9 @@ def noise_model(
     if use.sum() >= 10:
         use &= b_mean <= np.median(b_mean[use])
     if use.sum() < 10:
-        raise ValueError("too few imaged pixels to measure the noise model")
+        raise NullUnavailable(
+            "too few imaged pixels to measure the noise model"
+        )
     gain = float(np.median(var[use] / bv_mean[use]))
 
     # lags in recorded frames: each measured frame is paired with the one k
@@ -442,7 +450,7 @@ def null_calibration(
     )
     ok = valid & ~edge & (photons > 0) & np.isfinite(null_ims).all(0)
     if ok.sum() < 2:
-        raise ValueError("too few imaged pixels for the null calibration")
+        raise NullUnavailable("too few imaged pixels for the null calibration")
     lp = np.log(photons[ok])
     bins, counts = _brightness_bins(lp, params.null_draws)
     vals = null_ims[:, ok]
