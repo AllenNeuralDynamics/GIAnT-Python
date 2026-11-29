@@ -128,7 +128,12 @@ def test_slots_and_their_statistics(patched, tmp_path):
     assert np.array_equal(lay["pixels/col"][lay["slots/pixel"]], cols)
     nxt = lay["slots/next"]
     has = nxt >= 0
-    assert has.any()
+    # the synthetic lines visit their pixels in random order: only some
+    # consecutive samples are neighbouring pixels and share pulses
+    assert 0 < has.sum() < 0.5 * has.size
+    step_r = np.abs(rows[nxt[has]] - rows[has])
+    step_c = np.abs(cols[nxt[has]] - cols[has])
+    assert step_r.max() <= 1 and step_c.max() <= 1
     assert np.array_equal(lay["slots/line"][nxt[has]], lay["slots/line"][has])
     assert np.array_equal(
         lay["slots/pos"][nxt[has]], lay["slots/pos"][has] + 1
@@ -279,19 +284,79 @@ def test_pairs_next_to_unseen_samples_are_left_out():
 
 
 def test_layout_file_marks_line_ends(patched, tmp_path):
-    """``slots/line_end`` tells a line's last sample from a slot whose next
-    sample is not a slot of the file."""
+    """``slots/next`` links consecutive samples of neighbouring pixels, and
+    ``slots/line_end`` marks the slots that nothing follows which could
+    share a pulse: a line's last sample, or one before a jump."""
+    from giant_python.export.f0_layout import sharing_slots
+
     layout, table, _ = patched
     export_layouts(table, tmp_path)
     lay = read_layout(tmp_path / "E1T1DMD1_F0LAYOUT.h5")
+    assert lay["attrs"]["layout_version"] == 2
     idx = lay["slots/index"]
-    last = (
-        layout.slot_pos[idx]
-        == layout.n_per_channel[layout.slot_line[idx] - 1] - 1
-    )
-    assert np.array_equal(lay["slots/line_end"].astype(bool), last)
-    # the synthetic lines hold raster slots only: no next means a line end
-    assert np.array_equal(lay["slots/next"] < 0, last)
+    consecutive = next_slots(layout.slot_line, layout.slot_pos)
+    nxt, start, end = sharing_slots(layout)
+    row = (layout.slot_pixel - 1) // layout.n_cols
+    col = (layout.slot_pixel - 1) % layout.n_cols
+    to = np.maximum(consecutive, 0)
+    near = (np.abs(row[to] - row) <= 1) & (np.abs(col[to] - col) <= 1)
+    assert np.array_equal(nxt >= 0, (consecutive >= 0) & near)
+    assert np.array_equal(nxt[nxt >= 0], consecutive[nxt >= 0])
+    last = layout.slot_pos == layout.n_per_channel[layout.slot_line - 1] - 1
+    assert np.array_equal(end, last | ((consecutive >= 0) & ~near))
+    # a slot starts a run when it starts its line or follows a jump
+    follows_jump = np.zeros(nxt.size, bool)
+    follows_jump[consecutive[(consecutive >= 0) & ~near]] = True
+    assert np.array_equal(start, (layout.slot_pos == 0) | follows_jump)
+    # the synthetic lines hold raster slots only: every slot is in the file
+    assert np.array_equal(lay["slots/line_end"].astype(bool), end[idx])
+    assert np.array_equal(lay["slots/next"] < 0, end[idx])
+
+
+def test_pulses_are_not_measured_across_jumps():
+    """A pair whose samples are not neighbouring pixels shares no pulse and
+    is not a pair; the slots on either side of the jump are measured as
+    the ends of their runs."""
+    rng = np.random.default_rng(4)
+    n_cycles = 4000
+    # one line of 8 samples: pixels 0-3 of a row, then a jump to 20-23
+    slot_line = np.ones(8, dtype=np.int64)
+    slot_pos = np.arange(8)
+    cols = np.array([0, 1, 2, 3, 20, 21, 22, 23])
+
+    class Layout:
+        n_cols = 50
+        slot_pixel = 5 * 50 + cols + 1
+        n_per_channel = np.array([8])
+
+    Layout.slot_line, Layout.slot_pos = slot_line, slot_pos
+    from giant_python.export.f0_layout import sharing_slots
+
+    nxt, start, end = sharing_slots(Layout)
+    assert list(nxt) == [1, 2, 3, -1, 5, 6, 7, -1]
+    assert list(start) == [
+        True,
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert list(end) == [False, False, False, True, False, False, False, True]
+    # pulses split with probability 0.4 inside each run, none across the jump
+    x = _shared_pulses(np.full((8, n_cycles), 0.01), nxt, rng, p_split=0.4)
+    samples = torch.from_numpy(x.astype(np.int16))[None]
+    out = pulse_statistics(samples, nxt, start, end)
+    assert out["pairs"][0] == 6
+    n1, n2 = out["height_single"][0].sum(), out["height_split"][0].sum()
+    assert abs(n2 / (n1 + n2) - 0.4) < 0.07
+    # counting the jump as a pair adds a slot whose pulses are never split
+    naive = pulse_statistics(samples, next_slots(slot_line, slot_pos))
+    assert naive["pairs"][0] == 7
+    m1, m2 = naive["height_single"][0].sum(), naive["height_split"][0].sum()
+    assert m2 / (m1 + m2) < n2 / (n1 + n2)
 
 
 def test_pulse_statistics_without_dim_pairs():

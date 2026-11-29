@@ -300,10 +300,13 @@ dataset                        shape, type            content
 ``slots/line``                 (slot,) int32          line within the cycle on which the slot is sampled
 ``slots/pos``                  (slot,) int32          position of the slot among its line's samples
 ``slots/pixel``                (slot,) int32          the slot's raw pixel, an index into ``pixels``
-``slots/next``                 (slot,) int32          the slot sampled right after it on its line (-1: none)
-``slots/line_end``             (slot,) uint8          1 if it is its line's last sample; a slot without a
-                                                      next that is not, is followed by a sample outside the
-                                                      file (not on the raster, or outside the window)
+``slots/next``                 (slot,) int32          the slot that shares photon pulses with it: the one
+                                                      sampled right after it on its line, if that is a
+                                                      neighbouring pixel (-1: none)
+``slots/line_end``             (slot,) uint8          1 if no sample follows that could share a pulse with
+                                                      it (it ends its line, or the scan jumps to another
+                                                      part of the raster); a slot without a next that is
+                                                      not, is followed by a sample outside the file
 ``slots/index``                (slot,) int64          the slot's index in the recording's raster
 ``slots/mean``                 (channel, slot)        mean of the slot's valid samples over the trial
 ``slots/zero_share``           (channel, slot)        share of its valid samples that are 0
@@ -337,7 +340,11 @@ difference 4e-7, the same missing pixels).
 
 *Pulses.* A raw sample is the summed height of the photon pulses that
 arrived in it, and a pulse on the boundary between two consecutive samples
-of a line is split between them (:doc:`reg_stats`). The histograms are
+of a line is split between them (:doc:`reg_stats`), where the scan runs on
+from a pixel to its neighbour: across a jump to another part of the raster
+(from one ROI to the next) consecutive samples share nothing (on the GFP
+recording 847983 they correlate by -0.01, against 0.17-0.22 for neighbouring
+pixels), so ``slots/next`` links neighbouring pixels only. The histograms are
 measured on dim pairs ``(a, b)`` of consecutive slots, both zero in at least
 95% of their cycles (attribute ``dim_zero_share``), so that two pulses
 rarely coincide. Brighter pairs are never used: a recording without dim
