@@ -711,6 +711,20 @@ class SiloParams:
         (``seed_acceptance`` 'null' or 'null_sd', which do not count in
         the combined image's robust SDs above ``peak_th``). Matters only
         when the evidence test is on. Not a MATLAB option.
+    spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
+    spot_min_events, spot_min_power
+        The spot annotation that collect adds to the summary
+        (:mod:`~giant_python.pipeline.silo_spots`): kept sources within
+        ``spot_link_px`` form a spot; a spot's sources whose event trains
+        correlate at ``spot_split_corr`` or more are one source cut in two
+        ('split'); with ``spot_event_test`` single events of each
+        multi-source spot (peaks ``spot_min_snr`` robust SDs high) are
+        localized in the registered movie, and with at least
+        ``spot_min_events`` of them their positions decide between two
+        event clusters ('resolved') and one ('continuum', when the test
+        had ``spot_min_power`` to see the sources as separate points;
+        'undecided' otherwise). The annotation does not change the sources
+        or their traces. Not MATLAB options.
     min_frames : int
         Trials with fewer frames are loaded but not source-extracted
         (MATLAB's ``minFrames``).
@@ -775,6 +789,12 @@ class SiloParams:
     min_source_snr: float = 0.0
     min_source_event_rate: Optional[float] = None
     evidence_margin: Optional[float] = 2.0
+    spot_link_px: float = 2.5
+    spot_split_corr: float = 0.3
+    spot_event_test: bool = True
+    spot_min_snr: float = 6.0
+    spot_min_events: int = 15
+    spot_min_power: float = 0.8
     min_frames: int = 100
     user_rois: bool = True
 
@@ -829,10 +849,12 @@ class SiloParams:
             _positive("localization_peak_th", self.localization_peak_th)
         if self.evidence_margin is not None:
             _nonnegative("evidence_margin", self.evidence_margin)
+        self._check_spots()
         for name in (
             "localization_surround",
             "localization_variance_floor",
             "trial_peaks",
+            "spot_event_test",
             "user_rois",
         ):
             if not isinstance(getattr(self, name), bool):
@@ -858,6 +880,20 @@ class SiloParams:
         # the stages' own types check the rest
         self.localization_params(80.0)
         self.solver_params()
+
+    def _check_spots(self) -> None:
+        """Checks of the spot annotation's settings."""
+        for name in ("spot_link_px", "spot_min_snr"):
+            _positive(name, getattr(self, name))
+        _positive("spot_min_events", self.spot_min_events, integer=True)
+        for name in ("spot_split_corr", "spot_min_power"):
+            v = getattr(self, name)
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, Real)
+                or not 0 <= v <= 1
+            ):
+                raise ValueError(f"{name} must lie in [0, 1]")
 
     def _baseline_defaults(self) -> None:
         """Fill the settings left at None from ``baseline_source``."""
@@ -1203,9 +1239,7 @@ class SiloParams:
         }
         if self.evidence_test:
             margin = self.evidence_margin
-            out["evidenceMargin"] = float(
-                np.inf if margin is None else margin
-            )
+            out["evidenceMargin"] = float(np.inf if margin is None else margin)
         for name, (key, matlab) in _PYTHON_ONLY.items():
             value = getattr(self, name)
             if value == matlab:

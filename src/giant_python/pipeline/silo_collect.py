@@ -325,6 +325,13 @@ def collect(
                 f.attrs["localization_network_baseline"] = json.dumps(
                     localized, sort_keys=True
                 )
+    spots = {}
+    if any(r is not None for r in results):
+        from .silo_spots import annotate_spots
+
+        spots = annotate_spots(
+            session, params, results, baseline_dir, verbose=ex.verbose
+        )
     t2 = time.perf_counter()
     if update_table:
         update_trial_table(session, pm)
@@ -338,6 +345,7 @@ def collect(
         "kept_sources": kept,
         "kinetics_seconds": t1 - t0,
         "write_seconds": t2 - t1,
+        "spots": spots,
     }
     path = session.work_dir / "collect.json"
     path.parent.mkdir(parents=True, exist_ok=True)

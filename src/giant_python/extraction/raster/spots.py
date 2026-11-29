@@ -1,0 +1,497 @@
+"""Spots: sets of nearby sources that may represent one object.
+
+SILo can give one spot of the activity image several sources. On injected
+ground truth (GIAnT-Python#51) this happens for three kinds of objects:
+
+* one compact source cut in two: the parts share their events (their event
+  trains correlate);
+* a continuum, an object whose events occur at varying positions (for
+  example over a spine head or a stretch of dendrite): the parts fire
+  independently, and the events' positions form one cloud wider than a
+  point source's;
+* two sources close together that fire independently: from about 2 px
+  apart the events' positions form two clusters; closer than about 1.5 px
+  they cannot be told from a continuum.
+
+This module labels each spot (sources linked within ``link_px``) from two
+tests, without changing the sources or their traces:
+
+1. the correlation of the sources' event trains (:func:`event_train_corr`);
+2. the event test: single events of the spot localized in the registered
+   movie minus its baseline (:func:`localize_events`), and a mixture of
+   Gaussians fitted to their positions with each event's own error
+   (:func:`mixture_fit`, an extreme-deconvolution fit with a broad
+   component for mislocalized events); the number of components ``K`` by
+   BIC, and the power to find ``K >= 2`` were the spot's sources separate
+   points (:func:`separation_power`).
+
+Labels (:data:`LABELS`): 'single' (one source), 'resolved' (``K >= 2``),
+'split' (event trains correlate at ``split_corr`` or more: one source cut in
+two), 'continuum' (``K = 1`` although the test had at least ``min_power``
+to see the sources as separate points: one extended object, or sources
+closer than about 1.5 px), 'undecided' (too few strong events, or too
+little power).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.optimize import least_squares
+
+LABELS = ("single", "resolved", "split", "continuum", "undecided")
+_MAD = 1.4826
+
+# position error model of single events, calibrated on injected point
+# sources (GFP session 847983, events with SNR >= 6): SD^2 = (k * fit SE)^2
+# + floor^2 per axis
+ERROR_K = 0.60
+ERROR_FLOOR_PX = 0.40
+# the broad component that takes mislocalized events (px^2)
+OUTLIER_VAR = 4.0
+
+
+@dataclass
+class SpotSettings:
+    """Settings of the spot annotation.
+
+    Attributes
+    ----------
+    link_px : float
+        Sources whose centroids lie within this distance belong to one spot
+        (single linkage).
+    split_corr : float
+        Event-train correlation from which a spot's sources count as one
+        source cut in two.
+    min_snr : float
+        Events of the event test: peaks of the spot's two-frame trace at
+        least this many robust SDs high.
+    min_events : int
+        Events needed for the event test.
+    min_power : float
+        Power needed to call a spot with one event cluster a continuum.
+    trim_px : float
+        Events farther than this beyond the spot's sources are left out.
+    sigma_px : float
+        Width of the Gaussian fitted to each event's image.
+    n_sim : int
+        Simulations of the power estimate.
+    """
+
+    link_px: float = 2.5
+    split_corr: float = 0.3
+    min_snr: float = 6.0
+    min_events: int = 15
+    min_power: float = 0.8
+    trim_px: float = 1.5
+    sigma_px: float = 1.4
+    n_sim: int = 20
+
+    def to_dict(self) -> dict:
+        """The settings as a dict."""
+        return {k: getattr(self, k) for k in self.__dataclass_fields__}
+
+
+def link_groups(rc: np.ndarray, link_px: float) -> np.ndarray:
+    """Spot of each position (zero-based ids, single linkage within
+    ``link_px``; ids in order of the groups' first member)."""
+    rc = np.asarray(rc, dtype=np.float64).reshape(-1, 2)
+    n = rc.shape[0]
+    lab = -np.ones(n, dtype=np.int64)
+    g = 0
+    for i in range(n):
+        if lab[i] >= 0 or not np.isfinite(rc[i]).all():
+            continue
+        stack, lab[i] = [i], g
+        while stack:
+            j = stack.pop()
+            d = np.hypot(*(rc - rc[j]).T)
+            near = np.flatnonzero((d <= link_px) & (lab < 0))
+            lab[near] = g
+            stack.extend(near.tolist())
+        g += 1
+    for i in np.flatnonzero(lab < 0):  # sources without a position: alone
+        lab[i] = g
+        g += 1
+    return lab
+
+
+def event_train_corr(events: np.ndarray) -> float:
+    """Mean pairwise correlation of event trains ``(sources, frames)``, each
+    smoothed over 3 frames (NaN as 0); NaN for fewer than two trains."""
+    ev = np.nan_to_num(np.asarray(events, dtype=np.float64))
+    if ev.ndim != 2 or ev.shape[0] < 2:
+        return float("nan")
+    k = np.ones(3)
+    sm = np.stack([np.convolve(v, k, mode="same") for v in ev])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cc = np.corrcoef(sm)
+    iu = np.triu_indices(ev.shape[0], 1)
+    return (
+        float(np.nanmean(cc[iu]))
+        if np.isfinite(cc[iu]).any()
+        else float("nan")
+    )
+
+
+def robust_sd(x, axis=None):
+    """MAD-based SD, NaN left out."""
+    med = np.nanmedian(x, axis=axis, keepdims=True)
+    return _MAD * np.nanmedian(np.abs(x - med), axis=axis)
+
+
+def _fit_event(img, rr, cc, sd, r0, c0, sigma, radius):
+    """Weighted fit of ``A G(r, c; sigma) + b`` to one event image; returns
+    the position, its standard errors and the amplitude, or None."""
+    ok = np.isfinite(img) & np.isfinite(sd) & (sd > 0)
+    if ok.sum() < 8:
+        return None
+    y, r, c, w = img[ok], rr[ok], cc[ok], 1.0 / sd[ok]
+
+    def res(p):
+        """Weighted residuals at parameters ``p``."""
+        a, pr, pc, b = p
+        g = np.exp(-((r - pr) ** 2 + (c - pc) ** 2) / (2 * sigma**2))
+        return (a * g + b - y) * w
+
+    a0 = max(float(np.nanmax(y) - np.nanmedian(y)), 1e-6)
+    lo = [0.0, r0 - radius, c0 - radius, -np.inf]
+    hi = [np.inf, r0 + radius, c0 + radius, np.inf]
+    try:
+        f = least_squares(
+            res, [a0, r0, c0, float(np.nanmedian(y))], bounds=(lo, hi)
+        )
+    except ValueError:
+        return None
+    dof = max(int(ok.sum()) - 4, 1)
+    chi2 = float(np.sum(f.fun**2)) / dof
+    try:
+        cov = np.linalg.inv(f.jac.T @ f.jac) * max(chi2, 1.0)
+        se = np.sqrt(np.clip(np.diag(cov), 0, None))
+    except np.linalg.LinAlgError:
+        return None
+    return f.x[1], f.x[2], se[1], se[2], f.x[0]
+
+
+def localize_events(
+    x: np.ndarray,
+    rr: np.ndarray,
+    cc: np.ndarray,
+    center: tuple,
+    radius: float,
+    settings: SpotSettings,
+    weight_sd: float = 1.5,
+    n_frames: int = 2,
+) -> dict:
+    """Single events of a spot in one trial, in the trial's frame.
+
+    Parameters
+    ----------
+    x : ndarray of shape (frames, pixels)
+        The movie minus its baseline at the spot's pixels (NaN at discarded
+        frames and missing samples).
+    rr, cc : ndarray of shape (pixels,)
+        The pixels' rows and columns in the trial's registered image.
+    center : (float, float)
+        The spot's centre in the trial's image.
+    radius : float
+        Fitted positions are kept within this distance of the centre.
+    settings : SpotSettings
+    weight_sd, n_frames
+        The spot trace's Gaussian weights (px) and the frames of each
+        event's image.
+
+    Returns
+    -------
+    dict of arrays ``frame, snr, r, c, se_r, se_c`` (one entry per event).
+    """
+    out = {k: [] for k in ("frame", "snr", "r", "c", "se_r", "se_c")}
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim != 2 or x.shape[0] < n_frames + 2 or x.shape[1] < 9:
+        return {k: np.asarray(v) for k, v in out.items()}
+    d2 = (rr - center[0]) ** 2 + (cc - center[1]) ** 2
+    w = np.exp(-d2 / (2 * weight_sd**2))
+    good = np.isfinite(x)
+    trace = (
+        np.where(good, x, 0.0) @ w / np.maximum(good.astype(float) @ w, 1e-12)
+    )
+    trace[good.sum(1) < 0.5 * x.shape[1]] = np.nan
+    n = len(trace) - n_frames + 1
+    y = sum(trace[k : k + n] for k in range(n_frames))
+    sd = robust_sd(y)
+    if not np.isfinite(sd) or sd <= 0:
+        return {k: np.asarray(v) for k, v in out.items()}
+    z = np.nan_to_num(y / sd, nan=-np.inf)
+    peak = (
+        np.flatnonzero(
+            (z[1:-1] > z[:-2])
+            & (z[1:-1] >= z[2:])
+            & (z[1:-1] > settings.min_snr)
+        )
+        + 1
+    )
+    taken: list = []
+    for i in peak[np.argsort(-z[peak], kind="stable")]:
+        if all(abs(i - j) >= 3 for j in taken):
+            taken.append(int(i))
+    xs = sum(x[k : k + n] for k in range(n_frames))
+    px_sd = robust_sd(xs, axis=0) / n_frames
+    for i in sorted(taken):
+        with np.errstate(invalid="ignore"):
+            img = np.nanmean(x[i : i + n_frames], 0)
+        fit = _fit_event(
+            img, rr, cc, px_sd, center[0], center[1], settings.sigma_px, radius
+        )
+        if fit is None:
+            continue
+        r, c, se_r, se_c, _ = fit
+        for k, v in zip(out, (i, float(z[i]), r, c, se_r, se_c)):
+            out[k].append(v)
+    return {k: np.asarray(v, dtype=np.float64) for k, v in out.items()}
+
+
+# ------------------------------------------------------------ mixture fit
+
+
+def _logn(x, mu, T):
+    """``log N(x | mu, T)`` and ``T^-1`` for (n, 2) points, (n, 2, 2) T."""
+    d = x - mu
+    det = T[:, 0, 0] * T[:, 1, 1] - T[:, 0, 1] * T[:, 1, 0]
+    inv = np.empty_like(T)
+    inv[:, 0, 0], inv[:, 1, 1] = T[:, 1, 1] / det, T[:, 0, 0] / det
+    inv[:, 0, 1], inv[:, 1, 0] = -T[:, 0, 1] / det, -T[:, 1, 0] / det
+    m = np.einsum("ni,nij,nj->n", d, inv, d)
+    return -0.5 * (m + np.log(det) + 2 * np.log(2 * np.pi)), inv
+
+
+def error_cov(se_r, se_c) -> np.ndarray:
+    """Each event's position error covariance ``(n, 2, 2)`` from the fit's
+    standard errors (:data:`ERROR_K`, :data:`ERROR_FLOOR_PX`)."""
+    se = np.c_[np.asarray(se_r, float), np.asarray(se_c, float)]
+    se = np.where(np.isfinite(se), se, 1.0)
+    v = (ERROR_K * se) ** 2 + ERROR_FLOOR_PX**2
+    S = np.zeros((se.shape[0], 2, 2))
+    S[:, 0, 0], S[:, 1, 1] = v[:, 0], v[:, 1]
+    return S
+
+
+@dataclass
+class MixtureFit:
+    """A K-component fit of event positions (plus the outlier component).
+
+    Attributes
+    ----------
+    K : int
+    loglik, bic : float
+    weights : ndarray (K,)
+    means : ndarray (K, 2)
+    covs : ndarray (K, 2, 2)
+        Each component's intrinsic covariance (the events' errors removed).
+    outlier : float
+        The outlier component's weight.
+    """
+
+    K: int
+    loglik: float
+    bic: float
+    weights: np.ndarray
+    means: np.ndarray
+    covs: np.ndarray
+    outlier: float = 0.0
+
+
+def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
+    """Best of ``n_init`` extreme-deconvolution EM runs with K components
+    and the fixed outlier component at ``center``."""
+    n = x.shape[0]
+    lo_out, _ = _logn(
+        x, np.asarray(center, float), OUTLIER_VAR * np.eye(2)[None] + S
+    )
+    best = None
+    for _ in range(n_init):
+        mu = x[rng.choice(n, K, replace=False)].copy()
+        V = np.repeat(np.cov(x.T)[None] / K + w * np.eye(2), K, 0)
+        al = np.full(K, 0.9 / K)
+        a_out = 0.1
+        ll_old = -np.inf
+        for _ in range(iters):
+            lq = np.empty((n, K + 1))
+            invs = []
+            for k in range(K):
+                lq[:, k], inv = _logn(x, mu[k], V[k] + S)
+                lq[:, k] += np.log(max(al[k], 1e-300))
+                invs.append(inv)
+            lq[:, K] = lo_out + np.log(max(a_out, 1e-300))
+            mx = lq.max(1, keepdims=True)
+            ll = float(np.sum(mx[:, 0] + np.log(np.exp(lq - mx).sum(1))))
+            q = np.exp(lq - mx)
+            q /= q.sum(1, keepdims=True)
+            a_out = float(q[:, K].mean())
+            for k in range(K):
+                qk = q[:, k]
+                sq = qk.sum()
+                if sq < 1e-9:
+                    continue
+                VTi = np.einsum("ij,njk->nik", V[k], invs[k])
+                b = mu[k] + np.einsum("nij,nj->ni", VTi, x - mu[k])
+                B = V[k] - np.einsum("nij,jk->nik", VTi, V[k])
+                al[k] = sq / n
+                mu[k] = (qk[:, None] * b).sum(0) / sq
+                db = b - mu[k]
+                V[k] = (
+                    np.einsum("n,ni,nj->ij", qk, db, db)
+                    + np.einsum("n,nij->ij", qk, B)
+                ) / sq + w * np.eye(2)
+            if ll - ll_old < 1e-6 * abs(ll):
+                break
+            ll_old = ll
+        if best is None or ll > best[0]:
+            best = (ll, al.copy(), mu.copy(), V.copy(), a_out)
+    return best
+
+
+def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0):
+    """Fits with K = 1..kmax (at most one per 8 events); returns the fit
+    with the lowest BIC and all fits.
+
+    Parameters
+    ----------
+    x : ndarray (n, 2)
+        Event positions.
+    S : ndarray (n, 2, 2)
+        Their error covariances (:func:`error_cov`).
+    center : (float, float)
+        Centre of the outlier component (the spot's centre).
+    """
+    rng = np.random.default_rng(seed)
+    n = x.shape[0]
+    fits = []
+    for K in range(1, min(kmax, max(n // 8, 1)) + 1):
+        ll, al, mu, V, a_out = _xd(
+            x, S, K, center, rng, 1 if K == 1 else n_init, iters
+        )
+        p = 6 * K  # means, covariances, weights and the outlier weight
+        fits.append(
+            MixtureFit(K, ll, -2 * ll + p * np.log(n), al, mu, V, a_out)
+        )
+    return min(fits, key=lambda f: f.bic), fits
+
+
+def separation_power(points, S, outlier, center, n_sim=20, seed=0):
+    """P(K >= 2 by BIC) for events drawn equally from point sources at
+    ``points`` with the events' own errors ``S`` and outlier share."""
+    pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    if pts.shape[0] < 2:
+        return float("nan")
+    rng = np.random.default_rng(seed)
+    n = S.shape[0]
+    L = np.linalg.cholesky(S)
+    hits = 0
+    for _ in range(n_sim):
+        lab = rng.integers(0, pts.shape[0], n)
+        x = pts[lab] + np.einsum("nij,nj->ni", L, rng.standard_normal((n, 2)))
+        out = rng.random(n) < outlier
+        x[out] = np.asarray(center) + rng.standard_normal(
+            (int(out.sum()), 2)
+        ) * np.sqrt(OUTLIER_VAR)
+        best, _ = mixture_fit(
+            x,
+            S,
+            center,
+            kmax=2,
+            n_init=3,
+            iters=150,
+            seed=int(rng.integers(1 << 30)),
+        )
+        hits += best.K >= 2
+    return hits / n_sim
+
+
+@dataclass
+class SpotResult:
+    """One spot's annotation.
+
+    Attributes
+    ----------
+    sources : ndarray of int
+        The spot's sources (zero-based indices of the kept sources).
+    label : str
+        One of :data:`LABELS`.
+    event_corr : float
+    n_events : int
+        Events of the event test (0 when it did not run).
+    K : int
+        Components of the event test's fit (0 when it did not run).
+    power : float
+        Power to see the sources as separate points (NaN when not run).
+    cloud_major, cloud_minor : float
+        Intrinsic SDs (px) of the one-component fit along its axes.
+    center : ndarray (2,)
+    """
+
+    sources: np.ndarray
+    label: str
+    event_corr: float = float("nan")
+    n_events: int = 0
+    K: int = 0
+    power: float = float("nan")
+    cloud_major: float = float("nan")
+    cloud_minor: float = float("nan")
+    center: np.ndarray = field(default_factory=lambda: np.full(2, np.nan))
+
+
+def event_test(
+    events: dict, source_rc: np.ndarray, settings: SpotSettings, seed: int = 0
+) -> dict:
+    """The event test of one spot from its events' canvas positions.
+
+    ``events`` holds ``r, c, se_r, se_c`` (all trials); the events used are
+    those within ``trim_px`` of the circle around the sources' mean that
+    holds them all. Returns ``n_events`` and, with at least
+    ``min_events``, ``K``, ``cloud_major``, ``cloud_minor`` and (only when
+    ``K == 1``) ``power``.
+    """
+    src = np.asarray(source_rc, dtype=np.float64).reshape(-1, 2)
+    center = src.mean(0)
+    rad = float(np.max(np.hypot(*(src - center).T))) + settings.trim_px
+    x = np.c_[np.asarray(events["r"], float), np.asarray(events["c"], float)]
+    keep = (
+        np.isfinite(x).all(1) & (np.hypot(*(x - center).T) <= rad)
+        if x.size
+        else np.zeros(0, bool)
+    )
+    out = dict(n_events=int(keep.sum()))
+    if keep.sum() < settings.min_events:
+        return out
+    x = x[keep]
+    S = error_cov(
+        np.asarray(events["se_r"])[keep], np.asarray(events["se_c"])[keep]
+    )
+    best, fits = mixture_fit(x, S, center, seed=seed)
+    w, v = np.linalg.eigh(fits[0].covs[0])
+    out.update(
+        K=int(best.K),
+        cloud_major=float(np.sqrt(max(w[1], 0))),
+        cloud_minor=float(np.sqrt(max(w[0], 0))),
+    )
+    if best.K == 1:
+        out["power"] = separation_power(
+            src, S, fits[0].outlier, center, settings.n_sim, seed
+        )
+    return out
+
+
+def spot_label(
+    n_sources: int, event_corr: float, test: dict, settings: SpotSettings
+) -> str:
+    """A spot's label (:data:`LABELS`) from its tests."""
+    if n_sources < 2:
+        return "single"
+    if test.get("K", 0) >= 2:
+        return "resolved"
+    if np.isfinite(event_corr) and event_corr >= settings.split_corr:
+        return "split"
+    if test.get("K", 0) == 1 and test.get("power", 0.0) >= settings.min_power:
+        return "continuum"
+    return "undecided"
