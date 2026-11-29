@@ -1,0 +1,273 @@
+"""The raster layout files of the F0 network's simulator."""
+
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+import torch
+
+from giant_python.export import f0_layout
+from giant_python.export.f0_layout import (
+    HEIGHT_BINS,
+    SPLIT_BINS,
+    export_layouts,
+    layout_path,
+    pulse_statistics,
+    read_layout,
+    reference_frames,
+    slot_statistics,
+)
+from giant_python.io.hdf5 import save_struct_h5
+from giant_python.io.slap2_raster import INVALID_SAMPLE, read_raster_samples
+from giant_python.registration import multiroi
+from giant_python.registration.stats.gain import next_slots
+
+from ..registration.synthetic import make_layout, online_offsets
+from ..registration.synthetic import write_recording
+
+MOVIE = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
+
+
+def _table(tmp_path: Path, dat: Path, last: float = 3000.0) -> Path:
+    """A one-trial trial table of the recording ``dat``."""
+    table = tmp_path / "trial_table.h5"
+    save_struct_h5(
+        table,
+        {
+            "datadr": str(dat.parent),
+            "savedr": str(tmp_path),
+            "filename": np.array([[dat.name]], dtype=object),
+            "epoch": np.array([[1.0]]),
+            "true_trial_ix": np.array([[1.0]]),
+            "slap2_info": {
+                "first_line": np.array([[1.0]]),
+                "last_line": np.array([[last]]),
+            },
+        },
+    )
+    return table
+
+
+@pytest.fixture(scope="module")
+def registered(tmp_path_factory):
+    """A registered synthetic trial (moving scene, some invalid samples):
+    the layout, its trial table and its output folder."""
+    from giant_python.pipeline.register import register_multiroi
+
+    root = tmp_path_factory.mktemp("layout")
+    layout = make_layout(root / "synthetic_DMD1-TRIAL000001.dat", 1400)
+    write_recording(layout, invalid=0.02)
+    table = _table(root, Path(layout.files[0]))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(multiroi, "raster_layout", lambda path: layout)
+        register_multiroi(
+            table,
+            {"maxshift": 5},
+            execution={"device": "cpu", "max_workers": 1},
+            stats=False,
+        )
+    return layout, table, root
+
+
+@pytest.fixture
+def patched(registered, monkeypatch):
+    """The recording's layout, read by the exporter."""
+    monkeypatch.setattr(multiroi, "raster_layout", lambda path: registered[0])
+    return registered
+
+
+def _movie(path: Path, n_channels: int) -> np.ndarray:
+    """A registered movie as ``(channels, frames, rows, cols)``."""
+    with h5py.File(path, "r") as f:
+        pages = f[next(iter(f.keys()))][()]
+    pages = pages.reshape(-1, n_channels, *pages.shape[1:])
+    return np.swapaxes(pages, -1, -2).transpose(1, 0, 2, 3)
+
+
+def test_file_reproduces_the_registered_movie(patched, tmp_path):
+    """Frames formed from the file and the raw samples of its slots are
+    registration's, missing pixels included."""
+    layout, table, root = patched
+    out = tmp_path / "layouts"
+    res = export_layouts(table, out)
+    assert [r["error"] for r in res] == [None]
+    lay = read_layout(out / "E1T1DMD1_F0LAYOUT.h5")
+    at = lay["attrs"]
+    assert at["path"] == 1 and at["trial"] == 1 and not at["compensated"]
+    assert at["lines_per_cycle"] == layout.lines_per_cycle
+    assert at["margin"] == 5
+    c0, n = at["cycle0"], at["n_cycles"]
+    raw = read_raster_samples(
+        layout, (c0, c0 + n), mask_unlit=at["unlit_masked"]
+    )
+    samples = raw[:, lay["slots/index"]]
+    movie = _movie(root / "motion_correction" / MOVIE, at["num_channels"])
+    assert movie.shape[1] == lay["frames/lines"].size
+    frames = np.r_[0, 1, 7, 40, movie.shape[1] - 1]
+    got = reference_frames(lay, samples, frames)
+    want = movie[:, frames]
+    assert got.shape == want.shape
+    assert np.array_equal(np.isnan(got), np.isnan(want))
+    assert np.isfinite(want).mean() > 0.2
+    np.testing.assert_allclose(got, want, rtol=2e-5, atol=1e-4, equal_nan=True)
+
+
+def test_slots_and_their_statistics(patched, tmp_path):
+    """The file's slots are the window's, with their means and zeros."""
+    layout, table, _ = patched
+    export_layouts(table, tmp_path)
+    lay = read_layout(tmp_path / "E1T1DMD1_F0LAYOUT.h5")
+    at = lay["attrs"]
+    idx = lay["slots/index"]
+    # every slot of the raster block is in the window (one plane)
+    assert idx.size == layout.slot_line.size
+    assert np.array_equal(lay["slots/line"], layout.slot_line[idx])
+    rows = (layout.slot_pixel[idx] - 1) // layout.n_cols - at["window_row0"]
+    cols = (layout.slot_pixel[idx] - 1) % layout.n_cols - at["window_col0"]
+    assert np.array_equal(lay["pixels/row"][lay["slots/pixel"]], rows)
+    assert np.array_equal(lay["pixels/col"][lay["slots/pixel"]], cols)
+    nxt = lay["slots/next"]
+    has = nxt >= 0
+    assert has.any()
+    assert np.array_equal(lay["slots/line"][nxt[has]], lay["slots/line"][has])
+    assert np.array_equal(
+        lay["slots/pos"][nxt[has]], lay["slots/pos"][has] + 1
+    )
+    c0, n = at["cycle0"], at["n_cycles"]
+    raw = read_raster_samples(layout, (c0, c0 + n))[:, idx].astype(float)
+    ok = raw != INVALID_SAMPLE
+    mean = np.where(ok, raw, 0).sum(2) / ok.sum(2)
+    np.testing.assert_allclose(lay["slots/mean"], mean, rtol=1e-6)
+    zero = (ok & (raw == 0)).sum(2) / ok.sum(2)
+    np.testing.assert_allclose(lay["slots/zero_share"], zero, atol=1e-6)
+    np.testing.assert_allclose(lay["slots/valid_share"], ok.mean(2), atol=1e-6)
+    assert 0.97 < lay["slots/valid_share"].mean() < 0.99
+
+
+def test_existing_files_are_kept_and_selection(patched, tmp_path):
+    """A second run keeps the file; ``--overwrite`` and the selection."""
+    from giant_python.cli import main
+
+    _, table, _ = patched
+    args = ["export-f0-layout", str(table), "--out", str(tmp_path)]
+    assert main(args) == 0
+    out = tmp_path / "E1T1DMD1_F0LAYOUT.h5"
+    stamp = out.stat().st_mtime_ns
+    assert main(args) == 0
+    assert out.stat().st_mtime_ns == stamp
+    assert main(args + ["--overwrite"]) == 0
+    assert out.stat().st_mtime_ns != stamp
+    assert export_layouts(table, tmp_path / "none", trials=[2]) == []
+    assert layout_path("a/E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif") == Path(
+        "a/E1T1DMD1_F0LAYOUT.h5"
+    )
+    assert layout_path("a/movie.h5") == Path("a/movie_F0LAYOUT.h5")
+
+
+def test_missing_alignment_and_old_versions(patched, tmp_path):
+    """A trial without its alignment file fails; other versions are
+    refused."""
+    from giant_python.cli import main
+
+    _, table, _ = patched
+    moved = ["--out", str(tmp_path), "--moco", str(tmp_path / "moved")]
+    assert main(["export-f0-layout", str(table)] + moved) == 1
+    assert not (tmp_path / "E1T1DMD1_F0LAYOUT.h5").exists()
+    export_layouts(table, tmp_path)
+    out = tmp_path / "E1T1DMD1_F0LAYOUT.h5"
+    with h5py.File(out, "r+") as f:
+        f.attrs["layout_version"] = 0
+    with pytest.raises(ValueError, match="layout version"):
+        read_layout(out)
+
+
+def test_compensated_registrations_are_refused(tmp_path, monkeypatch):
+    """A registration that undid the online correction gets no layout."""
+    from giant_python.pipeline.register import register_multiroi
+
+    layout = make_layout(tmp_path / "comp_DMD1-TRIAL000001.dat", 500)
+    write_recording(layout, seed=6, online=online_offsets(layout.total_lines))
+    monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
+    table = _table(tmp_path, Path(layout.files[0]), last=2000.0)
+    register_multiroi(
+        table,
+        {"maxshift": 5, "compensate_online": True},
+        execution={"device": "cpu", "max_workers": 1},
+        stats=False,
+    )
+    res = export_layouts(table, tmp_path / "out")
+    assert len(res) == 1 and "compensateOnline" in res[0]["error"]
+
+
+def _shared_pulses(rate, nxt, rng, p_split=0.35, k=5.0, theta=22.0):
+    """Compound-Poisson samples ``(slots, cycles)`` whose pulses (gamma
+    heights) are split with the next slot on the line with probability
+    ``p_split``, by a uniform fraction."""
+    n_slots, n_cycles = rate.shape
+    out = np.zeros((n_slots, n_cycles))
+    counts = rng.poisson(rate)
+    s, c = np.nonzero(counts)
+    s, c = np.repeat(s, counts[s, c]), np.repeat(c, counts[s, c])
+    height = rng.gamma(k, theta, s.size)
+    split = (rng.random(s.size) < p_split) & (nxt[s] >= 0)
+    frac = np.where(split, rng.random(s.size), 1.0)
+    np.add.at(out, (s, c), height * frac)
+    np.add.at(
+        out, (nxt[s[split]], c[split]), height[split] * (1 - frac[split])
+    )
+    return np.round(out)
+
+
+def test_pulse_statistics_recover_the_pulses():
+    """Heights, split probability and split fractions of simulated shared
+    pulses, measured on the dim pairs only."""
+    rng = np.random.default_rng(0)
+    n_lines, per_line, n_cycles = 40, 30, 4000
+    slot_line = np.repeat(np.arange(1, n_lines + 1), per_line)
+    slot_pos = np.tile(np.arange(per_line), n_lines)
+    nxt = next_slots(slot_line, slot_pos)
+    # dim lines and bright lines; only the dim ones should be used
+    level = np.where(slot_line <= 30, 0.02, 1.5)
+    rate = np.repeat(level[:, None], n_cycles, 1)
+    x = _shared_pulses(rate, nxt, rng)
+    x[5, :50] = INVALID_SAMPLE
+    samples = torch.from_numpy(x.astype(np.int16))[None]
+    out = pulse_statistics(samples, nxt)
+    single, split = out["height_single"][0], out["height_split"][0]
+    assert out["pairs"][0] == 30 * (per_line - 1)
+    assert out["zero_share_limit"][0] == f0_layout.DIM_ZERO_SHARE
+    n1, n2 = single.sum(), split.sum()
+    assert n1 + n2 > 20_000
+    # a pulse of the pair's first slot is split into the pair with
+    # probability 0.35; one of its second slot leaves the pair when split
+    # (and is then rejected with its neighbour): 0.35 / (1 + 0.65)
+    assert abs(n2 / (n1 + n2) - 0.35 / 1.65) < 0.02
+    heights = np.arange(1, HEIGHT_BINS + 1)
+    mean_height = ((single + split) * heights).sum() / (n1 + n2)
+    assert abs(mean_height - 5.0 * 22.0) < 3.0
+    frac = out["split_fraction"][0]
+    assert frac.sum() == n2
+    assert np.abs(frac / n2 - 1 / SPLIT_BINS).max() < 0.02
+    # isolated pair-cycles: both slots valid, their neighbours zero
+    assert 0.9 < out["pair_cycles"][0] / (out["pairs"][0] * n_cycles) < 1.0
+    stats = slot_statistics(samples)
+    assert abs(stats["valid_share"][0, 5] - (1 - 50 / n_cycles)) < 1e-6
+    assert abs(np.nanmean(stats["mean"][0, slot_line <= 30]) - 2.2) < 0.1
+
+
+def test_pulse_statistics_without_dim_pairs():
+    """Bright recordings fall back on their dimmest pairs and say so."""
+    rng = np.random.default_rng(1)
+    slot_line = np.repeat(np.arange(1, 21), 20)
+    slot_pos = np.tile(np.arange(20), 20)
+    nxt = next_slots(slot_line, slot_pos)
+    rate = np.full((400, 500), 0.8)
+    x = _shared_pulses(rate, nxt, rng)
+    out = pulse_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt)
+    assert out["pairs"][0] == f0_layout.MIN_DIM_PAIRS
+    assert out["zero_share_limit"][0] < 0.5
+    none = pulse_statistics(
+        torch.zeros((1, 3, 10), dtype=torch.int16), np.full(3, -1)
+    )
+    assert none["pairs"][0] == 0 and none["height_single"].sum() == 0

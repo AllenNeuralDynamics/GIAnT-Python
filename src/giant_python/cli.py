@@ -309,6 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_view_command(subparsers)
     _add_export_f0_command(subparsers)
     _add_export_f0_injected_command(subparsers)
+    _add_export_f0_layout_command(subparsers)
     return parser
 
 
@@ -348,6 +349,26 @@ def _add_export_f0_injected_command(subparsers) -> None:
 def _cmd_export_f0_injected(args: argparse.Namespace) -> int:
     """Handle ``giant export-f0-injected``."""
     from .export.f0_injected import run_command
+
+    return run_command(args)
+
+
+def _add_export_f0_layout_command(subparsers) -> None:
+    """``giant export-f0-layout``: raster layouts for the F0 simulator."""
+    from .export.f0_layout import add_arguments
+
+    export = subparsers.add_parser(
+        "export-f0-layout",
+        help="Write each registered trial's raster layout, frame times, "
+        "motion and single-photon pulse statistics, which the SLAP2 F0 "
+        "network's simulator forms its frames with.",
+    )
+    add_arguments(export)
+
+
+def _cmd_export_f0_layout(args: argparse.Namespace) -> int:
+    """Handle ``giant export-f0-layout``."""
+    from .export.f0_layout import run_command
 
     return run_command(args)
 
@@ -589,6 +610,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "view": _cmd_view,
         "export-f0": _cmd_export_f0,
         "export-f0-injected": _cmd_export_f0_injected,
+        "export-f0-layout": _cmd_export_f0_layout,
     }
     handlers.update({name: run_silo_command for name in SILO_COMMANDS})
     handlers.update({name: run_spine_command for name in SPINE_COMMANDS})

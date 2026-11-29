@@ -268,6 +268,84 @@ On the dim copy of 847983 (path 1 trial 1) the activity equals the truth that
 the activity-mask check rendered on the GPU, and ``drawnOverExpected`` is
 1.0006; the CPU takes about 100 s per trial-path.
 
+Raster layout for the simulator (``giant export-f0-layout``)
+-----------------------------------------------------------
+
+.. code-block:: bash
+
+   giant export-f0-layout path/to/trial_table.h5 [--out DIR] [--paths 1,2]
+       [--trials 1,2,3] [--datadr DIR] [--moco DIR] [--overwrite]
+
+slap2-F0-network's simulator draws raw photon samples and forms frames from
+them as the recording's frames were formed, so that simulated noise has each
+pixel's own sampling (how often it is sampled in a cycle, and where each
+frame's time falls among its samples), the samples that consecutive frames
+share, and the raw pixels that neighbouring registered pixels share. A
+registered frame is linear in the raw samples; this command writes, for
+every registered trial and path of a trial table, what fixes that linear map
+and the photon statistics of the samples, in ``<stem>_F0LAYOUT.h5`` (about
+1 MB, 10 s per trial on the CPU) next to the registered movie or in
+``--out``. It reads the raw recording and the alignment file; the movie is
+not needed. Only registrations without online compensation are supported;
+others are reported as failed.
+
+Arrays are in NumPy's orientation. Lines are one-based; cycles, pixel
+positions and slot indices are zero-based.
+
+=============================  =====================  ======================================================
+dataset                        shape, type            content
+=============================  =====================  ======================================================
+``frames/lines``               (frame,) int64         line time of each registered frame (``DSframes``)
+``frames/motion``              (frame, 2) float64     the frames' row and column motion (NaN: no frame)
+``slots/line``                 (slot,) int32          line within the cycle on which the slot is sampled
+``slots/pos``                  (slot,) int32          position of the slot among its line's samples
+``slots/pixel``                (slot,) int32          the slot's raw pixel, an index into ``pixels``
+``slots/next``                 (slot,) int32          the slot sampled right after it on its line (-1: none)
+``slots/index``                (slot,) int64          the slot's index in the recording's raster
+``slots/mean``                 (channel, slot)        mean of the slot's valid samples over the trial
+``slots/zero_share``           (channel, slot)        share of its valid samples that are 0
+``slots/valid_share``          (channel, slot)        share of its samples that are valid
+``pixels/row``, ``pixels/col`` (pixel,) int32         the raw pixel's position in the registration window
+``photon/height_single``       (channel, 1024) int64  heights of pulses that fell into one sample
+``photon/height_split``        (channel, 1024) int64  heights of pulses split between two samples
+``photon/split_fraction``      (channel, 20) int64    share of a split pulse in the earlier sample
+``photon/pairs``, ...          (channel,)             dim pairs used, their isolated cycles, the zero share
+                                                      of the least dim pair (``zero_share_limit``)
+=============================  =====================  ======================================================
+
+Attributes: ``lines_per_cycle``, ``line_period_s``, ``kernel_dt_lines`` and
+``reach_lines`` (the frame kernel ``exp(-|line distance| / dt)`` and its
+reach ``max(3 dt, P)``), ``cycle0`` and ``n_cycles`` (the cycles the trial's
+frames reach), ``window_row0``, ``window_col0``, ``window_rows``,
+``window_cols`` (the registration window on the DMD), ``margin`` (the
+registered frame is the window padded by it on every side), ``unlit_masked``
+(whether the frames left out the samples behind the DMD curtain),
+``first_line``, ``last_line``, ``path``, ``trial``, ``recording``,
+``alignment``, ``layout_version``.
+
+Only the slots of the registration window are listed, on the registered
+plane. :func:`giant_python.export.f0_layout.reference_frames` forms the
+registered frames from the file and the samples of its slots; it states what
+the file means. On a recording (780125, one trial and path: 72 463 slots of
+37 785 raw pixels, 122 lines per cycle, 2 467 cycles, 2 254 frames) its
+frames equal the registered movie's to float32 rounding (largest relative
+difference 4e-7, the same missing pixels).
+
+*Pulses.* A raw sample is the summed height of the photon pulses that
+arrived in it, and a pulse on the boundary between two consecutive samples
+of a line is split between them (:doc:`reg_stats`). The histograms are
+measured on dim pairs of consecutive slots (both zero in at least 90% of
+their cycles, so that two pulses rarely coincide; a recording with fewer
+than 64 such pairs uses its dimmest 5% and records their zero share): a
+cycle in which the pair is not zero while the samples before and after it
+on the line are zero holds one whole pulse, of height ``x_a + x_b``, split
+when both are non-zero, by ``x_a / (x_a + x_b)``. Pulses of the pair's later
+slot that are split leave the pair and are not counted, so the share of
+split pulses among the counted ones is ``p / (2 - p)`` for a split
+probability ``p``. On 780125 (channel 1): 2.7 million pulses, mean height
+128 raw units, a third of the counted pulses split, the split fraction close
+to uniform.
+
 Differences from the MATLAB exporter
 ------------------------------------
 
