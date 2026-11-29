@@ -123,7 +123,8 @@ Acquisition line indexes are one-based; summary spatial coordinates are
 zero-based ``[z, y, x]``. ``PathSummary.z_depths`` maps to ``Z_depths`` on disk.
 See :doc:`file_formats` for complete shapes, MATLAB layout decoding, annotation
 coordinate flags and motion-sign provenance; see :doc:`traces` for temporal
-output interpretation. External per-trial summaries are not Python outputs.
+output interpretation. BandSILo does not write per-trial summaries; raster
+SILo does (:doc:`silo`).
 
 Staging example
 ---------------
