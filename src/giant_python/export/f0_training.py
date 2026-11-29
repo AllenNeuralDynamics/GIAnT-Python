@@ -175,7 +175,8 @@ class TrialJob:
     discard200: Optional[np.ndarray] = None
     provenance: dict = field(default_factory=dict)
     mask_sigma: Optional[np.ndarray] = None
-    mask_tau200: float = 30.0
+    mask_tau200: float = 4.8
+    mask_tau_seconds: float = 0.024
     spots_rc: Optional[np.ndarray] = None
     spots_unplaced: bool = False
     seeds_unknown: bool = False
@@ -792,6 +793,10 @@ def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
     R, C = shape
     finite = np.isfinite(Y.reshape(T, R, C)[:, r0:r1, c0:c1])  # disc: NaN
     out = rule.attrs()
+    # the decay constant the widening used, in seconds (not frames, whose
+    # rate is the run's): the rule's widen_tau alone does not say how long
+    # the widening was
+    out["activityMaskTauSeconds"] = float(job.mask_tau_seconds)
     for key, m in (
         ("activityMaskFraction", valid),
         ("activityMaskFractionSupport", sup),
@@ -930,6 +935,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
             job.mask_sigma = mask.get("sigma")
         if mask:
             job.mask_tau200 = mask["tau200"]
+            job.mask_tau_seconds = mask["tau_seconds"]
             job.seeds_unknown = mask["seeds_unknown"]
             tmap = p.maps[t] if t < len(p.maps) else None
             if len(mask["spots"]):
@@ -943,15 +949,18 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
 
 def _mask_inputs(run, p, st, x) -> dict:
     """What the activity mask needs from the path: each source's noise
-    (activity channel; None without traces), SILo's decay constant in
-    200 Hz frames and the canvas positions of seeds without a source
-    (kinetics-rejected sources and the plan's unused seeds)."""
+    (activity channel; None without traces), the activity channel's decay
+    constant in 200 Hz frames (SILo's ``tau_full``, else ``tau_s`` times the
+    frame rate; not channel 2's ``tau2``) and the canvas positions of seeds
+    without a source (kinetics-rejected sources and the plan's unused
+    seeds)."""
     out = {"sigma": None, "spots": np.zeros((0, 2))}
     hz = float(run.param("analyzeHz", 200.0) or 200.0)
-    tau = run.param("tau2_samps", None)
+    tau = run.param("tau_full", None)
     out["tau200"] = (
-        float(tau) if tau else float(run.param("tau2_s", 0.15)) * hz
+        float(tau) if tau else float(run.param("tau_s", 0.024)) * hz
     )
+    out["tau_seconds"] = out["tau200"] / hz
     if x is not None and p.sources.n:
         ach = st["activity_channel"]
         c = min(ach, x.shape[1]) - 1

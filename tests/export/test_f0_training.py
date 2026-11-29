@@ -502,6 +502,51 @@ def test_temporal_mask_rule():
     assert f.min() == first and f.max() == last and f.size == last - first + 1
 
 
+def test_mask_widening_uses_the_activity_channel_decay():
+    """The widening's decay constant is the activity channel's (SILo's
+    ``tau_full``, else ``tau_s`` times the frame rate), not channel 2's
+    ``tau2``."""
+    from types import SimpleNamespace
+
+    from giant_python.export.f0_training import _mask_inputs
+
+    class Run:
+        """A run with only the given params (as SiloRun.param reads them)."""
+
+        def __init__(self, params):
+            """Keep the params."""
+            self.params = params
+
+        def param(self, name, default=None):
+            """A param, the default when missing or empty."""
+            v = self.params.get(name, default)
+            return default if v is None or v == "" else v
+
+    p = SimpleNamespace(
+        sources=SimpleNamespace(
+            n=0, rejected_rc=np.zeros((0, 2)), unused_seeds=None
+        )
+    )
+    # tau_full overrides tau_s (6 frames, not 0.024 s x 200 Hz = 4.8)
+    both = {
+        "analyzeHz": 200.0,
+        "tau_s": 0.024,
+        "tau_full": 6.0,
+        "tau2_s": 0.15,
+        "tau2_samps": 30.0,
+    }
+    m = _mask_inputs(Run(both), p, {}, None)
+    assert m["tau200"] == 6.0 and m["tau_seconds"] == pytest.approx(0.03)
+    # tau_s in the run's frames; the recorded constant in seconds
+    no_full = {"analyzeHz": 100.0, "tau_s": 0.05, "tau2_s": 0.15}
+    m = _mask_inputs(Run(no_full), p, {}, None)
+    assert m["tau200"] == pytest.approx(5.0)
+    assert m["tau_seconds"] == pytest.approx(0.05)
+    m = _mask_inputs(Run({}), p, {}, None)
+    assert m["tau200"] == pytest.approx(4.8)
+    assert m["tau_seconds"] == pytest.approx(0.024)
+
+
 def test_activity_mask_written(tmp_path):
     """mask/activity covers the sources' activity, never pixels far from a
     footprint, and leaves quiet stretches; spots add to it; the rule and
@@ -535,6 +580,10 @@ def test_activity_mask_written(tmp_path):
             assert f["mask/activity"].dtype == np.uint8
             assert f.attrs["activityMaskK"] == 2.0
             assert f.attrs["activityMaskSpots"] == "none"
+            # SILo's tau_s default (24 ms) at 200 Hz: the activity channel's
+            assert f.attrs["activityMaskTauSeconds"] == pytest.approx(0.024)
+        with h5py.File(q2["file"], "r") as f:
+            assert f.attrs["activityMaskWidenTau"] == 2.0  # the default
         assert am.shape == a.shape
         big = a > 0.2 * a.max()
         assert big.any() and am[big].all()  # the events are masked

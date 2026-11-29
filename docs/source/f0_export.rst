@@ -145,9 +145,10 @@ biases the kept mean by -0.055 SD and the variance to 0.89.
 * **When** (``--mask-k``, ``--mask-widen``, ``--mask-share``): 200 Hz frames
   where a source's ``dF_denoised`` exceeds ``k`` times its noise (the robust
   SD of ``dF_ls - dF_denoised`` over the path's kept frames), widened forward
-  by ``widen`` decay constants (SILo's ``tau2``), moved to the nearest 80 Hz
-  frame and widened by ``share`` 80 Hz frames on both sides (the frames that
-  share samples).
+  by ``widen`` decay constants of the activity channel (SILo's ``tau_full``,
+  ``tau_s`` in frames: 24 ms for iGluSnFR4f, so 48 ms at the default 2),
+  moved to the nearest 80 Hz frame and widened by ``share`` 80 Hz frames on
+  both sides (the frames that share samples).
 * **Where** (``--mask-margin``): the source's footprint support in the trial,
   as the activity is placed, dilated by a disk of ``margin`` px.
 * **Spots without a source** (``--mask-spots seeds``): SILo's seeds that kept
@@ -158,9 +159,12 @@ biases the kept mean by -0.055 SD and the variance to 0.89.
   unused seeds are unknown.
 
 Attributes: ``activityMaskK``, ``activityMaskMarginPx``,
-``activityMaskWidenTau``, ``activityMaskShareFrames``, ``activityMaskSpots``,
-``activityMaskFraction`` (of the valid samples in kept frames) and
-``activityMaskFractionSupport`` (at the footprint support).
+``activityMaskWidenTau``, ``activityMaskTauSeconds`` (the decay constant the
+widening used, in seconds), ``activityMaskShareFrames``,
+``activityMaskSpots``, ``activityMaskFraction`` (of the valid samples in kept
+frames) and ``activityMaskFractionSupport`` (at the footprint support). Files
+without ``activityMaskTauSeconds`` were written before the widening used the
+activity channel's decay: they widen by channel 2's ``tau2`` (0.15 s).
 
 The defaults were chosen on GFP 847983 (5 trials x 2 paths, SILo at the dev
 defaults with the s6_ft baseline) against its truth: the uninjected recording,
@@ -171,31 +175,37 @@ injected photons) is the event-free truth. On the kept samples: the leftover
 injected signal, and the truncation (the mean and mean square of the
 original's 81-frame high-passed samples against all samples).
 
-At the defaults (``k`` 3, margin 1 px, widening one decay constant, 6
-shared frames, no spots), per set of 10 trial-paths:
+At the defaults (``k`` 3, margin 1 px, widening 2 decay constants of 24 ms,
+6 shared frames, no spots), per set of 10 trial-paths:
 
 =============================  ===========  ==========  ====================  ===========
 set                            masked (fp   leftover    truncation, SD        mean square
                                / all)       (% of b)    (% of b)              kept / all
 =============================  ===========  ==========  ====================  ===========
-GFP control (false sources)    26% / 2%     0           -0.0039 (-0.35%)      0.993
-sparse copy                    45% / 30%    0.14        -0.0037 (-0.30%)      0.994
-dim copy                       45% / 35%    0.28        -0.0038 (-0.37%)      0.993
-close pairs                    50% / 43%    0.30        -0.0036 (-0.33%)      0.994
+GFP control (false sources)    19% / 1%     0           -0.0046 (-0.38%)      0.993
+sparse copy                    35% / 23%    0.14        -0.0046 (-0.37%)      0.994
+dim copy                       35% / 27%    0.27        -0.0046 (-0.43%)      0.993
+close pairs                    39% / 33%    0.29        -0.0046 (-0.41%)      0.994
+dense copy                     74% / 69%    0.86        -0.0067 (-0.64%)      0.984
 =============================  ===========  ==========  ====================  ===========
 
 A per-sample 2 SD cut would bias the kept mean by -0.055 SD and the mean
-square to 0.89: the rule is 14 times smaller in the mean and 16 times in the
+square to 0.89: the rule is 12 times smaller in the mean and 16 times in the
 variance deficit, and its net bias (leftover plus truncation) stays within
-0.35% of the baseline (the S6 networks' bias is 2-4%). Alternatives on the
-sparse copy: ``k`` 2 masks 72-75% of the footprint samples (truncation -0.007
-SD, mean square 0.989) for a leftover of 0.09%; no widening masks 29% with
-truncation -0.005 SD; widening by 2 decay constants masks 57%; a larger margin
-or the seed spots mask more without lowering the leftover. The leftover comes
-from injected sources SILo kept no source for and from events below the
-threshold, not from the mask's edges (it does not depend on the distance from
-the nearest masked frame); the truncation sits within 10 frames of a masked
-frame. Held-out trials 4-5 and trials 1-3 agree within 0.001 SD.
+0.4% of the baseline (the S6 networks' bias is 2-4%). Alternatives on the
+sparse, dim and pair copies: no widening masks 29-33% of the footprint
+samples (truncation -0.005 SD), one decay constant 32-36%, three 37-42%, and
+the first version's 0.15 s (channel 2's ``tau2``, 6.25 decay constants)
+45-50% (truncation -0.0037 SD); the leftover is the same at every widening.
+``k`` 2 masks 55-59% (truncation -0.010 to -0.012 SD, mean square
+0.982-0.986) for a leftover lower by 0.04-0.10% of the baseline. A larger
+margin or the seed spots mask more without lowering the leftover (checked
+with the 0.15 s widening). The leftover comes from injected sources SILo kept
+no source for and from events below the threshold (sizes 0.25-1 keep 21-27%
+of their flux, size 2 9%, size 8 0.6%), not from the mask's edges (it does
+not depend on the distance from the nearest masked frame); the truncation sits
+within 10 frames of a masked frame. Held-out trials 4-5 and trials 1-3 agree
+within 0.001 SD.
 
 Event statistics (``--event-stats``)
 ------------------------------------
