@@ -322,11 +322,24 @@ Per-trial summary (raster SILo)
 
 **Raster SILo writes this file; Python BandSILo does not.** It holds the
 fields that vary across analysis trials. Its trial axis matches the trial
-table (all analysis trials). For a trial without alignment or
-source-extraction data the images, footprints, SNR and the row and column of
-positions are NaN, but ``z_loc`` (0), ``per_trial_num_peaks`` (0) and
-``per_trial_F0_coverage`` (0) are not: identify such trials by
-``frame_info/trial_num_frames`` of the experiment summary::
+table (all analysis trials). Two kinds of fields are missing for different
+trials:
+
+* The images and peaks (``per_trial_mean_im``, ``per_trial_act_im``,
+  ``per_trial_act_im_peaks``) come from source finding and alignment. They
+  are NaN for a trial that was not imaged or not aligned.
+* The source fields (``per_trial_profiles``, the row and column of
+  ``per_trial_coords``, ``per_trial_SNR``) and ``per_trial_F0_im`` come from
+  extraction. They are NaN for a trial that was not source-extracted, for
+  example one with fewer than ``min_frames`` frames, although such a trial
+  can have frames, images and peaks.
+
+Three fields are never NaN: ``z_loc`` is 0 in every position, and
+``per_trial_num_peaks`` and ``per_trial_F0_coverage`` are 0 where there is
+nothing to count. ``frame_info/trial_num_frames`` of the experiment summary
+counts the frames loaded for a trial; it does not say whether the trial was
+extracted. A trial was extracted when its slice of ``per_trial_profiles`` is
+not NaN::
 
    per_trial_summary.h5
    ├── row_major
@@ -1079,10 +1092,12 @@ Per-trial summary fields
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 **Raster SILo writes this file; Python BandSILo does not.** The trial axis
-includes all analysis trials in the trial table. Trials without alignment or
-extraction data have NaN slices, except ``z_loc`` (0),
-``per_trial_num_peaks`` (0) and ``per_trial_F0_coverage`` (0). Coordinates use
-**0-indexed** ``[z_loc, y_loc, x_loc]``.
+includes all analysis trials in the trial table. The images and peaks are
+NaN for a trial that was not imaged or not aligned; the source fields and
+``per_trial_F0_im`` are NaN for a trial that was not source-extracted, which
+can still have frames, images and peaks. ``z_loc`` (0),
+``per_trial_num_peaks`` (0) and ``per_trial_F0_coverage`` (0) are never NaN.
+Coordinates use **0-indexed** ``[z_loc, y_loc, x_loc]``.
 
 .. list-table:: ``per_trial_summary.h5``
    :header-rows: 1

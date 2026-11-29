@@ -295,7 +295,7 @@ Paths below are relative to `Path{n}/` unless they start at the root.
 
 ### `per_trial_summary.h5`
 
-Raster SILo writes this file; BandSILo does not. Its trial axis has one entry for every analysis trial of the trial table. For a trial without data the images, the footprints, the SNR and the row and column of the positions are NaN, but three fields are not: `z_loc` is 0 in every position, `per_trial_num_peaks` is 0, and `per_trial_F0_coverage` is 0. Identify such trials by `frame_info/trial_num_frames` in the experiment summary, which is 0 for them, not by NaN. Images and positions are in the common frame.
+Raster SILo writes this file; BandSILo does not. Its trial axis has one entry for every analysis trial of the trial table. The images and peaks come from source finding and alignment, and are NaN for a trial that was not imaged or not aligned. The footprints, the row and column of the positions, the SNR and `per_trial_F0_im` come from extraction, and are NaN for a trial that was not source-extracted, for example one with fewer than `min_frames` frames; such a trial can still have frames, images and peaks. Three fields are never NaN: `z_loc` is 0 in every position, and `per_trial_num_peaks` and `per_trial_F0_coverage` are 0 where there is nothing to count. `frame_info/trial_num_frames` in the experiment summary counts the frames loaded for a trial and does not say whether it was extracted; a trial was extracted when its slice of `per_trial_profiles` is not NaN. Images and positions are in the common frame.
 
 ```
 per_trial_summary.h5
