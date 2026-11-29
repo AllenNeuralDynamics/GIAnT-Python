@@ -721,7 +721,8 @@ class SiloParams:
         ``spot_link_px`` form a spot. With ``spot_event_test`` single
         events of each multi-source spot (peaks ``spot_min_snr`` robust
         SDs high) are localized in the registered movie; with at least
-        ``spot_min_events`` of them their positions decide between
+        ``spot_min_events`` (at least 5) of them their positions decide
+        between
         separate clusters ('close_pair') and one cloud. A spot is 'merge'
         (one source cut in two) when its sources' event trains correlate at
         ``spot_split_corr`` or more or its one cloud is no wider than
@@ -902,6 +903,10 @@ class SiloParams:
         for name in ("spot_link_px", "spot_min_snr", "spot_compact_px"):
             _positive(name, getattr(self, name))
         _positive("spot_min_events", self.spot_min_events, integer=True)
+        if self.spot_min_events < 5:
+            raise ValueError(
+                "spot_min_events must be at least 5 (a cloud's fit)"
+            )
         for name in ("spot_split_corr", "spot_min_power"):
             v = getattr(self, name)
             if (

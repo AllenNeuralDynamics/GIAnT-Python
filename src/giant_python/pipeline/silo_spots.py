@@ -79,6 +79,9 @@ def _read_pixels(
         v[:, ~inside] = np.nan
         return v
 
+    if path.suffix != ".h5":
+        return _read_tiff_pixels(path, pages_per_frame, page0, n_frames, take)
+
     if path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             ds = f["baseline"] if "baseline" in f else f[next(iter(f.keys()))]
@@ -97,15 +100,26 @@ def _read_pixels(
                 k0 = a // pages_per_frame
                 out[k0 : k0 + blk.shape[0]] = take(blk, n_r, n_c)
             return out
-    from ..extraction.raster.trial import _read_tiff_pages
 
-    raw = _read_tiff_pages(path)
-    n = raw.shape[0] // pages_per_frame if n_frames is None else int(n_frames)
-    return take(
-        raw[page0 : n * pages_per_frame : pages_per_frame],
-        raw.shape[2],
-        raw.shape[1],
-    )
+
+def _read_tiff_pixels(path, pages_per_frame, page0, n_frames, take):
+    """:func:`_read_pixels` of a TIFF, one selected page at a time (pages
+    as :func:`~giant_python.extraction.raster.trial._read_tiff_pages` reads
+    them: one series or a series per page)."""
+    import tifffile
+
+    with tifffile.TiffFile(path) as tf:
+        pages = tf.pages
+        n_pages = len(pages)
+        n = n_pages // pages_per_frame if n_frames is None else int(n_frames)
+        out = None
+        for k in range(n):
+            page = pages[page0 + k * pages_per_frame].asarray()
+            v = take(page[None], page.shape[1], page.shape[0])[0]
+            if out is None:
+                out = np.empty((n, v.size), np.float32)
+            out[k] = v
+        return out if out is not None else np.empty((0, 0), np.float32)
 
 
 def _running_median(x: np.ndarray, window: int) -> np.ndarray:
@@ -142,21 +156,25 @@ def _to_canvas(warp, t: int, r_t, c_t, iters: int = 30):
     return pr, pc
 
 
+_MISSING = "missing"  # a trial to test whose movie or baseline is missing
+
+
 def _trial_inputs(session, d, t, warp, baseline_dir):
     """Movie, baseline file (or None), frame rate and ``recNegErr`` of
-    trial-path ``(d, t)``; None when it cannot be tested."""
+    trial-path ``(d, t)``; None for a trial left out (excluded or without a
+    map), :data:`_MISSING` without its movie or baseline."""
     from ..extraction.raster.baseline_map import baseline_file
 
     if not session.keep[d, t] or t >= warp.n_trials or not warp.aligned[t]:
         return None
     movie = session.movie(d, t)
     if movie is None or not movie.exists():
-        return None
+        return _MISSING
     bfile = None
     if baseline_dir:
         bfile = Path(baseline_file(baseline_dir, movie.name))
         if not bfile.exists():
-            return None
+            return _MISSING
     with h5py.File(session.alignment(d, t), "r") as f:
         align_hz = float(np.asarray(f["alignHz"]).ravel()[0])
         rne = np.asarray(f["recNegErr"]).ravel()
@@ -217,11 +235,12 @@ _KEYS = ("r", "c", "se_r", "se_c")
 
 def _trial_events(job):
     """Events (canvas positions and errors) of each spot in one trial, or
-    None when the trial cannot be tested (a pool task)."""
+    what :func:`_trial_inputs` gives when it cannot be tested (a pool
+    task)."""
     session, params, settings, d, t, warp, spots, baseline_dir = job
     inputs = _trial_inputs(session, d, t, warp, baseline_dir)
-    if inputs is None:
-        return None
+    if inputs is None or inputs is _MISSING:
+        return inputs
     centres, slices, rows, cols = _windows(warp, t, spots, settings)
     x = _delta_f(session, params, inputs, rows, cols)
     out = []
@@ -264,7 +283,11 @@ def _spot_events(
     ]
     trials = (pool.map if pool is not None else map)(_trial_events, jobs)
     out = [{k: [] for k in _KEYS} for _ in spots]
+    missing = []
     for t, per_spot in enumerate(trials):
+        if isinstance(per_spot, str):
+            missing.append(t + 1)
+            continue
         if per_spot is None:
             continue
         for j, ev in enumerate(per_spot):
@@ -275,6 +298,13 @@ def _spot_events(
                 f"spots path {d + 1} trial {t + 1}: {len(spots)} spots",
                 flush=True,
             )
+    if missing:
+        warnings.warn(
+            f"spot annotation of path {d + 1}: trials {missing} have no "
+            "registered movie or baseline; their events are left out",
+            UserWarning,
+            stacklevel=2,
+        )
     return [{k: np.asarray(v, float) for k, v in o.items()} for o in out]
 
 
@@ -455,8 +485,12 @@ def _annotate_path(
             return None
         rc = np.asarray(f[f"{name}/sources/spatial/coords"][()], np.float64)
         rc = rc[1:3].T
+        # the summary keeps physical channels: take the activity channel
         ev = np.asarray(
-            f[f"{name}/sources/temporal/events"][()][:, 0, :], np.float64
+            f[f"{name}/sources/temporal/events"][()][
+                :, params.activity_channel - 1, :
+            ],
+            np.float64,
         ).T
     lab = sp.link_groups(rc, settings.link_px)
     n_spots = int(lab.max()) + 1 if lab.size else 0

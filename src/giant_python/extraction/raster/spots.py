@@ -60,6 +60,7 @@ ERROR_K = 0.60
 ERROR_FLOOR_PX = 0.40
 # the broad component that takes mislocalized events (px^2)
 OUTLIER_VAR = 4.0
+MIN_FIT_EVENTS = 5  # fewest events a cloud's mixture fit takes
 
 
 @dataclass
@@ -507,9 +508,9 @@ def event_test(
     ``events`` holds ``r, c, se_r, se_c`` (all trials); the events used are
     those within ``trim_px`` of the circle around the sources' mean that
     holds them all. Returns ``n_events`` and, with at least
-    ``min_events``, ``K`` (more than one component only with a BIC lower by
-    ``bic_margin``), ``bic_gain``, ``cloud_major``, ``cloud_minor`` and
-    (only when ``K == 1``) ``power``.
+    ``min_events`` (and :data:`MIN_FIT_EVENTS`), ``K`` (more than one
+    component only with a BIC lower by ``bic_margin``), ``bic_gain``,
+    ``cloud_major``, ``cloud_minor`` and (only when ``K == 1``) ``power``.
     """
     src = np.asarray(source_rc, dtype=np.float64).reshape(-1, 2)
     center = src.mean(0)
@@ -521,7 +522,7 @@ def event_test(
         else np.zeros(0, bool)
     )
     out = dict(n_events=int(keep.sum()))
-    if keep.sum() < settings.min_events:
+    if keep.sum() < max(settings.min_events, MIN_FIT_EVENTS):
         return out
     x = x[keep]
     S = error_cov(

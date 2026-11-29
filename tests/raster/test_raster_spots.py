@@ -206,6 +206,7 @@ def test_spot_params():
         dict(spot_min_events=2.5),
         dict(spot_event_test="yes"),
         dict(spot_min_power=-0.1),
+        dict(spot_min_events=4),  # a cloud's fit takes 5
     ):
         with pytest.raises(ValueError):
             SiloParams(**bad)
@@ -237,3 +238,84 @@ def test_event_tests_in_a_pool_agree():
         pool.shutdown()
     assert parallel == serial
     assert _pool(1) is None
+
+
+def test_few_events_are_not_fitted():
+    """Fewer than MIN_FIT_EVENTS events give no cloud, whatever
+    min_events says."""
+    st = sp.SpotSettings(min_events=1, n_sim=4)
+    one = dict(r=[10.0], c=[10.0], se_r=[0.2], se_c=[0.2])
+    src = np.array([[10.0, 9.5], [10.0, 10.5]])
+    assert sp.event_test(one, src, st) == {"n_events": 1}
+
+
+def test_tiff_and_hdf5_pixels_agree(tmp_path):
+    """A movie's pixels read from a TIFF (page by page) and from HDF5 are
+    the same, NaN outside the image."""
+    import tifffile
+
+    from giant_python.pipeline.silo_spots import _read_pixels
+
+    rng = np.random.default_rng(6)
+    pages = rng.random((8, 5, 7)).astype(np.float32)  # (pages, cols, rows)
+    tif = tmp_path / "m.tif"
+    tifffile.imwrite(tif, pages)
+    h5 = tmp_path / "m.h5"
+    with h5py.File(h5, "w") as f:
+        f["movie"] = pages
+    rows = np.array([0, 3, 6, 7, -1])
+    cols = np.array([0, 4, 2, 1, 1])
+    a = _read_pixels(tif, 2, 1, rows, cols)
+    b = _read_pixels(h5, 2, 1, rows, cols)
+    np.testing.assert_array_equal(a, b)
+    assert a.shape == (4, 5) and np.isnan(a[:, 3:]).all()
+    np.testing.assert_array_equal(a[:, 1], pages[1::2, 4, 3])
+    assert _read_pixels(tif, 2, 1, rows, cols, n_frames=2).shape == (2, 5)
+
+
+def test_missing_movies_warn():
+    """Trials to test without a movie are named in a warning."""
+    from giant_python.pipeline.silo_spots import _spot_events
+
+    class _Session:
+        """Two kept trials, no movies."""
+
+        n_trials = 2
+        keep = np.ones((1, 2), bool)
+
+        def movie(self, d, t):
+            """No movie."""
+            return None
+
+    warp = SummaryWarp(np.tile(np.eye(2, 3), (2, 1, 1)))
+    spots = [dict(g=0, center=np.array([5.0, 5.0]), extent=1.0)]
+    st = sp.SpotSettings()
+    with pytest.warns(UserWarning, match=r"trials \[1, 2\] have no"):
+        ev = _spot_events(_Session(), PARAMS, st, 0, warp, spots, None, False)
+    assert ev[0]["r"].size == 0
+
+
+def test_event_corr_uses_the_activity_channel(tmp_path):
+    """The summary keeps physical channels: the correlation is the
+    activity channel's."""
+    from giant_python.pipeline.silo_spots import _annotate_path
+
+    rng = np.random.default_rng(7)
+    n = 4000
+    shared = (rng.random(n) < 0.02).astype(float)
+    ev = np.zeros((n, 2, 2))  # (frames, channels, kept sources)
+    ev[:, 0, 0] = (rng.random(n) < 0.02).astype(float)
+    ev[:, 0, 1] = (rng.random(n) < 0.02).astype(float)
+    ev[:, 1, 0] = shared
+    ev[:, 1, 1] = shared
+    summary = tmp_path / "experiment_summary.h5"
+    with h5py.File(summary, "w") as f:
+        f["Path1/sources/spatial/coords"] = np.array(
+            [[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]]
+        )
+        f["Path1/sources/temporal/events"] = ev
+    st = sp.SpotSettings()
+    for ch, label in ((2, "merge"), (1, "undecided")):
+        params = SiloParams(activity_channel=ch, spot_event_test=False)
+        _annotate_path(None, params, st, summary, 0, None, None, False, None)
+        assert list(read_spots(summary, 1)["label"]) == [label]
