@@ -115,21 +115,29 @@ class SpotSettings:
 def link_groups(rc: np.ndarray, link_px: float) -> np.ndarray:
     """Spot of each position (zero-based ids, single linkage within
     ``link_px``; ids in order of the groups' first member)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
     rc = np.asarray(rc, dtype=np.float64).reshape(-1, 2)
     n = rc.shape[0]
     lab = -np.ones(n, dtype=np.int64)
+    ok = np.flatnonzero(np.isfinite(rc).all(1))
     g = 0
-    for i in range(n):
-        if lab[i] >= 0 or not np.isfinite(rc[i]).all():
-            continue
-        stack, lab[i] = [i], g
-        while stack:
-            j = stack.pop()
-            d = np.hypot(*(rc - rc[j]).T)
-            near = np.flatnonzero((d <= link_px) & (lab < 0))
-            lab[near] = g
-            stack.extend(near.tolist())
-        g += 1
+    if ok.size:
+        pairs = cKDTree(rc[ok]).query_pairs(link_px, output_type="ndarray")
+        adj = coo_matrix(
+            (np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])),
+            shape=(ok.size, ok.size),
+        )
+        _, comp = connected_components(adj, directed=False)
+        # number the groups in the order of their first member
+        _, first = np.unique(comp, return_index=True)
+        order = np.argsort(first, kind="stable")
+        rank = np.empty_like(order)
+        rank[order] = np.arange(order.size)
+        lab[ok] = rank[comp]
+        g = order.size
     for i in np.flatnonzero(lab < 0):  # sources without a position: alone
         lab[i] = g
         g += 1

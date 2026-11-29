@@ -409,7 +409,9 @@ def annotate_spots(
     if results is None:
         with h5py.File(summary, "r") as f:
             n_paths = sum(1 for k in f if k.startswith("Path"))
-        results = [None] * max(n_paths, session.n_paths)
+        # the summary's own paths; those the session has no files of keep
+        # the correlation test alone
+        results = [None] * n_paths
         from_summary = True
     else:
         from_summary = False
@@ -467,7 +469,12 @@ def _annotate_path(
             extent = float(np.max(np.hypot(*(src - c).T)))
             spots.append(dict(g=g, center=c, extent=extent))
     events = [None] * len(spots)
-    if params.spot_event_test and spots and warp is not None:
+    if (
+        params.spot_event_test
+        and spots
+        and warp is not None
+        and d < session.n_paths
+    ):
         try:
             events = _spot_events(
                 session, params, settings, d, warp, spots, bdir, verbose, pool
@@ -477,7 +484,9 @@ def _annotate_path(
             # baselines the spots keep the correlation test alone
             warnings.warn(
                 f"spot annotation of path {d + 1}: event test skipped "
-                f"({type(e).__name__}: {e})"
+                f"({type(e).__name__}: {e})",
+                UserWarning,
+                stacklevel=3,
             )
             events = [None] * len(spots)
     out = [

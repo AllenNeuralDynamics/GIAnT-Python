@@ -451,9 +451,9 @@ def add_silo_commands(subparsers) -> None:
     spots = subparsers.add_parser(
         "silo-spots",
         help="Annotate the spots (sources linked within spot_link_px) of an "
-        "existing experiment_summary.h5: split / continuum / resolved / "
-        "undecided, from event-train correlation and single events' "
-        "positions in the registered movies.",
+        "existing experiment_summary.h5: single / merge / continuum / "
+        "close_pair / undecided, from event-train correlation and single "
+        "events' positions in the registered movies.",
     )
     _add_session(spots)
     _add_science(spots)
