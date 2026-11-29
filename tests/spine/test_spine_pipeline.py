@@ -721,3 +721,15 @@ def test_default_image_without_trend_tests(tmp_path, monkeypatch):
     assert "f0_silo_ch2" in p["normalized"]["sources"]
     assert p["primary_image"] == "f0_silo_ch2"
     assert "calls" not in rep["paths"][1]
+
+
+def test_default_image_needs_finite_sizes(tmp_path):
+    """An image that covers no window keeps its key with only NaN sizes;
+    it is not the default (here the run's F0 limited to a corner, so the
+    activity channel's mean takes its place)."""
+    s = syn.make_session(tmp_path, f0_silo_box=(slice(0, 2), slice(0, 2)))
+    rep = make_spine_summary(s["run"], s["table"], tmp_path / "o", n_perm=50)
+    p = read_product(rep["output"])["paths"][1]
+    assert np.isnan(p["normalized"]["sources"]["f0_silo_ch1"]).all()
+    assert p["primary_image"] == "mean_ch1"
+    assert rep["paths"][1]["calls"]["image"] == "mean_ch1"

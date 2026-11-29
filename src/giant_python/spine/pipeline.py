@@ -379,6 +379,16 @@ def _drop_small_windows(n, r, rs, valid, images, min_window, report, note):
     )
 
 
+def _sized_images(norm: dict) -> list:
+    """The images with at least one finite normalized size (an image can
+    keep its key with none, e.g. one that covers no window)."""
+    return [
+        k
+        for k, v in norm.items()
+        if k != "ok" and np.isfinite(np.asarray(v, np.float64)).any()
+    ]
+
+
 def _window_motion(run, n, affine_base, rs, valid, used, shape, note):
     """The sources' window motion beyond each trial's shift
     (:func:`~giant_python.spine.qc.window_motion`); NaN, with a note, when
@@ -978,8 +988,7 @@ def make_spine_summary(  # noqa: C901
             # the default image is one with sizes (an image with fewer than
             # three trials has no trend tests, and so no calls)
             prim = primary_image(
-                [k for k in normalized[set_name] if k != "ok"],
-                run.activity_channel(),
+                _sized_images(normalized[set_name]), run.activity_channel()
             )
             if prim is not None and prim in trends[set_name]:
                 _report_calls(
@@ -999,7 +1008,7 @@ def make_spine_summary(  # noqa: C901
             "activity_channel": run.activity_channel(),
             "primary_image": (
                 primary_image(
-                    [k for k in normalized["sources"] if k != "ok"],
+                    _sized_images(normalized["sources"]),
                     run.activity_channel(),
                 )
                 if "sources" in normalized
