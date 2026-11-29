@@ -8,8 +8,9 @@ variance):
 
 * **When.** 200 Hz frames where a source's ``dF_denoised`` exceeds ``k``
   times its noise, the robust SD of ``dF_ls - dF_denoised`` over the path's
-  kept frames; widened forward by ``widen_tau`` decay constants (SILo's
-  ``tau2``), moved to the nearest 80 Hz frame and widened on both sides by
+  kept frames; widened forward by ``widen_tau`` decay constants of the
+  activity channel (SILo's ``tau_s``, 24 ms for iGluSnFR4f), moved to the
+  nearest 80 Hz frame and widened on both sides by
   ``share_frames`` 80 Hz frames (frames formed from shared samples).
 * **Where.** The source's footprint support in the trial (as the activity
   is placed) dilated by a disk of ``margin_px``.
@@ -43,7 +44,8 @@ class MaskRule:
     margin_px : float
         Disk dilation of each footprint's support (px).
     widen_tau : float
-        Forward widening after each crossing, in decay constants.
+        Forward widening after each crossing, in decay constants of the
+        activity channel (2: 48 ms for iGluSnFR4f's 24 ms).
     share_frames : int
         80 Hz frames added on both sides (samples shared by neighbouring
         frames).
@@ -54,7 +56,7 @@ class MaskRule:
 
     k: float = 3.0
     margin_px: float = 1.0
-    widen_tau: float = 1.0
+    widen_tau: float = 2.0
     share_frames: int = 6
     spots: str = "none"
 
@@ -130,7 +132,8 @@ def temporal_mask(
         The movie's frame lines (``DSframes``).
     rule : MaskRule
     tau200 : float
-        SILo's decay constant in 200 Hz frames (``tau2_samps``).
+        The activity channel's decay constant in 200 Hz frames (SILo's
+        ``tau_full``, ``tau_s`` times the frame rate).
     """
     den = np.nan_to_num(np.asarray(den, np.float64))
     n = den.shape[1] if den.ndim == 2 else 0

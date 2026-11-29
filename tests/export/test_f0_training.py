@@ -502,6 +502,42 @@ def test_temporal_mask_rule():
     assert f.min() == first and f.max() == last and f.size == last - first + 1
 
 
+def test_mask_widening_uses_the_activity_channel_decay():
+    """The widening's decay constant is the activity channel's (SILo's
+    ``tau_full``, else ``tau_s`` times the frame rate), not channel 2's
+    ``tau2``."""
+    from types import SimpleNamespace
+
+    from giant_python.export.f0_training import _mask_inputs
+
+    class Run:
+        def __init__(self, params):
+            self.params = params
+
+        def param(self, name, default=None):
+            v = self.params.get(name, default)
+            return default if v is None or v == "" else v
+
+    p = SimpleNamespace(
+        sources=SimpleNamespace(
+            n=0, rejected_rc=np.zeros((0, 2)), unused_seeds=None
+        )
+    )
+    both = {
+        "analyzeHz": 200.0,
+        "tau_s": 0.024,
+        "tau_full": 4.8,
+        "tau2_s": 0.15,
+        "tau2_samps": 30.0,
+    }
+    assert _mask_inputs(Run(both), p, {}, None)["tau200"] == 4.8
+    no_full = {"analyzeHz": 100.0, "tau_s": 0.05, "tau2_s": 0.15}
+    assert _mask_inputs(Run(no_full), p, {}, None)["tau200"] == pytest.approx(
+        5.0
+    )
+    assert _mask_inputs(Run({}), p, {}, None)["tau200"] == pytest.approx(4.8)
+
+
 def test_activity_mask_written(tmp_path):
     """mask/activity covers the sources' activity, never pixels far from a
     footprint, and leaves quiet stretches; spots add to it; the rule and
@@ -535,6 +571,10 @@ def test_activity_mask_written(tmp_path):
             assert f["mask/activity"].dtype == np.uint8
             assert f.attrs["activityMaskK"] == 2.0
             assert f.attrs["activityMaskSpots"] == "none"
+            # SILo's tau_s default (24 ms) at 200 Hz: the activity channel's
+            assert f.attrs["activityMaskTauFrames"] == pytest.approx(4.8)
+        with h5py.File(q2["file"], "r") as f:
+            assert f.attrs["activityMaskWidenTau"] == 2.0  # the default
         assert am.shape == a.shape
         big = a > 0.2 * a.max()
         assert big.any() and am[big].all()  # the events are masked
