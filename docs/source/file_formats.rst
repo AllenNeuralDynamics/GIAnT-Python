@@ -312,10 +312,12 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``.
            ├── trial_alignment_affine       (trials x 2 x 3; raster)
            └── trial_alignment_displacement (trials x 2 x rows x cols; raster, patchwise alignment)
 
-Raster SILo's root also carries attributes when the F0 network's baseline was
-used: ``baseline_source``, ``baseline_mode``, ``localization_baseline`` and,
-as JSON, ``network_baseline`` and ``localization_network_baseline`` (see
-:doc:`silo`).
+Raster SILo's root also carries attributes when a run's baseline is not
+MATLAB's algorithm throughout: ``baseline_source``, ``baseline_mode`` and
+``localization_baseline``. Two further attributes (JSON) are each written
+only when their stage used the network's baseline, so either can be absent:
+``network_baseline`` when extraction did, ``localization_network_baseline``
+when source finding did (see :doc:`silo`).
 
 Per-trial summary (raster SILo)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -334,9 +336,10 @@ trials:
   example one with fewer than ``min_frames`` frames, although such a trial
   can have frames, images and peaks.
 
-Three fields are never NaN: ``z_loc`` is 0 in every position, and
-``per_trial_num_peaks`` and ``per_trial_F0_coverage`` are 0 where there is
-nothing to count. ``frame_info/trial_num_frames`` of the experiment summary
+Three fields are never NaN: ``z_loc`` of ``per_trial_coords`` is 0 for every
+trial and source, and ``per_trial_num_peaks`` and ``per_trial_F0_coverage``
+are 0 where there is nothing to count. The padding rows of
+``per_trial_act_im_peaks`` are NaN in all three columns. ``frame_info/trial_num_frames`` of the experiment summary
 counts the frames loaded for a trial; it does not say whether the trial was
 extracted. A trial was extracted when its slice of ``per_trial_profiles`` is
 not NaN::
@@ -851,11 +854,13 @@ or Z shifts when unavailable.
    * - root attributes
      - —
      - strings
-     - *Raster, with the F0 network's baseline.* ``baseline_source``,
-       ``baseline_mode``, ``localization_baseline``; ``network_baseline`` and
-       ``localization_network_baseline`` (JSON): per trial and path, the
-       baseline file and network checkpoint used by extraction and by
-       localization.
+     - *Raster, when the baseline is not MATLAB's algorithm throughout.*
+       ``baseline_source``, ``baseline_mode`` and ``localization_baseline``
+       name the baseline used. ``network_baseline`` (JSON) lists, per trial and
+       path, the baseline file and network checkpoint that extraction used, and
+       ``localization_network_baseline`` those that localization used. Each of
+       the two is written only when its stage used the network's baseline, so
+       either can be absent.
    * - ``Path{n}/``
      - —
      - group
@@ -1095,8 +1100,10 @@ Per-trial summary fields
 includes all analysis trials in the trial table. The images and peaks are
 NaN for a trial that was not imaged or not aligned; the source fields and
 ``per_trial_F0_im`` are NaN for a trial that was not source-extracted, which
-can still have frames, images and peaks. ``z_loc`` (0),
-``per_trial_num_peaks`` (0) and ``per_trial_F0_coverage`` (0) are never NaN.
+can still have frames, images and peaks. ``z_loc`` of ``per_trial_coords``
+(0), ``per_trial_num_peaks`` (0) and ``per_trial_F0_coverage`` (0) are never
+NaN; the padding rows of ``per_trial_act_im_peaks`` are NaN in all three
+columns.
 Coordinates use **0-indexed** ``[z_loc, y_loc, x_loc]``.
 
 .. list-table:: ``per_trial_summary.h5``
