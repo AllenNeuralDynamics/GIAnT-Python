@@ -322,8 +322,9 @@ def test_reg_stats_follow_the_alignment_file(
     last = layout.total_lines - 200
     params = multiroi.MultiRoiRegistrationParams(maxshift=6)
     multiroi.register_trial(layout.files[0], 1, last, movie, adata, params)
-    with h5py.File(adata) as f:
-        assert int(np.asarray(f["slap2/unlitMasked"]).ravel()[0]) == 1
+    from giant_python.registration.outputs import unlit_masked
+
+    assert unlit_masked(adata)
     masks = []
     opened = multiroi.open_trial
 
@@ -339,5 +340,6 @@ def test_reg_stats_follow_the_alignment_file(
         np.testing.assert_array_equal(a["gain"][k], b["gain"][k], err_msg=k)
     with h5py.File(adata, "r+") as f:  # as registered before the mask
         del f["slap2/unlitMasked"]
+    assert not unlit_masked(adata)
     trial_stats(layout.files[0], 1, last, movie, adata, cmd, "cpu", {})
     assert masks == [True, False]
