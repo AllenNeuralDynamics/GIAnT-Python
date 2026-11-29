@@ -150,11 +150,14 @@ def pulse_statistics(
 
     A photon's pulse falls into one sample, or is split between a sample
     and the next one on its line. For a pair of consecutive slots ``(a,
-    b)`` that is dim (:data:`DIM_ZERO_SHARE`), a cycle in which at least
-    one of the two is non-zero, while the samples before ``a`` and after
-    ``b`` on the line are zero, holds one whole pulse: its height is ``x_a
-    + x_b``, and it is split when both are non-zero, by the fraction
-    ``x_a / (x_a + x_b)``.
+    b)`` that is dim (:data:`DIM_ZERO_SHARE`), a cycle in which ``a`` is
+    non-zero, while the samples before ``a`` and after ``b`` on the line
+    are zero, holds one whole pulse that arrived in ``a``: its height is
+    ``x_a + x_b``, and it is split when ``b`` is non-zero too, by the
+    fraction ``x_a / (x_a + x_b)``. Only the pulses of the earlier slot are
+    counted: one of the later slot that is split leaves the pair. The
+    share of split pulses among the counted ones is therefore the
+    probability that a pulse is split, whatever the two slots' rates.
 
     A line can hold samples that are not raster slots (their positions are
     gaps in ``slot_pos``), and a pulse can be split with such a sample
@@ -179,8 +182,9 @@ def pulse_statistics(
     -------
     dict
         Per channel: ``height_single`` and ``height_split`` ``(channels,
-        HEIGHT_BINS)`` int64 histograms of the heights of unsplit and split
-        pulses, ``split_fraction`` ``(channels, SPLIT_BINS)`` int64,
+        HEIGHT_BINS)`` int64 histograms of the heights of the unsplit and
+        the split pulses of the pairs' earlier slots, ``split_fraction``
+        ``(channels, SPLIT_BINS)`` int64,
         ``pairs`` (dim pairs used), ``pair_cycles`` (their cycles in which
         the pair was isolated) and ``zero_share_limit`` (the both-zero
         share of the least dim pair used), each ``(channels,)``.
@@ -251,7 +255,7 @@ def pulse_statistics(
             height = xa + xb
             cycles += int(alone.sum())
             split = (xa > 0) & (xb > 0)
-            single = (height > 0) & ~split
+            single = (xa > 0) & (xb == 0)
             for key, mask in (
                 ("height_single", single),
                 ("height_split", split),

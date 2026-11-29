@@ -238,11 +238,10 @@ def test_pulse_statistics_recover_the_pulses():
     assert out["pairs"][0] == 30 * (per_line - 1)
     assert out["zero_share_limit"][0] == f0_layout.DIM_ZERO_SHARE
     n1, n2 = single.sum(), split.sum()
-    assert n1 + n2 > 20_000
-    # a pulse of the pair's first slot is split into the pair with
-    # probability 0.35; one of its second slot leaves the pair when split
-    # (and is then rejected with its neighbour): 0.35 / (1 + 0.65)
-    assert abs(n2 / (n1 + n2) - 0.35 / 1.65) < 0.02
+    assert n1 + n2 > 12_000
+    # only the pulses of each pair's first slot are counted, and 0.35 of
+    # them are split into the pair
+    assert abs(n2 / (n1 + n2) - 0.35) < 0.02
     heights = np.arange(1, HEIGHT_BINS + 1)
     mean_height = ((single + split) * heights).sum() / (n1 + n2)
     assert abs(mean_height - 5.0 * 22.0) < 3.0
@@ -275,7 +274,7 @@ def test_pairs_next_to_unseen_samples_are_left_out():
     assert out["pairs"][0] == 1
     alone = x[2] == 0
     assert out["pair_cycles"][0] == alone.sum()
-    one = (x[0] > 0) ^ (x[1] > 0)
+    one = (x[0] > 0) & (x[1] == 0)
     assert out["height_single"][0].sum() == (one & alone).sum()
     both = (x[0] > 0) & (x[1] > 0)
     assert out["height_split"][0].sum() == (both & alone).sum()

@@ -308,12 +308,14 @@ dataset                        shape, type            content
 ``slots/mean``                 (channel, slot)        mean of the slot's valid samples over the trial
 ``slots/zero_share``           (channel, slot)        share of its valid samples that are 0
 ``slots/valid_share``          (channel, slot)        share of its samples that are valid
-``pixels/row``, ``pixels/col`` (pixel,) int32         the raw pixel's position in the registration window
+``pixels/row``                 (pixel,) int32         the raw pixel's row in the registration window
+``pixels/col``                 (pixel,) int32         its column
 ``photon/height_single``       (channel, 1024) int64  heights of pulses that fell into one sample
 ``photon/height_split``        (channel, 1024) int64  heights of pulses split between two samples
 ``photon/split_fraction``      (channel, 20) int64    share of a split pulse in the earlier sample
-``photon/pairs``, ...          (channel,)             dim pairs used, their isolated cycles, the zero share
-                                                      of the least dim pair (``zero_share_limit``)
+``photon/pairs``               (channel,) int64       dim pairs used
+``photon/pair_cycles``         (channel,) int64       their cycles in which the pair was isolated
+``photon/zero_share_limit``    (channel,) float64     both-zero share of the least dim pair used
 =============================  =====================  ======================================================
 
 Attributes: ``lines_per_cycle``, ``line_period_s``, ``kernel_dt_lines`` and
@@ -337,19 +339,21 @@ difference 4e-7, the same missing pixels).
 *Pulses.* A raw sample is the summed height of the photon pulses that
 arrived in it, and a pulse on the boundary between two consecutive samples
 of a line is split between them (:doc:`reg_stats`). The histograms are
-measured on dim pairs of consecutive slots (both zero in at least 90% of
-their cycles, so that two pulses rarely coincide; a recording with fewer
-than 64 such pairs uses its dimmest 5% and records their zero share): a
-cycle in which the pair is not zero while the samples before and after it
-on the line are zero holds one whole pulse, of height ``x_a + x_b``, split
-when both are non-zero, by ``x_a / (x_a + x_b)``. A pair next to a sample
-that is not a raster slot is not used (a pulse split with that sample would
-be counted truncated). Pulses of the pair's later
-slot that are split leave the pair and are not counted, so the share of
-split pulses among the counted ones is ``p / (2 - p)`` for a split
-probability ``p``. On 780125 (channel 1): 2.7 million pulses, mean height
-128 raw units, a third of the counted pulses split, the split fraction close
-to uniform.
+measured on dim pairs ``(a, b)`` of consecutive slots (both zero in at least
+90% of their cycles, so that two pulses rarely coincide; a recording with
+fewer than 64 such pairs uses its dimmest 5% and records their zero share).
+A cycle in which ``a`` is not zero, while the samples before ``a`` and after
+``b`` on the line are zero, holds one whole pulse that arrived in ``a``, of
+height ``x_a + x_b``; it is split when ``b`` is not zero either, by ``x_a /
+(x_a + x_b)``. Only the earlier slot's pulses are counted, because a split
+pulse of the later slot leaves the pair. The share of split pulses among the
+counted ones, ``sum(height_split) / (sum(height_single) +
+sum(height_split))``, is then the probability that a pulse is split,
+whatever the rates of the two slots and whether or not the pair ends its
+line. A pair next to a sample that is not a raster slot is not used (a pulse
+split with that sample would be counted truncated). On 780125 (channel 1):
+1.8 million pulses, half of them split, the unsplit ones 116 and the split
+ones 149 raw units high on average, the split fraction close to uniform.
 
 Differences from the MATLAB exporter
 ------------------------------------
