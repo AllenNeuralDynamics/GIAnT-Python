@@ -136,6 +136,7 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
             if rois is not None and not user_rois
             else {}
         ),
+        _snr_absent=bool(sources) and "SNR" not in assembled,
         rejected=dict(assembled.get("rejected") or {}),
         spots=assembled.get("spots"),
     )
@@ -185,8 +186,14 @@ def _stack_optional_arrays(
 def _empty_geometry(
     path: PathSummary, field: str
 ) -> tuple[tuple[int, ...], np.ndarray]:
-    """Infer empty tensor dimensions from the saved images and global trace."""
+    """Infer empty tensor dimensions from the saved images and global trace
+    (without a global trace, as for a raster path without frames: channels
+    from ``mean_im``, frames from ``trial_num_frames``)."""
     mean = np.asarray(path.visualizations.mean_im)
+    counts = path.frame_info.trial_num_frames
+    if path.global_f is None and mean.ndim == 4 and counts is not None:
+        total = int(np.sum(counts))
+        return mean.shape[1:], np.empty((mean.shape[0], total))
     global_f = np.asarray(path.global_f)
     if mean.ndim != 4 or global_f.ndim != 2:
         raise ValueError(
@@ -213,6 +220,40 @@ def _source_scalars(path: PathSummary) -> dict:
     return out
 
 
+def _source_arrays(path: PathSummary) -> dict:
+    """The populated sources' stacked arrays (and raster SILo's fields)."""
+    out = {
+        "profiles": _stack_required_arrays(
+            (s.profile for s in path.sources), "Source.profile"
+        ),
+        "coords": _stack_required_arrays(
+            (s.coords for s in path.sources), "Source.coords"
+        ),
+        "dF_ls": _stack_required_arrays(
+            (s.df_ls for s in path.sources), "Source.df_ls"
+        ),
+        "F0": _stack_required_arrays(
+            (s.f0 for s in path.sources), "Source.f0"
+        ),
+        **_source_scalars(path),
+    }
+    if not (path._snr_absent and all(s.snr is None for s in path.sources)):
+        # a raster file without SNR stays without it; otherwise NaN
+        out["SNR"] = np.asarray(
+            [np.nan if s.snr is None else s.snr for s in path.sources]
+        ).reshape(-1, 1)
+    for key, field in (
+        ("dF_denoised", "df_denoised"),
+        ("events", "events"),
+    ):
+        out[key] = _stack_optional_arrays(
+            (getattr(s, field) for s in path.sources),
+            out["dF_ls"],
+            f"Source.{field}",
+        )
+    return out
+
+
 def _encode_path(path: PathSummary) -> dict:
     """Expose band-schema arrays for persistence, without scientific changes.
 
@@ -232,35 +273,7 @@ def _encode_path(path: PathSummary) -> dict:
         **path.frame_info.to_dict(),
     }
     if path.sources:
-        out.update(
-            {
-                "profiles": _stack_required_arrays(
-                    (s.profile for s in path.sources), "Source.profile"
-                ),
-                "coords": _stack_required_arrays(
-                    (s.coords for s in path.sources), "Source.coords"
-                ),
-                "dF_ls": _stack_required_arrays(
-                    (s.df_ls for s in path.sources), "Source.df_ls"
-                ),
-                "F0": _stack_required_arrays(
-                    (s.f0 for s in path.sources), "Source.f0"
-                ),
-                "SNR": np.asarray(
-                    [np.nan if s.snr is None else s.snr for s in path.sources]
-                ).reshape(-1, 1),
-                **_source_scalars(path),
-            }
-        )
-        for key, field in (
-            ("dF_denoised", "df_denoised"),
-            ("events", "events"),
-        ):
-            out[key] = _stack_optional_arrays(
-                (getattr(s, field) for s in path.sources),
-                out["dF_ls"],
-                f"Source.{field}",
-            )
+        out.update(_source_arrays(path))
     elif path._empty_source_arrays:
         out.update(path._empty_source_arrays)
     else:
@@ -338,7 +351,8 @@ def _write_sources(group: h5py.Group, assembled: dict, path) -> None:
         spatial.create_dataset(key, data=assembled[key])
     temporal = sources.create_group("temporal")
     for key in _TEMPORAL_KEYS:
-        temporal.create_dataset(key, data=assembled[key])
+        if key in assembled:
+            temporal.create_dataset(key, data=assembled[key])
     for _, where, key, _ in _RASTER_SOURCE_FIELDS:
         if key in assembled:
             sources[where].create_dataset(key, data=assembled[key])
@@ -396,9 +410,10 @@ def write_summary(summary: ExperimentSummary, path: Union[str, Path]) -> None:
     fields of a model read from a raster file are written beside it (see the
     module docstring), and ``summary.attrs`` become root attributes. Parts
     the model lacks (``z_depths``, frame fields, ``act_im_peaks``,
-    ``global_f``) are left out. Adding paths to a column-major file
-    (``/row_major`` 0: raster SILo's or GIAnT-MATLAB's) is refused, since
-    its arrays have the other layout.
+    ``global_f``, ``SNR`` that a raster file did not have) are left out.
+    Adding paths to a column-major file (``/row_major`` 0: raster SILo's or
+    GIAnT-MATLAB's) or to a nonempty file without the flag (read as
+    column-major) is refused, since its arrays have the other layout.
     """
     indexes = [item.path_index for item in summary.paths]
     if len(set(indexes)) != len(indexes):
@@ -408,6 +423,12 @@ def write_summary(summary: ExperimentSummary, path: Union[str, Path]) -> None:
             raise ValueError(
                 f"{path} is column-major (row_major 0, raster SILo or "
                 "GIAnT-MATLAB); write_summary writes row-major paths: use "
+                "a new file"
+            )
+        if "row_major" not in f and len(f):
+            raise ValueError(
+                f"{path} has no /row_major flag, so its arrays read as "
+                "column-major; write_summary writes row-major paths: use "
                 "a new file"
             )
         if "row_major" not in f:

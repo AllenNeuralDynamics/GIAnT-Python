@@ -359,3 +359,66 @@ def test_partial_raster_scalars_are_refused(tmp_path):
     s.paths[0].sources[0].kinetic_score = 0.5
     with pytest.raises(ValueError, match="kinetic_score"):
         s.to_h5(tmp_path / "x.h5")
+
+
+def test_raster_round_trip_without_snr(written, tmp_path):  # noqa: F811
+    """A raster file without SNR (no trial gave one) stays without it."""
+    exp, _, _ = written
+    with h5py.File(exp, "a") as f:
+        del f["Path1/sources/temporal/SNR"]
+    s = ExperimentSummary.from_h5(exp)
+    assert all(x.snr is None for x in s.paths[0].sources)
+    out = tmp_path / "rewritten.h5"
+    s.to_h5(out)
+    with h5py.File(out, "r") as f:
+        assert "SNR" not in f["Path1/sources/temporal"]
+    _equal(ExperimentSummary.from_h5(out), s)
+    # a model built in memory with no SNR still gets NaN, as before
+    band = _band_summary()
+    for x in band.paths[0].sources:
+        x.snr = None
+    band.to_h5(tmp_path / "band.h5")
+    with h5py.File(tmp_path / "band.h5", "r") as f:
+        assert np.isnan(f["Path1/sources/temporal/SNR"][()]).all()
+
+
+def test_raster_path_without_frames(tmp_path):
+    """A raster path without frames (no trial loaded) has no global trace
+    and no sources; it is written back and reads the same."""
+    plan = make_plan()
+    result = PathResult(
+        plan=plan,
+        trials=[None, None, None],
+        alignment=[None, None, None],
+        roi_labels=[],
+        roi_masks=[],
+    )
+    params = SiloParams(f0_im_trim_s=None).to_matlab(C, 80.0, 4, "a", "b")
+    exp = tmp_path / "experiment_summary.h5"
+    write_summaries(exp, tmp_path / "per.h5", [result], params, N_TRIALS, C, 1)
+    s = ExperimentSummary.from_h5(exp)
+    p = s.paths[0]
+    assert p.global_f is None and p.sources == [] and p.user_rois == []
+    np.testing.assert_array_equal(p.frame_info.trial_num_frames.ravel(), 0)
+    out = tmp_path / "rewritten.h5"
+    s.to_h5(out)
+    with h5py.File(out, "r") as f:
+        assert f["Path1/sources/temporal/dF_ls"].shape == (0, C, 0)
+        assert f["Path1/user_rois/F"].shape == (0, C, 0)
+        assert "global" not in f["Path1"]
+    _equal(ExperimentSummary.from_h5(out), s)
+
+
+def test_files_without_the_flag_are_refused(tmp_path):
+    """A nonempty file without /row_major reads as column-major: refused;
+    a new (empty) file is made row-major."""
+    old = tmp_path / "old.h5"
+    with h5py.File(old, "w") as f:
+        f["Path1/Z_depths"] = np.zeros((1, 1))
+    with pytest.raises(ValueError, match="no /row_major"):
+        _band_summary().to_h5(old)
+    new = tmp_path / "new.h5"
+    h5py.File(new, "w").close()
+    _band_summary().to_h5(new)
+    with h5py.File(new, "r") as f:
+        assert int(np.asarray(f["row_major"][()]).ravel()[0]) == 1

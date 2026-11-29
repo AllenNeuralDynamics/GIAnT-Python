@@ -189,7 +189,9 @@ class PathSummary:
     ``(spots, 1)``) with its attributes as ``labels`` (list of names) and
     ``settings`` (dict), None without the annotation. ``global_f`` and
     ``z_depths`` are None when the file lacks them (raster SILo without
-    frames, or with an unknown depth).
+    frames, or with an unknown depth). A private flag records that a file's
+    sources had no ``SNR`` dataset (raster SILo when no trial gave one), so
+    that writing the path again leaves it out instead of writing NaN.
     """
 
     path_index: int = 0
@@ -202,6 +204,7 @@ class PathSummary:
     annotation_enabled: bool = False
     _empty_source_arrays: dict = field(default_factory=dict, repr=False)
     _empty_roi_arrays: dict = field(default_factory=dict, repr=False)
+    _snr_absent: bool = field(default=False, repr=False)
     rejected: dict = field(default_factory=dict)
     spots: Optional[dict] = None
 
