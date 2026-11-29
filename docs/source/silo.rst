@@ -355,14 +355,17 @@ event sets (the spot's own event count, errors and outlier share, events
 drawn from point sources at the spot's source positions) for which the
 same fit finds ``K >= 2``.
 
-**Outputs** (``experiment_summary.h5``, per path): ``sources/spatial/spot_id``
-(each kept source's spot, one-based) and ``sources/spots/`` with
+**Outputs** (``experiment_summary.h5``, per path; sizes as MATLAB's
+``size()``, which h5py shows reversed in this column-major file):
+``sources/spatial/spot_id`` (kept sources x 1: each kept source's spot,
+one-based) and ``sources/spots/`` (spots x 1 each) with
 ``label`` (an index into the group's ``labels`` attribute), ``n_sources``,
 ``event_corr``, ``n_events``, ``K``, ``power``, ``cloud_major_px``,
 ``cloud_minor_px`` (the one-component fit's intrinsic SDs), ``center_row``
 and ``center_col`` (zero-based canvas), and the settings (attribute
 ``settings``). :func:`giant_python.pipeline.silo_spots.read_spots` reads
-them. The event test reads each trial's movie at the spots' pixels once
+them, and ``ExperimentSummary.from_h5`` reads them into ``PathSummary.spots``
+and each ``Source.spot_id``. The event test reads each trial's movie at the spots' pixels once
 and runs the trials, then the spots' power simulations, in ``workers``
 processes (the labels do not depend on their number): 65 s for a dense
 180 s recording (780125, 2 paths, 94 multi-source spots) with 6 workers,

@@ -148,7 +148,7 @@ With the defaults the activity image agrees with MATLAB to float32 rounding, and
 
 ## Results and cautions
 
-BandSILo returns an `ExperimentSummary`, which is also saved to disk (its fields are described under [Output: the experiment summary](#output-the-experiment-summary)). Access imaging paths through `summary.paths`; each path contains sources, ROIs, visualizations, frame information, depths, and global fluorescence. Arrays are eager and may share storage. `path_index` is zero-based; disk groups start at `Path1`.
+BandSILo returns an `ExperimentSummary`, which is also saved to disk (its fields are described under [Output: the experiment summary](#output-the-experiment-summary)). `ExperimentSummary.from_h5(path)` reads the file back, and it reads raster SILo's summaries too (see [Reading the file](#reading-the-file)). Access imaging paths through `summary.paths`; each path contains sources, ROIs, visualizations, frame information, depths, and global fluorescence. Arrays are eager and may share storage. `path_index` is zero-based; disk groups start at `Path1`.
 
 - Extraction saves least-squares `dF_ls`, convolution-constrained `dF_denoised`, and fitted `events`. Source activity uses channel zero; other channels and missing observations are NaN. Events are not automatically neuronal spikes, and smoother traces do not establish improved SNR.
 - ROI `Fsvd` is written as NaN unless supplied explicitly; BandSILo does not compute it. Disabled or empty annotations produce zero-ROI datasets.
@@ -161,8 +161,16 @@ Source extraction writes its results to `source_extraction/experiment_summary.h5
 
 ### Reading the file
 
-- `giant_python.io.load_struct_h5(path)` returns the file's groups as nested dictionaries. Numeric datasets come back as NumPy arrays in the dimension order listed below, whichever program wrote the file. String datasets are decoded: an array of strings for several entries, a plain `str` for a single one (for example `user_rois/labels` with one ROI). The loader does not return the flag `/row_major` or HDF5 attributes (the spot label names and settings, the baseline records, `annotation_enabled`); read those with `h5py`.
-- BandSILo returns the same content as an `ExperimentSummary` object (see [Results and cautions](#results-and-cautions)), and `ExperimentSummary.from_h5(path)` reads a BandSILo file back. It does not read raster SILo files.
+- `giant_python.io.load_struct_h5(path)` returns the file's groups as nested dictionaries. Numeric datasets come back as NumPy arrays in the dimension order listed below, whichever program wrote the file. String datasets are decoded: an array of strings for several entries, a plain `str` for a single one (for example `user_rois/labels` with one ROI). The loader does not return the flag `/row_major` or HDF5 attributes (the spot label names and settings, the baseline records, `annotation_enabled`); `ExperimentSummary.from_h5` returns them, or read them with `h5py`.
+- `ExperimentSummary.from_h5(path)` reads either program's file into an `ExperimentSummary` object, with the arrays in the dimension order listed below.
+  - From a BandSILo file it returns what BandSILo returned (see [Results and cautions](#results-and-cautions)).
+  - From a raster SILo file it returns the same model, plus the fields that only raster SILo writes, as optional attributes:
+    - on each source, `kinetic_score`, `kinetic_n_events` and `spot_id`;
+    - on each path, `rejected` (the `sources/rejected` arrays) and `spots` (the `sources/spots` arrays, with the label names as `labels` and the settings as `settings`);
+    - `visualizations.f0_im`, and the `trial_alignment_affine` and `trial_alignment_displacement` maps in `frame_info`;
+    - the root attributes in `attrs`.
+  - A part the file lacks is None or empty: `offlineZshifts` without an axial motion estimate, `z_depths` with an unknown depth, `user_rois` without annotations, the sources and `act_im_peaks` when no source was kept.
+  - `ExperimentSummary.to_h5(path)` writes BandSILo's layout (`/row_major` 1), with any raster fields beside it, so reading the new file gives the same model. It does not add paths to a raster SILo or GIAnT-MATLAB file (`/row_major` 0).
 - With `h5py`, MATLAB or another HDF5 reader, check the flag `/row_major` first. BandSILo writes `1`: `h5py` shapes are as listed. Raster SILo writes `0`, GIAnT-MATLAB's layout: MATLAB's `h5read` returns the listed sizes, and `h5py` shows the dimensions in reverse order (`dF_ls` as total frames x channels x sources).
 
 ### Conventions

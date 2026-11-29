@@ -1,4 +1,13 @@
-"""Experiment summary model (``exptSummary`` / experiment_summary.h5)."""
+"""Experiment summary model (``exptSummary`` / experiment_summary.h5).
+
+The model holds what BandSILo and raster SILo write. Fields that only raster
+SILo writes are optional and None (or empty) for BandSILo output: per
+source ``kinetic_score``, ``kinetic_n_events`` and ``spot_id``; per path
+``rejected``, ``spots``, ``visualizations.f0_im`` and the across-trial maps
+in ``frame_info``; the file's root attributes in ``ExperimentSummary.attrs``.
+Arrays have the dimension order of the README's field table (MATLAB's
+``size()``), whichever program wrote the file.
+"""
 
 from __future__ import annotations
 
@@ -31,6 +40,13 @@ class Source:
         Per-channel baseline.
     snr : float or None
         Signal-to-noise ratio.
+    kinetic_score, kinetic_n_events : float, int or None
+        Raster SILo's kinetics test (``sources/temporal/kinetic_score``,
+        ``kinetic_n_events``).
+    spot_id : int or None
+        Raster SILo's spot annotation (``sources/spatial/spot_id``): the
+        spot, numbered from 1 as in the file (row ``spot_id - 1`` of the
+        path's ``spots``).
     """
 
     profile: Optional[np.ndarray] = None
@@ -40,6 +56,9 @@ class Source:
     events: Optional[np.ndarray] = None
     f0: Optional[np.ndarray] = None
     snr: Optional[Union[float, np.floating]] = None
+    kinetic_score: Optional[float] = None
+    kinetic_n_events: Optional[int] = None
+    spot_id: Optional[int] = None
 
 
 @dataclass
@@ -103,13 +122,18 @@ class Visualizations:
     act_im : ndarray or None
         Activity / localization summary image, shaped ``(fastz, rows, cols)``.
     act_im_peaks : ndarray or None
-        Activity-image peak locations, shaped ``(sources, 3)`` as 0-indexed
-        ``[z_loc, y_loc, x_loc]``.
+        Activity-image peak locations, shaped ``(peaks, 3)`` as 0-indexed
+        ``[z_loc, y_loc, x_loc]``; raster SILo writes none without kept
+        sources.
+    f0_im : ndarray or None
+        Raster SILo's baseline image (``F0_im``), shaped ``(channels, fastz,
+        rows, cols)``.
     """
 
     mean_im: Optional[np.ndarray] = None
     act_im: Optional[np.ndarray] = None
     act_im_peaks: Optional[np.ndarray] = None
+    f0_im: Optional[np.ndarray] = None
 
 
 @dataclass
@@ -120,6 +144,11 @@ class FrameInfo:
     reference offsets. No conversion occurs in this model or its codec.
     Frame line indexes remain 1-based; emitted vectors retain rank two.
     ``to_dict`` returns a shallow mapping, sharing the original arrays.
+    A field the file lacks is None: raster SILo writes ``offlineZshifts``
+    only when the registration estimated axial motion, and only raster SILo
+    writes ``trial_alignment_affine`` ``(trials, 2, 3)`` and, with
+    patchwise alignment, ``trial_alignment_displacement`` ``(trials, 2,
+    rows, cols)``.
     """
 
     trial_num_frames: Optional[np.ndarray] = None
@@ -131,6 +160,8 @@ class FrameInfo:
     onlineXshifts: Optional[np.ndarray] = None
     onlineYshifts: Optional[np.ndarray] = None
     onlineZshifts: Optional[np.ndarray] = None
+    trial_alignment_affine: Optional[np.ndarray] = None
+    trial_alignment_displacement: Optional[np.ndarray] = None
 
     def to_dict(self) -> dict:
         """Return all frame fields without copying or changing their arrays."""
@@ -149,6 +180,18 @@ class PathSummary:
     enabled-but-empty annotations (saved as an ROI group attribute). Private
     empty-array templates retain dimensions and dtypes that cannot be inferred
     from empty lists; they never duplicate populated source or ROI tensors.
+
+    Raster SILo's per-path extras are kept as the file has them: ``rejected``
+    holds ``sources/rejected`` (``seed_coords`` ``(removed, 3)``,
+    ``kinetic_score``, ``kinetic_n_events`` and, with the evidence test,
+    ``weak``, ``SNR``, ``event_rate``, each ``(removed, 1)``), empty when no
+    source was removed; ``spots`` holds ``sources/spots`` (each array
+    ``(spots, 1)``) with its attributes as ``labels`` (list of names) and
+    ``settings`` (dict), None without the annotation. ``global_f`` and
+    ``z_depths`` are None when the file lacks them (raster SILo without
+    frames, or with an unknown depth). A private flag records that a file's
+    sources had no ``SNR`` dataset (raster SILo when no trial gave one), so
+    that writing the path again leaves it out instead of writing NaN.
     """
 
     path_index: int = 0
@@ -161,6 +204,9 @@ class PathSummary:
     annotation_enabled: bool = False
     _empty_source_arrays: dict = field(default_factory=dict, repr=False)
     _empty_roi_arrays: dict = field(default_factory=dict, repr=False)
+    _snr_absent: bool = field(default=False, repr=False)
+    rejected: dict = field(default_factory=dict)
+    spots: Optional[dict] = None
 
     def __post_init__(self):
         """Validate path identity without copying any numerical arrays."""
@@ -178,21 +224,28 @@ class ExperimentSummary:
     """Eager, in-memory extraction output with explicit per-path ownership.
 
     This is not a lazy or disk-backed model. All imaging data belongs to
-    entries in ``paths``; only extraction parameters are shared.
+    entries in ``paths``; only extraction parameters are shared. ``attrs``
+    holds the file's root attributes (raster SILo's baseline records:
+    ``baseline_source``, ``baseline_mode``, ``localization_baseline`` and
+    the JSON strings ``network_baseline``, ``localization_network_baseline``).
     """
 
     paths: list[PathSummary] = field(default_factory=list)
     params: Optional[dict] = None
+    attrs: dict = field(default_factory=dict)
 
     @classmethod
     def from_h5(cls, path: Union[str, Path]) -> "ExperimentSummary":
-        """Read the currently emitted band-summary schema eagerly."""
+        """Read an experiment summary eagerly, from BandSILo (``row_major``
+        1) or raster SILo (``row_major`` 0); see
+        :func:`~giant_python.io.experiment_summary.read_summary`."""
         from ..io.experiment_summary import read_summary
 
         return read_summary(path)
 
     def to_h5(self, path: Union[str, Path]) -> None:
-        """Write band-schema output using the shared IO codec; return None."""
+        """Write band-schema output using the shared IO codec; return None
+        (see :func:`~giant_python.io.experiment_summary.write_summary`)."""
         from ..io.experiment_summary import write_summary
 
         write_summary(self, path)
