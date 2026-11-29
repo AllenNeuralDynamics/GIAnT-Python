@@ -184,7 +184,8 @@ experiment_summary.h5
     ├── sources/
     │   ├── spatial/
     │   │   ├── profiles                   (sources x fastz x rows x cols)
-    │   │   └── coords                     (sources x 3 [z_loc, y_loc, x_loc])
+    │   │   ├── coords                     (sources x 3 [z_loc, y_loc, x_loc])
+    │   │   └── spot_id                    (sources x 1; raster)
     │   ├── temporal/
     │   │   ├── dF_ls                      (sources x channels x total frames)
     │   │   ├── dF_denoised                (sources x channels x total frames)
@@ -193,6 +194,18 @@ experiment_summary.h5
     │   │   ├── SNR                        (sources x 1)
     │   │   ├── kinetic_score              (sources x 1; raster)
     │   │   └── kinetic_n_events           (sources x 1; raster)
+    │   ├── spots/                         (raster; one entry per spot)
+    │   │   ├── label                      (spots x 1)
+    │   │   ├── n_sources                  (spots x 1)
+    │   │   ├── event_corr                 (spots x 1)
+    │   │   ├── n_events                   (spots x 1)
+    │   │   ├── K                          (spots x 1)
+    │   │   ├── power                      (spots x 1)
+    │   │   ├── bic_gain                   (spots x 1)
+    │   │   ├── cloud_major_px             (spots x 1)
+    │   │   ├── cloud_minor_px             (spots x 1)
+    │   │   ├── center_row                 (spots x 1)
+    │   │   └── center_col                 (spots x 1)
     │   └── rejected/                      (raster; only when sources were removed)
     │       ├── seed_coords                (removed x 3 [z_loc, y_loc, x_loc])
     │       ├── kinetic_score              (removed x 1)
@@ -238,6 +251,7 @@ Paths below are relative to `Path{n}/` unless they start at the root.
 | `Z_depths` | fastz x 1 | float | Depth of each imaging plane. |
 | `sources/spatial/profiles` | sources x fastz x rows x cols | float | Footprint of each source: its weight at every pixel, averaged over the trials in which it was fitted. Raster SILo's footprints sum to 1. |
 | `sources/spatial/coords` | sources x 3 | float | Centre of each source, the footprint-weighted centroid of `profiles`. |
+| `sources/spatial/spot_id` | sources x 1 | integer | *Raster.* The spot each source belongs to, numbered from 1. A spot is a set of kept sources whose centres lie within 2.5 px of one another (single linkage); a source without such a neighbour is a spot of one. |
 | `sources/temporal/dF_ls` | sources x channels x total frames | float | Change in fluorescence from a least-squares fit of the footprints to the data, without a model of the time course. |
 | `sources/temporal/dF_denoised` | sources x channels x total frames | float | Change in fluorescence from the fitted model: the events convolved with the indicator's decay. |
 | `sources/temporal/events` | sources x channels x total frames | float | Fitted event amplitudes, nonnegative. |
@@ -245,6 +259,16 @@ Paths below are relative to `Path{n}/` unless they start at the root.
 | `sources/temporal/SNR` | sources x 1 | float | Signal-to-noise ratio of each source. From raster SILo: the SD of its denoised activity over its noise, averaged over trials. |
 | `sources/temporal/kinetic_score` | sources x 1 | float | *Raster.* Result of the kinetics test: the average of the source's strongest transients one decay time constant (`params/tau_s`) after their peak, relative to the peak and divided by the indicator's exp(-1). About 1 for the indicator's kinetics, about 0 for one-frame transients, NaN with fewer than 5 transients. |
 | `sources/temporal/kinetic_n_events` | sources x 1 | integer | *Raster.* Number of transients averaged for `kinetic_score`. |
+| `sources/spots` | — | group | *Raster.* One entry per spot, saying whether a spot of several sources is several synapses, one source cut in two, or one extended object. The annotation does not change the sources or their traces; an analysis that needs one trace per object can merge a spot's sources. The attribute `labels` lists the label names and `settings` (JSON) the settings. `giant silo-spots TABLE` annotates an existing summary again. |
+| `sources/spots/label` | spots x 1 | integer | Zero-based index into the `labels` attribute: `single` (one source), `close_pair` (separate sources, about 2 px apart or more, that are active independently), `merge` (one source cut in two), `continuum` (one object whose events occur at varying positions, or sources less than about 1.5 px apart, which the tests cannot tell from it), `undecided` (too few strong events, or too little power, to tell). |
+| `sources/spots/n_sources` | spots x 1 | integer | Number of sources in the spot. |
+| `sources/spots/event_corr` | spots x 1 | float | Mean pairwise correlation between the event trains of the spot's sources; 0.3 or more marks one source cut in two. NaN for a spot of one source. |
+| `sources/spots/n_events` | spots x 1 | integer | Number of single events whose positions were measured in the registered movie; 0 when the test did not run, as for a spot of one source. |
+| `sources/spots/K` | spots x 1 | integer | Number of clusters that the events' positions form (1 to 3, chosen by BIC); 0 when the test did not run. |
+| `sources/spots/power` | spots x 1 | float | Chance that the test would have found separate clusters had the events come from points at the sources' positions, by simulation. |
+| `sources/spots/bic_gain` | spots x 1 | float | Gain in BIC of separate clusters over a single one. |
+| `sources/spots/cloud_major_px`, `cloud_minor_px` | spots x 1 | float | Width of the cloud of event positions fitted as one cluster: its intrinsic SDs along the long and the short axis, in pixels. |
+| `sources/spots/center_row`, `center_col` | spots x 1 | float | Centre of the spot in the common frame, zero-based. |
 | `sources/rejected` | — | group | *Raster.* Candidate sources that were fitted and then removed, by the kinetics test or by the evidence test. The group exists only when any were removed. They were fitted together with the kept sources, so the kept sources' traces are those of the joint fit. Their traces are not saved. |
 | `sources/rejected/seed_coords` | removed x 3 | float | Pixel at which each removed source was seeded. |
 | `sources/rejected/kinetic_score`, `kinetic_n_events` | removed x 1 | float, integer | As under `sources/temporal`. |
