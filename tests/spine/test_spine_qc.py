@@ -137,3 +137,24 @@ def test_structural_change_is_the_step_beyond_the_trend_at_the_split():
     assert d[0] == pytest.approx(0.15, abs=0.03)
     # too few trials: nothing
     assert np.isnan(structural_change(L[:2], ok, np.ones(n, int))).all()
+
+
+def test_structural_change_centres_a_subset_of_trials():
+    """Over a subset of the trials the series are not centred; an offset
+    per source must not take the place of the shared trend."""
+    rng = np.random.default_rng(8)
+    T, n = 12, 20
+    step = (np.arange(T) >= 6) - 0.5
+    drift = np.linspace(-0.1, 0.1, T)
+    drift -= (drift @ step) / (step @ step) * step
+    L = rng.normal(size=(T, n)) * 0.01 + drift[:, None] * rng.normal(size=n)
+    L[6:, 0] += 0.15
+    L = L - L.mean(0)
+    ok = np.ones(n, bool)
+    k = np.full(n, 6)
+    offsets = rng.normal(size=n) * 0.5
+    np.testing.assert_allclose(
+        structural_change(L + offsets, ok, k),
+        structural_change(L, ok, k),
+        atol=1e-12,
+    )

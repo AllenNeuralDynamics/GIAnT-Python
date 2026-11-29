@@ -975,8 +975,13 @@ def make_spine_summary(  # noqa: C901
                 run.activity_channel(),
             )
             report["paths"].setdefault(n, {})["trends"] = summ
-            prim = primary_image(trends[set_name], run.activity_channel())
-            if prim is not None:
+            # the default image is one with sizes (an image with fewer than
+            # three trials has no trend tests, and so no calls)
+            prim = primary_image(
+                [k for k in normalized[set_name] if k != "ok"],
+                run.activity_channel(),
+            )
+            if prim is not None and prim in trends[set_name]:
                 _report_calls(
                     n,
                     prim,
@@ -993,8 +998,11 @@ def make_spine_summary(  # noqa: C901
             "shape": shape,
             "activity_channel": run.activity_channel(),
             "primary_image": (
-                primary_image(trends["sources"], run.activity_channel())
-                if "sources" in trends
+                primary_image(
+                    [k for k in normalized["sources"] if k != "ok"],
+                    run.activity_channel(),
+                )
+                if "sources" in normalized
                 else None
             ),
             "trials": {

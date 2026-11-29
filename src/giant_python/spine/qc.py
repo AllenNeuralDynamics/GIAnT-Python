@@ -141,7 +141,7 @@ def structural_change(norm, ok, k) -> np.ndarray:
     ----------
     norm : ndarray of shape (trials, sources)
         The structural image's normalized sizes over the trials of the
-        image whose splits are given.
+        image whose splits are given (each source is centred over them).
     ok : array_like of bool, shape (sources,)
         Sources that set the shared trend (and get a value).
     k : array_like of int, shape (sources,)
@@ -162,8 +162,11 @@ def structural_change(norm, ok, k) -> np.ndarray:
     idx = np.flatnonzero(use)
     if idx.size == 0 or T < 3:
         return out
-    v, _ = shared_mode(L[idx])
-    x = L[idx]
+    # centred over the trials given: the normalized sizes are centred over
+    # all of the image's trials, and over a subset an offset per source
+    # would otherwise take the place of the shared trend
+    x = L[idx] - L[idx].mean(axis=1, keepdims=True)
+    v, _ = shared_mode(x)
     resid = x - (x @ v)[:, None] * v[None, :]
     _, d = step_at(resid, np.asarray(k, np.int64).ravel()[idx])
     out[idx] = d

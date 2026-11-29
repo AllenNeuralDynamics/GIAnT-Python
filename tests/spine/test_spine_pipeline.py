@@ -706,3 +706,18 @@ def test_window_motion_needs_no_affine_base(tmp_path):
         "align_px"
     ]
     assert np.isfinite(m).all() and (m > 0).all()
+
+
+def test_default_image_without_trend_tests(tmp_path, monkeypatch):
+    """With too few trials for the trend tests, the default image still
+    comes from the images with sizes (here the run's F0 of activity
+    channel 2), and no calls are reported."""
+    import giant_python.spine.pipeline as pl
+
+    monkeypatch.setattr(pl, "_trends", lambda *a, **k: ({}, {}))
+    s = syn.make_session(tmp_path, activity_channel=2)
+    rep = make_spine_summary(s["run"], s["table"], tmp_path / "o")
+    p = read_product(rep["output"])["paths"][1]
+    assert "f0_silo_ch2" in p["normalized"]["sources"]
+    assert p["primary_image"] == "f0_silo_ch2"
+    assert "calls" not in rep["paths"][1]
