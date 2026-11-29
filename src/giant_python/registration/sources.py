@@ -6,7 +6,10 @@ MultiRoiRegistration's ``getImageWrapper`` does after trimming:
 
 * :class:`PlainFrames`: ``slap2Frames`` frames, trimmed to the bounding box
   of the pixels valid in the first initial frame (if it has none, of those
-  valid in any initial frame; MATLAB's window would be empty).
+  valid in any initial frame; MATLAB's window would be empty). Samples
+  behind the DMD curtain count as valid here (they were taken, only
+  unlit; see :mod:`giant_python.io.slap2_raster`), so that the window does
+  not depend on the online offsets.
 * :class:`CompensatedFrames`: ``slap2Frames(..., CompensateOnline=true,
   RefOffset=<frame offset>)`` frames, trimmed to the raster's extent. A
   sample moved by its line's online offset can land on a pixel the raster
@@ -20,6 +23,7 @@ from typing import Optional
 import numpy as np
 import torch
 
+from ..io.slap2_raster import read_raster_samples
 from .compensation import (
     LineOffsets,
     frame_offsets,
@@ -253,17 +257,50 @@ def _window_pixels(former: FrameFormer, init, dt: int) -> np.ndarray:
     frame has no samples (e.g. a trial whose recording starts late), the
     pixels valid in any initial frame are used: the first frame with
     samples may cover only part of the raster. When no initial frame has
-    samples, the whole raster.
+    samples, the whole raster. Samples behind the DMD curtain count as
+    valid (:func:`_sampled`).
     """
-    vals, _ = former.frames(init[:1], dt)
-    valid = ~torch.isnan(vals.sum(0)[0]).cpu().numpy()
+    valid = _sampled(former, init[:1], dt)[0]
     if valid.any():
         return valid
-    vals, _ = former.frames(init, dt)
-    valid = (~torch.isnan(vals.sum(0))).any(0).cpu().numpy()
+    valid = _sampled(former, init, dt).any(0)
     if valid.any():
         return valid
     return np.ones(former.rows.size, dtype=bool)
+
+
+def _sampled(former: FrameFormer, times, dt: int) -> np.ndarray:
+    """``(frames, pixels)``: whether each frame has a valid sample of each
+    of the former's pixels in every channel, counting the samples taken
+    behind the DMD curtain.
+
+    The former's samples behind the curtain are marked invalid (see
+    :func:`giant_python.io.slap2_raster.unlit_samples`); with a curtain,
+    each frame is formed again from the raw samples of its cycles, as
+    without the mask.
+    """
+    times = np.asarray(times, dtype=np.int64).ravel()
+    lay = former.layout
+    if lay.dmd_curtain is None:
+        vals, _ = former.frames(times, dt)
+        return ~torch.isnan(vals.sum(0)).cpu().numpy()
+    p = lay.lines_per_cycle
+    reach = max(3 * dt, p)
+    out = np.zeros((times.size, former.n_pixels), dtype=bool)
+    for i, t in enumerate(times):
+        c0 = (max(1, int(t) - reach) - 1) // p
+        c1 = (min(lay.total_lines, int(t) + reach) - 1) // p + 1
+        raw = FrameFormer(
+            lay,
+            read_raster_samples(lay, (c0, c1)),
+            c0,
+            former.z_idx,
+            former.device,
+            former.exclusive,
+        )
+        vals, _ = raw.frames([t], dt)
+        out[i] = ~torch.isnan(vals.sum(0)[0]).cpu().numpy()
+    return out
 
 
 def make_source(

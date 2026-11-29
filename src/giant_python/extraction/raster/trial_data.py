@@ -438,7 +438,8 @@ class RasterPixelFrames:
             slot_pixel=layout.slot_pixel[keep],
         )
         c0, c1 = (lo - 1) // p, (hi - 1) // p + 1
-        samples = read_raster_samples(sub, (c0, c1))
+        # samples behind the DMD curtain get no weight, as in registration
+        samples = read_raster_samples(sub, (c0, c1), mask_unlit=True)
         self.former = PixelFormer(
             sub, samples, c0, 1, device, exclusive=True, band=band
         )

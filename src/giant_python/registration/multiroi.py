@@ -578,12 +578,21 @@ def alignment_fields(
             "onlineMotionYshift": y_off[:, None],
             "onlineMotionZshift": z_off[:, None],
             "onlineCompensation": record,
+            # the frames left out samples behind the DMD curtain
+            "unlitMasked": np.int8(1),
         },
     }
 
 
-def open_trial(dat_path, first_line, last_line, params, device):
+def open_trial(
+    dat_path, first_line, last_line, params, device, mask_unlit=True
+):
     """Read a trial's samples and frame times.
+
+    ``mask_unlit`` (default) marks the samples taken behind the DMD curtain
+    invalid (see :func:`giant_python.io.slap2_raster.unlit_samples`), as
+    registration does since ``slap2/unlitMasked``; False keeps them, as in
+    registrations made before.
 
     Returns
     -------
@@ -606,7 +615,8 @@ def open_trial(dat_path, first_line, last_line, params, device):
     lo = max(1, int(min(init.min(), ds.min())) - dt_read)
     hi = min(layout.total_lines, int(max(init.max(), ds.max())) + dt_read)
     c0, c1 = (lo - 1) // p, (hi - 1) // p + 1
-    samples = read_raster_samples(layout, (c0, c1))
+    # samples behind the DMD curtain get no weight (see io.slap2_raster)
+    samples = read_raster_samples(layout, (c0, c1), mask_unlit=mask_unlit)
     return layout, FrameFormer(layout, samples, c0, 1, device), init, ds, dtk
 
 

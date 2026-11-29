@@ -33,11 +33,12 @@ from typing import Optional
 import h5py
 import numpy as np
 
-STAGE_VERSION = 2
+STAGE_VERSION = 3
 """Changes when a stage's outputs change for the same settings.
 
 2: pool workers are spawned on every platform, so on Linux their BLAS
 thread counts are the ones asked for (forked workers used all cores).
+3: raw frames give no weight to samples taken behind the DMD curtain.
 """
 
 NO_DATA = "none of the selected pixels has a sample"

@@ -1681,7 +1681,8 @@ def expected_frames(
     The model's expected counts are formed into frames at ``frame_lines``
     as SILo's extraction forms them at ``hz`` (kernel ``ceil(line rate /
     hz)`` lines, the samples exactly at its reach and the recording's
-    invalid samples left out) and resampled with the
+    invalid samples, and those behind the DMD curtain, left out) and
+    resampled with the
     registration's motion into the path frame (the trial frame moved by
     ``shift_rc``; see :func:`~giant_python.simulation.render.
     iter_registered_frames`).
@@ -1727,7 +1728,8 @@ def expected_frames(
         samples[-1][model.slots[:, None], (cyc - c0)[None, :]] = (
             model.expected(cyc).T
         )
-    orig = read_raster_samples(layout, (c0, c1))
+    # as extraction reads them: samples behind the DMD curtain are invalid
+    orig = read_raster_samples(layout, (c0, c1), mask_unlit=True)
     samples[-1][orig[channel] == INVALID_SAMPLE] = INVALID_SAMPLE
     samples[0][orig[0] == INVALID_SAMPLE] = INVALID_SAMPLE
     del orig
