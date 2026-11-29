@@ -315,7 +315,6 @@ dataset                        shape, type            content
 ``photon/split_fraction``      (channel, 20) int64    share of a split pulse in the earlier sample
 ``photon/pairs``               (channel,) int64       dim pairs used
 ``photon/pair_cycles``         (channel,) int64       their cycles in which the pair was isolated
-``photon/zero_share_limit``    (channel,) float64     both-zero share of the least dim pair used
 =============================  =====================  ======================================================
 
 Attributes: ``lines_per_cycle``, ``line_period_s``, ``kernel_dt_lines`` and
@@ -339,9 +338,11 @@ difference 4e-7, the same missing pixels).
 *Pulses.* A raw sample is the summed height of the photon pulses that
 arrived in it, and a pulse on the boundary between two consecutive samples
 of a line is split between them (:doc:`reg_stats`). The histograms are
-measured on dim pairs ``(a, b)`` of consecutive slots (both zero in at least
-90% of their cycles, so that two pulses rarely coincide; a recording with
-fewer than 64 such pairs uses its dimmest 5% and records their zero share).
+measured on dim pairs ``(a, b)`` of consecutive slots, both zero in at least
+95% of their cycles (attribute ``dim_zero_share``), so that two pulses
+rarely coincide. Brighter pairs are never used: a recording without dim
+pairs gets empty histograms, and its pulses have to be taken from another
+recording of the same microscope.
 A cycle in which ``a`` is not zero, while the samples before ``a`` and after
 ``b`` on the line are zero, holds one whole pulse that arrived in ``a``, of
 height ``x_a + x_b``; it is split when ``b`` is not zero either, by ``x_a /
@@ -351,7 +352,11 @@ counted ones, ``sum(height_split) / (sum(height_single) +
 sum(height_split))``, is then the probability that a pulse is split,
 whatever the rates of the two slots and whether or not the pair ends its
 line. A pair next to a sample that is not a raster slot is not used (a pulse
-split with that sample would be counted truncated). On 780125 (channel 1):
+split with that sample would be counted truncated). A pulse of ``a`` that
+coincides with one of ``b``'s own is counted as one split pulse of their
+summed height; the share of such coincidences among the counted pulses is
+about the pulse rate per pair cycle, ``(sum(height_single) +
+sum(height_split)) / pair_cycles``. On 780125 (channel 1):
 1.8 million pulses, half of them split, the unsplit ones 116 and the split
 ones 149 raw units high on average, the split fraction close to uniform.
 

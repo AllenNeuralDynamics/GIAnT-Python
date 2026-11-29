@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 import torch
 
-from giant_python.export import f0_layout
 from giant_python.export.f0_layout import (
     HEIGHT_BINS,
     SPLIT_BINS,
@@ -228,7 +227,7 @@ def test_pulse_statistics_recover_the_pulses():
     slot_pos = np.tile(np.arange(per_line), n_lines)
     nxt = next_slots(slot_line, slot_pos)
     # dim lines and bright lines; only the dim ones should be used
-    level = np.where(slot_line <= 30, 0.02, 1.5)
+    level = np.where(slot_line <= 30, 0.01, 1.5)
     rate = np.repeat(level[:, None], n_cycles, 1)
     x = _shared_pulses(rate, nxt, rng)
     x[5, :50] = INVALID_SAMPLE
@@ -236,9 +235,8 @@ def test_pulse_statistics_recover_the_pulses():
     out = pulse_statistics(samples, nxt)
     single, split = out["height_single"][0], out["height_split"][0]
     assert out["pairs"][0] == 30 * (per_line - 1)
-    assert out["zero_share_limit"][0] == f0_layout.DIM_ZERO_SHARE
     n1, n2 = single.sum(), split.sum()
-    assert n1 + n2 > 12_000
+    assert n1 + n2 > 6_000
     # only the pulses of each pair's first slot are counted, and 0.35 of
     # them are split into the pair
     assert abs(n2 / (n1 + n2) - 0.35) < 0.02
@@ -252,7 +250,7 @@ def test_pulse_statistics_recover_the_pulses():
     assert 0.9 < out["pair_cycles"][0] / (out["pairs"][0] * n_cycles) < 1.0
     stats = slot_statistics(samples)
     assert abs(stats["valid_share"][0, 5] - (1 - 50 / n_cycles)) < 1e-6
-    assert abs(np.nanmean(stats["mean"][0, slot_line <= 30]) - 2.2) < 0.1
+    assert abs(np.nanmean(stats["mean"][0, slot_line <= 30]) - 1.1) < 0.1
 
 
 def test_pairs_next_to_unseen_samples_are_left_out():
@@ -297,16 +295,25 @@ def test_layout_file_marks_line_ends(patched, tmp_path):
 
 
 def test_pulse_statistics_without_dim_pairs():
-    """Bright recordings fall back on their dimmest pairs and say so."""
+    """Bright pairs, in which pulses coincide, are never used: a recording
+    without dim pairs gets empty histograms."""
     rng = np.random.default_rng(1)
     slot_line = np.repeat(np.arange(1, 21), 20)
     slot_pos = np.tile(np.arange(20), 20)
     nxt = next_slots(slot_line, slot_pos)
-    rate = np.full((400, 500), 0.8)
-    x = _shared_pulses(rate, nxt, rng)
+    # no sharing at all: any split pulse would be a coincidence
+    x = _shared_pulses(np.full((400, 500), 0.8), nxt, rng, p_split=0.0)
     out = pulse_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt)
-    assert out["pairs"][0] == f0_layout.MIN_DIM_PAIRS
-    assert out["zero_share_limit"][0] < 0.5
+    assert out["pairs"][0] == 0 and out["pair_cycles"][0] == 0
+    for key in ("height_single", "height_split", "split_fraction"):
+        assert out[key].sum() == 0
+    # dim pairs without sharing: almost no pulse is counted as split
+    x = _shared_pulses(np.full((400, 4000), 0.005), nxt, rng, p_split=0.0)
+    out = pulse_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt)
+    n1, n2 = out["height_single"][0].sum(), out["height_split"][0].sum()
+    assert out["pairs"][0] == 380 and n1 > 5000 and n2 / (n1 + n2) < 0.01
+    rate = (n1 + n2) / out["pair_cycles"][0]
+    assert abs(n2 / (n1 + n2) - rate) < 0.004  # the coincidences
     none = pulse_statistics(
         torch.zeros((1, 3, 10), dtype=torch.int16), np.full(3, -1)
     )

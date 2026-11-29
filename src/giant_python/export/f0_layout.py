@@ -57,14 +57,16 @@ units, the last bin holding every larger one."""
 SPLIT_BINS = 20
 """Bins of the split-fraction histogram over (0, 1)."""
 
-DIM_ZERO_SHARE = 0.9
+DIM_ZERO_SHARE = 0.95
 """A pair of consecutive samples counts as dim when both are zero in at
-least this share of its cycles: two pulses then coincide in under about 5%
-of its events, so its events are single pulses."""
+least this share of its cycles. A pulse of the pair's earlier slot then
+coincides with one of the later slot's own in at most about 2.5% of its
+cycles, usually far fewer; such a coincidence is counted as one split pulse.
+Brighter pairs are never used: a recording without dim pairs gets empty
+histograms."""
 
-MIN_DIM_PAIRS = 64
-"""Fewer dim pairs than this: the dimmest 5% of the pairs (at least this
-many) are used instead, and the file records their zero share."""
+MIN_PAIR_CYCLES = 100
+"""A pair needs this many cycles with both samples valid."""
 
 PAIR_CHUNK = 2048
 """Pairs whose samples are compared at once."""
@@ -128,21 +130,6 @@ def slot_statistics(samples) -> dict:
     return out
 
 
-def _dim_pairs(first: np.ndarray, both_zero: np.ndarray, n_valid: np.ndarray):
-    """The pairs whose events are single pulses, and the zero share that
-    selected them."""
-    usable = n_valid >= 100
-    dim = usable & (both_zero >= DIM_ZERO_SHARE)
-    limit = DIM_ZERO_SHARE
-    if dim.sum() < MIN_DIM_PAIRS and usable.any():
-        order = np.argsort(-np.where(usable, both_zero, -1.0), kind="stable")
-        n = min(int(usable.sum()), max(MIN_DIM_PAIRS, usable.sum() // 20))
-        dim = np.zeros(first.size, bool)
-        dim[order[:n]] = True
-        limit = float(both_zero[order[n - 1]])
-    return np.flatnonzero(dim), float(limit)
-
-
 def pulse_statistics(
     samples, nxt: np.ndarray, line_start=None, line_end=None
 ) -> dict:
@@ -185,9 +172,13 @@ def pulse_statistics(
         HEIGHT_BINS)`` int64 histograms of the heights of the unsplit and
         the split pulses of the pairs' earlier slots, ``split_fraction``
         ``(channels, SPLIT_BINS)`` int64,
-        ``pairs`` (dim pairs used), ``pair_cycles`` (their cycles in which
-        the pair was isolated) and ``zero_share_limit`` (the both-zero
-        share of the least dim pair used), each ``(channels,)``.
+        ``pairs`` (dim pairs used) and ``pair_cycles`` (their cycles in
+        which the pair was isolated), each ``(channels,)``. Without dim
+        pairs the histograms are empty: the recording's pulses cannot be
+        measured this way, and brighter pairs, in which two pulses often
+        coincide, are not used instead. Among the counted pulses, the share
+        that are two coinciding pulses is about the pulse rate per pair
+        cycle, ``(sum(height_single) + sum(height_split)) / pair_cycles``.
     """
     import torch
 
@@ -212,7 +203,6 @@ def pulse_statistics(
         "split_fraction": np.zeros((n_ch, SPLIT_BINS), np.int64),
         "pairs": np.zeros(n_ch, np.int64),
         "pair_cycles": np.zeros(n_ch, np.int64),
-        "zero_share_limit": np.full(n_ch, np.nan),
     }
     if first.size == 0:
         return out
@@ -236,9 +226,10 @@ def pulse_statistics(
             z = (ok & (xa == 0) & (xb == 0)).sum(1).to(torch.float64)
             n_valid[sl] = n.cpu().numpy()
             both_zero[sl] = (z / n.clamp(min=1)).cpu().numpy()
-        dim, limit = _dim_pairs(first, both_zero, n_valid)
+        dim = np.flatnonzero(
+            (n_valid >= MIN_PAIR_CYCLES) & (both_zero >= DIM_ZERO_SHARE)
+        )
         out["pairs"][ch] = dim.size
-        out["zero_share_limit"][ch] = limit
         cycles = 0
         for a in range(0, dim.size, PAIR_CHUNK):
             sel = dim[a : a + PAIR_CHUNK]
