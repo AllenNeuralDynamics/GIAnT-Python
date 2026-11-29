@@ -268,6 +268,98 @@ On the dim copy of 847983 (path 1 trial 1) the activity equals the truth that
 the activity-mask check rendered on the GPU, and ``drawnOverExpected`` is
 1.0006; the CPU takes about 100 s per trial-path.
 
+Raster layout for the simulator (``giant export-f0-layout``)
+-----------------------------------------------------------
+
+.. code-block:: bash
+
+   giant export-f0-layout path/to/trial_table.h5 [--out DIR] [--paths 1,2]
+       [--trials 1,2,3] [--datadr DIR] [--moco DIR] [--overwrite]
+
+slap2-F0-network's simulator draws raw photon samples and forms frames from
+them as the recording's frames were formed, so that simulated noise has each
+pixel's own sampling (how often it is sampled in a cycle, and where each
+frame's time falls among its samples), the samples that consecutive frames
+share, and the raw pixels that neighbouring registered pixels share. A
+registered frame is linear in the raw samples; this command writes, for
+every registered trial and path of a trial table, what fixes that linear map
+and the photon statistics of the samples, in ``<stem>_F0LAYOUT.h5`` (about
+1 MB, 10 s per trial on the CPU) next to the registered movie or in
+``--out``. It reads the raw recording and the alignment file; the movie is
+not needed. Only registrations without online compensation are supported;
+others are reported as failed.
+
+Arrays are in NumPy's orientation. Lines are one-based; cycles, pixel
+positions and slot indices are zero-based.
+
+=============================  =====================  ======================================================
+dataset                        shape, type            content
+=============================  =====================  ======================================================
+``frames/lines``               (frame,) int64         line time of each registered frame (``DSframes``)
+``frames/motion``              (frame, 2) float64     the frames' row and column motion (NaN: no frame)
+``slots/line``                 (slot,) int32          line within the cycle on which the slot is sampled
+``slots/pos``                  (slot,) int32          position of the slot among its line's samples
+``slots/pixel``                (slot,) int32          the slot's raw pixel, an index into ``pixels``
+``slots/next``                 (slot,) int32          the slot sampled right after it on its line (-1: none)
+``slots/line_end``             (slot,) uint8          1 if it is its line's last sample; a slot without a
+                                                      next that is not, is followed by a sample outside the
+                                                      file (not on the raster, or outside the window)
+``slots/index``                (slot,) int64          the slot's index in the recording's raster
+``slots/mean``                 (channel, slot)        mean of the slot's valid samples over the trial
+``slots/zero_share``           (channel, slot)        share of its valid samples that are 0
+``slots/valid_share``          (channel, slot)        share of its samples that are valid
+``pixels/row``                 (pixel,) int32         the raw pixel's row in the registration window
+``pixels/col``                 (pixel,) int32         its column
+``photon/height_single``       (channel, 1024) int64  heights of pulses that fell into one sample
+``photon/height_split``        (channel, 1024) int64  heights of pulses split between two samples
+``photon/split_fraction``      (channel, 20) int64    share of a split pulse in the earlier sample
+``photon/pairs``               (channel,) int64       dim pairs used
+``photon/pair_cycles``         (channel,) int64       their cycles in which the pair was isolated
+=============================  =====================  ======================================================
+
+Attributes: ``lines_per_cycle``, ``line_period_s``, ``kernel_dt_lines`` and
+``reach_lines`` (the frame kernel ``exp(-|line distance| / dt)`` and its
+reach ``max(3 dt, P)``), ``cycle0`` and ``n_cycles`` (the cycles the trial's
+frames reach), ``window_row0``, ``window_col0``, ``window_rows``,
+``window_cols`` (the registration window on the DMD), ``margin`` (the
+registered frame is the window padded by it on every side), ``unlit_masked``
+(whether the frames left out the samples behind the DMD curtain),
+``first_line``, ``last_line``, ``path``, ``trial``, ``recording``,
+``alignment``, ``layout_version``.
+
+Only the slots of the registration window are listed, on the registered
+plane. :func:`giant_python.export.f0_layout.reference_frames` forms the
+registered frames from the file and the samples of its slots; it states what
+the file means. On a recording (780125, one trial and path: 72 463 slots of
+37 785 raw pixels, 122 lines per cycle, 2 467 cycles, 2 254 frames) its
+frames equal the registered movie's to float32 rounding (largest relative
+difference 4e-7, the same missing pixels).
+
+*Pulses.* A raw sample is the summed height of the photon pulses that
+arrived in it, and a pulse on the boundary between two consecutive samples
+of a line is split between them (:doc:`reg_stats`). The histograms are
+measured on dim pairs ``(a, b)`` of consecutive slots, both zero in at least
+95% of their cycles (attribute ``dim_zero_share``), so that two pulses
+rarely coincide. Brighter pairs are never used: a recording without dim
+pairs gets empty histograms, and its pulses have to be taken from another
+recording of the same microscope.
+A cycle in which ``a`` is not zero, while the samples before ``a`` and after
+``b`` on the line are zero, holds one whole pulse that arrived in ``a``, of
+height ``x_a + x_b``; it is split when ``b`` is not zero either, by ``x_a /
+(x_a + x_b)``. Only the earlier slot's pulses are counted, because a split
+pulse of the later slot leaves the pair. The share of split pulses among the
+counted ones, ``sum(height_split) / (sum(height_single) +
+sum(height_split))``, is then the probability that a pulse is split,
+whatever the rates of the two slots and whether or not the pair ends its
+line. A pair next to a sample that is not a raster slot is not used (a pulse
+split with that sample would be counted truncated). A pulse of ``a`` that
+coincides with one of ``b``'s own is counted as one split pulse of their
+summed height; the share of such coincidences among the counted pulses is
+about the pulse rate per pair cycle, ``(sum(height_single) +
+sum(height_split)) / pair_cycles``. On 780125 (channel 1):
+1.8 million pulses, half of them split, the unsplit ones 116 and the split
+ones 149 raw units high on average, the split fraction close to uniform.
+
 Differences from the MATLAB exporter
 ------------------------------------
 
