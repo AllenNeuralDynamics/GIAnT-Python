@@ -9,7 +9,7 @@ Currently implemented: **SLAP2 raster registration** (a port of GIAnT-MATLAB's M
 
 The methods are described in two bioRxiv preprints. [GIAnT: a Glutamate Imaging Analysis Toolbox](https://doi.org/10.64898/2026.08.07.743580) (Xie et al., 2026) presents motion correction and source extraction for glutamate imaging and their validation against simulations and expansion microscopy. [Measuring neuronal input-output operations in vivo with random access projection microscopy](https://doi.org/10.64898/2026.11.05.764682) (Xie et al., 2026) presents the SLAP2 microscope, whose raster (multi-ROI) and Band Scan recordings this package processes. Full references are under [Citation](#citation).
 
-New in this release: SILo source extraction for SLAP2 raster recordings, with an optional baseline from the F0 network. For what changed relative to GIAnT-MATLAB, how the results compare and what is still open, see the [release notes](#release-notes-slap2-source-extraction-in-python-november-2026).
+New in this release: the F0 network's trained weights are public, and the current network, `s7_ft`, is fetched by name (`slap2-f0 checkpoint s7_ft`). The release also adds a readout of spine size from the network's baseline (`giant spine`), training-data export for the F0 network (`giant export-f0`), faster extraction, and registered movies without dark columns at the DMD curtain. The previous release added SILo source extraction for SLAP2 raster recordings, with an optional baseline from the F0 network. For what changed relative to GIAnT-MATLAB, how the results compare, what changed since v0.1.12 and what is still open, see the [release notes](#release-notes-slap2-source-extraction-in-python-november-2026).
 
 ## Requirements and scope
 
@@ -115,6 +115,8 @@ or `run_silo(table, SiloParams(), SiloExecution(...))` from `giant_python.pipeli
 The stages also run on their own, for any subset of their units, with file contracts between them, so that a pipeline can scatter them over machines: `giant silo-localize`, `silo-plan`, `silo-prepare` (one container per trial-path), `silo-dispatch --machines N` (job files of about equal work), `silo-solve JOB` (needs only the job file and its containers) and `silo-collect`. Every output records a settings hash; units whose outputs exist with the same settings are skipped. Results do not depend on how the work is split. See [SILo for SLAP2 raster recordings](docs/source/silo.rst).
 
 With the F0 network's baselines (slap2-F0-network) the run localizes and extracts with them instead of the moving median and the fitted baseline: `giant silo TABLE --baseline-dir DIR` (baselines made beforehand), or `--f0-ckpt PATH` to predict the missing ones with `slap2-f0 predict-registered` (on the GPU; GIAnT-Python calls its command line and does not import it). This sets `baseline_source='network'`: no surround and the bootstrap null in localization, the network's baseline times one gain per pixel in the solver (`baseline_mode='gain'`), and removal of sources seeded less than 2 robust SDs above the threshold that have fewer than 2 events per minute in the kinetics test (`--min-source-event-rate`; stronger seeds are kept); the seed threshold is 3 as with the moving median. Each can still be set, and `--peak-th 8 --min-source-event-rate 0` gives the defaults before 2026-11-28. The summary records the baseline files and the checkpoint. See [SILo for SLAP2 raster recordings](docs/source/silo.rst).
+
+The trained networks are public: the current one, `s7_ft`, and the earlier `s6_ft` are assets of slap2-F0-network's [release `s7_ft`](https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft). `slap2-f0 checkpoint s7_ft` downloads the file once, checks its SHA-256 and prints its path. So `giant silo TABLE --f0-ckpt "$(slap2-f0 checkpoint s7_ft)"` runs with the current network. `--f0-ckpt` runs `predict-registered` with its default speed settings. For prediction about three times faster, make the baselines first and pass them in. Run `slap2-f0 predict-registered MOCO_DIR --ckpt s7_ft --out DIR --fast --prefetch 2` (with `--channel` set to the run's activity channel), then `giant silo TABLE --baseline-dir DIR`.
 
 To inspect runs by eye, `giant view RUN [RUN ...]` serves a local page (http://127.0.0.1:8766): the activity images with the runs' sources overlaid (two runs compared source by source), and, trial by trial, the aligned 80 Hz movie, the fitted activity rendered into it and the residual movie - activity (with `--baseline-dir`, also the network's baseline). See "Viewing a run" in [SILo for SLAP2 raster recordings](docs/source/silo.rst).
 
@@ -348,7 +350,7 @@ The output files have GIAnT-MATLAB's layout, so code that reads `experiment_summ
 
 **A learned baseline.** Every value this pipeline reports is a change relative to a baseline (F0): the fluorescence a pixel would show without glutamate release. The baseline drifts with bleaching, with residual motion and with slow changes in the tissue. GIAnT-MATLAB estimates it twice: with a running median of each pixel when it looks for sources, and with a slowly varying curve fitted together with the activity when it extracts traces. Both estimates are influenced by the activity they are meant to exclude. Where a synapse is active often, part of its signal is taken into the baseline, and a fitted baseline can also be lowered so that noise is explained as small events. On a control recording of GFP, which shows no glutamate signals, the fitted baseline came out about 13% too low where we had added artificial events.
 
-GIAnT-Python can instead take the baseline from a neural network, the [F0 network](https://github.com/AllenNeuralDynamics/slap2-F0-network), which reads the registered movie and predicts the baseline of every pixel and frame. On the same control recording its baseline was 2 to 3% too low. The network is used when baselines are supplied (`giant silo TABLE --baseline-dir DIR`) or a model file is given (`--f0-ckpt PATH`). The released network (`s6_ft`) is built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz: the baseline at a frame never sees the 8 frames on either side of it (17 frames, ±100 ms) at the pixel and its neighbours within 4 pixels. Slower indicators, whose events outlast that window, need their own network.
+GIAnT-Python can instead take the baseline from a neural network, the [F0 network](https://github.com/AllenNeuralDynamics/slap2-F0-network), which reads the registered movie and predicts the baseline of every pixel and frame. On the same control recording its baseline was 2 to 3% too low. The network is used when baselines are supplied (`giant silo TABLE --baseline-dir DIR`) or a model file is given (`--f0-ckpt PATH`). The current network, `s7_ft` (public, with the earlier `s6_ft`: [release `s7_ft`](https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft)), is built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz: the baseline at a frame never sees the 8 frames on either side of it (17 frames, ±100 ms) at the pixel and its neighbours within 4 pixels. Slower indicators, whose events outlast that window, need their own network.
 
 **A simpler fit.** With the network's baseline, extraction no longer estimates a time-varying baseline of its own. The fit keeps the time course of the network's baseline and adjusts a single scale factor per pixel, which stays close to 1 in practice. Fewer quantities are estimated from the same data, and the baseline can no longer change its time course to absorb activity; its level at each pixel is still fitted together with the sources. Extraction also runs faster.
 
@@ -383,7 +385,7 @@ Times are minutes of processing per minute of recording with two imaging paths, 
 | step | machine | minutes per recorded minute |
 |---|---|---|
 | registration | one cloud GPU (48 GB) | 2 to 7 |
-| network baseline | the same GPU | 7 to 10 |
+| network baseline | the same GPU | 7 to 10 (about 3 with `slap2-f0 predict-registered --fast`, since v0.1.13) |
 | source finding and extraction | 32 processor cores | 4 to 5 |
 | all steps | | 15 to 20 |
 
@@ -391,7 +393,7 @@ Source finding and extraction take about as long as in GIAnT-MATLAB on sparse re
 
 ### Known limitations and biases
 
-- **The baseline is slightly low**, by 2 to 3% on the control recording. The network was trained on targets derived from GIAnT-MATLAB's fits, which carry that method's errors, and the way those targets were made left 5 to 7% of the peak of each fast event in the baseline the network was asked to predict.
+- **The baseline at active sources.** With `s7_ft` the baseline on the control recording is 1.8% below the movie where there is no activity, and 0.6% below the truth at the added sources (`s6_ft`: 2.3% and 3.0%; the comparisons above were made with `s6_ft`). At active sources, though, `s7_ft`'s baseline rises by about a sixth of the mean added activity (two fifths at the least active sources), where `s6_ft`'s fell by about an eighth of it. It does not follow the events' time course. `s7_ft` was fine-tuned with its loss masked during activity, so real recordings give it no signal there and only simulations constrain it. The masks of its training data were also wider than intended. `s6_ft` was trained on targets derived from GIAnT-MATLAB's fits, which carry that method's errors.
 - **Small events are overestimated.** Events well above the noise are found in more than nine cases in ten and sized within a few percent. Events near the noise level are found about half the time, and those that are found appear about a quarter too large, because noise helps them over the threshold.
 - **Event sizes with the two baselines differ.** On real recordings events come out 10 to 15% smaller with the network baseline than with the fitted one, more than the 3 to 6% seen for artificial events. The cause is not established, and we do not yet know which is closer to the truth for real events.
 - **Two effects of the settings**, described above: dF/F depends on the footprint size, and a weaker source within about 1.5 pixels of a stronger one is usually not seeded separately.
@@ -399,17 +401,40 @@ Source finding and extraction take about as long as in GIAnT-MATLAB on sparse re
 - **Trial edges.** Baselines are least certain in the first and last two seconds of a trial, where less of the surrounding recording is available.
 - **Scope.** Recordings other than SLAP2 raster and Band Scan, registration of Band Scan recordings, drawing of regions of interest on raster recordings, and a few raster registration options (`refStackTemplate`, `isReVolt`, integration ROIs) still require GIAnT-MATLAB.
 
+### Changes since v0.1.12 (28 to 30 November 2026)
+
+The comparisons and times in the sections above were measured before these changes, with `s6_ft`, unless stated otherwise.
+
+- **The F0 network's weights are public** ([release `s7_ft`](https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft) of slap2-F0-network, MIT licence).
+  - `s7_ft` is the current network. Its training recordings were extracted again with GIAnT-Python and `s6_ft`'s baseline, and it was fine-tuned on the movie with the loss masked during activity. For its biases, see "Known limitations" below.
+  - `s6_ft` is kept, to reproduce results made with it.
+  - `slap2-f0 checkpoint s7_ft` downloads a checkpoint once, checks its SHA-256 and prints its path. For use with `giant silo`, see [Run SILo on raster recordings](#run-silo-on-raster-recordings).
+- **Faster baseline prediction** (slap2-F0-network#35): `slap2-f0 predict-registered --fast --prefetch 2`.
+  - On a cloud GPU (L40S) the dense recording took 2.9 instead of 9.8 minutes per recorded minute.
+  - The baselines equal the earlier ones to float16 rounding.
+- **Faster extraction** (#57, #63, #64): the streamed run loads four trials ahead while earlier ones are solved (`--load-workers`, default 4), and it reads a continuous recording's layout once per file. On 32 cores, source finding and extraction took 460 instead of 739 s on the dense recording, and 321 instead of 829 s on the intermediate one. The results are identical.
+- **More sources with the network baseline** (#61): see the next section.
+- **Registration at the DMD curtain** (#69). Online motion correction can move a pixel behind the DMD's curtain, where its samples receive no light. Such samples were averaged into the frames as if they were valid, which left dark columns at the edge of an ROI. In the dense recording these were the last 6 to 12 columns of one ROI from its 30th acquisition on. These samples are now left out, so the registered movies of affected recordings change at those edges; other recordings are unchanged.
+- **Spine size** (#43, #60, #62, #65, #70, #71): `giant spine` reads spine sizes, and their trends over a session, from the network's baseline. `giant silo` now writes per-trial F0 images (`per_trial_F0_im`), so a run's summaries are enough for the readout. See [Spine size](docs/source/spine.rst).
+- **Spots of several sources** (#72): every run annotates groups of sources within 2.5 pixels as a merge, a continuum, a close pair or undecided. The sources and traces are unchanged.
+- **Training data for the F0 network** (#59, #67, #68, #77 to #82): `giant export-f0`, `giant export-f0-injected` and `giant export-f0-layout`. See [Training data for the F0 network](docs/source/f0_export.rst).
+- **Smaller changes:**
+  - A trial too short for the bootstrap null is left out of localization instead of failing the run (#76).
+  - `ExperimentSummary.from_h5` reads raster SILo summaries (#75).
+  - Seeding options for dim sources, off by default (#58).
+  - Fixes to `giant view` (#54).
+
 ### Change of 28 November 2026: more sources with the network baseline
 
 With the network's baseline, sources are now seeded at threshold 3, as with the fitted baseline, instead of 8. A source seeded less than 2 units above the threshold is kept only if the time-course test finds at least 2 events per minute in its trace; stronger seeds are kept as before (GIAnT-Python#51). Of artificial sources added to the GFP control recording, those at about a quarter of the standard event size are now found in all cases instead of 62%, and dim sources of that size 2 to 4 pixels from a brighter one in a third of cases instead of none; the control recording gives 5 false sources per imaging path instead of none (3 without the exemption of strong seeds). On the three recordings above the network baseline now keeps 128, 182 and 579 sources instead of 43, 72 and 269 (the event-rate rule removes none of the earlier default's sources), and source finding and extraction take 1.6 to 3 times as much processor time. `--peak-th 8 --min-source-event-rate 0` gives the earlier behaviour.
 
 ### Open directions
 
-1. **Retrain the F0 network on cleaner data.** We will extract the training recordings again with the network's own baseline and a corrected rendering of events, retrain, and re-examine the biases listed above. Registration already saves the per-pixel statistics that the next version of the network will take as input.
+1. **The next F0 network.** `s7_ft` was trained on recordings extracted again with GIAnT-Python, `s6_ft`'s baseline and a corrected rendering of events (`giant export-f0`). The next version will take the per-pixel statistics that registration saves as input, and will be judged first on recordings with ground truth.
 2. **Spine size.** The baseline fluorescence at a synapse scales with the amount of indicator, and so with the amount of membrane, in its footprint. We are building a readout of spine size, and of its change over a session, from the network's baseline.
 3. **Event sizes and dF/F.** Measure the accuracy of event sizes in dense activity against ground truth, and settle on a definition of dF/F that does not depend on the footprint size.
 4. **Dim sources.** Establish, on recordings with ground truth, how many real sources the stricter detection loses.
-5. **Speed and memory.** Shorten the network's prediction and the loading of trials, which now set the pace, and reduce the memory needed per worker.
+5. **Speed and memory.** Prediction is about three times faster with `--fast` and extraction loads trials ahead (both since v0.1.13). The aim is 2 minutes of prediction per recorded minute, against about 3 now. `giant silo --f0-ckpt` does not yet pass the faster settings. The memory needed per worker should also come down.
 6. **Coverage.** Port the remaining recording types and registration options, and provide a single cloud pipeline that runs all steps for a session.
 
 ## Reference
