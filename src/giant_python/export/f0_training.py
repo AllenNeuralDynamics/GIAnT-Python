@@ -674,6 +674,15 @@ NO_KERNEL = {
 }
 
 
+def registration_stem(movie_file) -> str:
+    """The stem that a trial's registration files share: ``E1T3DMD2`` of
+    ``E1T3DMD2_REGISTERED_DOWNSAMPLED-80Hz.h5`` (and of its alignment
+    data, statistics, layout and baseline files)."""
+    name = Path(movie_file).name
+    cut = name.find("_REGISTERED")
+    return name[:cut] if cut > 0 else Path(name).stem
+
+
 def _record(job, T, crop, valid, H, kern, qc, disc) -> dict:
     """The trial's summary record (also its attributes, without
     ``file``)."""
@@ -683,6 +692,7 @@ def _record(job, T, crop, valid, H, kern, qc, disc) -> dict:
     return {
         "path": job.path,
         "trial": job.trial,
+        "registrationStem": registration_stem(job.movie_file),
         "file": str(job.out_file),
         "frames": int(T),
         "rows": r1 - r0,
