@@ -101,6 +101,32 @@ def test_draw_events_respect_edges_dead_time_and_classes():
     assert len(none) == 0
 
 
+def _draw_events_before_sync(n_sources, first, last, period, s, rng):
+    """The event draws as they were before ``sync_share`` existed (the
+    loop of ``draw_events`` at GIAnT-Python a673714, kept here as the
+    reference): source, onset line and size class of every event."""
+    edge = s.edge_s / period
+    lo, hi = float(first) + edge, float(last) - edge
+    mean_gap = 1.0 / s.rate_hz / period
+    dead = s.min_interval_s / period
+    n_draw = int((hi - lo) / (mean_gap + dead) * 1.5) + 20
+    src, onset, classes = [], [], []
+    for j in range(n_sources):
+        while True:
+            gaps = rng.exponential(mean_gap, n_draw) + dead
+            gaps[0] -= dead
+            t = lo + np.cumsum(gaps)
+            if t[-1] > hi:
+                break
+            n_draw *= 2
+        t = t[t <= hi]
+        cls = rng.choice(len(s.size_classes), t.size, p=s.weights)
+        src.append(np.full(t.size, j))
+        onset.append(t)
+        classes.append(cls)
+    return np.concatenate(src), np.concatenate(onset), np.concatenate(classes)
+
+
 def test_draw_events_with_common_onsets():
     """``sync_share`` gives every source the onsets of one common train
     beside its own: the common ones are in every source, the dead time
@@ -109,11 +135,24 @@ def test_draw_events_with_common_onsets():
     s = inj.InjectionSettings(rate_hz=2.0, min_interval_s=0.1, edge_s=0.5)
     args = (60, 1.0, 600001.0, period)  # a minute
     plain = inj.draw_events(*args, s, np.random.default_rng(3))
-    zero = inj.draw_events(
-        *args, replace(s, sync_share=0.0), np.random.default_rng(3)
-    )
-    np.testing.assert_array_equal(zero.onset_line, plain.onset_line)
-    np.testing.assert_array_equal(zero.size_class, plain.size_class)
+    # a share of 0 draws what the tool drew before the option existed:
+    # the same generator calls in the same order (the default setting, a
+    # high rate without dead time, weighted size classes)
+    for setting, n_src, seed in (
+        (s, 60, 3),
+        (replace(s, rate_hz=40.0, min_interval_s=0.0), 7, 11),
+        (replace(s, class_weights=(1, 1, 1, 1, 1, 5)), 12, 5),
+    ):
+        got = inj.draw_events(
+            n_src, *args[1:], setting, np.random.default_rng(seed)
+        )
+        src, onset, cls = _draw_events_before_sync(
+            n_src, *args[1:], setting, np.random.default_rng(seed)
+        )
+        np.testing.assert_array_equal(got.source, src)
+        np.testing.assert_array_equal(got.onset_line, onset)
+        np.testing.assert_array_equal(got.size_class, cls)
+        assert len(got) > 100
     rate0 = len(plain) / 60 / 59.0
 
     def common_onsets(ev, n):
