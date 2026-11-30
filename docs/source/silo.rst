@@ -216,8 +216,12 @@ The F0 network's baseline
 extracts with the baselines of the F0 network (slap2-F0-network,
 ``slap2-f0 predict-registered``: one ``<trial>_BASELINE-80Hz.h5`` per
 registered trial-path, on its registered 80 Hz frame, in movie counts)
-instead of MATLAB's moving median and baseline fit. The released checkpoint
-(``s6_ft``) is built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz
+instead of MATLAB's moving median and baseline fit. The current checkpoint,
+``s7_ft``, and the earlier ``s6_ft`` are public, as assets of
+slap2-F0-network's release ``s7_ft``
+(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft);
+``slap2-f0 checkpoint s7_ft`` downloads one once, checks its SHA-256 and
+prints its path. Both are built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz
 with a blind window of 8 frames on each side (``gap`` 8: the baseline at
 frame t never sees frames t - 8 to t + 8, 212.5 ms, at the pixel and at
 the pixels within 4 rows and columns, ``box_radius`` 4); with a slower
@@ -229,13 +233,22 @@ indicator the events outlast the window and leak into the baseline
    # baselines made beforehand (e.g. a GPU step of a pipeline)
    giant silo path/to/trial_table.h5 --baseline-dir path/to/baselines
    # or predicted here for the trial-paths without one (needs slap2-f0)
-   giant silo path/to/trial_table.h5 --f0-ckpt path/to/slap2_f0_s6_ft.pt
+   giant silo path/to/trial_table.h5 --f0-ckpt "$(slap2-f0 checkpoint s7_ft)"
+   # or faster prediction first (about 3x: slap2-f0's --fast), then SILo
+   slap2-f0 predict-registered path/to/motion_correction --ckpt s7_ft \
+       --out path/to/baselines --fast --prefetch 2 --channel 1
+   giant silo path/to/trial_table.h5 --baseline-dir path/to/baselines
 
 ``--f0-ckpt`` runs ``slap2-f0 predict-registered`` (found on the PATH, or
 ``--f0-command``) once for every trial-path without a baseline file,
 with the run's ``activity_channel``, ``nan_thresh``, ``motion_thresh`` and
 ``discard_initial_s``, on the GPU (``--f0-device cpu`` works, many times
-slower), into ``--baseline-dir`` or ``<work-dir>/baselines``.
+slower), into ``--baseline-dir`` or ``<work-dir>/baselines``. It does not
+pass slap2-f0's speed options (``--fast``, about three times faster with
+the same baselines to float16 rounding); to use them, predict beforehand
+as above, with ``--channel`` set to the run's ``activity_channel`` (the
+other preparation settings' defaults are SILo's), and give
+``--baseline-dir``.
 On a GPU that also drives a display, give ``--f0-out-frames 512`` (on an
 8 GB card): the default tile size fills the free memory, and Windows spills
 what does not fit into shared system memory instead of failing, which runs
