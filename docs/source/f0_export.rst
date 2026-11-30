@@ -81,7 +81,10 @@ Root attributes: the MATLAB exporter's names (``path``, ``trial``,
 ``giantRef``) and ``exporter``, ``exporterVersion``, ``kernel``,
 ``kernelR``, ``kernelDt200Lines``, ``movieDtLines``, ``footprintInterp``,
 ``alignmentMode``, ``siloRun``, ``baselineSource``, ``baselineFile``,
-``f0Network`` (SILo's record of the trial's network baseline, JSON).
+``f0Network`` (SILo's record of the trial's network baseline, JSON) and
+``registrationStem``, the stem that the trial's registration files share
+(``E1T3DMD2`` of ``E1T3DMD2_REGISTERED_DOWNSAMPLED-80Hz.h5``), by which
+slap2-f0 finds the trial's statistics and layout files.
 ``shiftRC`` is the across-trial map's mean offset over the footprint pixels.
 
 How the activity is rendered
@@ -261,7 +264,8 @@ within Poisson noise). ``mask/footprint_support`` and
 ``sources/peak_{row,col}`` describe the injected sources (footprints out to
 each source's recorded radius, plus sqrt(2) px). Root attributes ``kind`` =
 ``gfp_injected``, ``injectionTruth``, ``originalTrial``, ``injectedSources``
-and ``injectedEvents``; the SILo QC attributes are NaN (slap2-f0's
+and ``injectedEvents``, and ``registrationStem`` of the copy's registration;
+the SILo QC attributes are NaN (slap2-f0's
 ``filter_trials`` keeps files without ``peakR``). Trials are the copy's
 (``--trials`` counts its columns); ``originalTrial`` names the recording's.
 On the dim copy of 847983 (path 1 trial 1) the activity equals the truth that

@@ -89,6 +89,8 @@ def test_activity_is_the_injected_photons(copy, tmp_path):
             assert a.shape == m.shape and e.shape == a.shape
             assert f.attrs["kind"] == "gfp_injected"
             assert int(f.attrs["originalTrial"]) == q["trial"]
+            assert f.attrs["registrationStem"] == q["registrationStem"]
+            assert f"DMD{q['path']}" in q["registrationStem"]
             pr, pc = f["sources/peak_row"][()], f["sources/peak_col"][()]
         pos = truth["trials_detail"][q["trial"]]["positions_copy_rc"]
         np.testing.assert_array_equal(pr, np.rint(pos[:, 0]).astype(int) - r0)

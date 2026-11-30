@@ -71,6 +71,10 @@ def test_layout_matches_the_training_reader(session, tmp_path):
             ):
                 assert k in f.attrs
             assert int(f.attrs["trial"]) == q["trial"]
+            # the stem of the trial's registration files, as the summary
+            stem = f.attrs["registrationStem"]
+            assert stem == q["registrationStem"]
+            assert stem.endswith(f"T{q['trial']}DMD{q['path']}")
             assert f["movie"].chunks == (1, 256, min(64, R), min(64, C))
         name = Path(q["file"])
         assert (name.parent.name, name.name) == (
