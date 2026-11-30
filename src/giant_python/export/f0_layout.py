@@ -600,6 +600,10 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
     """Chains of a slot and the :data:`LEVEL_LAGS` slots after it, and the
     chains of the same pixels' next visits within the cycle.
 
+    A slot whose ``pixel`` is negative is no visit of any pixel: slots of
+    another plane that sample the same DMD pixels would otherwise stand
+    between a pixel's visits on this plane.
+
     Returns
     -------
     chain, other : list of ndarray
@@ -617,7 +621,7 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
         chain.append(np.where(last >= 0, nxt[np.maximum(last, 0)], -1))
     whole = np.all([c >= 0 for c in chain], axis=0)
     order = np.lexsort((line, pixel))
-    same = pixel[order][1:] == pixel[order][:-1]
+    same = (pixel[order][1:] == pixel[order][:-1]) & (pixel[order][1:] >= 0)
     again = np.full(n, -1, dtype=np.int64)
     again[order[:-1][same]] = order[1:][same]
     other = [np.where(c >= 0, again[np.maximum(c, 0)], -1) for c in chain]
@@ -658,7 +662,8 @@ def level_statistics(
     nxt : ndarray of int
         Each slot's sharing partner (:func:`sharing_slots`), -1 for none.
     pixel, line : ndarray of int
-        Each slot's pixel and line within the cycle.
+        Each slot's pixel and line within the cycle. A negative pixel marks
+        a slot that is not to count as a visit (a slot of another plane).
 
     Returns
     -------
@@ -811,7 +816,12 @@ def trial_layout(
     pulses = pulse_statistics(samples, shared, line_end)
     pulses.update(burst_statistics(samples, shared))
     pulses.update(
-        level_statistics(samples, shared, layout.slot_pixel, layout.slot_line)
+        level_statistics(
+            samples,
+            shared,
+            np.where(plane, layout.slot_pixel, -1),
+            layout.slot_line,
+        )
     )
     p = layout.lines_per_cycle
     dt = int(source.dt)

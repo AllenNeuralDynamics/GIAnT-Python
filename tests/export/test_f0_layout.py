@@ -605,3 +605,35 @@ def test_level_statistics_measure_the_events(visits):
         np.ones(4, dtype=np.int64),
     )
     assert empty["level_samples"].sum() == 0
+
+
+def test_level_statistics_skip_the_visits_of_another_plane():
+    """Lines of another plane that sample the same pixels between a
+    pixel's two visits are no visits: marked by a negative pixel, they do
+    not stand in as the next visit (which would leave no revisits and send
+    the measurement to the next cycle)."""
+    from giant_python.export.f0_layout import _second_visits, level_statistics
+
+    rng = np.random.default_rng(9)
+    x, nxt, pixel, line, want = _level_case(rng, 3)
+    # the middle line of each three is another plane: its slots link to
+    # nothing, as sharing_slots restricted to the plane leaves them
+    off = (line - 1) % 3 == 1
+    nxt = np.where(off | off[np.maximum(nxt, 0)], -1, nxt)
+    _, other = _second_visits(nxt, pixel, line)
+    assert other is None  # the other plane's visit is taken and fails
+    chain, other = _second_visits(nxt, np.where(off, -1, pixel), line)
+    assert other is not None and chain[0].size > 1000
+    assert not off[chain[0]].any() and not off[other[0]].any()
+    assert (line[other[0]] - line[chain[0]] == 2).all()
+    out = level_statistics(
+        torch.from_numpy(x.astype(np.int16))[None],
+        nxt,
+        np.where(off, -1, pixel),
+        line,
+    )
+    assert out["level_revisits"] == 1
+    full = np.flatnonzero(out["level_samples"][0] > 2e5)
+    per_mean = out["level_moments"][0][full] / out["level_mean"][0][full, None]
+    np.testing.assert_allclose(per_mean[:, 0], want[0], rtol=0.03)
+    np.testing.assert_allclose(per_mean[:, 1], want[1], rtol=0.06)
