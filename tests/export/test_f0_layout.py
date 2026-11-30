@@ -447,6 +447,8 @@ def test_pulses_are_not_measured_across_jumps():
     cols = np.array([0, 1, 2, 3, 20, 21, 22, 23])
 
     class Layout:
+        """One line of 8 samples: pixels 0-3 of a row, then a jump to 20-23."""
+
         n_cols = 50
         slot_pixel = 5 * 50 + cols + 1
         n_per_channel = np.array([8])
