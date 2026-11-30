@@ -2079,25 +2079,33 @@ def _replace_sources(ctx, plan, bad, attempt, calibrate) -> np.ndarray:
     A source can be placed on a pixel that has data in every trial's mean
     image and yet none in the stretch its frame peaks are calibrated on
     (with online compensation the raster covers such a pixel only part of
-    the time). It is moved to a free candidate pixel, away from every
-    source placed so far (``exclude_px``, the old places of the moved ones
-    included) and from the sources to keep away from, drawn from a stream
-    of its own (the seed, the path and ``attempt``): a path whose sources
+    the time). It is moved to a free candidate pixel that keeps the
+    placement's distances: ``min_separation_px`` from the sources that
+    stay, from the other moved ones and from every place tried before
+    (this round's and earlier rounds' unusable ones), and ``exclude_px``
+    from the sources to keep away from. The places are drawn from a stream
+    of their own (the seed, the path and ``attempt``): a path whose sources
     all calibrate keeps its draws. Returns the moved sources' frame peaks,
     NaN for those that still have no data; ``plan.positions`` is updated.
     """
     s, dmd = ctx["settings"], ctx["dmd"]
-    taken = [plan.positions]
-    if ctx.get("exclude") is not None:
-        taken.append(np.asarray(ctx["exclude"], np.float64).reshape(-1, 2))
-    new, _ = place_sources(
+    tried = ctx.setdefault("tried", {}).setdefault(dmd, [])
+    tried.append(plan.positions[bad].copy())
+    # every free candidate in random order, apart from each other; then
+    # those far enough from the sources that stay and the places tried
+    pool, _ = place_sources(
         np.where(plan.valid, plan.mean_image, np.nan),
-        bad.size,
+        int(plan.valid.size),
         _rng(s.seed, _STREAM_PLACE, dmd, attempt),
         ctx["placement"],
         plan.valid,
-        np.vstack(taken),
+        ctx.get("exclude"),
     )
+    pool = np.asarray(pool, np.float64).reshape(-1, 2)
+    if pool.shape[0]:
+        near, _ = cKDTree(np.vstack([plan.positions] + tried)).query(pool)
+        pool = pool[near >= ctx["placement"].min_separation_px]
+    new = pool[: bad.size]
     if new.shape[0] < bad.size:
         raise ValueError(
             f"sources {bad.tolist()} have no data at their peak pixel and "

@@ -489,18 +489,22 @@ def injected(online, registered, tmp_path_factory):
 
 def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
     """A source that the tool itself puts on a pixel without data in the
-    stretch its frame peaks are calibrated on is placed anew, away from
-    every source placed so far; the others stay. A position that was given
-    is not moved (an error, as before), and so is a move with no place
-    left."""
+    stretch its frame peaks are calibrated on is placed anew: at the
+    minimum distance from the sources that stay and from every place tried
+    before; the others stay. A position that was given is not moved (an
+    error, as before), and so is a move with no place left."""
+    first = np.array([[16.0, 20.0], [16.0, 200.0], [12.0, 27.0]])
     asked = []
-    second = [np.array([[18.0, 30.0]])]
+    # the free candidates of the move, in the order they are drawn: the
+    # first is 4 px from a source that stays, the second is the place that
+    # had no data, the third is free
+    pools = [np.array([[16.0, 24.0], [16.0, 200.0], [18.0, 30.0]])]
 
     def place(mean_im, n, rng, settings=None, valid=None, exclude_rc=None):
-        asked.append((n, None if exclude_rc is None else np.array(exclude_rc)))
+        asked.append((n, exclude_rc))
         if len(asked) == 1:  # the path's placement: one where no data is
-            return np.array([[16.0, 20.0], [16.0, 200.0], [12.0, 27.0]]), 3
-        return second[0], 1  # where the moved source goes
+            return first.copy(), 3
+        return pools[min(len(asked) - 2, len(pools) - 1)], 1
 
     out = tmp_path / "moved"
     with pytest.MonkeyPatch.context() as mp:
@@ -508,11 +512,8 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
         run_injection(
             online, registered[True], out, mp, settings=BRIGHT, n_sources=3
         )
-    assert [n for n, _ in asked] == [3, 1]
-    # the move keeps away from all three first places, the bad one too
-    np.testing.assert_array_equal(
-        asked[1][1], [[16.0, 20.0], [16.0, 200.0], [12.0, 27.0]]
-    )
+    # one move, asked for every free candidate; no sources to keep away from
+    assert len(asked) == 2 and asked[1][0] > 3 and asked[1][1] is None
     p = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
     np.testing.assert_array_equal(
         p["positions_rc"], [[16.0, 20.0], [18.0, 30.0], [12.0, 27.0]]
@@ -547,9 +548,10 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
             settings=BRIGHT,
             positions={1: np.array([[16.0, 20.0], [16.0, 200.0]])},
         )
-    # no place left for the move
+    # no place left for the move: the only candidates are too near a
+    # source that stays, or the place that was tried
     asked.clear()
-    second[0] = np.zeros((0, 2))
+    pools[:] = [np.array([[16.0, 24.0], [16.0, 200.0], [13.0, 31.0]])]
     with (
         pytest.MonkeyPatch.context() as mp,
         pytest.raises(ValueError, match="only 0 free places"),
@@ -563,9 +565,34 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
             settings=BRIGHT,
             n_sources=3,
         )
-    # a move that lands without data again: tried REPLACE_ROUNDS times
+    # a place tried in an earlier round is not taken again: the first move
+    # lands without data, and the second is offered the path's first place
+    # (no longer any source's) before a free one
     asked.clear()
-    second[0] = np.array([[16.0, 200.0]])
+    pools[:] = [
+        np.array([[16.0, 210.0]]),
+        np.array([[16.0, 200.0], [18.0, 30.0]]),
+    ]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inj, "place_sources", place)
+        run_injection(
+            online,
+            registered[True],
+            tmp_path / "twice",
+            mp,
+            settings=BRIGHT,
+            n_sources=3,
+        )
+    twice = inj.read_truth(tmp_path / "twice" / inj.TRUTH_NAME)["paths"][1]
+    np.testing.assert_array_equal(twice["positions_rc"][1], [18.0, 30.0])
+    assert len(asked) == 3
+    # moves that land without data every time: after REPLACE_ROUNDS the
+    # injection gives up
+    asked.clear()
+    pools[:] = [
+        np.array([[16.0, 210.0 + 10 * k], [16.0, 200.0 + 10 * k]])
+        for k in range(inj.REPLACE_ROUNDS)
+    ]
     with (
         pytest.MonkeyPatch.context() as mp,
         pytest.raises(ValueError, match="after 5 placements"),
