@@ -187,12 +187,15 @@ def test_missing_alignment_and_old_versions(patched, tmp_path):
         read_layout(out)
 
 
-def test_compensated_registrations_are_refused(tmp_path, monkeypatch):
-    """A registration that undid the online correction gets no layout."""
+def test_compensated_registration_is_reproduced(tmp_path, monkeypatch):
+    """A registration that undid the online correction: the file holds the
+    lines' offsets and the frames' own, and frames formed from it, every
+    sample moved by its line's offset, are registration's."""
     from giant_python.pipeline.register import register_multiroi
 
     layout = make_layout(tmp_path / "comp_DMD1-TRIAL000001.dat", 500)
-    write_recording(layout, seed=6, online=online_offsets(layout.total_lines))
+    x, _, y_dmd = online_offsets(layout.total_lines)
+    write_recording(layout, seed=6, online=(x, _, y_dmd))
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     table = _table(tmp_path, Path(layout.files[0]), last=2000.0)
     register_multiroi(
@@ -202,7 +205,87 @@ def test_compensated_registrations_are_refused(tmp_path, monkeypatch):
         stats=False,
     )
     res = export_layouts(table, tmp_path / "out")
-    assert len(res) == 1 and "compensateOnline" in res[0]["error"]
+    assert [r["error"] for r in res] == [None]
+    lay = read_layout(tmp_path / "out" / "E1T1DMD1_F0LAYOUT.h5")
+    at = lay["attrs"]
+    assert at["compensated"] and at["layout_version"] == 4
+    assert list(at["y_lead"]) == [2, 6]
+    p, c0, n = at["lines_per_cycle"], at["cycle0"], at["n_cycles"]
+    # the offsets of the lines of the file's cycles: x as the header has
+    # it, y as it was on the DMD
+    lines = slice(c0 * p, (c0 + n) * p)
+    assert lay["lines/x"].shape == (n * p,)
+    np.testing.assert_array_equal(lay["lines/x"], x[lines])
+    np.testing.assert_array_equal(lay["lines/y_eff"], y_dmd[lines])
+    assert np.unique(lay["lines/x"]).size > 1
+    assert np.unique(lay["lines/y_eff"]).size > 1
+    ref = lay["frames/ref_xy"]
+    assert ref.shape == (lay["frames/lines"].size, 2)
+    assert np.unique(ref, axis=0).shape[0] > 1
+    # the slots' raster positions; a slot whose own pixel is among the
+    # pixels that frames report points at it
+    w = at["window_cols"]
+    slot_flat = lay["slots/row"].astype(np.int64) * w + lay["slots/col"]
+    pix_flat = lay["pixels/row"].astype(np.int64) * w + lay["pixels/col"]
+    listed = lay["slots/pixel"] >= 0
+    np.testing.assert_array_equal(
+        pix_flat[lay["slots/pixel"][listed]], slot_flat[listed]
+    )
+    assert np.isin(slot_flat[listed], pix_flat).all() and listed.mean() > 0.9
+    raw = read_raster_samples(
+        layout, (c0, c0 + n), mask_unlit=at["unlit_masked"]
+    )
+    samples = raw[:, lay["slots/index"]]
+    movie = _movie(tmp_path / "motion_correction" / MOVIE, at["num_channels"])
+    assert movie.shape[1] == lay["frames/lines"].size
+    # frames whose lines span an offset switch among them
+    changed = np.flatnonzero(np.any(np.diff(ref, axis=0) != 0, axis=1))
+    frames = np.unique(
+        np.r_[0, 1, changed[:6], changed[:6] + 1, movie.shape[1] - 1]
+    )
+    got = reference_frames(lay, samples, frames)
+    want = movie[:, frames]
+    assert np.array_equal(np.isnan(got), np.isnan(want))
+    assert np.isfinite(want).mean() > 0.2
+    np.testing.assert_allclose(got, want, rtol=2e-5, atol=1e-4, equal_nan=True)
+    # without the offsets the frames are others: the samples are moved
+    plain = dict(lay, attrs=dict(at, compensated=False))
+    off = reference_frames(plain, samples, frames)
+    both = np.isfinite(off) & np.isfinite(want)
+    assert np.abs(off - want)[both].max() > 1.0
+
+
+def test_version_3_files_are_read(patched, tmp_path):
+    """A file of version 3 (no slot positions; registrations without
+    online compensation) is read with its slots' positions, and gives the
+    same frames."""
+    layout, table, root = patched
+    export_layouts(table, tmp_path)
+    out = tmp_path / "E1T1DMD1_F0LAYOUT.h5"
+    new = read_layout(out)
+    assert new["attrs"]["layout_version"] == 4
+    assert not new["attrs"]["compensated"] and "lines/x" not in new
+    np.testing.assert_array_equal(
+        new["slots/row"], new["pixels/row"][new["slots/pixel"]]
+    )
+    with h5py.File(out, "r+") as f:
+        f.attrs["layout_version"] = 3
+        del f["slots/row"], f["slots/col"]
+    old = read_layout(out)
+    assert old["attrs"]["layout_version"] == 3
+    np.testing.assert_array_equal(old["slots/row"], new["slots/row"])
+    np.testing.assert_array_equal(old["slots/col"], new["slots/col"])
+    at = new["attrs"]
+    raw = read_raster_samples(
+        layout,
+        (at["cycle0"], at["cycle0"] + at["n_cycles"]),
+        mask_unlit=at["unlit_masked"],
+    )
+    samples = raw[:, new["slots/index"]]
+    np.testing.assert_array_equal(
+        reference_frames(old, samples, [3, 20]),
+        reference_frames(new, samples, [3, 20]),
+    )
 
 
 def _shared_pulses(rate, nxt, rng, p_split=0.35, k=5.0, theta=22.0):
@@ -326,12 +409,12 @@ def test_layout_file_marks_line_ends(patched, tmp_path):
     """``slots/next`` links consecutive samples of neighbouring pixels, and
     ``slots/line_end`` marks the slots that nothing follows which could
     share a pulse: a line's last sample, or one before a jump."""
-    from giant_python.export.f0_layout import sharing_slots
+    from giant_python.export.f0_layout import LAYOUT_VERSION, sharing_slots
 
     layout, table, _ = patched
     export_layouts(table, tmp_path)
     lay = read_layout(tmp_path / "E1T1DMD1_F0LAYOUT.h5")
-    assert lay["attrs"]["layout_version"] == 3
+    assert lay["attrs"]["layout_version"] == LAYOUT_VERSION
     idx = lay["slots/index"]
     consecutive = next_slots(layout.slot_line, layout.slot_pos)
     nxt, start, end = sharing_slots(layout)

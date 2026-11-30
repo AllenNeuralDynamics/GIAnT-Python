@@ -26,10 +26,13 @@ imaging path, ``<stem>_F0LAYOUT.h5``:
 samples of its slots. It states what the file means and is checked against
 registration's movies; it is written for clarity, not speed.
 
-Only registrations without online compensation are supported
-(``compensateOnline`` off, the setting of the F0 training data): with it a
-sample's raw pixel depends on its line's online offsets, which this file
-does not hold.
+Registrations that undid the online motion correction
+(``compensateOnline``) are supported from version 4 of the file. There a
+sample is not placed at its slot's raster pixel but moved by its line's
+online offset minus the frame's own (rows follow y, columns x;
+:mod:`giant_python.registration.compensation`), so the file also holds the
+offsets of every line of the trial's cycles (``lines/x``, ``lines/y_eff``)
+and each frame's own offset (``frames/ref_xy``).
 
 Conventions: arrays as h5py reads them, in NumPy's orientation. Slot lines
 and frame lines are one-based, as everywhere in GIAnT; cycles, pixel
@@ -51,8 +54,15 @@ from ..io.slap2_raster import INVALID_SAMPLE
 
 log = logging.getLogger(__name__)
 
-LAYOUT_VERSION = 3
-"""Version of the file layout."""
+LAYOUT_VERSION = 4
+"""Version of the file layout. 4: every slot's raster position
+(``slots/row``, ``slots/col``); registrations with online compensation
+(``lines/x``, ``lines/y_eff``, ``frames/ref_xy``, ``y_lead``)."""
+
+READABLE_VERSIONS = (3, 4)
+"""Versions :func:`read_layout` reads. A version 3 file (registrations
+without online compensation only) gets its slots' positions from its pixel
+list."""
 
 HEIGHT_BINS = 1024
 """Bins of the pulse-height histograms: heights 1 .. ``HEIGHT_BINS`` raw
@@ -782,20 +792,15 @@ def trial_layout(
     Raises
     ------
     ValueError
-        For a registration that undid the online correction, or whose frame
-        times or window differ from the alignment file's.
+        For a registration whose frame times, window or online compensation
+        differ from the alignment file's.
     """
     from ..pipeline.reg_stats import _source, read_alignment
     from ..pipeline.reg_stats import registration_params
     import torch
 
     al = read_alignment(adata)
-    if al["compensated"]:
-        raise ValueError(
-            f"{adata}: the registration undid the online correction "
-            "(compensateOnline); the layout file supports registrations "
-            "without it only"
-        )
+    comp = bool(al["compensated"])
     params = registration_params(al, settings)
     layout, source, ds = _source(
         dat, first_line, last_line, al, params, device
@@ -808,8 +813,16 @@ def trial_layout(
             f"{adata}: registered frame {al['out_shape']} does not fit the "
             f"window {(h, w)} with an equal margin on every side"
         )
-    inside = source.pixels.cpu().numpy()
+    # the raster pixels whose samples the frames use: with compensation
+    # every pixel of the plane (the window is the raster's extent, and a
+    # sample may land on another pixel), else those inside the window
+    inside = (
+        np.arange(former.pixels.size) if comp else source.pixels.cpu().numpy()
+    )
     ids = former.pixels[inside]  # one-based DMD pixel IDs, ascending
+    # window positions (zero-based) of those raster pixels
+    in_rows = former.rows[inside] - (int(win.trim_rows[0]) - 1)
+    in_cols = former.cols[inside] - (int(win.trim_cols[0]) - 1)
     plane = layout.line_fast_z[layout.slot_line - 1] == former.z_idx
     at = np.minimum(np.searchsorted(ids, layout.slot_pixel), ids.size - 1)
     slots = np.flatnonzero(plane & (ids[at] == layout.slot_pixel))
@@ -858,25 +871,49 @@ def trial_layout(
         "window_cols": int(w),
         "margin": int(pad_r // 2),
         "unlit_masked": bool(al["unlit_masked"]),
-        "compensated": False,
+        "compensated": comp,
         "dim_zero_share": DIM_ZERO_SHARE,
         "burst_level": BURST_LEVEL,
     }
+    win_rows = win.rows.cpu().numpy().astype(np.int64)
+    win_cols = win.cols.cpu().numpy().astype(np.int64)
+    slot_rows, slot_cols = in_rows[at[slots]], in_cols[at[slots]]
+    extra = {}
+    if comp:
+        # the pixels that frames report are those a sample can land on;
+        # a slot's own raster pixel need not be one of them
+        lookup = np.full(h * w, -1, dtype=np.int64)
+        lookup[win_rows * w + win_cols] = np.arange(win_rows.size)
+        slot_pixel = lookup[slot_rows * w + slot_cols]
+        off = source.compensation
+        a = int(former.cycle0) * int(p)
+        b = a + int(former.n_cycles) * int(p)
+        attrs["y_lead"] = np.asarray(off.y_lead, dtype=np.int64)
+        extra = {
+            "lines/x": off.x[a:b].astype(np.int16),
+            "lines/y_eff": off.y_eff[a:b].astype(np.int16),
+            "frames/ref_xy": np.asarray(source.references(ds), np.int16),
+        }
+    else:
+        slot_pixel = at[slots]
     return {
         "attrs": attrs,
         "frames/lines": np.asarray(ds, dtype=np.int64),
         "frames/motion": np.asarray(al["motion"], dtype=np.float64),
+        **extra,
         "slots/index": slots.astype(np.int64),
         "slots/line": layout.slot_line[slots].astype(np.int32),
         "slots/pos": layout.slot_pos[slots].astype(np.int32),
-        "slots/pixel": at[slots].astype(np.int32),
+        "slots/pixel": slot_pixel.astype(np.int32),
+        "slots/row": slot_rows.astype(np.int32),
+        "slots/col": slot_cols.astype(np.int32),
         "slots/next": nxt.astype(np.int32),
         "slots/line_end": line_end[slots].astype(np.uint8),
         "slots/mean": stats["mean"],
         "slots/zero_share": stats["zero_share"],
         "slots/valid_share": stats["valid_share"],
-        "pixels/row": win.rows.cpu().numpy().astype(np.int32),
-        "pixels/col": win.cols.cpu().numpy().astype(np.int32),
+        "pixels/row": win_rows.astype(np.int32),
+        "pixels/col": win_cols.astype(np.int32),
         **{f"photon/{k}": v for k, v in pulses.items()},
     }
 
@@ -916,14 +953,17 @@ def read_layout(path: Union[str, Path]) -> dict:
     -------
     dict
         ``attrs`` (dict) and the datasets under their paths
-        (``frames/lines`` and so on) as NumPy arrays.
+        (``frames/lines`` and so on) as NumPy arrays. A version 3 file is
+        returned with ``slots/row`` and ``slots/col`` (its slots' pixels in
+        its pixel list).
     """
     out = {}
     with h5py.File(path, "r") as f:
         version = int(f.attrs.get("layout_version", 0))
-        if version != LAYOUT_VERSION:
+        if version not in READABLE_VERSIONS:
             raise ValueError(
-                f"{path}: layout version {version}, expected {LAYOUT_VERSION}"
+                f"{path}: layout version {version}, expected one of "
+                f"{READABLE_VERSIONS}"
             )
         out["attrs"] = {
             k: (v.item() if isinstance(v, np.generic) else v)
@@ -936,6 +976,10 @@ def read_layout(path: Union[str, Path]) -> dict:
                 out[name] = obj[()]
 
         f.visititems(visit)
+    if "slots/row" not in out:  # version 3: the slots' own pixels are listed
+        pix = out["slots/pixel"].astype(np.int64)
+        out["slots/row"] = out["pixels/row"][pix]
+        out["slots/col"] = out["pixels/col"][pix]
     return out
 
 
@@ -957,7 +1001,13 @@ def reference_frames(
     frame is the weighted mean of its valid samples within ``reach_lines``
     of the frame's line, with weights ``exp(-|line distance| /
     kernel_dt_lines)``; the pixel's freshness is the first channel's summed
-    weights. The registered pixel ``(i, j)`` (zero-based, on the window
+    weights. A sample belongs to its slot's raster pixel (``slots/row``,
+    ``slots/col`` in the window); in a file of a registration with online
+    compensation it belongs to that pixel moved by ``(lines/y_eff -
+    ref_y, lines/x - ref_x)`` rows and columns, the offsets of its line
+    less the frame's own (``frames/ref_xy``), and is left out if that lies
+    outside the window. The registered pixel ``(i, j)`` (zero-based, on the
+    window
     padded by ``margin``) reads the raw window at ``(i - margin + motion_r,
     j - margin + motion_c)``: the four pixels around that position, each
     with its bilinear coefficient times its freshness. It is NaN where any
@@ -991,8 +1041,13 @@ def reference_frames(
     lines = layout["frames/lines"]
     motion = layout["frames/motion"]
     slot_line = layout["slots/line"].astype(np.int64)
-    pix = layout["slots/pixel"].astype(np.int64)
-    flat = layout["pixels/row"].astype(np.int64) * w + layout["pixels/col"]
+    slot_r = layout["slots/row"].astype(np.int64)
+    slot_c = layout["slots/col"].astype(np.int64)
+    comp = bool(at.get("compensated", False))
+    if comp:
+        off_x = layout["lines/x"].astype(np.int64)
+        off_y = layout["lines/y_eff"].astype(np.int64)
+        ref = layout["frames/ref_xy"].astype(np.int64)
     n_ch, n_slots, n_cycles = samples.shape
     x = np.asarray(samples, dtype=np.float64)
     valid = np.asarray(samples) != INVALID_SAMPLE
@@ -1007,15 +1062,26 @@ def reference_frames(
         near = np.flatnonzero(
             (cycles * p + p >= t - reach) & (cycles * p + 1 <= t + reach)
         )
-        dist = np.abs(t - (cycles[near][None, :] * p + slot_line[:, None]))
+        line = cycles[near][None, :] * p + slot_line[:, None]  # one-based
+        dist = np.abs(t - line)
         wgt = np.where(dist <= reach, np.exp(-dist / dt), 0.0)
+        # where each sample goes: its slot's pixel, moved by its line's
+        # online offset less the frame's own (rows follow y, columns x)
+        rows = np.broadcast_to(slot_r[:, None], line.shape)
+        cols = np.broadcast_to(slot_c[:, None], line.shape)
+        if comp:
+            at_line = line - 1 - at["cycle0"] * p
+            rows = rows + off_y[at_line] - ref[i, 1]
+            cols = cols + off_x[at_line] - ref[i, 0]
+        landed = (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+        dest = np.where(landed, rows * w + cols, 0).ravel()
         num = np.zeros((n_ch, h * w))
         den = np.zeros((n_ch, h * w))
         for ch in range(n_ch):
-            ok = valid[ch][:, near]
+            ok = valid[ch][:, near] & landed
             wv = np.where(ok, wgt, 0.0)
-            np.add.at(num[ch], flat[pix], (wv * x[ch][:, near]).sum(1))
-            np.add.at(den[ch], flat[pix], wv.sum(1))
+            np.add.at(num[ch], dest, (wv * x[ch][:, near]).ravel())
+            np.add.at(den[ch], dest, wv.ravel())
         with np.errstate(invalid="ignore", divide="ignore"):
             raw = np.where(den > 0, num / den, np.nan).reshape(n_ch, h, w)
         fresh = den[0].reshape(h, w)
