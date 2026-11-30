@@ -145,6 +145,17 @@ class InjectionSettings:
         rate_hz)``). 0 injects nothing.
     min_interval_s : float
         Dead time after each event of a source.
+    sync_share : float
+        Share (0 to 1) of the events that come at onsets common to all
+        sources of a path and trial: one train with ``sync_share`` of the
+        rate is given to every source, and each source's own train has the
+        rest. Sizes stay independent. A source's own event within the dead
+        time of a common one is dropped, and the dead time weighs more on
+        the slower of the two trains, so the mean rate and the share of a
+        source's events that are common are close to the nominal ones, not
+        equal to them (at 2 Hz and 0.1 s: rates within 7%, shares of 0.32,
+        0.53 and 0.77 for 0.25, 0.5 and 0.75). 0 (default): every source
+        on its own.
     edge_s : float
         Event onsets keep at least this distance from the trial's first and
         last line.
@@ -193,6 +204,7 @@ class InjectionSettings:
     class_weights: Optional[Tuple[float, ...]] = None
     rate_hz: float = 1.0
     min_interval_s: float = 0.1
+    sync_share: float = 0.0
     edge_s: float = 0.25
     tau_s: float = 0.024
     rise_s: float = 0.0
@@ -228,6 +240,10 @@ class InjectionSettings:
             (
                 min(self.rate_hz, self.min_interval_s, self.edge_s) < 0,
                 "rate_hz, min_interval_s, edge_s must be >= 0",
+            ),
+            (
+                not 0 <= self.sync_share <= 1,
+                "sync_share must lie between 0 and 1",
             ),
             (
                 self.tau_s <= 0 or not 0 <= self.rise_s < self.tau_s,
@@ -426,6 +442,12 @@ def draw_events(
     ``edge_s`` are dropped. Sizes are drawn independently from the size
     classes.
 
+    With ``sync_share`` above 0 one such train, at that share of the rate,
+    is drawn first and given to every source (the same onsets, each
+    source's sizes its own); the sources' own trains have the rest of the
+    rate, and an own onset within the dead time of a common one is dropped.
+    With a share of 0 the draws are those of a setting without it.
+
     Parameters
     ----------
     n_sources : int
@@ -454,16 +476,34 @@ def draw_events(
     dead = settings.min_interval_s / line_period_s
     span = hi - lo
     n_draw = int(span / (mean_gap + dead) * 1.5) + 20
-    parts = []
-    for j in range(n_sources):
+
+    def train(mean, n):
+        """Onsets of one renewal train and the draw size it needed."""
         while True:
-            gaps = rng.exponential(mean_gap, n_draw) + dead
+            gaps = rng.exponential(mean, n) + dead
             gaps[0] -= dead
             t = lo + np.cumsum(gaps)
             if t[-1] > hi:
-                break
-            n_draw *= 2
-        t = t[t <= hi]
+                return t[t <= hi], n
+            n *= 2
+
+    share = float(settings.sync_share)
+    common = np.zeros(0)
+    if share > 0:
+        common, n_draw = train(mean_gap / share, n_draw)
+    parts = []
+    for j in range(n_sources):
+        if share < 1:
+            t, n_draw = train(mean_gap / (1.0 - share), n_draw)
+        else:
+            t = np.zeros(0)
+        if common.size:
+            if t.size:  # an own onset within the dead time gives way
+                k = np.searchsorted(common, t)
+                after = np.abs(common[np.minimum(k, common.size - 1)] - t)
+                before = np.abs(t - common[np.maximum(k - 1, 0)])
+                t = t[np.minimum(after, before) >= dead]
+            t = np.sort(np.concatenate([t, common]))
         cls = rng.choice(
             len(settings.size_classes), t.size, p=settings.weights
         )
@@ -2595,6 +2635,12 @@ def _add_inject_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--n-sources", type=int, default=50)
     ap.add_argument("--rate-hz", type=float, default=d.rate_hz)
     ap.add_argument("--min-interval-s", type=float, default=d.min_interval_s)
+    ap.add_argument(
+        "--sync-share",
+        type=float,
+        default=d.sync_share,
+        help="share of the events at onsets common to all sources (0-1)",
+    )
     ap.add_argument("--edge-s", type=float, default=d.edge_s)
     ap.add_argument(
         "--sizes", type=float, nargs="+", default=list(d.size_classes)
@@ -2687,6 +2733,7 @@ def _settings_from_args(args) -> Tuple[InjectionSettings, PlacementSettings]:
         ),
         rate_hz=args.rate_hz,
         min_interval_s=args.min_interval_s,
+        sync_share=args.sync_share,
         edge_s=args.edge_s,
         tau_s=args.tau_s,
         rise_s=args.rise_s,
