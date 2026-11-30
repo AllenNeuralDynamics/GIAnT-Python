@@ -466,9 +466,10 @@ sample, and covariance that reaches five samples on (847983; 780125 is
 alike). The simulator does not model this; the table is kept to measure it.
 The moments are measured against a second observation of the same tissue,
 so that brightness which changes with brain motion is not counted: the next
-visit of the same pixels within the cycle (6.6 ms later on 847983), or, for
-a raster that samples each pixel once per cycle, the same slots one cycle
-later (``level_revisits``). On 847983 the variance measured against the
+visit of the same pixels within the cycle, on a later line (6.6 ms later on
+847983; samples of one line can share pulses), or, for a raster that samples
+each pixel on one line per cycle, the same slots one cycle later
+(``level_revisits``). On 847983 the variance measured against the
 next cycle (28 ms) is higher by 1% at the brightest level.
 
 Differences from the MATLAB exporter

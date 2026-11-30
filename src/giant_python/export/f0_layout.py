@@ -600,6 +600,11 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
     """Chains of a slot and the :data:`LEVEL_LAGS` slots after it, and the
     chains of the same pixels' next visits within the cycle.
 
+    A pixel's next visit is its first one on a later line. Samples of one
+    line can share detector pulses, so a second sample of the pixel on the
+    same line is not an independent observation (measured against it, the
+    shared part of the noise would be taken for brightness).
+
     A slot whose ``pixel`` is negative is no visit of any pixel: slots of
     another plane that sample the same DMD pixels would otherwise stand
     between a pixel's visits on this plane.
@@ -620,10 +625,14 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
         last = chain[-1]
         chain.append(np.where(last >= 0, nxt[np.maximum(last, 0)], -1))
     whole = np.all([c >= 0 for c in chain], axis=0)
-    order = np.lexsort((line, pixel))
-    same = (pixel[order][1:] == pixel[order][:-1]) & (pixel[order][1:] >= 0)
-    again = np.full(n, -1, dtype=np.int64)
-    again[order[:-1][same]] = order[1:][same]
+    # each slot's first visit of the same pixel on a later line
+    pixel = np.asarray(pixel, dtype=np.int64)
+    key = pixel * (int(np.max(line, initial=0)) + 1) + line
+    order = np.argsort(key, kind="stable")
+    later = np.searchsorted(key[order], key, side="right")
+    cand = order[np.minimum(later, max(n - 1, 0))] if n else order
+    found = (later < n) & (pixel[cand] == pixel) & (pixel >= 0)
+    again = np.where(found, cand, -1)
     other = [np.where(c >= 0, again[np.maximum(c, 0)], -1) for c in chain]
     fine = whole & np.all([o >= 0 for o in other], axis=0)
     for k in range(LEVEL_LAGS):
@@ -647,12 +656,13 @@ def level_statistics(
 
     The moments are measured against a second observation of the same
     tissue, so that brightness that changes with brain motion does not
-    count: the next visit of the same pixels within the cycle (some
-    milliseconds later), or, for a raster that samples each pixel once per
-    cycle, the same slots one cycle later. With ``x`` and ``y`` the two
-    observations of a slot and of the k-th slot after it, the covariance is
-    the mean of ``x0 xk + y0 yk - x0 yk - y0 xk`` over two (the two visits
-    may differ by a constant factor, which is taken from their means).
+    count: the next visit of the same pixels within the cycle, on a later
+    line (some milliseconds later), or, for a raster that samples each
+    pixel on one line per cycle, the same slots one cycle later. With ``x``
+    and ``y`` the two observations of a slot and of the k-th slot after it,
+    the covariance is the mean of ``x0 xk + y0 yk - x0 yk - y0 xk`` over
+    two (the two visits may differ by a constant factor, which is taken
+    from their means).
     Chains are grouped by the mean of their samples over the trial.
 
     Parameters

@@ -607,6 +607,49 @@ def test_level_statistics_measure_the_events(visits):
     assert empty["level_samples"].sum() == 0
 
 
+def test_level_statistics_second_observation_is_on_a_later_line():
+    """A line that samples its pixels twice in a row: the second sample of
+    a pixel on the same line can share pulses with the first, so it is not
+    taken as the second observation; the next line's is."""
+    from giant_python.export.f0_layout import _second_visits, level_statistics
+
+    rng = np.random.default_rng(13)
+    n_lines, half, n_cycles = 48, 30, 3000
+    slot_line = np.repeat(np.arange(1, n_lines + 1), 2 * half)
+    slot_pos = np.tile(np.arange(2 * half), n_lines)
+    pair = (slot_line - 1) // 2  # two lines sample the same pixels
+    pixel = pair * half + slot_pos % half
+    nxt = next_slots(slot_line, slot_pos)
+    chain, other = _second_visits(nxt, pixel, slot_line)
+    assert other is not None and chain[0].size > 1000
+    assert (slot_line[other[0]] == slot_line[chain[0]] + 1).all()
+    assert (pixel[other[0]] == pixel[chain[0]]).all()
+    # the first of the later line's two samples, whichever copy asks
+    assert (slot_pos[other[0]] == slot_pos[chain[0]] % half).all()
+    # one line per pixel set: no second observation within the cycle
+    _, none = _second_visits(
+        nxt, slot_line * half + slot_pos % half, slot_line
+    )
+    assert none is None
+    rate = np.where(pair % 2 == 0, 0.05, 0.4)[:, None]
+    x = _bursts(np.repeat(rate, n_cycles, 1), nxt, rng)
+    out = level_statistics(
+        torch.from_numpy(x.astype(np.int16))[None], nxt, pixel, slot_line
+    )
+    lengths = np.array([0.5, 0.35, 0.12, 0.03])
+    parts = 40.0 + 10 * np.arange(4)
+    total = sum(lengths[n] * parts[: n + 1].sum() for n in range(4))
+    var = sum(lengths[n] * (parts[: n + 1] ** 2).sum() for n in range(4))
+    cov = sum(
+        lengths[n] * (parts[:n] * parts[1 : n + 1]).sum() for n in range(1, 4)
+    )
+    assert out["level_revisits"] == 1
+    full = np.flatnonzero(out["level_samples"][0] > 2e5)
+    per_mean = out["level_moments"][0][full] / out["level_mean"][0][full, None]
+    np.testing.assert_allclose(per_mean[:, 0], var / total, rtol=0.03)
+    np.testing.assert_allclose(per_mean[:, 1], cov / total, rtol=0.06)
+
+
 def test_level_statistics_skip_the_visits_of_another_plane():
     """Lines of another plane that sample the same pixels between a
     pixel's two visits are no visits: marked by a negative pixel, they do
