@@ -546,6 +546,8 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
         exclude_rc=None,
         keep_apart_rc=None,
     ):
+        """Stand-in for place_sources: a first placement with a source
+        where no data is, then the candidates of a move."""
         asked.append((n, exclude_rc, keep_apart_rc))
         if len(asked) == 1:  # the path's placement: one where no data is
             return first.copy(), 3

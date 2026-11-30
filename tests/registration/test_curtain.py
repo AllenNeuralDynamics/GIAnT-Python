@@ -329,6 +329,7 @@ def test_reg_stats_follow_the_alignment_file(
     opened = multiroi.open_trial
 
     def spy(*args, **kwargs):
+        """Record whether each open_trial call masks the unlit samples."""
         masks.append(args[5] if len(args) > 5 else kwargs["mask_unlit"])
         return opened(*args, **kwargs)
 
