@@ -487,6 +487,101 @@ def injected(online, registered, tmp_path_factory):
     return out, summary, BRIGHT
 
 
+def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
+    """A source that the tool itself puts on a pixel without data in the
+    stretch its frame peaks are calibrated on is placed anew, away from
+    every source placed so far; the others stay. A position that was given
+    is not moved (an error, as before), and so is a move with no place
+    left."""
+    asked = []
+    second = [np.array([[18.0, 30.0]])]
+
+    def place(mean_im, n, rng, settings=None, valid=None, exclude_rc=None):
+        asked.append((n, None if exclude_rc is None else np.array(exclude_rc)))
+        if len(asked) == 1:  # the path's placement: one where no data is
+            return np.array([[16.0, 20.0], [16.0, 200.0], [12.0, 27.0]]), 3
+        return second[0], 1  # where the moved source goes
+
+    out = tmp_path / "moved"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inj, "place_sources", place)
+        run_injection(
+            online, registered[True], out, mp, settings=BRIGHT, n_sources=3
+        )
+    assert [n for n, _ in asked] == [3, 1]
+    # the move keeps away from all three first places, the bad one too
+    np.testing.assert_array_equal(
+        asked[1][1], [[16.0, 20.0], [16.0, 200.0], [12.0, 27.0]]
+    )
+    p = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
+    np.testing.assert_array_equal(
+        p["positions_rc"], [[16.0, 20.0], [18.0, 30.0], [12.0, 27.0]]
+    )
+    assert np.all(p["frame_peak"] > 0) and p["frame_peak"].size == 3
+    assert set(p["events"]["source"]) == {0, 1, 2}
+    # the sources that stayed are calibrated as if the third had been
+    # where it ended up from the start
+    with pytest.MonkeyPatch.context() as mp:
+        run_injection(
+            online,
+            registered[True],
+            tmp_path / "given",
+            mp,
+            settings=BRIGHT,
+            positions={1: np.array(p["positions_rc"])},
+        )
+    given = inj.read_truth(tmp_path / "given" / inj.TRUTH_NAME)["paths"][1]
+    np.testing.assert_allclose(
+        given["frame_peak"][[0, 2]], p["frame_peak"][[0, 2]], rtol=0.05
+    )
+    # a position that was given and has no data is an error
+    with (
+        pytest.MonkeyPatch.context() as mp,
+        pytest.raises(ValueError, match=r"sources \[1\] have no data"),
+    ):
+        run_injection(
+            online,
+            registered[True],
+            tmp_path / "fixed",
+            mp,
+            settings=BRIGHT,
+            positions={1: np.array([[16.0, 20.0], [16.0, 200.0]])},
+        )
+    # no place left for the move
+    asked.clear()
+    second[0] = np.zeros((0, 2))
+    with (
+        pytest.MonkeyPatch.context() as mp,
+        pytest.raises(ValueError, match="only 0 free places"),
+    ):
+        mp.setattr(inj, "place_sources", place)
+        run_injection(
+            online,
+            registered[True],
+            tmp_path / "full",
+            mp,
+            settings=BRIGHT,
+            n_sources=3,
+        )
+    # a move that lands without data again: tried REPLACE_ROUNDS times
+    asked.clear()
+    second[0] = np.array([[16.0, 200.0]])
+    with (
+        pytest.MonkeyPatch.context() as mp,
+        pytest.raises(ValueError, match="after 5 placements"),
+    ):
+        mp.setattr(inj, "place_sources", place)
+        run_injection(
+            online,
+            registered[True],
+            tmp_path / "again",
+            mp,
+            settings=BRIGHT,
+            n_sources=3,
+        )
+    assert len(asked) == 1 + inj.REPLACE_ROUNDS
+
+
 def test_injection_changes_only_injected_samples(online, injected):
     """Only channel-0 raster samples change, never invalid ones, and the
     added counts are the recorded ones."""

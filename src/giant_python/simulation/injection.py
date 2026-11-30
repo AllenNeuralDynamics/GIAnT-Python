@@ -115,6 +115,10 @@ TRUTH_NAME = "injection_truth.h5"
 
 _STREAM_PLACE, _STREAM_EVENTS, _STREAM_PHOTONS, _STREAM_CALIBRATE = 1, 2, 3, 4
 
+REPLACE_ROUNDS = 5
+"""How often sources that the tool placed on pixels without data in the
+calibration stretch are placed anew before the injection gives up."""
+
 
 def _rng(seed: int, *key: int) -> np.random.Generator:
     """An independent generator for one purpose (``key``) of a seed."""
@@ -1834,6 +1838,7 @@ def calibrate_frame_peaks(
     settings: InjectionSettings,
     rng: np.random.Generator,
     device: str = "cpu",
+    strict: bool = True,
 ) -> np.ndarray:
     """How much of an event's peak each source's frames keep.
 
@@ -1847,7 +1852,7 @@ def calibrate_frame_peaks(
     Raises
     ------
     ValueError
-        If a source has no data at its peak pixel.
+        If a source has no data at its peak pixel (``strict``).
 
     Returns
     -------
@@ -1855,7 +1860,8 @@ def calibrate_frame_peaks(
         Per source: the mean, over its events, of the event's largest frame
         value at the source's peak pixel (the path-frame pixel nearest its
         footprint's maximum, :func:`peak_pixels`), in units of
-        ``photon_scale``.
+        ``photon_scale``. With ``strict=False`` a source without data at
+        its peak pixel gets NaN instead of an error.
     """
     period = layout.line_period_s
     n_src = positions.shape[0]
@@ -1930,12 +1936,13 @@ def calibrate_frame_peaks(
         )
     gain = gain / settings.photon_scale
     bad = np.flatnonzero(~(gain > 0))
-    if bad.size:
+    if bad.size and strict:
         raise ValueError(
             f"sources {bad.tolist()} have no data at their peak pixel, so "
             "their frame peaks cannot be calibrated; move them or use "
             "size_reference='tissue'"
         )
+    gain[bad] = np.nan
     return gain
 
 
@@ -2066,6 +2073,48 @@ def _neighbours(ctx: dict, cells: list):
     return ranges
 
 
+def _replace_sources(ctx, plan, bad, attempt, calibrate) -> np.ndarray:
+    """Place the sources ``bad`` anew and calibrate them there.
+
+    A source can be placed on a pixel that has data in every trial's mean
+    image and yet none in the stretch its frame peaks are calibrated on
+    (with online compensation the raster covers such a pixel only part of
+    the time). It is moved to a free candidate pixel, away from every
+    source placed so far (``exclude_px``, the old places of the moved ones
+    included) and from the sources to keep away from, drawn from a stream
+    of its own (the seed, the path and ``attempt``): a path whose sources
+    all calibrate keeps its draws. Returns the moved sources' frame peaks,
+    NaN for those that still have no data; ``plan.positions`` is updated.
+    """
+    s, dmd = ctx["settings"], ctx["dmd"]
+    taken = [plan.positions]
+    if ctx.get("exclude") is not None:
+        taken.append(np.asarray(ctx["exclude"], np.float64).reshape(-1, 2))
+    new, _ = place_sources(
+        np.where(plan.valid, plan.mean_image, np.nan),
+        bad.size,
+        _rng(s.seed, _STREAM_PLACE, dmd, attempt),
+        ctx["placement"],
+        plan.valid,
+        np.vstack(taken),
+    )
+    if new.shape[0] < bad.size:
+        raise ValueError(
+            f"sources {bad.tolist()} have no data at their peak pixel and "
+            f"only {new.shape[0]} free places are left for them; use fewer "
+            "sources or size_reference='tissue'"
+        )
+    log.info(
+        "path %d: %d source(s) without data at their peak pixel placed "
+        "anew (round %d)",
+        dmd,
+        bad.size,
+        attempt,
+    )
+    plan.positions[bad] = new
+    return calibrate(bad, attempt)
+
+
 def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
     """Plan, calibrate and inject one path (see :func:`inject_session`)."""
     s, dmd = ctx["settings"], ctx["dmd"]
@@ -2085,6 +2134,7 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
         options["footprints"],
     )
     ctx["plan"] = plan
+    ctx["exclude"] = options["exclude"]
     n_src = plan.positions.shape[0]
     log.info(
         "path %d: %d sources (%d candidates)", dmd, n_src, plan.n_candidates
@@ -2102,17 +2152,40 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
         lo, hi = trial_lines(
             ref, ctx["first"][cells[0]], ctx["last"][cells[0]]
         )
-        peaks = calibrate_frame_peaks(
-            ref,
-            ctx["aligns"][0],
-            trial_geometry(ref, ctx["aligns"][0], (lo, hi)),
-            plan.positions,
-            plan.trial_shift[0],
-            plan.footprints,
-            s,
-            _rng(s.seed, _STREAM_CALIBRATE, dmd),
-            ctx["device"],
-        )
+        geometry = trial_geometry(ref, ctx["aligns"][0], (lo, hi))
+        # positions that were given stay where they are, and one without
+        # data is an error; a source the tool placed is moved instead
+        placed = options["positions"] is None
+
+        def calibrate(index, *key):
+            """Frame peaks of the sources ``index`` where they are now."""
+            return calibrate_frame_peaks(
+                ref,
+                ctx["aligns"][0],
+                geometry,
+                plan.positions[index],
+                plan.trial_shift[0],
+                [plan.footprints[i] for i in index],
+                s,
+                _rng(s.seed, _STREAM_CALIBRATE, dmd, *key),
+                ctx["device"],
+                strict=not placed,
+            )
+
+        peaks = calibrate(np.arange(n_src))
+        bad = np.flatnonzero(~(peaks > 0))
+        for attempt in range(1, REPLACE_ROUNDS + 1):
+            if not bad.size:
+                break
+            peaks[bad] = _replace_sources(ctx, plan, bad, attempt, calibrate)
+            bad = bad[~(peaks[bad] > 0)]
+        if bad.size:
+            raise ValueError(
+                f"sources {bad.tolist()} have no data at their peak pixel "
+                f"after {REPLACE_ROUNDS} placements, so their frame peaks "
+                "cannot be calibrated; use fewer sources or "
+                "size_reference='tissue'"
+            )
         log.info(
             "path %d: frames keep %.2f of an event's peak (median; "
             "%.2f-%.2f)",
