@@ -843,6 +843,7 @@ def place_sources(
     settings: PlacementSettings = PlacementSettings(),
     valid: Optional[np.ndarray] = None,
     exclude_rc: Optional[np.ndarray] = None,
+    keep_apart_rc: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, int]:
     """Random source positions on labeled pixels, apart from each other.
 
@@ -860,7 +861,13 @@ def place_sources(
     valid : ndarray of bool, optional
         Pixels with data in every trial (default: finite ``mean_im``).
     exclude_rc : ndarray, optional
-        ``(n, 2)`` existing source positions to keep away from.
+        ``(n, 2)`` existing source positions to keep away from
+        (``exclude_px``).
+    keep_apart_rc : ndarray, optional
+        ``(n, 2)`` positions of sources of this placement that are placed
+        already: the new ones keep ``min_separation_px`` from them, as they
+        do from each other. Candidates too near are dropped before any is
+        chosen, so they cannot stand in a free candidate's way.
 
     Returns
     -------
@@ -880,6 +887,9 @@ def place_sources(
     if exclude_rc is not None and len(exclude_rc) and rc.size:
         d, _ = cKDTree(np.asarray(exclude_rc, np.float64)).query(rc)
         rc = rc[d >= settings.exclude_px]
+    if keep_apart_rc is not None and len(keep_apart_rc) and rc.size:
+        d, _ = cKDTree(np.asarray(keep_apart_rc, np.float64)).query(rc)
+        rc = rc[d >= settings.min_separation_px]
     n_cand = int(rc.shape[0])
     chosen: List[np.ndarray] = []
     tree_pts = np.zeros((0, 2))
@@ -2091,21 +2101,16 @@ def _replace_sources(ctx, plan, bad, attempt, calibrate) -> np.ndarray:
     s, dmd = ctx["settings"], ctx["dmd"]
     tried = ctx.setdefault("tried", {}).setdefault(dmd, [])
     tried.append(plan.positions[bad].copy())
-    # every free candidate in random order, apart from each other; then
-    # those far enough from the sources that stay and the places tried
-    pool, _ = place_sources(
+    new, _ = place_sources(
         np.where(plan.valid, plan.mean_image, np.nan),
-        int(plan.valid.size),
+        bad.size,
         _rng(s.seed, _STREAM_PLACE, dmd, attempt),
         ctx["placement"],
         plan.valid,
         ctx.get("exclude"),
+        keep_apart_rc=np.vstack([plan.positions] + tried),
     )
-    pool = np.asarray(pool, np.float64).reshape(-1, 2)
-    if pool.shape[0]:
-        near, _ = cKDTree(np.vstack([plan.positions] + tried)).query(pool)
-        pool = pool[near >= ctx["placement"].min_separation_px]
-    new = pool[: bad.size]
+    new = np.asarray(new, np.float64).reshape(-1, 2)
     if new.shape[0] < bad.size:
         raise ValueError(
             f"sources {bad.tolist()} have no data at their peak pixel and "

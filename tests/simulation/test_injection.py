@@ -246,6 +246,43 @@ def test_place_sources_follow_the_rules():
     assert np.hypot(*(pos - exclude).T).min() >= 8
 
 
+def test_place_sources_keep_apart_from_placed_ones():
+    """Candidates within the minimum distance of sources placed already
+    are dropped before any is chosen: one that is too near cannot stand in
+    the way of a free one behind it."""
+    img = np.full((40, 60), 1.0)
+    img[19:22, 20:41] = 10.0  # a short "dendrite"
+    s = inj.PlacementSettings(min_separation_px=6, edge_px=5, exclude_px=8)
+    placed = np.array([[20.0, 24.0]])
+    for seed in range(8):
+        pos, n_cand = inj.place_sources(
+            img, 10, np.random.default_rng(seed), s, keep_apart_rc=placed
+        )
+        _, n_free = inj.place_sources(img, 10, np.random.default_rng(seed), s)
+        # fewer candidates, and none of the chosen within 6 px of the
+        # placed source or of each other
+        assert 0 < n_cand < n_free and pos.shape[0] >= 1
+        assert np.hypot(*(pos - placed).T).min() >= 6
+        d = np.hypot(*(pos[:, None, :] - pos[None, :, :]).transpose(2, 0, 1))
+        assert len(pos) < 2 or d[np.triu_indices(len(pos), 1)].min() >= 6
+    # with one place wanted and only the pixels 4 and 8 px from the placed
+    # source as candidates, the far one is found whatever the order
+    two = np.full((40, 60), np.nan)
+    two[10:31, 10:51] = 1.0
+    two[19:22, 27:30] = 10.0
+    two[19:22, 31:34] = 10.0
+    for seed in range(8):
+        pos, _ = inj.place_sources(
+            two,
+            1,
+            np.random.default_rng(seed),
+            replace(s, edge_px=0),
+            keep_apart_rc=placed,
+        )
+        assert pos.shape[0] == 1
+        assert np.hypot(*(pos[0] - placed[0])) >= 6
+
+
 def test_align_images_recovers_subpixel_shift():
     """A smooth random image moved by a known shift is found again."""
     from scipy.ndimage import gaussian_filter
@@ -500,11 +537,23 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
     # had no data, the third is free
     pools = [np.array([[16.0, 24.0], [16.0, 200.0], [18.0, 30.0]])]
 
-    def place(mean_im, n, rng, settings=None, valid=None, exclude_rc=None):
-        asked.append((n, exclude_rc))
+    def place(
+        mean_im,
+        n,
+        rng,
+        settings=None,
+        valid=None,
+        exclude_rc=None,
+        keep_apart_rc=None,
+    ):
+        asked.append((n, exclude_rc, keep_apart_rc))
         if len(asked) == 1:  # the path's placement: one where no data is
             return first.copy(), 3
-        return pools[min(len(asked) - 2, len(pools) - 1)], 1
+        # a move: the candidates on offer, less those within 6 px of the
+        # places to keep apart from (place_sources' rule, tested above)
+        pool = pools[min(len(asked) - 2, len(pools) - 1)]
+        far = [np.hypot(*(keep_apart_rc - q).T).min() >= 6 for q in pool]
+        return pool[np.array(far, dtype=bool)][:n], 1
 
     out = tmp_path / "moved"
     with pytest.MonkeyPatch.context() as mp:
@@ -512,8 +561,10 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
         run_injection(
             online, registered[True], out, mp, settings=BRIGHT, n_sources=3
         )
-    # one move, asked for every free candidate; no sources to keep away from
-    assert len(asked) == 2 and asked[1][0] > 3 and asked[1][1] is None
+    # one move of one source; no external sources to keep away from; apart
+    # from the sources that stay and from the place that had no data
+    assert len(asked) == 2 and asked[1][0] == 1 and asked[1][1] is None
+    assert {tuple(q) for q in asked[1][2]} == {tuple(q) for q in first}
     p = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
     np.testing.assert_array_equal(
         p["positions_rc"], [[16.0, 20.0], [18.0, 30.0], [12.0, 27.0]]
@@ -586,6 +637,10 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
     twice = inj.read_truth(tmp_path / "twice" / inj.TRUTH_NAME)["paths"][1]
     np.testing.assert_array_equal(twice["positions_rc"][1], [18.0, 30.0])
     assert len(asked) == 3
+    # the second move keeps apart from the first place too, though no
+    # source is there any more
+    assert (16.0, 200.0) in {tuple(q) for q in asked[2][2]}
+    assert (16.0, 210.0) in {tuple(q) for q in asked[2][2]}
     # moves that land without data every time: after REPLACE_ROUNDS the
     # injection gives up
     asked.clear()
