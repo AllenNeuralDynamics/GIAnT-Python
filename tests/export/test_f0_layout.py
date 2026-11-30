@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import torch
 
+from giant_python.export import f0_layout
 from giant_python.export.f0_layout import (
     HEIGHT_BINS,
     SPLIT_BINS,
@@ -239,7 +240,7 @@ def test_pulse_statistics_recover_the_pulses():
     samples = torch.from_numpy(x.astype(np.int16))[None]
     out = pulse_statistics(samples, nxt)
     single, split = out["height_single"][0], out["height_split"][0]
-    assert out["pairs"][0] == 30 * (per_line - 1)
+    assert out["pairs"][0] == 30 * (per_line - 2)
     n1, n2 = single.sum(), split.sum()
     assert n1 + n2 > 6_000
     # only the pulses of each pair's first slot are counted, and 0.35 of
@@ -250,6 +251,11 @@ def test_pulse_statistics_recover_the_pulses():
     assert abs(mean_height - 5.0 * 22.0) < 3.0
     frac = out["split_fraction"][0]
     assert frac.sum() == n2
+    joint = out["split_joint"][0]
+    assert joint.shape == (f0_layout.JOINT_BINS, SPLIT_BINS)
+    assert np.array_equal(joint.sum(0), frac)
+    width = HEIGHT_BINS // f0_layout.JOINT_BINS
+    assert np.array_equal(joint.sum(1), split.reshape(-1, width).sum(1))
     assert np.abs(frac / n2 - 1 / SPLIT_BINS).max() < 0.02
     # isolated pair-cycles: both slots valid, their neighbours zero
     assert 0.9 < out["pair_cycles"][0] / (out["pairs"][0] * n_cycles) < 1.0
@@ -260,27 +266,60 @@ def test_pulse_statistics_recover_the_pulses():
 
 def test_pairs_next_to_unseen_samples_are_left_out():
     """A line with a sample that is not a raster slot: a pulse split with
-    it would be counted truncated, so the pairs beside the gap are not
-    used."""
+    it would be counted truncated, so the pair before the gap is not used;
+    a pair needs a slot before it, so none starts a run either."""
     rng = np.random.default_rng(2)
-    # one line of six samples; the one at position 3 is not a raster slot
-    slot_line = np.ones(5, dtype=np.int64)
-    slot_pos = np.array([0, 1, 2, 4, 5])
+    # one line of eight samples; the one at position 4 is not a raster slot
+    slot_line = np.ones(7, dtype=np.int64)
+    slot_pos = np.array([0, 1, 2, 3, 5, 6, 7])
     nxt = next_slots(slot_line, slot_pos)
-    assert list(nxt) == [1, 2, -1, 4, -1]
-    x = (rng.random((5, 2000)) < 0.02) * 100
+    assert list(nxt) == [1, 2, 3, -1, 5, 6, -1]
+    x = (rng.random((7, 2000)) < 0.02) * 100
     samples = torch.from_numpy(x.astype(np.int16))[None]
+    # without line ends, a slot without a next ends its run: pairs (1, 2),
+    # (2, 3) and (5, 6); (0, 1) and (4, 5) start a run
     naive = pulse_statistics(samples, nxt)
     assert naive["pairs"][0] == 3
-    out = pulse_statistics(samples, nxt, slot_pos == 0, slot_pos == 5)
-    # (0, 1) only: the sample after 2 and the one before 4 are unseen
-    assert out["pairs"][0] == 1
-    alone = x[2] == 0
-    assert out["pair_cycles"][0] == alone.sum()
-    one = (x[0] > 0) & (x[1] == 0)
-    assert out["height_single"][0].sum() == (one & alone).sum()
-    both = (x[0] > 0) & (x[1] > 0)
-    assert out["height_split"][0].sum() == (both & alone).sum()
+    out = pulse_statistics(samples, nxt, slot_pos == 7)
+    # the sample after 3 is unseen: (2, 3) goes
+    assert out["pairs"][0] == 2
+    alone = (x[0] == 0) & (x[3] == 0)
+    one = (x[1] > 0) & (x[2] == 0)
+    both = (x[1] > 0) & (x[2] > 0)
+    alone2 = x[4] == 0  # the pair (5, 6): slot 4 before it, nothing after it
+    one2 = (x[5] > 0) & (x[6] == 0)
+    both2 = (x[5] > 0) & (x[6] > 0)
+    assert out["pair_cycles"][0] == alone.sum() + alone2.sum()
+    assert (
+        out["height_single"][0].sum()
+        == (one & alone).sum() + (one2 & alone2).sum()
+    )
+    assert (
+        out["height_split"][0].sum()
+        == (both & alone).sum() + (both2 & alone2).sum()
+    )
+
+
+def test_run_starts_are_not_measured():
+    """The sample before a run is not recorded but passes parts of its
+    pulses on: counted on the run's first slot they would look like small
+    unsplit pulses."""
+    rng = np.random.default_rng(6)
+    n_cycles = 6000
+    # the recorded run is the last six samples of a line of eight
+    slot_line = np.ones(8, dtype=np.int64)
+    slot_pos = np.arange(8)
+    full = next_slots(slot_line, slot_pos)
+    x = _shared_pulses(np.full((8, n_cycles), 0.01), full, rng, p_split=0.5)
+    seen = x[2:]  # slots 0 and 1 are not recorded
+    nxt = np.array([1, 2, 3, 4, 5, -1])
+    out = pulse_statistics(torch.from_numpy(seen.astype(np.int16))[None], nxt)
+    assert out["pairs"][0] == 4  # the pair starting the run is not used
+    low = out["height_single"][0][:25].sum() / out["height_single"][0].sum()
+    assert low < 0.02  # the simulated pulses are rarely below 25
+    # the run's first slot alone: many small "pulses"
+    first = seen[0][(seen[0] > 0) & (seen[1] == 0)]
+    assert (first < 25).mean() > 5 * max(low, 0.01)
 
 
 def test_layout_file_marks_line_ends(patched, tmp_path):
@@ -292,7 +331,7 @@ def test_layout_file_marks_line_ends(patched, tmp_path):
     layout, table, _ = patched
     export_layouts(table, tmp_path)
     lay = read_layout(tmp_path / "E1T1DMD1_F0LAYOUT.h5")
-    assert lay["attrs"]["layout_version"] == 2
+    assert lay["attrs"]["layout_version"] == 3
     idx = lay["slots/index"]
     consecutive = next_slots(layout.slot_line, layout.slot_pos)
     nxt, start, end = sharing_slots(layout)
@@ -348,13 +387,13 @@ def test_pulses_are_not_measured_across_jumps():
     # pulses split with probability 0.4 inside each run, none across the jump
     x = _shared_pulses(np.full((8, n_cycles), 0.01), nxt, rng, p_split=0.4)
     samples = torch.from_numpy(x.astype(np.int16))[None]
-    out = pulse_statistics(samples, nxt, start, end)
-    assert out["pairs"][0] == 6
+    out = pulse_statistics(samples, nxt, end)
+    assert out["pairs"][0] == 4  # two per run: none starts a run
     n1, n2 = out["height_single"][0].sum(), out["height_split"][0].sum()
     assert abs(n2 / (n1 + n2) - 0.4) < 0.07
     # counting the jump as a pair adds a slot whose pulses are never split
     naive = pulse_statistics(samples, next_slots(slot_line, slot_pos))
-    assert naive["pairs"][0] == 7
+    assert naive["pairs"][0] == 6
     m1, m2 = naive["height_single"][0].sum(), naive["height_split"][0].sum()
     assert m2 / (m1 + m2) < n2 / (n1 + n2)
 
@@ -376,10 +415,193 @@ def test_pulse_statistics_without_dim_pairs():
     x = _shared_pulses(np.full((400, 4000), 0.005), nxt, rng, p_split=0.0)
     out = pulse_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt)
     n1, n2 = out["height_single"][0].sum(), out["height_split"][0].sum()
-    assert out["pairs"][0] == 380 and n1 > 5000 and n2 / (n1 + n2) < 0.01
+    assert out["pairs"][0] == 360 and n1 > 5000 and n2 / (n1 + n2) < 0.01
     rate = (n1 + n2) / out["pair_cycles"][0]
     assert abs(n2 / (n1 + n2) - rate) < 0.004  # the coincidences
     none = pulse_statistics(
         torch.zeros((1, 3, 10), dtype=torch.int16), np.full(3, -1)
     )
     assert none["pairs"][0] == 0 and none["height_single"].sum() == 0
+
+
+def _bursts(rate, nxt, rng, lengths=(0.5, 0.35, 0.12, 0.03)):
+    """Samples ``(slots, cycles)`` of events that occupy 1-4 consecutive
+    slots with the given probabilities, every part 40 + 10 x its place in
+    the burst (so that a part tells where in its burst it is)."""
+    n_slots, n_cycles = rate.shape
+    out = np.zeros((n_slots, n_cycles))
+    counts = rng.poisson(rate)
+    s, c = np.nonzero(counts)
+    s, c = np.repeat(s, counts[s, c]), np.repeat(c, counts[s, c])
+    length = rng.choice(4, s.size, p=lengths) + 1
+    slot = s.copy()
+    for k in range(4):
+        on = (length > k) & (slot >= 0)
+        np.add.at(out, (slot[on], c[on]), 40 + 10 * k)
+        slot = np.where(slot >= 0, nxt[np.maximum(slot, 0)], -1)
+    return out
+
+
+def test_burst_cells():
+    """The type of a burst: its length, total and, for two samples, the
+    smaller part's share."""
+    from giant_python.export.f0_layout import N_CELLS, burst_cells
+
+    assert N_CELLS == 162
+    one = burst_cells(np.array([[35], [100], [405], [9000]]))
+    assert one.tolist() == [3, 10, 40, 40]
+    two = burst_cells(np.array([[10, 90], [90, 10], [50, 50], [300, 400]]))
+    assert two.tolist() == [41 + 15, 41 + 15, 41 + 17, 41 + 30 * 3 + 2]
+    assert burst_cells(np.array([[100, 100, 100]])).tolist() == [134 + 6]
+    assert burst_cells(np.array([[250, 250, 250, 250]])).tolist() == [161]
+    assert burst_cells(np.zeros((0, 2))).shape == (0,)
+
+
+def test_burst_library_and_counts_by_stratum(patched, tmp_path):
+    """The library's counts are the events' length distribution and its
+    examples are whole events, part by part; the counts by stratum tell
+    events whose rate follows brightness from events at a constant rate;
+    the file holds both."""
+    from giant_python.export.f0_layout import (
+        BURST_EXAMPLES,
+        N_CELLS,
+        STRATA_EDGES,
+        burst_cells,
+        burst_statistics,
+    )
+
+    rng = np.random.default_rng(3)
+    n_lines, per_line, n_cycles = 16, 40, 6000
+    slot_line = np.repeat(np.arange(1, n_lines + 1), per_line)
+    slot_pos = np.tile(np.arange(per_line), n_lines)
+    nxt = next_slots(slot_line, slot_pos)
+    # lines of four brightnesses (events per sample) and four bright lines
+    levels = np.array([0.006, 0.016, 0.033, 0.066, 1.0])
+    level = levels[np.minimum((slot_line - 1) // 3, 4)]
+    x = _bursts(np.repeat(level[:, None], n_cycles, 1), nxt, rng)
+    # events at one rate everywhere: one sample of 60
+    extra = rng.random(x.shape) < 0.002
+    x = x + 60 * extra
+    x[7, :100] = INVALID_SAMPLE
+    out = burst_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt)
+    counts = out["burst_counts"][0]
+    assert counts[:4].sum() > 5000
+    assert counts[4] < 0.01 * counts[:4].sum()
+    for n in range(1, 5):
+        kept = out["burst_examples"][0, n - 1]
+        assert kept == min(BURST_EXAMPLES, counts[n - 1])
+        parts = out[f"burst_{n}"][0, :kept]
+        assert parts.shape[1] == n and (parts > 0).all()
+        # almost all are one event: part k is 40 + 10 k, or the one of 60
+        clean = (parts == 40 + 10 * np.arange(n)).all(1)
+        if n == 1:
+            clean |= parts[:, 0] == 60
+        # (a long burst is more often two events that touch)
+        assert clean.mean() > (0.9 if n < 3 else 0.7)
+        assert (out[f"burst_{n}"][0, kept:] == 0).all()
+        cells = out[f"burst_cell_{n}"][0, :kept]
+        np.testing.assert_array_equal(cells, burst_cells(parts))
+    # strata: the mean sample rises, the bright lines are not counted
+    free, mean = out["strata_free"][0], out["strata_mean"][0]
+    assert out["strata_edges"].tolist() == list(STRATA_EDGES)
+    assert out["strata_bursts"].shape == (1, len(STRATA_EDGES) - 1, N_CELLS)
+    used = free > 2e5
+    assert used.sum() >= 4 and (np.diff(mean[used]) > 0).all()
+    assert mean[used].max() < 8 and free.sum() <= 12 * 35 * n_cycles
+    rate = out["strata_bursts"][0][used] / free[used][:, None]
+    # one-sample events of 40 follow the mean; those of 60 do not
+    photon = rate[:, 4] / mean[used]
+    assert photon.max() < 1.2 * photon.min()
+    np.testing.assert_allclose(rate[:, 6], 0.002, rtol=0.2)
+    assert out["strata_longer"][0].sum() < 0.02 * out["strata_bursts"].sum()
+    # nothing without dim chains
+    bright = burst_statistics(
+        torch.from_numpy(x[slot_line > 12].astype(np.int16))[None],
+        next_slots(slot_line[slot_line > 12], slot_pos[slot_line > 12]),
+    )
+    assert bright["strata_free"].sum() == 0
+    assert bright["burst_counts"].sum() == 0
+    # the layout file carries the library and the tables
+    _, table, _ = patched
+    export_layouts(table, tmp_path)
+    lay = read_layout(tmp_path / "E1T1DMD1_F0LAYOUT.h5")
+    assert lay["photon/burst_counts"].shape == (2, 5)
+    assert lay["photon/burst_3"].shape == (2, BURST_EXAMPLES, 3)
+    assert lay["photon/burst_cell_2"].shape == (2, BURST_EXAMPLES)
+    assert lay["photon/strata_bursts"].shape == (2, 8, N_CELLS)
+    assert lay["photon/level_moments"].shape == (2, 18, 9)
+    assert lay["photon/level_revisits"] in (0, 1)
+    assert lay["attrs"]["burst_level"] == 2.0
+
+
+def _level_case(rng, visits, n_cycles=3000):
+    """A raster whose pixels are sampled ``visits`` times per cycle, on
+    lines of two brightnesses that change together from cycle to cycle,
+    and the moments its events have per unit of mean."""
+    per_line, n_pairs = 60, 24
+    n_lines = n_pairs * visits
+    slot_line = np.repeat(np.arange(1, n_lines + 1), per_line)
+    slot_pos = np.tile(np.arange(per_line), n_lines)
+    pair = (slot_line - 1) // visits
+    pixel = pair * per_line + slot_pos
+    nxt = next_slots(slot_line, slot_pos)
+    rate = np.where(pair % 2 == 0, 0.05, 0.4)[:, None]
+    if visits > 1:  # brightness that changes slowly: both visits see it
+        wave = 1 + 0.6 * np.sin(np.arange(n_cycles) / 40.0)
+        rate = rate * wave[None, :]
+    else:
+        rate = np.repeat(rate, n_cycles, 1)
+    x = _bursts(rate, nxt, rng)
+    lengths = np.array([0.5, 0.35, 0.12, 0.03])
+    parts = 40.0 + 10 * np.arange(4)
+    total = sum(lengths[n] * parts[: n + 1].sum() for n in range(4))
+    want = np.zeros(9)
+    for k in range(4):
+        want[k] = sum(
+            lengths[n] * (parts[: n + 1 - k] * parts[k : n + 1]).sum()
+            for n in range(k, 4)
+        )
+    return x, nxt, pixel, slot_line, want / total
+
+
+@pytest.mark.parametrize("visits", [2, 1])
+def test_level_statistics_measure_the_events(visits):
+    """The moments by level are those of the events, per unit of mean, at
+    every brightness, also where the brightness changes between cycles
+    (two visits per cycle) and for a raster without second visits."""
+    from giant_python.export.f0_layout import LEVEL_EDGES, level_statistics
+
+    rng = np.random.default_rng(5 + visits)
+    x, nxt, pixel, line, want = _level_case(rng, visits)
+    x[3, :50] = INVALID_SAMPLE
+    out = level_statistics(
+        torch.from_numpy(x.astype(np.int16))[None], nxt, pixel, line
+    )
+    assert out["level_revisits"] == (1 if visits > 1 else 0)
+    assert out["level_edges"].tolist() == list(LEVEL_EDGES)
+    n = out["level_samples"][0]
+    full = np.flatnonzero(n > 2e5)
+    assert full.size >= 2
+    mean = out["level_mean"][0][full]
+    assert mean.min() < 8 and mean.max() > 20
+    per_mean = out["level_moments"][0][full] / mean[:, None]
+    np.testing.assert_allclose(per_mean[:, 0], want[0], rtol=0.03)
+    np.testing.assert_allclose(per_mean[:, 1], want[1], rtol=0.06)
+    np.testing.assert_allclose(per_mean[:, 2], want[2], rtol=0.15)
+    assert np.abs(per_mean[:, 4:]).max() < 0.03 * want[0]
+    # zeros: no event covers the sample
+    cover = 0.5 + 0.35 * 2 + 0.12 * 3 + 0.03 * 4
+    total = 0.5 * 40 + 0.35 * 90 + 0.12 * 150 + 0.03 * 220
+    dim = full[np.argmin(mean)]
+    zero = np.exp(-out["level_mean"][0][dim] / total * cover)
+    assert abs(out["level_zero"][0][dim] - zero) < 0.03
+    if visits > 1:  # against the next cycle, the changing brightness counts
+        naive = x.astype(np.float64).var(1).sum() / x.sum() * x.shape[1]
+        assert naive > 1.15 * want[0]
+    empty = level_statistics(
+        torch.zeros((1, 4, 10), dtype=torch.int16),
+        np.full(4, -1),
+        np.arange(4),
+        np.ones(4, dtype=np.int64),
+    )
+    assert empty["level_samples"].sum() == 0

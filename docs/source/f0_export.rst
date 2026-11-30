@@ -316,6 +316,33 @@ dataset                        shape, type            content
 ``photon/height_single``       (channel, 1024) int64  heights of pulses that fell into one sample
 ``photon/height_split``        (channel, 1024) int64  heights of pulses split between two samples
 ``photon/split_fraction``      (channel, 20) int64    share of a split pulse in the earlier sample
+``photon/split_joint``         (channel, 64, 20)      split events by height (bins of 16 raw units) and
+                               int64                  share in the earlier sample
+``photon/burst_counts``        (channel, 5) int64     bursts of 1, 2, 3 and 4 samples, and longer ones
+``photon/burst_1`` ...         (channel, 8192,        examples of the bursts of each length: their samples
+``photon/burst_4``             length) int16          in scan order
+``photon/burst_examples``      (channel, 4) int64     examples kept of each length (further rows are 0)
+``photon/burst_cell_1`` ...    (channel, 8192) int16  the type (cell) of each example
+``photon/burst_cell_4``
+``photon/strata_edges``        (9,)                   edges of the brightness strata of dim chains (mean
+                                                      sample, raw units)
+``photon/strata_free``         (channel, 8) int64     samples of each stratum in which a burst could have
+                                                      started
+``photon/strata_mean``         (channel, 8)           mean sample of each stratum
+``photon/strata_bursts``       (channel, 8, 162)      bursts of each stratum by cell
+                               int64
+``photon/strata_longer``       (channel, 8) int64     bursts of more than four samples
+``photon/level_edges``         (19,)                  edges of the brightness levels (mean sample, raw
+                                                      units)
+``photon/level_samples``       (channel, 18) int64    pairs of observations of each level
+``photon/level_mean``          (channel, 18)          mean sample of each level
+``photon/level_zero``          (channel, 18)          share of zeros
+``photon/level_moments``       (channel, 18, 9)       variance of a sample and its covariance with the 1st
+                                                      to 8th sample after it on the line (raw units
+                                                      squared)
+``photon/level_revisits``      uint8                  1 if the moments are measured against the next visit
+                                                      of the same pixels within the cycle, 0 if against
+                                                      the next cycle
 ``photon/pairs``               (channel,) int64       dim pairs used
 ``photon/pair_cycles``         (channel,) int64       their cycles in which the pair was isolated
 =============================  =====================  ======================================================
@@ -344,28 +371,105 @@ of a line is split between them (:doc:`reg_stats`), where the scan runs on
 from a pixel to its neighbour: across a jump to another part of the raster
 (from one ROI to the next) consecutive samples share nothing (on the GFP
 recording 847983 they correlate by -0.01, against 0.17-0.22 for neighbouring
-pixels), so ``slots/next`` links neighbouring pixels only. The histograms are
-measured on dim pairs ``(a, b)`` of consecutive slots, both zero in at least
-95% of their cycles (attribute ``dim_zero_share``), so that two pulses
-rarely coincide. Brighter pairs are never used: a recording without dim
-pairs gets empty histograms, and its pulses have to be taken from another
-recording of the same microscope.
-A cycle in which ``a`` is not zero, while the samples before ``a`` and after
-``b`` on the line are zero, holds one whole pulse that arrived in ``a``, of
-height ``x_a + x_b``; it is split when ``b`` is not zero either, by ``x_a /
-(x_a + x_b)``. Only the earlier slot's pulses are counted, because a split
-pulse of the later slot leaves the pair. The share of split pulses among the
-counted ones, ``sum(height_split) / (sum(height_single) +
-sum(height_split))``, is then the probability that a pulse is split,
-whatever the rates of the two slots and whether or not the pair ends its
-line. A pair next to a sample that is not a raster slot is not used (a pulse
-split with that sample would be counted truncated). A pulse of ``a`` that
-coincides with one of ``b``'s own is counted as one split pulse of their
-summed height; the share of such coincidences among the counted pulses is
-about the pulse rate per pair cycle, ``(sum(height_single) +
-sum(height_split)) / pair_cycles``. On 780125 (channel 1):
-1.8 million pulses, half of them split, the unsplit ones 116 and the split
-ones 149 raw units high on average, the split fraction close to uniform.
+pixels), so ``slots/next`` links neighbouring pixels only.
+
+The histograms are measured on dim pairs ``(a, b)`` of consecutive slots,
+both zero in at least 95% of their cycles (attribute ``dim_zero_share``), so
+that unrelated pulses rarely coincide. Brighter pairs are never used: a
+recording without dim pairs gets empty histograms, and its pulses have to be
+taken from another recording of the same microscope. A cycle in which ``a``
+is not zero, while the samples before ``a`` and after ``b`` on the line are
+zero, holds one whole event that arrived in ``a``, of height ``x_a + x_b``;
+it is split when ``b`` is not zero either, by ``x_a / (x_a + x_b)``. Only
+the earlier slot's events are counted, because a split one of the later slot
+leaves the pair. The share of split events among the counted ones,
+``sum(height_split) / (sum(height_single) + sum(height_split))``, is then
+the probability that an event reaches into the next sample, whatever the
+rates of the two slots. The sample before ``a`` must be a slot: at the start
+of a run the sample before it is not recorded but still passes parts of its
+pulses on (a fifth of the "unsplit pulses" measured there are below half a
+pulse). The sample after ``b`` must be a slot or not exist; a pair next to a
+sample that is not a raster slot is not used.
+
+*What the events are.* The acquisition zeroes events below half a photon
+count, so no event inside a run has a total below about 50 raw units; a
+count is about 105. Unsplit events peak there (100-120 raw units). Split
+events are of two kinds, which ``photon/split_joint`` keeps apart: one pulse
+on the boundary between the samples, at any fraction, and two pulses, one in
+each sample, with about twice the height. Three in ten split events have a
+total above 150 raw units on 847983 and 780125, against one in ten of the
+unsplit ones. On 780125 (channel 1): half of the events reach into the next
+sample, the unsplit ones 118 and the split ones 147 raw units high on
+average. An event of ``a`` that coincides with an unrelated pulse of ``b``
+is counted as split too; the share of such coincidences among the counted
+events is about the pulse rate per pair cycle, ``(sum(height_single) +
+sum(height_split)) / pair_cycles``.
+
+*Bursts.* Some events are longer than two samples: on 847983 about 4% of
+them span three, several times what unrelated pulses would give, and they
+carry a fifth of the covariance of consecutive samples (measured directly,
+that covariance is 23 per unit mean at the dimmest pairs; pulses confined to
+two samples give 19). The pair histograms cannot hold them, because a pair
+is counted only when the samples around it are zero. The library
+``photon/burst_1`` ... ``burst_4`` therefore keeps whole events as they were
+recorded: a burst starts in a slot whose sample is not zero while the sample
+before it is zero, and runs on along the line until a sample is zero. It is
+taken from chains of six consecutive slots whose mean sample is below 2 raw
+units (attribute ``burst_level``; about one event in a hundred samples), so
+that unrelated events rarely touch, and holds up to 8 192 examples of each
+length, spread evenly over those found; ``burst_counts`` gives how often
+each length occurs there.
+
+*Photon events and background.* Not every event is a photon of the tissue.
+Some occur at a rate that does not depend on brightness: on 847983 and
+780125 about 900 to 1 400 per million samples in either channel, most of
+them 60-110 raw units in total, against a photon peak at 100-120. They are a
+sixth of the events of the dimmest samples and a hundredth at 10 raw units
+per sample, so the variance of a sample per unit mean rises from 125 raw
+units at the dimmest samples to 133 where photon events dominate, and a
+library taken from dim samples is a mixture of the two. ``photon/strata_*``
+lets a reader separate them. Chains are grouped into strata by their mean
+sample (0 to 8 raw units; brighter ones are not counted), and the isolated
+bursts of each stratum are counted by type. A burst's type (cell) is its
+length and total, and for two samples also the smaller part's share:
+
+=======  ========================================================  ========
+Samples  Bins                                                      Cells
+=======  ========================================================  ========
+1        total in steps of 10 raw units (41 bins)                  0-40
+2        total in steps of 20 (31 bins) x share of the smaller     41-133
+         part in thirds of 0 to 0.5 (cell = 41 + 3 x total bin +
+         share bin)
+3        total in steps of 50 (17 bins)                            134-150
+4        total in steps of 100 (11 bins)                           151-161
+=======  ========================================================  ========
+
+The last total bin of each length holds every larger total. Over the strata,
+the rate of a cell per sample (``strata_bursts / strata_free``) rises in
+proportion to ``strata_mean`` for photon events and is constant for the
+background; unrelated events that touch add a term in its square. The
+simulator fits the three and draws photon events at the rates it is given
+and background events at their own. A chain's stratum is its mean over every
+second block of eight cycles, and its bursts are counted in the other
+blocks, then the other way round: a chain is then not placed among the dim
+ones because it happened to have few events where they are counted.
+
+*Brightness.* ``photon/level_*`` gives the variance of a sample and its
+covariance with the eight samples after it on the line, for chains grouped
+by their mean sample (0.5 to 256 raw units in steps of a factor of 1.41).
+With events that add up, both are proportional to the mean. They are so up
+to about 10 raw units per sample, once the background is counted. Beyond
+that, where more than a tenth of the samples are not zero, the recordings
+have more of both: at 70 raw units per sample (0.5 events), 3% more variance
+per unit mean than the events give, 17% more covariance with the next
+sample, and covariance that reaches five samples on (847983; 780125 is
+alike). The simulator does not model this; the table is kept to measure it.
+The moments are measured against a second observation of the same tissue,
+so that brightness which changes with brain motion is not counted: the next
+visit of the same pixels within the cycle (6.6 ms later on 847983), or, for
+a raster that samples each pixel once per cycle, the same slots one cycle
+later (``level_revisits``). On 847983 the variance measured against the
+next cycle (28 ms) is higher by 1% at the brightest level.
 
 Differences from the MATLAB exporter
 ------------------------------------

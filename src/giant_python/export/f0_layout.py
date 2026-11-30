@@ -16,8 +16,11 @@ imaging path, ``<stem>_F0LAYOUT.h5``:
   with it) and how the trial's frames were formed
   (frame lines, kernel, the frames' motion, the registration window);
 * each slot's mean and share of zeros, per channel;
-* the single-photon pulses of the trial: histograms of the pulse heights and
-  of how a pulse is split between a sample and the next one on its line.
+* the events of the trial: a library of measured bursts (one to four
+  consecutive non-zero samples), how often each type of burst occurs at
+  different brightness, the variance and covariance of consecutive samples
+  by brightness, and histograms of the pulse heights and of how a pulse is
+  split between a sample and the next one on its line.
 
 :func:`reference_frames` forms registered frames from such a file and the
 samples of its slots. It states what the file means and is checked against
@@ -48,7 +51,7 @@ from ..io.slap2_raster import INVALID_SAMPLE
 
 log = logging.getLogger(__name__)
 
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 """Version of the file layout."""
 
 HEIGHT_BINS = 1024
@@ -57,6 +60,11 @@ units, the last bin holding every larger one."""
 
 SPLIT_BINS = 20
 """Bins of the split-fraction histogram over (0, 1)."""
+
+JOINT_BINS = 64
+"""Height bins of the joint histogram of split pulses: bin ``i`` holds the
+heights ``i * HEIGHT_BINS / JOINT_BINS + 1 .. (i + 1) * HEIGHT_BINS /
+JOINT_BINS`` (16 raw units each), the last one every larger height."""
 
 DIM_ZERO_SHARE = 0.95
 """A pair of consecutive samples counts as dim when both are zero in at
@@ -71,6 +79,60 @@ MIN_PAIR_CYCLES = 100
 
 PAIR_CHUNK = 2048
 """Pairs whose samples are compared at once."""
+
+BURST_MAX = 4
+"""Longest burst kept in the library, in samples."""
+
+BURST_EXAMPLES = 8192
+"""Most examples kept of each burst length, per channel."""
+
+BURST_LEVEL = 2.0
+"""Examples of bursts are kept from chains whose mean sample is below this
+(raw units; about one event in 100 samples), where unrelated events rarely
+touch (they would be read as one longer burst)."""
+
+STRATA_EDGES = (0.0, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0)
+"""Edges of the brightness strata of the burst counts: a chain's mean sample
+in raw units. Brighter chains are not counted."""
+
+BURST_BLOCK = 8
+"""Cycles per block. A chain's level is its mean over every second block and
+its bursts are counted in the other blocks, then the other way round, so
+that a chain is not placed among the dim ones because it happened to have
+few events where they are counted."""
+
+MIN_BLOCK_CYCLES = 50
+"""A chain needs this many valid cycles in the blocks that give its level."""
+
+CELL_STEPS = (10, 20, 50, 100)
+"""Step of the total (raw units) in the cells of bursts of 1, 2, 3 and 4
+samples (:func:`burst_cells`)."""
+
+CELL_BINS = (41, 31, 17, 11)
+"""Bins of the total for each length; the last holds every larger total."""
+
+CELL_SHARES = 3
+"""Bins of the smaller part's share of a burst of two samples."""
+
+_CELL_COUNTS = (CELL_BINS[0], CELL_BINS[1] * CELL_SHARES, *CELL_BINS[2:])
+
+N_CELLS = sum(_CELL_COUNTS)
+"""Number of burst cells."""
+
+LEVEL_EDGES = tuple(float(0.5 * 2 ** (i / 2)) for i in range(19))
+"""Edges of the brightness levels of the sample moments: a chain's mean
+sample, 0.5 to 256 raw units in steps of a factor of the square root of
+2."""
+
+LEVEL_LAGS = 8
+"""The sample moments reach this many samples along the line."""
+
+LEVEL_CHUNK = 1024
+"""Chains whose samples are compared at once."""
+
+MIN_REVISITS = 1000
+"""With fewer chains whose pixels are visited again within the cycle, the
+sample moments are measured against the next cycle."""
 
 _REGISTERED = "_REGISTERED_DOWNSAMPLED-"
 
@@ -174,27 +236,36 @@ def slot_statistics(samples) -> dict:
     return out
 
 
-def pulse_statistics(
-    samples, nxt: np.ndarray, line_start=None, line_end=None
-) -> dict:
+def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
     """Single-photon pulses measured on dim pairs of consecutive samples.
 
     A photon's pulse falls into one sample, or is split between a sample
     and the next one on its line. For a pair of consecutive slots ``(a,
     b)`` that is dim (:data:`DIM_ZERO_SHARE`), a cycle in which ``a`` is
     non-zero, while the samples before ``a`` and after ``b`` on the line
-    are zero, holds one whole pulse that arrived in ``a``: its height is
+    are zero, holds one whole event that arrived in ``a``: its height is
     ``x_a + x_b``, and it is split when ``b`` is non-zero too, by the
-    fraction ``x_a / (x_a + x_b)``. Only the pulses of the earlier slot are
+    fraction ``x_a / (x_a + x_b)``. Only the events of the earlier slot are
     counted: one of the later slot that is split leaves the pair. The
-    share of split pulses among the counted ones is therefore the
-    probability that a pulse is split, whatever the two slots' rates.
+    share of split events among the counted ones is therefore the
+    probability that an event reaches into the next sample, whatever the
+    two slots' rates.
 
-    A line can hold samples that are not raster slots (their positions are
-    gaps in ``slot_pos``), and a pulse can be split with such a sample
-    unseen. A pair is therefore used only when the sample before ``a`` and
-    the one after ``b`` are either slots or do not exist, because ``a``
-    starts or ``b`` ends the line.
+    Split events are of two kinds, which the joint histogram of height and
+    fraction keeps apart: one pulse on the boundary between the two
+    samples (any fraction, the height of an unsplit pulse), and two pulses,
+    one in each sample (about twice the height, a fraction near one half).
+    On two recordings three in ten split events are of the second kind, far
+    more than chance coincidences; they carry most of the covariance of
+    consecutive samples.
+
+    The sample before ``a`` must be a slot: where a run of samples starts
+    (the line's first sample, or after a jump of the scan) the sample
+    before it is not recorded but still passes parts of its pulses on, and
+    they would be counted as small pulses of ``a``. The sample after ``b``
+    must be a slot or not exist (``b`` ends its run): a line can hold
+    samples that are not raster slots, and a pulse split with one would be
+    counted truncated.
 
     Parameters
     ----------
@@ -203,26 +274,31 @@ def pulse_statistics(
         concerned, -32768 where invalid.
     nxt : ndarray of int
         Each slot's next slot on its line, -1 for none
-        (:func:`giant_python.registration.stats.gain.next_slots`).
-    line_start, line_end : ndarray of bool, optional
-        Whether each slot is the first, or the last, sample of its line.
-        Default: a slot that no slot precedes starts its line and one that
-        none follows ends it (lines of raster slots only).
+        (:func:`sharing_slots`, or
+        :func:`giant_python.registration.stats.gain.next_slots` for lines of
+        neighbouring raster pixels only).
+    line_end : ndarray of bool, optional
+        Whether nothing follows each slot that could share a pulse with it
+        (:func:`sharing_slots`). Default: a slot without a next ends its
+        run.
 
     Returns
     -------
     dict
         Per channel: ``height_single`` and ``height_split`` ``(channels,
         HEIGHT_BINS)`` int64 histograms of the heights of the unsplit and
-        the split pulses of the pairs' earlier slots, ``split_fraction``
-        ``(channels, SPLIT_BINS)`` int64,
+        the split events of the pairs' earlier slots, ``split_fraction``
+        ``(channels, SPLIT_BINS)`` int64, ``split_joint`` ``(channels,
+        JOINT_BINS, SPLIT_BINS)`` int64 (split events by height and
+        fraction; its sums over either axis are the two histograms before),
         ``pairs`` (dim pairs used) and ``pair_cycles`` (their cycles in
         which the pair was isolated), each ``(channels,)``. Without dim
         pairs the histograms are empty: the recording's pulses cannot be
-        measured this way, and brighter pairs, in which two pulses often
-        coincide, are not used instead. Among the counted pulses, the share
-        that are two coinciding pulses is about the pulse rate per pair
-        cycle, ``(sum(height_single) + sum(height_split)) / pair_cycles``.
+        measured this way, and brighter pairs, in which unrelated pulses
+        often coincide, are not used instead. Among the counted events, the
+        share that are two unrelated pulses is about the pulse rate per
+        pair cycle, ``(sum(height_single) + sum(height_split)) /
+        pair_cycles``.
     """
     import torch
 
@@ -233,10 +309,9 @@ def pulse_statistics(
     prev = np.full(n_slots, -1, dtype=np.int64)
     prev[second] = first
     before, after = prev[first], nxt[second]
-    # the pair's outer neighbours must be seen, or not exist
-    seen = np.ones(first.size, dtype=bool)
-    if line_start is not None:
-        seen &= (before >= 0) | np.asarray(line_start, dtype=bool)[first]
+    # the sample before the pair must be seen; the one after it must be
+    # seen or not exist
+    seen = before >= 0
     if line_end is not None:
         seen &= (after >= 0) | np.asarray(line_end, dtype=bool)[second]
     first, second = first[seen], second[seen]
@@ -245,6 +320,7 @@ def pulse_statistics(
         "height_single": np.zeros((n_ch, HEIGHT_BINS), np.int64),
         "height_split": np.zeros((n_ch, HEIGHT_BINS), np.int64),
         "split_fraction": np.zeros((n_ch, SPLIT_BINS), np.int64),
+        "split_joint": np.zeros((n_ch, JOINT_BINS, SPLIT_BINS), np.int64),
         "pairs": np.zeros(n_ch, np.int64),
         "pair_cycles": np.zeros(n_ch, np.int64),
     }
@@ -304,7 +380,358 @@ def pulse_statistics(
             out["split_fraction"][ch] += (
                 torch.bincount(bins, minlength=SPLIT_BINS).cpu().numpy()
             )
+            tall = (height[split].clamp(1, HEIGHT_BINS) - 1) * JOINT_BINS
+            tall = tall // HEIGHT_BINS
+            both = torch.bincount(
+                tall * SPLIT_BINS + bins, minlength=JOINT_BINS * SPLIT_BINS
+            )
+            out["split_joint"][ch] += (
+                both.reshape(JOINT_BINS, SPLIT_BINS).cpu().numpy()
+            )
         out["pair_cycles"][ch] = cycles
+    return out
+
+
+def burst_cells(parts: np.ndarray) -> np.ndarray:
+    """The type of each burst, for counting how often each type occurs.
+
+    A burst of one sample is typed by its total in steps of 10 raw units
+    (41 bins, the last holding every larger total); a burst of two by its
+    total in steps of 20 (31 bins) and by the smaller part's share of it
+    (three equal bins over 0 to 0.5); a burst of three by its total in
+    steps of 50 (17 bins); a burst of four in steps of 100 (11 bins). The
+    cells are numbered in that order: 0-40, 41-133 (total bin x 3 + share
+    bin), 134-150 and 151-161.
+
+    Parameters
+    ----------
+    parts : ndarray
+        ``(bursts, length)`` samples of bursts of one length (1-4).
+
+    Returns
+    -------
+    ndarray of int64
+        ``(bursts,)`` cell of each burst.
+    """
+    parts = np.asarray(parts, dtype=np.float64)
+    n = parts.shape[1]
+    total = parts.sum(1)
+    first = int(np.sum(_CELL_COUNTS[: n - 1]))
+    bins = (total // CELL_STEPS[n - 1]).astype(np.int64)
+    bins = np.clip(bins, 0, CELL_BINS[n - 1] - 1)
+    if n != 2:
+        return first + bins
+    share = parts.min(1) / np.maximum(total, 1e-9)
+    part = np.minimum((share * 2 * CELL_SHARES).astype(np.int64), 2)
+    return first + bins * CELL_SHARES + part
+
+
+def _keep_bursts(out: dict, ch: int, found: list) -> None:
+    """Store up to ``BURST_EXAMPLES`` of the bursts found of each length,
+    spread evenly over them, with their cells."""
+    for n, items in enumerate(found, start=1):
+        if not items:
+            continue
+        parts = np.concatenate([p for p, _ in items])
+        cell = np.concatenate([c for _, c in items])
+        if parts.shape[0] == 0:
+            continue
+        keep = min(BURST_EXAMPLES, parts.shape[0])
+        pick = np.linspace(0, parts.shape[0] - 1, keep).round().astype(int)
+        out[f"burst_{n}"][ch, :keep] = parts[pick]
+        out[f"burst_cell_{n}"][ch, :keep] = cell[pick]
+        out["burst_examples"][ch, n - 1] = keep
+
+
+def _count_bursts(out, ch, xs, ok, use, edges, found, sums) -> None:
+    """Count the bursts of one chunk of chains in the cycles ``use``; the
+    chains' levels come from their other cycles."""
+    import torch
+
+    n_s = int(edges.numel())
+    rest = ok & ~use
+    n_rest = rest.sum(1)
+    level = (sum(xs) * rest).sum(1).to(torch.float64)
+    level = level / (len(xs) * n_rest.clamp(min=1))
+    stratum = torch.bucketize(level, edges, right=True)
+    stratum[n_rest < MIN_BLOCK_CYCLES] = n_s
+    st = stratum.cpu().numpy()
+    inside = st < n_s
+    lib = inside & (level.cpu().numpy() < BURST_LEVEL)
+    good = ok & use
+    free = good & (xs[0] == 0)
+
+    def per_stratum(values):
+        """Sum the chains' values by stratum."""
+        v = values.to(torch.float64).cpu().numpy()
+        return np.bincount(st[inside], weights=v[inside], minlength=n_s)
+
+    out["strata_free"][ch] += per_stratum(free.sum(1)).astype(np.int64)
+    sums[0] += per_stratum((xs[1] * good).sum(1))
+    sums[1] += per_stratum(good.sum(1))
+    going = free & (xs[1] > 0)
+    going &= torch.from_numpy(inside).to(free.device)[:, None]
+    for n in range(1, BURST_MAX + 1):
+        ends = going & (xs[n + 1] == 0)
+        if ends.any():
+            rows, cols = torch.nonzero(ends, as_tuple=True)
+            parts = torch.stack([x[rows, cols] for x in xs[1 : n + 1]], 1)
+            parts = parts.cpu().numpy()
+            rows = rows.cpu().numpy()
+            cell = burst_cells(parts)
+            np.add.at(out["strata_bursts"][ch], (st[rows], cell), 1)
+            keep = lib[rows]
+            out["burst_counts"][ch, n - 1] += int(keep.sum())
+            found[n - 1].append((parts[keep].astype(np.int16), cell[keep]))
+        going = going & (xs[n + 1] > 0)
+    longer = going.sum(1)
+    out["strata_longer"][ch] += per_stratum(longer).astype(np.int64)
+    out["burst_counts"][ch, BURST_MAX] += int(longer.cpu().numpy()[lib].sum())
+
+
+def burst_statistics(samples, nxt: np.ndarray) -> dict:
+    """The events of a recording: a library of bursts of consecutive
+    non-zero samples, and how often each type of burst occurs at different
+    brightness.
+
+    The acquisition records an event of the detector as one to a few
+    consecutive non-zero samples: one pulse, alone or on the boundary of two
+    samples, and groups of pulses that follow each other (two in three in a
+    hundred events span three samples on two recordings, far more than
+    unrelated pulses would). What matters to the noise of a frame is how an
+    event's parts are divided between consecutive samples, so the library
+    keeps whole bursts as they were recorded, by length.
+
+    A burst starts in a slot whose sample is non-zero while the sample
+    before it is zero, and runs on along the line until a sample is zero.
+    Bursts are taken from chains of six consecutive slots (the one before
+    the start and five from it), in cycles where all six are valid. Bursts
+    longer than :data:`BURST_MAX` are counted only.
+
+    Not every event is a photon of the tissue: some occur at a rate that
+    does not depend on brightness, and they are smaller (on 847983 about
+    1 300 per million samples, mostly 60-110 raw units in total, against a
+    photon peak at 100-120). They make up a sixth of the events of the
+    dimmest chains and a hundredth at 10 raw units per sample, so a library
+    of dim chains alone misstates the photon events. The counts by stratum
+    let a reader separate the two: per type of burst
+    (:func:`burst_cells`), the rate rises linearly with the stratum's mean
+    for photon events and is constant for the others.
+
+    A chain's stratum is its mean sample over every second block of
+    :data:`BURST_BLOCK` cycles; its bursts are counted in the other blocks,
+    and then the other way round. Examples are kept from chains below
+    :data:`BURST_LEVEL`.
+
+    Parameters
+    ----------
+    samples : torch.Tensor of int16
+        ``(channels, slots, cycles)`` raw samples, -32768 where invalid.
+    nxt : ndarray of int
+        Each slot's sharing partner (:func:`sharing_slots`), -1 for none.
+
+    Returns
+    -------
+    dict
+        ``burst_counts`` ``(channels, BURST_MAX + 1)`` int64: bursts of 1
+        to ``BURST_MAX`` samples and longer ones in the chains below
+        ``BURST_LEVEL``; ``burst_examples`` ``(channels, BURST_MAX)``
+        int64: examples kept of each length; ``burst_1`` ... ``burst_4``:
+        ``(channels, BURST_EXAMPLES, length)`` int16, the samples of the
+        kept bursts in scan order, spread evenly over those found (rows
+        beyond ``burst_examples`` are 0); ``burst_cell_1`` ...
+        ``burst_cell_4``: ``(channels, BURST_EXAMPLES)`` int16, their
+        cells; ``strata_edges`` ``(strata + 1,)``; ``strata_free``
+        ``(channels, strata)`` int64: samples in which a burst could have
+        started (the sample before zero, all six valid); ``strata_mean``
+        ``(channels, strata)``: mean sample of the starting slots in the
+        counted cycles; ``strata_bursts`` ``(channels, strata, cells)``
+        int64: bursts by cell; and ``strata_longer`` ``(channels,
+        strata)`` int64: bursts longer than ``BURST_MAX``.
+    """
+    import torch
+
+    n_ch, n_slots, n_cycles = samples.shape
+    nxt = np.asarray(nxt, dtype=np.int64)
+    prev = np.full(n_slots, -1, dtype=np.int64)
+    prev[nxt[nxt >= 0]] = np.flatnonzero(nxt >= 0)
+    n_s = len(STRATA_EDGES) - 1
+    out = {
+        "burst_counts": np.zeros((n_ch, BURST_MAX + 1), np.int64),
+        "burst_examples": np.zeros((n_ch, BURST_MAX), np.int64),
+        "strata_edges": np.asarray(STRATA_EDGES, dtype=np.float64),
+        "strata_free": np.zeros((n_ch, n_s), np.int64),
+        "strata_mean": np.zeros((n_ch, n_s), np.float64),
+        "strata_bursts": np.zeros((n_ch, n_s, N_CELLS), np.int64),
+        "strata_longer": np.zeros((n_ch, n_s), np.int64),
+    }
+    for n in range(1, BURST_MAX + 1):
+        out[f"burst_{n}"] = np.zeros((n_ch, BURST_EXAMPLES, n), np.int16)
+        out[f"burst_cell_{n}"] = np.zeros((n_ch, BURST_EXAMPLES), np.int16)
+    # chains: the slot before the start, the start and the four after it
+    chain = [prev, np.arange(n_slots)]
+    for _ in range(BURST_MAX):
+        last = chain[-1]
+        chain.append(np.where(last >= 0, nxt[np.maximum(last, 0)], -1))
+    starts = np.flatnonzero(np.all([c >= 0 for c in chain], axis=0))
+    dev = samples.device
+    edges = torch.tensor(STRATA_EDGES[1:], dtype=torch.float64, device=dev)
+    odd = (torch.arange(n_cycles, device=dev) // BURST_BLOCK) % 2 == 1
+    for ch in range(n_ch):
+        found = [[] for _ in range(BURST_MAX)]
+        sums = [np.zeros(n_s), np.zeros(n_s)]
+        for a in range(0, starts.size, PAIR_CHUNK):
+            sel = starts[a : a + PAIR_CHUNK]
+            xs = [
+                samples[ch, torch.from_numpy(c[sel]).to(dev)].to(torch.int32)
+                for c in chain
+            ]
+            ok = xs[0] != INVALID_SAMPLE
+            for x in xs[1:]:
+                ok &= x != INVALID_SAMPLE
+            for use in (odd, ~odd):
+                _count_bursts(out, ch, xs, ok, use, edges, found, sums)
+        out["strata_mean"][ch] = sums[0] / np.maximum(sums[1], 1)
+        _keep_bursts(out, ch, found)
+    return out
+
+
+def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
+    """Chains of a slot and the :data:`LEVEL_LAGS` slots after it, and the
+    chains of the same pixels' next visits within the cycle.
+
+    Returns
+    -------
+    chain, other : list of ndarray
+        ``chain[k]``: the k-th slot after each starting slot; ``other[k]``:
+        the slot of that pixel's next visit, the visits forming a chain of
+        their own. ``other`` is None where fewer than
+        :data:`MIN_REVISITS` chains are visited again (a raster that
+        samples each pixel once per cycle); ``chain`` then holds every
+        chain.
+    """
+    n = nxt.size
+    chain = [np.arange(n)]
+    for _ in range(LEVEL_LAGS):
+        last = chain[-1]
+        chain.append(np.where(last >= 0, nxt[np.maximum(last, 0)], -1))
+    whole = np.all([c >= 0 for c in chain], axis=0)
+    order = np.lexsort((line, pixel))
+    same = pixel[order][1:] == pixel[order][:-1]
+    again = np.full(n, -1, dtype=np.int64)
+    again[order[:-1][same]] = order[1:][same]
+    other = [np.where(c >= 0, again[np.maximum(c, 0)], -1) for c in chain]
+    fine = whole & np.all([o >= 0 for o in other], axis=0)
+    for k in range(LEVEL_LAGS):
+        fine &= nxt[np.maximum(other[k], 0)] == other[k + 1]
+    if fine.sum() >= MIN_REVISITS:
+        return [c[fine] for c in chain], [o[fine] for o in other]
+    return [c[whole] for c in chain], None
+
+
+def level_statistics(
+    samples, nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray
+) -> dict:
+    """Variance of a sample and its covariance with the samples after it on
+    the line, by local brightness.
+
+    With events that add up, both are proportional to the mean. On two
+    recordings they rise faster at bright samples (where more than a tenth
+    of the samples are non-zero): from the dimmest to the brightest
+    samples of 847983, by 3% (variance), a quarter (covariance with the
+    next sample) and more beyond. This table records it.
+
+    The moments are measured against a second observation of the same
+    tissue, so that brightness that changes with brain motion does not
+    count: the next visit of the same pixels within the cycle (some
+    milliseconds later), or, for a raster that samples each pixel once per
+    cycle, the same slots one cycle later. With ``x`` and ``y`` the two
+    observations of a slot and of the k-th slot after it, the covariance is
+    the mean of ``x0 xk + y0 yk - x0 yk - y0 xk`` over two (the two visits
+    may differ by a constant factor, which is taken from their means).
+    Chains are grouped by the mean of their samples over the trial.
+
+    Parameters
+    ----------
+    samples : torch.Tensor of int16
+        ``(channels, slots, cycles)`` raw samples, -32768 where invalid.
+    nxt : ndarray of int
+        Each slot's sharing partner (:func:`sharing_slots`), -1 for none.
+    pixel, line : ndarray of int
+        Each slot's pixel and line within the cycle.
+
+    Returns
+    -------
+    dict
+        ``level_edges`` ``(levels + 1,)``; ``level_samples`` ``(channels,
+        levels)`` int64: pairs of observations; ``level_mean`` and
+        ``level_zero`` ``(channels, levels)``: mean sample and share of
+        zeros; ``level_moments`` ``(channels, levels, LEVEL_LAGS + 1)``:
+        variance of a sample and covariance with the 1st to 8th sample
+        after it (raw units squared; 0 without samples); and
+        ``level_revisits`` (scalar uint8): 1 if the second observation is
+        the next visit within the cycle, 0 if the next cycle.
+    """
+    import torch
+
+    n_ch = samples.shape[0]
+    nxt = np.asarray(nxt, dtype=np.int64)
+    chain, other = _second_visits(nxt, np.asarray(pixel), np.asarray(line))
+    shift = 0 if other is not None else 1
+    if other is None:
+        other = chain
+    n_l = len(LEVEL_EDGES) - 1
+    out = {
+        "level_edges": np.asarray(LEVEL_EDGES, dtype=np.float64),
+        "level_samples": np.zeros((n_ch, n_l), np.int64),
+        "level_mean": np.zeros((n_ch, n_l), np.float64),
+        "level_zero": np.zeros((n_ch, n_l), np.float64),
+        "level_moments": np.zeros((n_ch, n_l, LEVEL_LAGS + 1), np.float64),
+        "level_revisits": np.uint8(shift == 0),
+    }
+    dev = samples.device
+    edges = torch.tensor(LEVEL_EDGES, dtype=torch.float64, device=dev)
+    for ch in range(n_ch):
+        acc = np.zeros((n_l, LEVEL_LAGS + 4))
+        for a in range(0, chain[0].size, LEVEL_CHUNK):
+            sl = slice(a, a + LEVEL_CHUNK)
+            xs = [samples[ch, torch.from_numpy(c[sl]).to(dev)] for c in chain]
+            ys = [samples[ch, torch.from_numpy(c[sl]).to(dev)] for c in other]
+            if shift:
+                xs = [x[:, :-shift] for x in xs]
+                ys = [y[:, shift:] for y in ys]
+            ok = xs[0] != INVALID_SAMPLE
+            for v in xs[1:] + ys:
+                ok &= v != INVALID_SAMPLE
+            zeros = ((xs[0] == 0) & ok).sum(1) + ((ys[0] == 0) & ok).sum(1)
+            xs = [x.to(torch.float64) * ok for x in xs]
+            ys = [y.to(torch.float64) * ok for y in ys]
+            n = ok.sum(1)
+            sx = sum(x.sum(1) for x in xs)
+            sy = sum(y.sum(1) for y in ys)
+            level = (sx + sy) / (2 * len(xs) * n.clamp(min=1))
+            b = torch.bucketize(level, edges, right=True) - 1
+            good = (b >= 0) & (b < n_l) & (n >= MIN_PAIR_CYCLES)
+            good &= (sx > 0) & (sy > 0)
+            ratio = torch.ones_like(sx) if shift else sx / sy.clamp(min=1e-9)
+            cols = [n.to(torch.float64), (xs[0] + ys[0]).sum(1) / 2]
+            cols.append(zeros.to(torch.float64) / 2)
+            for k in range(LEVEL_LAGS + 1):
+                within = (xs[0] * xs[k]).sum(1) + (ys[0] * ys[k]).sum(1)
+                across = (xs[0] * ys[k]).sum(1) * ratio
+                across = across + (ys[0] * xs[k]).sum(1) / ratio.clamp(1e-9)
+                cols.append((within - across) / 2)
+            vals = torch.stack(cols, 1)[good].cpu().numpy()
+            bins = b[good].cpu().numpy()
+            for j in range(vals.shape[1]):
+                acc[:, j] += np.bincount(
+                    bins, weights=vals[:, j], minlength=n_l
+                )
+        n = np.maximum(acc[:, 0], 1)
+        out["level_samples"][ch] = acc[:, 0].astype(np.int64)
+        out["level_mean"][ch] = acc[:, 1] / n
+        out["level_zero"][ch] = acc[:, 2] / n
+        out["level_moments"][ch] = acc[:, 3:] / n[:, None]
     return out
 
 
@@ -371,7 +798,7 @@ def trial_layout(
     plane = layout.line_fast_z[layout.slot_line - 1] == former.z_idx
     at = np.minimum(np.searchsorted(ids, layout.slot_pixel), ids.size - 1)
     slots = np.flatnonzero(plane & (ids[at] == layout.slot_pixel))
-    nxt_all, line_start, line_end = sharing_slots(layout)
+    nxt_all, _, line_end = sharing_slots(layout)
     renumber = np.full(layout.slot_line.size, -1, dtype=np.int64)
     renumber[slots] = np.arange(slots.size)
     nxt = nxt_all[slots]
@@ -380,8 +807,11 @@ def trial_layout(
     stats = slot_statistics(
         samples[:, torch.from_numpy(slots).to(samples.device)]
     )
-    pulses = pulse_statistics(
-        samples, np.where(plane, nxt_all, -1), line_start, line_end
+    shared = np.where(plane, nxt_all, -1)
+    pulses = pulse_statistics(samples, shared, line_end)
+    pulses.update(burst_statistics(samples, shared))
+    pulses.update(
+        level_statistics(samples, shared, layout.slot_pixel, layout.slot_line)
     )
     p = layout.lines_per_cycle
     dt = int(source.dt)
@@ -410,6 +840,7 @@ def trial_layout(
         "unlit_masked": bool(al["unlit_masked"]),
         "compensated": False,
         "dim_zero_share": DIM_ZERO_SHARE,
+        "burst_level": BURST_LEVEL,
     }
     return {
         "attrs": attrs,
