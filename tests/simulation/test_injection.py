@@ -101,10 +101,107 @@ def test_draw_events_respect_edges_dead_time_and_classes():
     assert len(none) == 0
 
 
+def _draw_events_before_sync(n_sources, first, last, period, s, rng):
+    """The event draws as they were before ``sync_share`` existed (the
+    loop of ``draw_events`` at GIAnT-Python a673714, kept here as the
+    reference): source, onset line and size class of every event."""
+    edge = s.edge_s / period
+    lo, hi = float(first) + edge, float(last) - edge
+    mean_gap = 1.0 / s.rate_hz / period
+    dead = s.min_interval_s / period
+    n_draw = int((hi - lo) / (mean_gap + dead) * 1.5) + 20
+    src, onset, classes = [], [], []
+    for j in range(n_sources):
+        while True:
+            gaps = rng.exponential(mean_gap, n_draw) + dead
+            gaps[0] -= dead
+            t = lo + np.cumsum(gaps)
+            if t[-1] > hi:
+                break
+            n_draw *= 2
+        t = t[t <= hi]
+        cls = rng.choice(len(s.size_classes), t.size, p=s.weights)
+        src.append(np.full(t.size, j))
+        onset.append(t)
+        classes.append(cls)
+    return np.concatenate(src), np.concatenate(onset), np.concatenate(classes)
+
+
+def test_draw_events_with_common_onsets():
+    """``sync_share`` gives every source the onsets of one common train
+    beside its own: the common ones are in every source, the dead time
+    holds, the rate is about kept, and a share of 0 changes no draw."""
+    period = 1e-4
+    s = inj.InjectionSettings(rate_hz=2.0, min_interval_s=0.1, edge_s=0.5)
+    args = (60, 1.0, 600001.0, period)  # a minute
+    plain = inj.draw_events(*args, s, np.random.default_rng(3))
+    # a share of 0 draws what the tool drew before the option existed:
+    # the same generator calls in the same order (the default setting, a
+    # high rate without dead time, weighted size classes)
+    for setting, n_src, seed in (
+        (s, 60, 3),
+        (replace(s, rate_hz=40.0, min_interval_s=0.0), 7, 11),
+        (replace(s, class_weights=(1, 1, 1, 1, 1, 5)), 12, 5),
+    ):
+        got = inj.draw_events(
+            n_src, *args[1:], setting, np.random.default_rng(seed)
+        )
+        src, onset, cls = _draw_events_before_sync(
+            n_src, *args[1:], setting, np.random.default_rng(seed)
+        )
+        np.testing.assert_array_equal(got.source, src)
+        np.testing.assert_array_equal(got.onset_line, onset)
+        np.testing.assert_array_equal(got.size_class, cls)
+        assert len(got) > 100
+    rate0 = len(plain) / 60 / 59.0
+
+    def common_onsets(ev, n):
+        """Onsets that every one of the n sources has."""
+        t, counts = np.unique(ev.onset_line, return_counts=True)
+        return t[counts == n]
+
+    assert common_onsets(plain, 60).size == 0
+    for share in (0.5, 1.0):
+        ev = inj.draw_events(
+            *args, replace(s, sync_share=share), np.random.default_rng(3)
+        )
+        both = common_onsets(ev, 60)
+        assert both.size > 20
+        for j in range(60):
+            t = ev.onset_line[ev.source == j]
+            assert np.all(np.diff(t) >= 0.1 / period - 1e-6)
+            in_common = np.isin(t, both).mean()
+            if share == 1.0:
+                assert in_common == 1.0
+            else:
+                assert 0.35 < in_common < 0.7
+        rate = len(ev) / 60 / 59.0
+        assert rate == pytest.approx(rate0, rel=0.12)
+        if share == 1.0:  # one train, sixty times, with sizes of their own
+            assert len(ev) == 60 * both.size
+            first = ev.size_class[ev.source == 0]
+            second = ev.size_class[ev.source == 1]
+            assert np.any(first != second)
+    # an own onset never falls within the dead time of a common one
+    ev = inj.draw_events(
+        *args, replace(s, sync_share=0.5), np.random.default_rng(3)
+    )
+    both = common_onsets(ev, 60)
+    own = ev.onset_line[~np.isin(ev.onset_line, both)]
+    k = np.searchsorted(both, own)
+    gap = np.minimum(
+        np.abs(both[np.minimum(k, both.size - 1)] - own),
+        np.abs(own - both[np.maximum(k - 1, 0)]),
+    )
+    assert gap.min() >= 0.1 / period - 1e-6
+
+
 def test_settings_reject_bad_values():
     """Invalid settings raise."""
     with pytest.raises(ValueError):
         inj.InjectionSettings(rise_s=0.03)
+    with pytest.raises(ValueError):
+        inj.InjectionSettings(sync_share=1.5)
     with pytest.raises(ValueError):
         inj.InjectionSettings(class_weights=(1.0, 2.0))
     with pytest.raises(ValueError):
