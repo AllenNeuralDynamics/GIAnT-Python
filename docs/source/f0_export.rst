@@ -290,8 +290,19 @@ every registered trial and path of a trial table, what fixes that linear map
 and the photon statistics of the samples, in ``<stem>_F0LAYOUT.h5`` (about
 1 MB, 10 s per trial on the CPU) next to the registered movie or in
 ``--out``. It reads the raw recording and the alignment file; the movie is
-not needed. Only registrations without online compensation are supported;
-others are reported as failed.
+not needed.
+
+Registrations that undid the online motion correction (``giant register
+--compensate-online``) are supported from version 4 of the file
+(``layout_version``). There a sample is not placed at its slot's raster
+pixel: it is moved by its line's online offset less the frame's own, rows
+following y and columns x, and left out if that lies outside the window. The
+file then also holds the offsets of every line of its cycles and each
+frame's own offset (``lines/x``, ``lines/y_eff``, ``frames/ref_xy``; root
+attributes ``compensated`` and ``y_lead``). ``reference_frames`` states the
+rule and is checked against registration's movies with and without
+compensation. Version 3 files (registrations without compensation) are still
+read.
 
 Arrays are in NumPy's orientation. Lines are one-based; cycles, pixel
 positions and slot indices are zero-based.
@@ -303,7 +314,15 @@ dataset                        shape, type            content
 ``frames/motion``              (frame, 2) float64     the frames' row and column motion (NaN: no frame)
 ``slots/line``                 (slot,) int32          line within the cycle on which the slot is sampled
 ``slots/pos``                  (slot,) int32          position of the slot among its line's samples
-``slots/pixel``                (slot,) int32          the slot's raw pixel, an index into ``pixels``
+``frames/ref_xy``              (frame, 2) int16       compensated registrations: the online offset [x, y]
+                                                      each frame mostly saw
+``lines/x``, ``lines/y_eff``   (line,) int16          compensated registrations: the online x offset and
+                                                      the y on the DMD of every line of the cycles
+                                                      ``cycle0 ... cycle0 + n_cycles - 1`` (index: line -
+                                                      1 - ``cycle0`` x ``lines_per_cycle``)
+``slots/pixel``                (slot,) int32          the slot's raw pixel, an index into ``pixels`` (-1
+                                                      in a compensated file if no sample lands there)
+``slots/row``, ``slots/col``   (slot,) int32          the slot's raster pixel in the registration window
 ``slots/next``                 (slot,) int32          the slot that shares photon pulses with it: the one
                                                       sampled right after it on its line, if that is a
                                                       neighbouring pixel (-1: none)
@@ -315,7 +334,9 @@ dataset                        shape, type            content
 ``slots/mean``                 (channel, slot)        mean of the slot's valid samples over the trial
 ``slots/zero_share``           (channel, slot)        share of its valid samples that are 0
 ``slots/valid_share``          (channel, slot)        share of its samples that are valid
-``pixels/row``                 (pixel,) int32         the raw pixel's row in the registration window
+``pixels/row``                 (pixel,) int32         the row in the registration window of a raw pixel
+                                                      that frames report (compensated: every pixel that a
+                                                      sample can land on)
 ``pixels/col``                 (pixel,) int32         its column
 ``photon/height_single``       (channel, 1024) int64  heights of pulses that fell into one sample
 ``photon/height_split``        (channel, 1024) int64  heights of pulses split between two samples
