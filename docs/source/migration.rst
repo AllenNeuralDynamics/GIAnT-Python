@@ -104,8 +104,10 @@ They are neither lazy HDF5 proxies nor independent immutable snapshots.
 Mutating shared storage can affect other views; serialization may stack
 arrays and does not promise zero-copy writing.
 
-``io.experiment_summary.read_summary(path)`` returns ``ExperimentSummary`` and
-``write_summary(summary, path)`` accepts that model and returns ``None``.
+``io.experiment_summary.read_summary(path)`` returns ``ExperimentSummary``,
+from BandSILo's files and raster SILo's (column-major, with its own fields
+as the model's optional attributes), and ``write_summary(summary, path)``
+accepts that model, writes BandSILo's row-major schema, and returns ``None``.
 Both functions are also exported by ``giant_python.io``.
 ``ExperimentSummary.from_h5`` / ``to_h5`` delegate to these canonical functions.
 
@@ -121,7 +123,8 @@ Acquisition line indexes are one-based; summary spatial coordinates are
 zero-based ``[z, y, x]``. ``PathSummary.z_depths`` maps to ``Z_depths`` on disk.
 See :doc:`file_formats` for complete shapes, MATLAB layout decoding, annotation
 coordinate flags and motion-sign provenance; see :doc:`traces` for temporal
-output interpretation. External per-trial summaries are not Python outputs.
+output interpretation. BandSILo does not write per-trial summaries; raster
+SILo does (:doc:`silo`).
 
 Staging example
 ---------------

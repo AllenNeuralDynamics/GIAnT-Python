@@ -30,7 +30,7 @@ API (GET; used by the page): ``/api/meta``, ``/api/sources?path=``,
 ``/api/trial?path=&trial=`` (JSON),
 ``/api/frame?path=&trial=&t=&avg=&kernel=`` (float32 layers x valid
 pixels), ``/api/trace?path=&trial=&r=&c=&rad=&kernel=`` (float32 layers x
-frames; ``kernel`` exporter or matched, default ``--kernel``),
+frames; ``kernel`` exporter, matched or exact, default ``--kernel``),
 ``/api/progress?key=``.
 """
 
@@ -117,8 +117,19 @@ class Store:
                     f"runs have different paths: {runs[0].name} "
                     f"{self.paths}, {r.name} {r.paths}"
                 )
+            # the movie is read once, as the first run's activity channel
+            # with the trial loader's defaults (trial._settings)
+            for key, default in (("numChannels", 2), ("activityChannel", 1)):
+                v0, v = runs[0].param(key, default), r.param(key, default)
+                if int(v) != int(v0):
+                    raise ValueError(
+                        f"runs differ in {key}: {runs[0].name} {v0}, "
+                        f"{r.name} {v}"
+                    )
         self._cache: OrderedDict = OrderedDict()
         self._loading: dict = {}
+        # one trial-path loads at a time: each needs a whole movie in memory
+        self._load_slot = threading.Semaphore(1)
         self._lock = threading.Lock()
         self.progress: dict = {}
 
@@ -277,7 +288,8 @@ class Store:
                 ev.wait()
                 continue
             try:
-                tr = self._load(d, t)
+                with self._load_slot:
+                    tr = self._load(d, t)
                 with self._lock:
                     self._cache[key] = tr
                     while len(self._cache) > self.cache_trials:
@@ -516,12 +528,13 @@ def add_arguments(p) -> None:
     )
     p.add_argument(
         "--kernel",
-        choices=("matched", "exporter"),
+        choices=("matched", "exporter", "exact"),
         default="matched",
         help="how SILo's 200 Hz traces become the movie's 80 Hz "
         "frames: matched (default; sqrt(dt80^2 - dt200^2), for the "
-        "200 Hz frames' own smoothing), or the exporter's weights (the "
-        "movie's dt); the page switches between them",
+        "200 Hz frames' own smoothing), the exporter's weights (the "
+        "movie's dt), or exact (r x200 + (1 - r) exporter's, r = "
+        "(dt200/dt80)^2); the page switches between them",
     )
     p.add_argument(
         "--cache-trials",

@@ -88,6 +88,34 @@ def _check_numbers(params) -> None:
             raise ValueError(f"{name} must not be negative")
 
 
+def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
+    """The frames a trial's F0 image averages: those kept (not discarded
+    for motion), less ``trim_s`` seconds at each end, where the baseline
+    fit is biased (``round(trim_s * analyze_hz)`` frames, halves rounded
+    up as MATLAB does); all kept frames when the trim would leave none
+    (GIAnT-MATLAB's ``F0imTrim_s``, ``processAllTrials_Async.m``).
+
+    Parameters
+    ----------
+    discard : array_like of bool, shape (frames,)
+    trim_s : float
+    analyze_hz : float
+        Frame rate of the trial's frames.
+
+    Returns
+    -------
+    ndarray of bool, shape (frames,)
+    """
+    keep = ~np.asarray(discard, dtype=bool).ravel()
+    # MATLAB's round (half away from zero), as the spine readout's trim
+    n_trim = int(math.floor(float(trim_s) * float(analyze_hz) + 0.5))
+    trimmed = keep.copy()
+    if n_trim > 0:
+        trimmed[:n_trim] = False
+        trimmed[max(trimmed.size - n_trim, 0) :] = False
+    return trimmed if trimmed.any() else keep
+
+
 @dataclass(frozen=True)
 class SolverParams:
     """Parameters of the subproblem solver.
@@ -313,6 +341,10 @@ class Subproblem:
         (the F0 network's, mapped by
         :func:`~giant_python.extraction.raster.baseline_map.map_baseline`),
         for ``SolverParams.baseline_mode`` other than 'fit'.
+    f0_frames : ndarray of bool, shape (frames,) or None
+        Frames over which the solver averages each pixel's final baseline
+        (``SubproblemResult.f0_image``; :func:`f0_image_frames`); None: no
+        F0 image.
     """
 
     y: np.ndarray
@@ -324,6 +356,7 @@ class Subproblem:
     row0: int = 0
     col0: int = 0
     baseline: np.ndarray | None = None
+    f0_frames: np.ndarray | None = None
     _coords: tuple | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:

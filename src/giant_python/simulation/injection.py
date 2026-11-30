@@ -115,6 +115,10 @@ TRUTH_NAME = "injection_truth.h5"
 
 _STREAM_PLACE, _STREAM_EVENTS, _STREAM_PHOTONS, _STREAM_CALIBRATE = 1, 2, 3, 4
 
+REPLACE_ROUNDS = 5
+"""How often sources that the tool placed on pixels without data in the
+calibration stretch are placed anew before the injection gives up."""
+
 
 def _rng(seed: int, *key: int) -> np.random.Generator:
     """An independent generator for one purpose (``key``) of a seed."""
@@ -145,6 +149,17 @@ class InjectionSettings:
         rate_hz)``). 0 injects nothing.
     min_interval_s : float
         Dead time after each event of a source.
+    sync_share : float
+        Share (0 to 1) of the events that come at onsets common to all
+        sources of a path and trial: one train with ``sync_share`` of the
+        rate is given to every source, and each source's own train has the
+        rest. Sizes stay independent. A source's own event within the dead
+        time of a common one is dropped, and the dead time weighs more on
+        the slower of the two trains, so the mean rate and the share of a
+        source's events that are common are close to the nominal ones, not
+        equal to them (at 2 Hz and 0.1 s: rates within 7%, shares of 0.32,
+        0.53 and 0.77 for 0.25, 0.5 and 0.75). 0 (default): every source
+        on its own.
     edge_s : float
         Event onsets keep at least this distance from the trial's first and
         last line.
@@ -193,6 +208,7 @@ class InjectionSettings:
     class_weights: Optional[Tuple[float, ...]] = None
     rate_hz: float = 1.0
     min_interval_s: float = 0.1
+    sync_share: float = 0.0
     edge_s: float = 0.25
     tau_s: float = 0.024
     rise_s: float = 0.0
@@ -228,6 +244,10 @@ class InjectionSettings:
             (
                 min(self.rate_hz, self.min_interval_s, self.edge_s) < 0,
                 "rate_hz, min_interval_s, edge_s must be >= 0",
+            ),
+            (
+                not 0 <= self.sync_share <= 1,
+                "sync_share must lie between 0 and 1",
             ),
             (
                 self.tau_s <= 0 or not 0 <= self.rise_s < self.tau_s,
@@ -426,6 +446,12 @@ def draw_events(
     ``edge_s`` are dropped. Sizes are drawn independently from the size
     classes.
 
+    With ``sync_share`` above 0 one such train, at that share of the rate,
+    is drawn first and given to every source (the same onsets, each
+    source's sizes its own); the sources' own trains have the rest of the
+    rate, and an own onset within the dead time of a common one is dropped.
+    With a share of 0 the draws are those of a setting without it.
+
     Parameters
     ----------
     n_sources : int
@@ -454,16 +480,34 @@ def draw_events(
     dead = settings.min_interval_s / line_period_s
     span = hi - lo
     n_draw = int(span / (mean_gap + dead) * 1.5) + 20
-    parts = []
-    for j in range(n_sources):
+
+    def train(mean, n):
+        """Onsets of one renewal train and the draw size it needed."""
         while True:
-            gaps = rng.exponential(mean_gap, n_draw) + dead
+            gaps = rng.exponential(mean, n) + dead
             gaps[0] -= dead
             t = lo + np.cumsum(gaps)
             if t[-1] > hi:
-                break
-            n_draw *= 2
-        t = t[t <= hi]
+                return t[t <= hi], n
+            n *= 2
+
+    share = float(settings.sync_share)
+    common = np.zeros(0)
+    if share > 0:
+        common, n_draw = train(mean_gap / share, n_draw)
+    parts = []
+    for j in range(n_sources):
+        if share < 1:
+            t, n_draw = train(mean_gap / (1.0 - share), n_draw)
+        else:
+            t = np.zeros(0)
+        if common.size:
+            if t.size:  # an own onset within the dead time gives way
+                k = np.searchsorted(common, t)
+                after = np.abs(common[np.minimum(k, common.size - 1)] - t)
+                before = np.abs(t - common[np.maximum(k - 1, 0)])
+                t = t[np.minimum(after, before) >= dead]
+            t = np.sort(np.concatenate([t, common]))
         cls = rng.choice(
             len(settings.size_classes), t.size, p=settings.weights
         )
@@ -799,6 +843,7 @@ def place_sources(
     settings: PlacementSettings = PlacementSettings(),
     valid: Optional[np.ndarray] = None,
     exclude_rc: Optional[np.ndarray] = None,
+    keep_apart_rc: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, int]:
     """Random source positions on labeled pixels, apart from each other.
 
@@ -816,7 +861,13 @@ def place_sources(
     valid : ndarray of bool, optional
         Pixels with data in every trial (default: finite ``mean_im``).
     exclude_rc : ndarray, optional
-        ``(n, 2)`` existing source positions to keep away from.
+        ``(n, 2)`` existing source positions to keep away from
+        (``exclude_px``).
+    keep_apart_rc : ndarray, optional
+        ``(n, 2)`` positions of sources of this placement that are placed
+        already: the new ones keep ``min_separation_px`` from them, as they
+        do from each other. Candidates too near are dropped before any is
+        chosen, so they cannot stand in a free candidate's way.
 
     Returns
     -------
@@ -836,6 +887,9 @@ def place_sources(
     if exclude_rc is not None and len(exclude_rc) and rc.size:
         d, _ = cKDTree(np.asarray(exclude_rc, np.float64)).query(rc)
         rc = rc[d >= settings.exclude_px]
+    if keep_apart_rc is not None and len(keep_apart_rc) and rc.size:
+        d, _ = cKDTree(np.asarray(keep_apart_rc, np.float64)).query(rc)
+        rc = rc[d >= settings.min_separation_px]
     n_cand = int(rc.shape[0])
     chosen: List[np.ndarray] = []
     tree_pts = np.zeros((0, 2))
@@ -1681,7 +1735,8 @@ def expected_frames(
     The model's expected counts are formed into frames at ``frame_lines``
     as SILo's extraction forms them at ``hz`` (kernel ``ceil(line rate /
     hz)`` lines, the samples exactly at its reach and the recording's
-    invalid samples left out) and resampled with the
+    invalid samples, and those behind the DMD curtain, left out) and
+    resampled with the
     registration's motion into the path frame (the trial frame moved by
     ``shift_rc``; see :func:`~giant_python.simulation.render.
     iter_registered_frames`).
@@ -1727,7 +1782,8 @@ def expected_frames(
         samples[-1][model.slots[:, None], (cyc - c0)[None, :]] = (
             model.expected(cyc).T
         )
-    orig = read_raster_samples(layout, (c0, c1))
+    # as extraction reads them: samples behind the DMD curtain are invalid
+    orig = read_raster_samples(layout, (c0, c1), mask_unlit=True)
     samples[-1][orig[channel] == INVALID_SAMPLE] = INVALID_SAMPLE
     samples[0][orig[0] == INVALID_SAMPLE] = INVALID_SAMPLE
     del orig
@@ -1792,6 +1848,7 @@ def calibrate_frame_peaks(
     settings: InjectionSettings,
     rng: np.random.Generator,
     device: str = "cpu",
+    strict: bool = True,
 ) -> np.ndarray:
     """How much of an event's peak each source's frames keep.
 
@@ -1805,7 +1862,7 @@ def calibrate_frame_peaks(
     Raises
     ------
     ValueError
-        If a source has no data at its peak pixel.
+        If a source has no data at its peak pixel (``strict``).
 
     Returns
     -------
@@ -1813,7 +1870,8 @@ def calibrate_frame_peaks(
         Per source: the mean, over its events, of the event's largest frame
         value at the source's peak pixel (the path-frame pixel nearest its
         footprint's maximum, :func:`peak_pixels`), in units of
-        ``photon_scale``.
+        ``photon_scale``. With ``strict=False`` a source without data at
+        its peak pixel gets NaN instead of an error.
     """
     period = layout.line_period_s
     n_src = positions.shape[0]
@@ -1888,12 +1946,13 @@ def calibrate_frame_peaks(
         )
     gain = gain / settings.photon_scale
     bad = np.flatnonzero(~(gain > 0))
-    if bad.size:
+    if bad.size and strict:
         raise ValueError(
             f"sources {bad.tolist()} have no data at their peak pixel, so "
             "their frame peaks cannot be calibrated; move them or use "
             "size_reference='tissue'"
         )
+    gain[bad] = np.nan
     return gain
 
 
@@ -2024,6 +2083,51 @@ def _neighbours(ctx: dict, cells: list):
     return ranges
 
 
+def _replace_sources(ctx, plan, bad, attempt, calibrate) -> np.ndarray:
+    """Place the sources ``bad`` anew and calibrate them there.
+
+    A source can be placed on a pixel that has data in every trial's mean
+    image and yet none in the stretch its frame peaks are calibrated on
+    (with online compensation the raster covers such a pixel only part of
+    the time). It is moved to a free candidate pixel that keeps the
+    placement's distances: ``min_separation_px`` from the sources that
+    stay, from the other moved ones and from every place tried before
+    (this round's and earlier rounds' unusable ones), and ``exclude_px``
+    from the sources to keep away from. The places are drawn from a stream
+    of their own (the seed, the path and ``attempt``): a path whose sources
+    all calibrate keeps its draws. Returns the moved sources' frame peaks,
+    NaN for those that still have no data; ``plan.positions`` is updated.
+    """
+    s, dmd = ctx["settings"], ctx["dmd"]
+    tried = ctx.setdefault("tried", {}).setdefault(dmd, [])
+    tried.append(plan.positions[bad].copy())
+    new, _ = place_sources(
+        np.where(plan.valid, plan.mean_image, np.nan),
+        bad.size,
+        _rng(s.seed, _STREAM_PLACE, dmd, attempt),
+        ctx["placement"],
+        plan.valid,
+        ctx.get("exclude"),
+        keep_apart_rc=np.vstack([plan.positions] + tried),
+    )
+    new = np.asarray(new, np.float64).reshape(-1, 2)
+    if new.shape[0] < bad.size:
+        raise ValueError(
+            f"sources {bad.tolist()} have no data at their peak pixel and "
+            f"only {new.shape[0]} free places are left for them; use fewer "
+            "sources or size_reference='tissue'"
+        )
+    log.info(
+        "path %d: %d source(s) without data at their peak pixel placed "
+        "anew (round %d)",
+        dmd,
+        bad.size,
+        attempt,
+    )
+    plan.positions[bad] = new
+    return calibrate(bad, attempt)
+
+
 def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
     """Plan, calibrate and inject one path (see :func:`inject_session`)."""
     s, dmd = ctx["settings"], ctx["dmd"]
@@ -2043,6 +2147,7 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
         options["footprints"],
     )
     ctx["plan"] = plan
+    ctx["exclude"] = options["exclude"]
     n_src = plan.positions.shape[0]
     log.info(
         "path %d: %d sources (%d candidates)", dmd, n_src, plan.n_candidates
@@ -2060,17 +2165,40 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
         lo, hi = trial_lines(
             ref, ctx["first"][cells[0]], ctx["last"][cells[0]]
         )
-        peaks = calibrate_frame_peaks(
-            ref,
-            ctx["aligns"][0],
-            trial_geometry(ref, ctx["aligns"][0], (lo, hi)),
-            plan.positions,
-            plan.trial_shift[0],
-            plan.footprints,
-            s,
-            _rng(s.seed, _STREAM_CALIBRATE, dmd),
-            ctx["device"],
-        )
+        geometry = trial_geometry(ref, ctx["aligns"][0], (lo, hi))
+        # positions that were given stay where they are, and one without
+        # data is an error; a source the tool placed is moved instead
+        placed = options["positions"] is None
+
+        def calibrate(index, *key):
+            """Frame peaks of the sources ``index`` where they are now."""
+            return calibrate_frame_peaks(
+                ref,
+                ctx["aligns"][0],
+                geometry,
+                plan.positions[index],
+                plan.trial_shift[0],
+                [plan.footprints[i] for i in index],
+                s,
+                _rng(s.seed, _STREAM_CALIBRATE, dmd, *key),
+                ctx["device"],
+                strict=not placed,
+            )
+
+        peaks = calibrate(np.arange(n_src))
+        bad = np.flatnonzero(~(peaks > 0))
+        for attempt in range(1, REPLACE_ROUNDS + 1):
+            if not bad.size:
+                break
+            peaks[bad] = _replace_sources(ctx, plan, bad, attempt, calibrate)
+            bad = bad[~(peaks[bad] > 0)]
+        if bad.size:
+            raise ValueError(
+                f"sources {bad.tolist()} have no data at their peak pixel "
+                f"after {REPLACE_ROUNDS} placements, so their frame peaks "
+                "cannot be calibrated; use fewer sources or "
+                "size_reference='tissue'"
+            )
         log.info(
             "path %d: frames keep %.2f of an event's peak (median; "
             "%.2f-%.2f)",
@@ -2593,6 +2721,12 @@ def _add_inject_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--n-sources", type=int, default=50)
     ap.add_argument("--rate-hz", type=float, default=d.rate_hz)
     ap.add_argument("--min-interval-s", type=float, default=d.min_interval_s)
+    ap.add_argument(
+        "--sync-share",
+        type=float,
+        default=d.sync_share,
+        help="share of the events at onsets common to all sources (0-1)",
+    )
     ap.add_argument("--edge-s", type=float, default=d.edge_s)
     ap.add_argument(
         "--sizes", type=float, nargs="+", default=list(d.size_classes)
@@ -2685,6 +2819,7 @@ def _settings_from_args(args) -> Tuple[InjectionSettings, PlacementSettings]:
         ),
         rate_hz=args.rate_hz,
         min_interval_s=args.min_interval_s,
+        sync_share=args.sync_share,
         edge_s=args.edge_s,
         tau_s=args.tau_s,
         rise_s=args.rise_s,

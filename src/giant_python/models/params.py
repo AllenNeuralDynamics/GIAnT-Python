@@ -491,11 +491,13 @@ class SiloParams:
     GIAnT-MATLAB main's ``setParams('SILo')`` for SLAP2 (``isSLAP2``), with
     its modality defaults resolved (``peakth`` 3, ``minKineticScore`` 0.2,
     ``photonScale`` 25); the footprint fit's variance term is the solver's
-    default (``footprint_variance='model'`` gives MATLAB's loss), and the
-    footprints' support is 5 x 5 (``valid_kernel=3`` is MATLAB's). MATLAB's
-    names are given in brackets; :meth:`to_matlab` returns the ``params``
-    struct that SILo saves. The stages' own parameter types are derived
-    with :meth:`plan_params`, :meth:`load_params`, :meth:`solver_params` and
+    default (``footprint_variance='model'`` gives MATLAB's loss), the
+    footprints' support is 5 x 5 (``valid_kernel=3`` is MATLAB's), and the
+    summaries hold per-trial F0 images (``f0_im_trim_s=None`` leaves them
+    out, as MATLAB main does). MATLAB's names are given in brackets;
+    :meth:`to_matlab` returns the ``params`` struct that SILo saves. The
+    stages' own parameter types are derived with :meth:`plan_params`,
+    :meth:`load_params`, :meth:`solver_params` and
     :meth:`localization_params`.
 
     ``baseline_source`` chooses the baseline of the whole run, and with it
@@ -507,17 +509,23 @@ class SiloParams:
     ``localization_baseline``     ``'median'``     ``'network'``
     ``localization_surround``     True             False
     ``localization_null``         ``'none'``       ``'bootstrap'``
-    ``peak_th``                   3                8
+    ``peak_th``                   3                3
+    ``min_source_event_rate``     0                2
     ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
     ============================  ===============  =====================
 
     ``'median'`` is MATLAB's SILo. ``'network'`` uses the F0 network's
     baselines (``slap2-f0 predict-registered``): localization with the
     settings recommended in slap2-F0-network#6 (no surround, the bootstrap
-    null, the variance floor kept, ``peak_th`` 8) and extraction with the
-    network's baseline times one gain per pixel (N1), the variant that the
-    baseline test of the SILo port (WP6) found within tolerance of
-    refitting the baseline from the network's.
+    null, the variance floor kept), seeding at ``peak_th`` 3 with the
+    evidence test ``min_source_event_rate`` 2 events per minute for the
+    sources seeded below ``peak_th`` + ``evidence_margin`` (2)
+    (GIAnT-Python#51: more of the dim sources; until 2026-11-28 ``peak_th``
+    was 8 with no evidence test, ``peak_th=8, min_source_event_rate=0``),
+    and
+    extraction with the network's baseline times one gain per pixel (N1),
+    the variant that the baseline test of the SILo port (WP6) found within
+    tolerance of refitting the baseline from the network's.
 
     Attributes
     ----------
@@ -571,7 +579,8 @@ class SiloParams:
         Seed threshold, robust SDs of the activity image (``peakth``; 3 for
         SLAP2). Used by the plan's seeding and, unless
         ``localization_peak_th`` is set, by the per-trial peaks. None takes
-        the default of ``baseline_source`` (3, or 8 with the network).
+        the default of ``baseline_source`` (3 with both; it was 8 with the
+        network until 2026-11-28).
     min_peak_distance : int
         Minimum Chebyshev distance of seeds (``minPeakDistance``).
     localization_baseline : {'median', 'network'} or None
@@ -598,6 +607,15 @@ class SiloParams:
         Threshold of the soft-threshold score, robust SDs.
     localization_peak_th : float or None
         Threshold of the per-trial peaks; None uses ``peak_th``.
+    localization_keep_null : bool or None
+        Keep each trial's calibrated null images (the bootstrap null's
+        activity images) in its localization file, for the null seed
+        thresholds. Each trial-path's null movies are then drawn with its
+        own seed (``localization_null_seed`` plus a trial-path offset,
+        :func:`~giant_python.pipeline.silo.trial_null_seed`), so that the
+        trials' nulls are independent; the calibration differs from a run
+        without kept nulls only by that random draw. None: kept exactly when
+        ``seed_acceptance`` is not 'image'. Not a MATLAB option.
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
@@ -627,6 +645,21 @@ class SiloParams:
         another peak (default 1.5, which keeps a source between pixels
         from being seeded two or three times; 0 is MATLAB's rule only).
         None takes the plan stage's default.
+    seed_acceptance : {'image', 'null', 'null_sd'}
+        How the plan's seed threshold is set: ``peak_th`` robust SDs of the
+        combined activity image ('image', MATLAB's); from the null of the
+        combined image so that ``seed_false_per_field`` false seeds are
+        expected per path ('null'; ``peak_th`` then sets only the per-trial
+        peaks); or ``peak_th`` robust SDs of that null ('null_sd'). Both
+        null modes need ``localization_null='bootstrap'``. Not a MATLAB
+        option.
+    seed_false_per_field : float
+        Expected false seeds per path with ``seed_acceptance='null'``.
+    seed_amplitude_rule : {'matlab', 'pixel'}
+        The plan's final test of each fitted seed (see
+        :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`):
+        MATLAB's (its 2 x 2 pixel mean, which drops sharp peaks) or its
+        value on its own pixel ('pixel', not in MATLAB).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         ``wmfPeakth``, ``wmfDip``, ``wmfDeblendth`` (WMF only; recorded).
     photon_scale : float
@@ -658,9 +691,57 @@ class SiloParams:
     min_kinetic_score : float
         Sources whose transients score below this in the kinetics test are
         removed after extraction (``minKineticScore``; 0 keeps all).
+    min_source_snr : float
+        The evidence test (not in MATLAB; 0, the default, turns it off):
+        sources whose SNR (the solver's, averaged over the extracted
+        trials) is below this are removed after extraction with those the
+        kinetics test rejects. Meant for permissive seeding (a lower
+        ``peak_th`` or a larger ``seed_false_per_field``).
+    min_source_event_rate : float or None
+        The evidence test's other criterion (0: off; not in MATLAB):
+        sources whose trace has fewer kinetics-test events per minute than
+        this (events over the minutes of the trace's frames that were not
+        discarded) are removed. A rate, so that it means the same in short
+        and long recordings. None takes the default of ``baseline_source``
+        (0, or 2 with the network, where it goes with the seed threshold).
+    evidence_margin : float or None
+        The evidence test judges only the sources seeded below ``peak_th``
+        + ``evidence_margin`` robust SDs (their seed height,
+        :func:`~giant_python.extraction.raster.seeding.seed_heights`):
+        stronger seeds are kept whatever their evidence. Default 2; None
+        judges every source, as do the null seed thresholds
+        (``seed_acceptance`` 'null' or 'null_sd', which do not count in
+        the combined image's robust SDs above ``peak_th``). Matters only
+        when the evidence test is on. Not a MATLAB option.
+    spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
+    spot_min_events, spot_min_power, spot_compact_px
+        The spot annotation that collect adds to the summary
+        (:mod:`~giant_python.pipeline.silo_spots`,
+        :mod:`~giant_python.extraction.raster.spots`): kept sources within
+        ``spot_link_px`` form a spot. With ``spot_event_test`` single
+        events of each multi-source spot (peaks ``spot_min_snr`` robust
+        SDs high) are localized in the registered movie; with at least
+        ``spot_min_events`` (at least 5) of them their positions decide
+        between
+        separate clusters ('close_pair') and one cloud. A spot is 'merge'
+        (one source cut in two) when its sources' event trains correlate at
+        ``spot_split_corr`` or more or its one cloud is no wider than
+        ``spot_compact_px``; 'continuum' when one cloud was found although
+        the test had ``spot_min_power`` to see the sources as separate
+        points; 'undecided' otherwise. The annotation does not change the
+        sources or their traces. Not MATLAB options.
     min_frames : int
         Trials with fewer frames are loaded but not source-extracted
         (MATLAB's ``minFrames``).
+    f0_im_trim_s : float or None
+        Per-trial F0 images: each selected pixel's final baseline averaged
+        over the trial's kept frames, leaving out this many seconds at
+        each end, where the baseline fit is biased (a trial too short for
+        the trim is averaged whole). The summaries then hold
+        ``visualizations/per_trial_F0_im`` and ``F0_im`` and the user
+        ROIs' ``per_trial_F0`` (GIAnT-MATLAB's spine-size branch,
+        ``F0imTrim_s``), the resting brightness that spine sizes are read
+        from. None: no F0 images (GIAnT-MATLAB main). Default 1.
     user_rois : bool
         Read the session's ``annotations/annotations.h5`` (soma masks and
         user ROIs; ``drawUserRois``). ROIs are never drawn here: without a
@@ -695,12 +776,16 @@ class SiloParams:
     localization_score: str = "squared_maxima"
     localization_soft_th: float = 2.0
     localization_peak_th: Optional[float] = None
+    localization_keep_null: Optional[bool] = None
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
     peak_method: str = "getactimpeaks"
     seed_fit: Optional[str] = None
     seed_merge_px: Optional[float] = None
+    seed_acceptance: str = "image"
+    seed_false_per_field: float = 1.0
+    seed_amplitude_rule: str = "matlab"
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
@@ -715,7 +800,18 @@ class SiloParams:
     baseline_knot_factor: float = 0.5
     baseline_penalty: float = 30.0
     min_kinetic_score: float = 0.2
+    min_source_snr: float = 0.0
+    min_source_event_rate: Optional[float] = None
+    evidence_margin: Optional[float] = 2.0
+    spot_link_px: float = 2.5
+    spot_split_corr: float = 0.3
+    spot_event_test: bool = True
+    spot_min_snr: float = 6.0
+    spot_min_events: int = 15
+    spot_min_power: float = 0.8
+    spot_compact_px: float = 0.45
     min_frames: int = 100
+    f0_im_trim_s: Optional[float] = 1.0
     user_rois: bool = True
 
     def __post_init__(self) -> None:
@@ -757,6 +853,8 @@ class SiloParams:
             "phi",
             "baseline_penalty",
             "min_kinetic_score",
+            "min_source_snr",
+            "min_source_event_rate",
             "wmf_peak_th",
             "wmf_dip",
             "wmf_deblend_th",
@@ -765,16 +863,21 @@ class SiloParams:
             _nonnegative(name, getattr(self, name))
         if self.localization_peak_th is not None:
             _positive("localization_peak_th", self.localization_peak_th)
+        if self.evidence_margin is not None:
+            _nonnegative("evidence_margin", self.evidence_margin)
+        self._check_spots()
         for name in (
             "localization_surround",
             "localization_variance_floor",
             "trial_peaks",
+            "spot_event_test",
             "user_rois",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
         self._seed_defaults()
+        self._check_f0_images()
         self._solver_defaults()
         _choice(
             "inter_trial_alignment",
@@ -795,6 +898,24 @@ class SiloParams:
         self.localization_params(80.0)
         self.solver_params()
 
+    def _check_spots(self) -> None:
+        """Checks of the spot annotation's settings."""
+        for name in ("spot_link_px", "spot_min_snr", "spot_compact_px"):
+            _positive(name, getattr(self, name))
+        _positive("spot_min_events", self.spot_min_events, integer=True)
+        if self.spot_min_events < 5:
+            raise ValueError(
+                "spot_min_events must be at least 5 (a cloud's fit)"
+            )
+        for name in ("spot_split_corr", "spot_min_power"):
+            v = getattr(self, name)
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, Real)
+                or not 0 <= v <= 1
+            ):
+                raise ValueError(f"{name} must lie in [0, 1]")
+
     def _baseline_defaults(self) -> None:
         """Fill the settings left at None from ``baseline_source``."""
         _choice("baseline_source", self.baseline_source, ("median", "network"))
@@ -803,6 +924,11 @@ class SiloParams:
         ].items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, value)
+
+    def _check_f0_images(self) -> None:
+        """Reject an F0 image trim that is not a nonnegative number."""
+        if self.f0_im_trim_s is not None:
+            _nonnegative("f0_im_trim_s", self.f0_im_trim_s)
 
     def _seed_defaults(self) -> None:
         """Take the seed fit's defaults from the plan stage (one default)."""
@@ -813,6 +939,38 @@ class SiloParams:
                 object.__setattr__(self, name, getattr(PlanParams, name))
         _choice("seed_fit", self.seed_fit, ("matlab", "local"))
         _nonnegative("seed_merge_px", self.seed_merge_px)
+        _choice(
+            "seed_acceptance",
+            self.seed_acceptance,
+            ("image", "null", "null_sd"),
+        )
+        _positive("seed_false_per_field", self.seed_false_per_field)
+        _choice(
+            "seed_amplitude_rule",
+            self.seed_amplitude_rule,
+            ("matlab", "pixel"),
+        )
+        if self.localization_keep_null is None:
+            object.__setattr__(
+                self,
+                "localization_keep_null",
+                self.seed_acceptance != "image",
+            )
+        if not isinstance(self.localization_keep_null, bool):
+            raise ValueError("localization_keep_null must be a bool")
+        null_seeding = self.seed_acceptance != "image"
+        if (
+            self.localization_keep_null or null_seeding
+        ) and self.localization_null != "bootstrap":
+            raise ValueError(
+                "seed_acceptance 'null' or 'null_sd' and "
+                "localization_keep_null need localization_null='bootstrap'"
+            )
+        if null_seeding and not self.localization_keep_null:
+            raise ValueError(
+                f"seed_acceptance={self.seed_acceptance!r} needs "
+                "localization_keep_null"
+            )
 
     def _solver_defaults(self) -> None:
         """Take the footprint fit's default from the solver (one default)."""
@@ -853,6 +1011,22 @@ class SiloParams:
             )
 
     @property
+    def evidence_test(self) -> bool:
+        """Whether the evidence test runs (``min_source_snr`` or
+        ``min_source_event_rate`` above 0)."""
+        return self.min_source_snr > 0 or self.min_source_event_rate > 0
+
+    @property
+    def evidence_judge_below(self) -> Optional[float]:
+        """Seed height below which the evidence test judges a source
+        (``peak_th + evidence_margin``); None judges every source: without
+        a margin, and with the null seed thresholds (their threshold and
+        scale are not the combined image's ``peak_th`` and robust SD)."""
+        if self.evidence_margin is None or self.seed_acceptance != "image":
+            return None
+        return float(self.peak_th) + float(self.evidence_margin)
+
+    @property
     def sel_radius(self) -> int:
         """Radius of a source's selected pixels (``selRadius``)."""
         return math.ceil(2 * self.d_xy)
@@ -870,6 +1044,9 @@ class SiloParams:
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
+            seed_acceptance=self.seed_acceptance,
+            seed_false_per_field=self.seed_false_per_field,
+            seed_amplitude_rule=self.seed_amplitude_rule,
             min_peak_distance=self.min_peak_distance,
             d_xy=self.d_xy,
             sigma_px=self.sigma_px,
@@ -981,6 +1158,10 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "collect" and self.evidence_test:
+            # which sources the evidence test judges (an option added
+            # with it; without the test it changes nothing)
+            out["evidence_margin"] = self.evidence_margin
         return out
 
     def to_matlab(
@@ -1082,6 +1263,9 @@ class SiloParams:
                 (self.valid_kernel, self.valid_kernel), dtype=np.bool_
             ),
         }
+        if self.evidence_test:
+            margin = self.evidence_margin
+            out["evidenceMargin"] = float(np.inf if margin is None else margin)
         for name, (key, matlab) in _PYTHON_ONLY.items():
             value = getattr(self, name)
             if value == matlab:
@@ -1170,10 +1354,17 @@ _STAGE_FIELDS = {
 # stage fields added after the stage files' first version, and the value
 # that reproduces what the stage did before (see SiloParams.stage_settings)
 _STAGE_FIELDS_ADDED = {
-    "localize": {"seed_fit": "matlab", "seed_merge_px": 0.0},
+    "localize": {
+        "seed_fit": "matlab",
+        "seed_merge_px": 0.0,
+        "localization_keep_null": False,
+    },
     "plan": {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
+        "seed_acceptance": "image",
+        "seed_false_per_field": 1.0,
+        "seed_amplitude_rule": "matlab",
         "align_patch_px": 1500,
         # each stage after localization checks the source of the stage
         # before it, so changing only the source redoes them
@@ -1182,7 +1373,14 @@ _STAGE_FIELDS_ADDED = {
         "valid_kernel": 3,
     },
     "prepare": {"baseline_source": "median"},
-    "solve": {"baseline_mode": "fit", "valid_kernel": 3},
+    "solve": {
+        "baseline_mode": "fit",
+        "valid_kernel": 3,
+        # per-trial F0 images (results files without them stay current
+        # for runs that do not make them)
+        "f0_im_trim_s": None,
+    },
+    "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
 
 # the settings that SiloParams.baseline_source sets, per source (see the
@@ -1193,13 +1391,15 @@ BASELINE_SOURCE_DEFAULTS = {
         "localization_surround": True,
         "localization_null": "none",
         "peak_th": 3.0,
+        "min_source_event_rate": 0.0,
         "baseline_mode": "fit",
     },
     "network": {
         "localization_baseline": "network",
         "localization_surround": False,
         "localization_null": "bootstrap",
-        "peak_th": 8.0,
+        "peak_th": 3.0,
+        "min_source_event_rate": 2.0,
         "baseline_mode": "gain",
     },
 }
@@ -1223,8 +1423,15 @@ _PYTHON_ONLY = {
     "min_frames": ("minFrames", 100),
     "seed_fit": ("seedFit", "matlab"),
     "seed_merge_px": ("seedMergePx", 0.0),
+    "localization_keep_null": ("localizationKeepNull", False),
+    "min_source_snr": ("minSourceSNR", 0.0),
+    "min_source_event_rate": ("minSourceEventRate", 0.0),
+    "seed_acceptance": ("seedAcceptance", "image"),
+    "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
+    "seed_false_per_field": ("seedFalsePerField", 1.0),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
+    "f0_im_trim_s": ("F0imTrim_s", None),
 }
 
 
@@ -1259,6 +1466,25 @@ class SiloExecution:
         settings.
     verbose : bool
         Print progress messages.
+    load_workers : int
+        Trials the streamed run loads at once (threads of this process;
+        default 4): 1 loads each trial while the previous one is solved, as
+        MATLAB's ``processAllTrials_Async``; more load later trials ahead,
+        so that loading no longer sets the pace while the solver keeps up
+        (on 32 cores 4 shortened extraction 1.8-2.3x; 8 gained nothing
+        more, GIAnT-Python#52). Each
+        loaded trial waiting for the solver holds its data (about
+        ``(channels + 1) * pixels * frames * 4`` bytes, twice while its
+        subproblems are cut out). The prepare stage loads one at a time.
+    load_memory_gb : float or None
+        With ``load_workers`` above 1: load ahead only while the trials
+        loaded and not yet handed to the solver are estimated below this
+        many GB (from the bytes per line of the extracted trials loaded so
+        far; until one has been, and always when none waits, one trial
+        loads at a time). None: no limit.
+
+    The loader options come last, so that positional arguments keep
+    their earlier meaning.
     """
 
     workers: int = 6
@@ -1270,11 +1496,20 @@ class SiloExecution:
     loader_device: str = "cpu"
     overwrite: bool = False
     verbose: bool = False
+    load_workers: int = 4
+    load_memory_gb: Optional[float] = None
 
     def __post_init__(self) -> None:
         """Validate the options."""
-        for name in ("workers", "solver_workers", "solver_threads"):
+        for name in (
+            "workers",
+            "solver_workers",
+            "solver_threads",
+            "load_workers",
+        ):
             _positive(name, getattr(self, name), integer=True)
+        if self.load_memory_gb is not None:
+            _positive("load_memory_gb", self.load_memory_gb)
         for name in ("device", "loader_device"):
             value = getattr(self, name)
             if not isinstance(value, str) or not _DEVICE.fullmatch(value):

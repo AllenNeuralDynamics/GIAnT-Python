@@ -28,6 +28,9 @@ File layout (HDF5, row-major, zero-based indices)::
     /subproblems/<k>/footprints   (pixels, sources)
     /subproblems/<k>/events, ls, f0   (channels, sources, frames)
     /subproblems/<k>/snr    (sources,)
+    /subproblems/<k>/f0_image   (channels, pixels) the final baseline
+                            averaged over the trial's kept frames, when
+                            the run makes F0 images (``f0_im_trim_s``)
     /subproblems/<k>        attribute info (JSON: each fit's iterations,
                             loss, convergence and seconds)
 """
@@ -196,6 +199,8 @@ def write_results(
                 g["ls"] = np.asarray(r.ls)
                 g["f0"] = np.asarray(r.f0)
                 g["snr"] = np.asarray(r.snr)
+                if r.f0_image is not None:
+                    g["f0_image"] = np.asarray(r.f0_image, np.float64)
                 g.attrs["info"] = json.dumps(
                     r.info, sort_keys=True, default=_json_default
                 )
@@ -270,6 +275,7 @@ def read_results(path, data: bool = True) -> ResultsFile:
                     f0=g["f0"][()],
                     snr=g["snr"][()],
                     info=json.loads(g.attrs["info"]),
+                    f0_image=(g["f0_image"][()] if "f0_image" in g else None),
                 ),
             )
         return ResultsFile(record=record, results=results, attrs=attrs)
@@ -382,6 +388,11 @@ def _same(a: tuple, b: tuple) -> bool:
     """Whether two entries ``(pixels, sources, result)`` of one subproblem
     are equal: placement and results (NaN equal)."""
     if not (np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])):
+        return False
+    fa, fb = a[2].f0_image, b[2].f0_image
+    if (fa is None) != (fb is None) or (
+        fa is not None and not np.array_equal(fa, fb, equal_nan=True)
+    ):
         return False
     return all(
         np.array_equal(getattr(a[2], n), getattr(b[2], n), equal_nan=True)

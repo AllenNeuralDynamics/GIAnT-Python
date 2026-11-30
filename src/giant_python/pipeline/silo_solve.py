@@ -116,6 +116,20 @@ def solve_hash(params: SiloParams, options, container_hash: str, span) -> str:
     )
 
 
+def with_f0_frames(subs: list, discard, params: SiloParams) -> list:
+    """Give a trial's subproblems the frames their F0 images average
+    (:func:`~giant_python.extraction.raster.solver_setup.f0_image_frames`),
+    when the run makes F0 images (``params.f0_im_trim_s``)."""
+    from ..extraction.raster.solver_setup import f0_image_frames
+
+    if params.f0_im_trim_s is None or not subs:
+        return subs
+    frames = f0_image_frames(discard, params.f0_im_trim_s, params.analyze_hz)
+    for sub in subs:
+        sub.f0_frames = frames
+    return subs
+
+
 def _solve_one(sub, params, options):
     """Solve one subproblem (a pool task)."""
     from ..extraction.raster.solver import solve_subproblem
@@ -295,7 +309,9 @@ def solve_container(
     if extracted and span[1] > span[0]:
         c = read_container(container_path, data=True)
         idx = list(range(*span))
-        subs = [c.subproblem(k, sp) for k in idx]
+        subs = with_f0_frames(
+            [c.subproblem(k, sp) for k in idx], c.discard, params
+        )
     results = solve_subproblem_list(subs, sp, options, pool)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_results(

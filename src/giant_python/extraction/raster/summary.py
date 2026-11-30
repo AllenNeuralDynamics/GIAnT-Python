@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import os
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence, Union
@@ -29,9 +30,16 @@ import h5py
 import numpy as np
 
 from ...io.hdf5 import write_matlab_value
-from .kinetics import KineticsTest, reject_fast_sources
+from .kinetics import (
+    KineticsTest,
+    mean_snr,
+    reject_fast_sources,
+    source_minutes,
+    weak_sources,
+)
 from .plan import ExtractionPlan
 from .results import TrialOutcome
+from .seeding import seed_heights
 from .trial_data import upsample_motion
 
 TrialSource = Union[None, TrialOutcome, Callable[[], TrialOutcome]]
@@ -144,21 +152,62 @@ class PathResult:
 
 
 def kinetics_test(
-    result: PathResult, tau_s: float, analyze_hz: float, min_score: float
+    result: PathResult,
+    tau_s: float,
+    analyze_hz: float,
+    min_score: float,
+    min_snr: float = 0.0,
+    min_event_rate: float = 0.0,
+    judge_below: Optional[float] = None,
 ) -> KineticsTest:
     """Run the kinetics test on a path (``rejectFastSources``).
 
     The activity channel's least-squares traces of every extracted trial
-    are scored; the result is stored in ``result.kinetics``.
+    are scored; the result is stored in ``result.kinetics``. With
+    ``min_snr`` or ``min_event_rate`` (events per minute) above 0 the
+    evidence test
+    (:func:`~giant_python.extraction.raster.kinetics.weak_sources`, not in
+    MATLAB) removes the weak sources too. The event criterion is skipped
+    when the kinetics test counts no events at all: no trial has traces,
+    or the sensor's decay is under 3 frames. With ``judge_below`` the
+    evidence test judges only the sources whose seed height in the plan's
+    combined image
+    (:func:`~giant_python.extraction.raster.seeding.seed_heights`, robust
+    SDs) is below it, or unknown; stronger seeds are kept whatever their
+    evidence.
     """
-    traces = []
+    traces, snrs = [], []
     for t in range(len(result.trials)):
         out = result.outcome(t)
         if out is not None and out.activity is not None:
             traces.append(np.asarray(out.activity.ls[0], dtype=np.float64))
-    result.kinetics = reject_fast_sources(
-        traces, result.plan.n_sources, tau_s, analyze_hz, min_score
-    )
+            snrs.append(out.activity.snr)
+    n = result.plan.n_sources
+    kin = reject_fast_sources(traces, n, tau_s, analyze_hz, min_score)
+    if min_snr > 0 or min_event_rate > 0:
+        counted = any(np.size(t) for t in traces) and (
+            int(np.floor(tau_s * analyze_hz + 0.5)) >= 3
+        )
+        kin.snr = mean_snr(snrs, n)
+        kin.event_rate = np.full(n, np.nan)
+        if counted:
+            minutes = source_minutes(traces, n, analyze_hz)
+            ok = minutes > 0
+            kin.event_rate[ok] = kin.n_events[ok] / minutes[ok]
+        kin.weak = weak_sources(
+            kin.snr,
+            kin.event_rate,
+            min_snr,
+            min_event_rate if counted else 0.0,
+        )
+        if judge_below is not None:
+            plan = result.plan
+            kin.seed_height = seed_heights(
+                plan.act_im, plan.source_rows, plan.source_cols
+            )
+            kin.weak &= ~(kin.seed_height >= judge_below)
+        kin.keep = kin.keep & ~kin.weak
+    result.kinetics = kin
     return result.kinetics
 
 
@@ -301,6 +350,21 @@ def _write_path(  # noqa: C901
             f"{name}/sources/rejected/kinetic_n_events",
             kin.n_events[rej].reshape(-1, 1).astype(np.int32),
         )
+        if kin.weak is not None:
+            # not in MATLAB's schema: which were removed by the evidence
+            # test (1) rather than the kinetics test (0), and their SNR
+            ew.put(
+                f"{name}/sources/rejected/weak",
+                kin.weak[rej].reshape(-1, 1).astype(np.int8),
+            )
+            ew.put(
+                f"{name}/sources/rejected/SNR",
+                kin.snr[rej].reshape(-1, 1).astype(np.float64),
+            )
+            ew.put(
+                f"{name}/sources/rejected/event_rate",
+                kin.event_rate[rej].reshape(-1, 1).astype(np.float64),
+            )
 
     # frame_info, global and user-ROI traces, and the sources' traces
     fi = {
@@ -325,6 +389,7 @@ def _write_path(  # noqa: C901
     profile_sum = np.zeros((sel_rows.size, n_kept))
     n_profile = 0
     per_trial_fp: dict = {}
+    f0_trials: dict = {}
     off = 0
     for t in range(n_trials):
         n = int(counts[t])
@@ -360,6 +425,8 @@ def _write_path(  # noqa: C901
             if rec.roi_fsvd.size:
                 rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
         act = out.activity
+        if act is not None and act.f0_image is not None:
+            f0_trials[t] = act.f0_image
         if act is None and temporal:
             # a trial loaded but not extracted: NaN, as MATLAB's arrays
             slab = np.full((n, num_channels, n_kept), np.nan)
@@ -426,6 +493,16 @@ def _write_path(  # noqa: C901
         f"{name}/visualizations/mean_im",
         mean_im.transpose(2, 0, 1)[:, None],
     )
+    f0_vals = _f0_values(
+        f0_trials, n_trials, sel_rows.size, num_channels, ordered
+    )
+    if f0_vals is not None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            f0_mean = np.nanmean(f0_vals, axis=0)  # all-NaN pixels: NaN
+        f0_im = np.full((num_channels, h, w), np.nan, np.float32)
+        f0_im[:, sel_rows, sel_cols] = f0_mean
+        ew.put(f"{name}/visualizations/F0_im", f0_im[:, None])
     ew.put(
         f"{name}/visualizations/act_im",
         np.asarray(plan.act_im, dtype=np.float64)[None],
@@ -490,7 +567,16 @@ def _write_path(  # noqa: C901
             )
 
     _write_per_trial(
-        pw, name, result, n_trials, kept, per_trial_fp, snr, write_sources
+        pw,
+        name,
+        result,
+        n_trials,
+        kept,
+        per_trial_fp,
+        snr,
+        write_sources,
+        f0_vals,
+        int(ordered[0]),
     )
 
 
@@ -523,6 +609,86 @@ def _peaks_to_consensus(plan, t: int, peaks: np.ndarray) -> np.ndarray:
     return peaks[:, 1:3] - shift
 
 
+def _f0_values(f0_trials, n_trials, n_pixels, num_channels, ordered):
+    """The trials' F0 values at the selected pixels ``(trials, channels,
+    pixels)`` (float32, file channel order) from each trial's ``f0_image``
+    (analyzed channels in analysis order x selected pixels); NaN for
+    channels not analyzed and trials without one. None when no trial has
+    one. Only the selected pixels are kept, so the images are written in
+    blocks (:func:`_write_f0`)."""
+    if not f0_trials:
+        return None
+    vals = np.full((n_trials, num_channels, n_pixels), np.nan, np.float32)
+    for t, img in f0_trials.items():
+        img = np.asarray(img, dtype=np.float64)
+        if img.shape[1] != n_pixels:
+            raise ValueError(
+                f"trial {t}: an F0 image of {img.shape[1]} pixels; the plan "
+                f"selects {n_pixels}"
+            )
+        for c in range(img.shape[0]):
+            vals[t, int(ordered[c])] = img[c]
+    return vals
+
+
+def _user_roi_f0(masks, f0_vals, pixels, shape, activity_index):
+    """Each user ROI's mean F0 over its mask per channel and trial
+    ``(rois, channels, trials)`` and the share of its mask pixels with an
+    F0 value in the activity channel ``(rois, trials)``
+    (GIAnT-MATLAB's ``user_rois/per_trial_F0`` and
+    ``per_trial_F0_coverage``); mask pixels that are not selected have no
+    value."""
+    n_trials, n_ch, _ = f0_vals.shape
+    rows, cols = pixels
+    h, w = shape
+    n_rois = len(masks)
+    mean = np.full((n_rois, n_ch, n_trials), np.nan)
+    coverage = np.zeros((n_rois, n_trials))
+    for r, mask in enumerate(masks):
+        m = np.asarray(mask, dtype=bool)
+        if m.shape != (h, w) or not m.any():
+            continue
+        inside = m[rows, cols]  # selected pixels in the mask
+        vals = f0_vals[:, :, inside].astype(np.float64)  # trials, ch, px
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean[r] = np.nanmean(vals, axis=2).T
+        coverage[r] = (
+            np.isfinite(vals[:, activity_index, :]).sum(axis=1) / m.sum()
+        )
+    return mean, coverage
+
+
+def _write_f0(pw: _Writer, name, masks, f0_vals, pixels, shape, activity):
+    """The per-trial summary's F0 images, written in blocks of columns, and
+    the user ROIs' F0 (nothing without F0 images)."""
+    if f0_vals is None:
+        return
+    n_trials, n_ch, _ = f0_vals.shape
+    rows, cols = pixels
+    h, w = shape
+    ds = pw.create(
+        f"{name}/visualizations/per_trial_F0_im",
+        (n_trials, n_ch, 1, h, w),
+        np.float32,
+    )
+
+    def block(c0, c1):
+        """Columns ``c0:c1`` of every trial's F0 images."""
+        out = np.full((n_trials, n_ch, 1, h, c1 - c0), np.nan, np.float32)
+        sel = (cols >= c0) & (cols < c1)
+        out[:, :, 0, rows[sel], cols[sel] - c0] = f0_vals[:, :, sel]
+        return out
+
+    _profile_blocks(ds, block)
+    if masks:
+        roi_f0, coverage = _user_roi_f0(
+            masks, f0_vals, pixels, shape, activity
+        )
+        pw.put(f"{name}/user_rois/per_trial_F0", roi_f0)
+        pw.put(f"{name}/user_rois/per_trial_F0_coverage", coverage)
+
+
 def _write_per_trial(
     pw: _Writer,
     name: str,
@@ -532,8 +698,13 @@ def _write_per_trial(
     per_trial_fp: dict,
     snr: np.ndarray,
     write_sources: bool,
+    f0_vals: Optional[np.ndarray] = None,
+    activity_index: int = 0,
 ) -> None:
-    """Write one path's group of the per-trial summary."""
+    """Write one path's group of the per-trial summary (with the trials'
+    F0 images and the user ROIs' F0 when ``f0_vals`` is given, see
+    :func:`_f0_values`; ``activity_index`` is the zero-based file channel
+    of the activity)."""
     plan = result.plan
     h, w = plan.shape
     act_aligned = np.full((n_trials, h, w), np.nan)
@@ -550,6 +721,15 @@ def _write_per_trial(
         mean_aligned.transpose(0, 3, 1, 2)[:, :, None],
     )
     pw.put(f"{name}/visualizations/per_trial_act_im", act_aligned[:, None])
+    _write_f0(
+        pw,
+        name,
+        result.roi_masks,
+        f0_vals,
+        plan.selected_pixels(),
+        (h, w),
+        activity_index,
+    )
     peaks = (
         plan.trial_peaks if result.trial_peaks is None else result.trial_peaks
     )

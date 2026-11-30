@@ -55,7 +55,7 @@ default, and
 ``to_matlab()`` gives the ``params`` struct that the summary and the trial
 table record. On the command line a few fields
 have their own options (``--peak-th``, ``--min-kinetic-score``,
-``--footprint-variance``, ``--valid-kernel``, ``--localization-baseline``,
+``--min-source-event-rate``, ``--footprint-variance``, ``--valid-kernel``, ``--localization-baseline``,
 ``--no-trial-peaks``, ``--activity-channel``); any field can be set with
 ``--set name=value`` or a JSON file (``--params``).
 :class:`~giant_python.models.params.SiloExecution` says how to run (worker
@@ -99,6 +99,91 @@ these options existed (with MATLAB's fit); ``seed_fit='matlab'`` with
 :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`, and the
 standalone per-trial localization, keep MATLAB's fit as their own default.
 
+Seed thresholds for dim sources
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MATLAB's seed threshold counts in robust SDs of the combined activity
+image itself (``peak_th``), so it rises with the number of pixels that
+carry real activity. GIAnT-Python#51 added options for seeding more of the
+dim sources; none is MATLAB's. Since 2026-11-28 the network baseline
+seeds at MATLAB's threshold 3 (it was 8) with the evidence test
+``min_source_event_rate`` 2 for the sources seeded below ``peak_th`` + 2
+(``evidence_margin``; below); ``--peak-th 8 --min-source-event-rate 0``
+gives the earlier defaults. With the moving
+median (MATLAB's SILo) the evidence test is off, and the other options
+are off with either baseline:
+
+* ``seed_acceptance='null'`` sets the plan's threshold from the null of
+  the combined image instead: each trial's bootstrap null image (the noise
+  movie the localization already draws, calibrated as the trial's image;
+  kept in the localization files with ``localization_keep_null``, which
+  this turns on) is combined as the data (aligned, averaged, scaled, its
+  5 x 5 median subtracted), and the threshold's centre and scale are that
+  null's median and robust SD, its level where the null's candidates
+  exceed it ``seed_false_per_field`` times per path (an exponential tail
+  fitted to the null's 50 largest candidates per path where it has fewer;
+  :func:`~giant_python.extraction.raster.seeding.null_threshold`).
+  ``peak_th`` then sets only the per-trial peaks. It needs
+  ``localization_null='bootstrap'`` (the network baseline's default).
+  ``seed_acceptance='null_sd'`` keeps only that null's scale: ``peak_th``
+  counts in robust SDs of the combined null, no tail is extrapolated.
+* ``seed_amplitude_rule='pixel'`` changes the seeding's final test of each
+  fitted peak. MATLAB's (``'matlab'``) requires the fitted Gaussian's mean
+  over a 2 x 2 pixel square to reach the threshold, which drops sharp
+  peaks (the activity image's peaks are narrower than a pixel) whose own
+  pixel is well above it; ``'pixel'`` requires the Gaussian's value on the
+  pixel its centre falls in.
+* ``min_source_snr`` and ``min_source_event_rate`` add an evidence test
+  to the kinetics test after extraction: a source whose SNR (the solver's:
+  the SD of its denoised activity over its noise, averaged over trials) is
+  below ``min_source_snr``, or whose trace has fewer than
+  ``min_source_event_rate`` events of the kinetics test per minute (over
+  the minutes of its frames that were not discarded), is removed with the
+  sources the kinetics test rejects (``sources/rejected/weak`` marks them
+  in the summary, ``rejected/SNR`` and ``rejected/event_rate`` hold their
+  values). It is meant for permissive seeding (a lower ``peak_th``): the
+  kinetics test cannot judge a source with fewer than 5 events and keeps
+  it. The criterion is a rate, not a count: false sources on the GFP
+  control (2.35 minutes) have 0-7 events, so a fixed count would pass them
+  in a long recording. The test judges only the sources seeded below
+  ``peak_th + evidence_margin`` robust SDs (default margin 2; None judges
+  every source): a source's seed height is the second-largest value of the
+  3 x 3 neighbourhood of its pixel in the combined image, in the robust
+  SDs the threshold counts
+  (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
+  seeds are kept whatever their evidence. The null seed thresholds do not
+  count in those units: with them the test judges every source. ``min_source_event_rate`` is 2
+  by default with the network baseline (0, off, with the moving median);
+  ``min_source_snr`` is off with both.
+
+The bootstrap null holds the photon noise of each trial's model only: on
+the GFP control (no activity, registered with older code) the calibrated
+activity images of bright pixels are wider than their null (about twice,
+in the upper tail; 5 false seeds per path where ``seed_false_per_field``
+promised 1e-6), so the promised false seeds are a lower bound and GFP data
+are the reference for the false-source rate. With kept null images each
+trial-path draws its null movies from its own seed, so that the trials'
+nulls are independent.
+
+Evaluated on injected dim-source ground truth (GFP session 847983, 2.35
+minutes) and on three recordings (180 s each; GIAnT-Python#58 and #51):
+with the network baseline, threshold 3 and 2 events per minute below
+height 5 find isolated sources at 0.28 x the standard event sizes in all
+cases (62% at threshold 8) and dim neighbours of bright sources at 0.28 /
+0.5 x in 42% / 75% (0% / 50%), at 5 false sources per path on the GFP
+control (none at threshold 8; 22 at threshold 3 without the evidence
+test, 3 without the exemption). On the recordings they keep 2.1-3.0 times
+the sources of threshold 8 (the rule removes none of those), at 1.6-3.0
+times the extraction CPU. Without the exemption of strong seeds the rate
+would remove 10 / 3 of threshold 8's sources on the dense recording
+(780125), whose events their new neighbours share; the exemption keeps
+about 6 more seeds per path beside bright injected sources on the dim
+copy.
+The null modes behaved like a lower ``peak_th``, since the image's robust
+SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
+a much brighter one mostly have no maximum of their own in the activity
+image, and no threshold seeds them.
+
 Footprint support
 ~~~~~~~~~~~~~~~~~
 
@@ -131,21 +216,39 @@ The F0 network's baseline
 extracts with the baselines of the F0 network (slap2-F0-network,
 ``slap2-f0 predict-registered``: one ``<trial>_BASELINE-80Hz.h5`` per
 registered trial-path, on its registered 80 Hz frame, in movie counts)
-instead of MATLAB's moving median and baseline fit. It is the default when
-the baselines are given:
+instead of MATLAB's moving median and baseline fit. The current checkpoint,
+``s7_ft``, and the earlier ``s6_ft`` are public, as assets of
+slap2-F0-network's release ``s7_ft``
+(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft);
+``slap2-f0 checkpoint s7_ft`` downloads one once, checks its SHA-256 and
+prints its path. Both are built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz
+with a blind window of 8 frames on each side (``gap`` 8: the baseline at
+frame t never sees frames t - 8 to t + 8, 212.5 ms, at the pixel and at
+the pixels within 4 rows and columns, ``box_radius`` 4); with a slower
+indicator the events outlast the window and leak into the baseline
+(slap2-F0-network#32). It is the default when the baselines are given:
 
 .. code-block:: bash
 
    # baselines made beforehand (e.g. a GPU step of a pipeline)
    giant silo path/to/trial_table.h5 --baseline-dir path/to/baselines
    # or predicted here for the trial-paths without one (needs slap2-f0)
-   giant silo path/to/trial_table.h5 --f0-ckpt path/to/slap2_f0_s6_ft.pt
+   giant silo path/to/trial_table.h5 --f0-ckpt "$(slap2-f0 checkpoint s7_ft)"
+   # or faster prediction first (about 3x: slap2-f0's --fast), then SILo
+   slap2-f0 predict-registered path/to/motion_correction --ckpt s7_ft \
+       --out path/to/baselines --fast --prefetch 2 --channel 1
+   giant silo path/to/trial_table.h5 --baseline-dir path/to/baselines
 
 ``--f0-ckpt`` runs ``slap2-f0 predict-registered`` (found on the PATH, or
 ``--f0-command``) once for every trial-path without a baseline file,
 with the run's ``activity_channel``, ``nan_thresh``, ``motion_thresh`` and
 ``discard_initial_s``, on the GPU (``--f0-device cpu`` works, many times
-slower), into ``--baseline-dir`` or ``<work-dir>/baselines``.
+slower), into ``--baseline-dir`` or ``<work-dir>/baselines``. It does not
+pass slap2-f0's speed options (``--fast``, about three times faster with
+the same baselines to float16 rounding); to use them, predict beforehand
+as above, with ``--channel`` set to the run's ``activity_channel`` (the
+other preparation settings' defaults are SILo's), and give
+``--baseline-dir``.
 On a GPU that also drives a display, give ``--f0-out-frames 512`` (on an
 8 GB card): the default tile size fills the free memory, and Windows spills
 what does not fit into shared system memory instead of failing, which runs
@@ -174,13 +277,18 @@ setting                       ``'median'``     ``'network'``
 ``localization_baseline``     ``'median'``     ``'network'``
 ``localization_surround``     True             False
 ``localization_null``         ``'none'``       ``'bootstrap'``
-``peak_th``                   3                8
+``peak_th``                   3                3
+``min_source_event_rate``     0                2
 ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
 ============================  ===============  ======================
 
 The localization settings are those recommended for the network's baseline
 (slap2-F0-network#6: no surround, the bootstrap null, the variance floor
-kept, threshold 8). ``baseline_mode`` is the solver's: 'gain' holds the
+kept). The seed threshold was 8 there; since 2026-11-28 it is 3, as with
+the moving median, with the evidence test ``min_source_event_rate`` 2
+for the sources seeded below ``peak_th`` + 2 (above, "Seed thresholds for
+dim sources"). ``baseline_mode`` is the
+solver's: 'gain' holds the
 network's baseline times one gain per pixel, fitted once after the first
 activity fit (N1 of the SILo port's baseline test, within its tolerances
 of refitting MATLAB's baseline model starting from the network's, at
@@ -207,6 +315,127 @@ and ``silo-prepare``) default to the network with ``--baseline-dir``; the
 others (``silo-plan``, ``silo-dispatch``, ``silo-collect``) need
 ``--baseline network`` (or the same ``--params``). Each stage refuses files
 made with another baseline than its settings say.
+
+Spots of several sources
+------------------------
+
+SILo can give one spot of the activity image several sources. Whether they
+are several synapses, one synapse cut in two, or one extended object cannot
+be read from the activity image, so every run annotates its spots
+(:mod:`giant_python.pipeline.silo_spots`, after the summaries are written;
+``giant silo-spots TABLE`` annotates an existing summary again). The
+annotation does not change the sources or their traces: SILo keeps every
+source, since together they fit the movie, and an analysis that counts
+synapses or wants one trace per object can merge a spot's sources
+afterwards.
+
+**Spots and labels.** Kept sources whose centroids lie within
+``spot_link_px`` (2.5 px) form a spot (single linkage). Each spot gets one
+label (:data:`giant_python.extraction.raster.spots.LABELS`), in this order:
+
+* ``single``: one source;
+* ``close_pair``: the spot's single events form separate clusters: sources
+  about 2 px apart or more that fire independently;
+* ``merge``: one source cut in two: the sources' event trains (SILo's
+  events, smoothed over 3 frames) correlate at ``spot_split_corr`` (0.3) or
+  more, or the single events form one cloud no wider than a point source's
+  (intrinsic SD up to ``spot_compact_px``, 0.45 px);
+* ``continuum``: one cloud of single events, wider than a point source's,
+  although the test had at least ``spot_min_power`` (0.8) to see the
+  sources as separate points: one object whose events occur at varying
+  positions (for example over a spine head or a stretch of dendrite), or
+  sources less than about 1.5 px apart, which no test here separates from
+  a continuum;
+* ``undecided``: fewer than ``spot_min_events`` (15) strong events, or too
+  little power.
+
+**The event test** (``spot_event_test``). For each multi-source spot, in
+every trial: the registered 80 Hz movie minus the baseline (the network's,
+or a running median of the pixels over ``baseline_window_s`` with the
+moving median), with SILo's motion discards; events are peaks of the spot's
+Gaussian-weighted two-frame trace at least ``spot_min_snr`` (6) robust SDs
+high, at least 3 frames apart. Each event's image (the mean of its two
+frames) is fitted with a Gaussian of fixed width (1.4 px) and a constant,
+weighted by each pixel's noise, and its position mapped to the canvas
+through the trial's across-trial map. A mixture of Gaussians is fitted to
+the positions of the events within the spot (its sources' extent plus
+1.5 px), each with its own error covariance (extreme deconvolution, Bovy
+et al. 2011) plus a broad component for mislocalized events; the number of
+components ``K`` (1-3) is chosen by BIC. The error of an event's position is
+modelled as ``(0.60 x the fit's standard error)^2 + 0.40^2`` px^2 per axis,
+calibrated on injected point sources. The power is the share of simulated
+event sets (the spot's own event count, errors and outlier share, events
+drawn from point sources at the spot's source positions) for which the
+same fit finds ``K >= 2``.
+
+**Outputs** (``experiment_summary.h5``, per path; sizes as MATLAB's
+``size()``, which h5py shows reversed in this column-major file):
+``sources/spatial/spot_id`` (kept sources x 1: each kept source's spot,
+one-based) and ``sources/spots/`` (spots x 1 each) with
+``label`` (an index into the group's ``labels`` attribute), ``n_sources``,
+``event_corr``, ``n_events``, ``K``, ``power``, ``cloud_major_px``,
+``cloud_minor_px`` (the one-component fit's intrinsic SDs), ``center_row``
+and ``center_col`` (zero-based canvas), and the settings (attribute
+``settings``). :func:`giant_python.pipeline.silo_spots.read_spots` reads
+them, and ``ExperimentSummary.from_h5`` reads them into ``PathSummary.spots``
+and each ``Source.spot_id``. The event test reads each trial's movie at the spots' pixels once
+and runs the trials, then the spots' power simulations, in ``workers``
+processes (the labels do not depend on their number): 65 s for a dense
+180 s recording (780125, 2 paths, 94 multi-source spots) with 6 workers,
+249 s with one.
+
+**Analyses behind it** (GIAnT-Python#51, 2026-11-28). The question came from
+large spots with several sources (for example 878030 path 1, three sources
+1.7-2.0 px apart): are the events' positions clustered at sites, or a
+continuum?
+
+* Ground truth, injected into the GFP control 847983 (5 trials, 2 paths,
+  three event-size scales). The dim-source set has point sources and pairs
+  (a dim source 2-4 px from a three times brighter one). The extended set
+  has, per path, three units of each kind and scale: point sources; wide
+  sources (Gaussian footprint of 2 px, every event the same); continua (12
+  point sources spread uniformly over a disk of radius 1 or 1.5 px, each
+  keeping 1/12 of its events, so that the unit fires like one source but
+  each event elsewhere); and independent equal pairs 1.5 and 2 px apart.
+* SILo at the network defaults gives wide sources one source (5-6 of 6 per
+  scale), but splits continua into 2-3 sources about as often as 1.5 px
+  pairs (at 1 x, radius 1.5 px: 4 of 6). The splitting follows the
+  events' varying positions, not the spot's size.
+* The event test (SNR >= 6) gave one component in all 31 injected single
+  sources (and in 2 of 2 that SILo had split); it resolved 2 px pairs in 10
+  of 11 at the larger scales, and found one component in every continuum,
+  also where its power was 0.93-1.00. It does not separate 1.5 px pairs from
+  continua.
+* Event-train correlation is 0.3-0.76 for one source cut in two and
+  0.03-0.17 for continua and pairs. Re-solving a group of sources as one
+  source and comparing the fits (the solver's chi-square) always favours
+  the split, by 10-30 per extra parameter (extra footprints absorb misfit as
+  well as a second source), with overlapping values for one source cut in
+  two, continua and pairs: not a usable merge rule.
+* The annotation itself on the extended set's multi-source spots (5
+  trials, 2.3 minutes): every ``close_pair`` is an injected pair (7 of 7;
+  2 px pairs: 6 of 15, the rest ``undecided``); ``merge``: 4 of 5 are one
+  source cut in two (point and wide sources), one a 1.5 px pair;
+  ``continuum``: 1, a continuum; most continua stay ``undecided`` (10 of
+  11). With 15-75 strong events per spot the power to see sources 1.5-2 px
+  apart as separate points is mostly low, so short recordings leave most
+  multi-source spots undecided; longer recordings have more events. Separate
+  clusters must lower the BIC by at least 6 (strong evidence; injected single
+  sources and continua never came below +6, and a spot with a smaller gain
+  is not called a close pair).
+* Real recordings (878030, 885233, 180 s, network baseline, threshold 3):
+  none of 28 multi-source spots with enough strong events had separate
+  clusters; the six where the test had power 0.83-0.97 have one cloud of
+  0.4-0.9 px (single-source spots: 0.41-0.48 px) and event-train correlation
+  0.12-0.22, as the injected continua; a few two-source spots are as
+  compact as one source.
+
+Limits: only multi-source spots with at least 15 strong events can be
+decided (6 of 37 in those recordings were also powered); sources less than
+about 1.5 px apart count as a continuum; the error model is calibrated on
+the GFP control, whose registration noise may be lower than a recording
+with activity; the annotation of spots linked over long chains of sources
+(dense dendrites) describes the whole chain.
 
 Stages
 ------
@@ -287,6 +516,25 @@ container (:mod:`giant_python.extraction.raster.container`). A trial in
 which no selected pixel has a sample gets a ``.skip.json`` marker instead
 (MATLAB has no such case handled).
 
+By default each selected pixel of the consensus frame is read at its own
+position in the trial through the across-trial map. With an affine or
+patchwise map every pixel then has its own sub-pixel position, so every
+frame goes through the loader's general bilinear interpolation, and the
+interpolation's blur differs slightly from pixel to pixel.
+Solving each trial on its own pixel grid instead (the trial grid,
+``solve_grid='trial'``: each subproblem moved into the trial by one
+whole-pixel shift and read through the loader's fast path, its footprints
+mapped back to the consensus frame) was built
+and measured for GIAnT-Python#52, and removed: on 32 cores the loads took
+no less time (the interpolation runs in parallel within a load), sources
+and traces were the same, but the per-trial position jitter rose by 0.02
+to 0.14 px and the footprints mapped back were smoothed (7-8 % lower at
+the peak pixel). The footprint fit stays about half anchored to its
+source's whole pixel, so a sub-pixel position that the map changes from
+trial to trial moves the fitted position; on the consensus grid that
+position is the same in every trial. The code is in the history of pull
+request #57 (last in commit 36ed58f).
+
 **dispatch**: the session's subproblems, in path, trial and subproblem
 order, are cut into ``--machines`` contiguous parts of about equal
 estimated work (pixels x frames x (sources + 1)); each part is a job file
@@ -308,6 +556,16 @@ while the previous trial's subproblems are solved in a pool of
 ``--solver-workers`` processes of ``--solver-threads`` threads. It writes the
 same results files as the staged run (and containers only with
 ``--save-subproblems DIR``), and ends with the collect stage.
+
+Loading a trial usually takes longer than solving the previous one, so the
+loader sets the pace. ``--load-workers N`` (``SiloExecution.load_workers``,
+default 4; 1 loads each trial while the previous one is solved, as MATLAB)
+loads up to N trials of a path at once, in threads of the main
+process, ahead of the solver; ``--load-memory-gb`` caps the data of the
+trials loaded and not yet handed to the solver (estimated from the bytes
+per line of the trials loaded so far; a trial holds about
+``(channels + 1) * pixels * frames * 4`` bytes, twice while its subproblems
+are cut out). The loads and the results are the same as with one worker.
 
 File contracts
 --------------
@@ -338,6 +596,8 @@ row and column orientation) or JSON; each has ``format`` and
 Differences from MATLAB
 -----------------------
 
+* Every summary holds the spot annotation (``sources/spots``, above); MATLAB
+  has none.
 * The iterative fits run to convergence (MATLAB's fmincon stops at
   iteration caps), and the footprint fit holds its variance at its start
   by default; see :mod:`giant_python.extraction.raster.solver`.
@@ -425,7 +685,8 @@ or small region below:
   lines (``P`` lines per cycle from the raw header, else ``3 dt``), leaving
   out SILo's discarded frames. The F0 network's training-data exporter
   (slap2-F0-network ``exportF0TrainingData.m``) uses the movie's own
-  ``dt``, ``ceil(mean(diff(DSframes)))`` (``--kernel exporter``). The
+  ``dt``, ``ceil(mean(diff(DSframes)))`` (``--kernel exporter``; the
+  current training targets were made with it). The
   200 Hz frames are themselves averages (``dt200 =
   ceil(mean(diff(lines)))``), so this smooths fast events twice: on
   noiseless injected GFP events it keeps 0.93-0.95 of an event's 80 Hz

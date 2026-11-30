@@ -8,6 +8,12 @@ the sensor's ``exp(-1)``: about 1 for the sensor's kinetics, about 0 for
 one- or two-frame transients. Sources scoring below ``min_kinetic_score``
 are removed after extraction.
 
+An evidence test can remove, with them, sources whose extracted activity is
+too weak to tell from noise (:func:`weak_sources`; not in MATLAB, off by
+default): meant for permissive seeding (GIAnT-Python#51), whose extra seeds
+the kinetics test cannot judge, since a source with fewer than
+:data:`MIN_EVENTS` events gets no score and is kept.
+
 Traces are ``(sources, frames)`` per trial, NaN at discarded frames, as
 SILo's ``E{t}.dF.ls(:, :, 1)``.
 """
@@ -224,11 +230,27 @@ class KineticsTest:
         Sources kept.
     score, n_events : ndarray, shape (sources,)
         Every source's score and event count.
+    weak : ndarray of bool, shape (sources,), optional
+        Sources the evidence test removed (:func:`weak_sources`); None when
+        it was not run.
+    snr : ndarray, shape (sources,), optional
+        Every source's SNR averaged over trials, when the evidence test ran.
+    event_rate : ndarray, shape (sources,), optional
+        Every source's events per minute of its trace
+        (:func:`source_minutes`), when the evidence test ran.
+    seed_height : ndarray, shape (sources,), optional
+        Every source's seed height in robust SDs
+        (:func:`~giant_python.extraction.raster.seeding.seed_heights`),
+        when the evidence test judged only the weaker seeds.
     """
 
     keep: np.ndarray
     score: np.ndarray
     n_events: np.ndarray
+    weak: Optional[np.ndarray] = None
+    snr: Optional[np.ndarray] = None
+    event_rate: Optional[np.ndarray] = None
+    seed_height: Optional[np.ndarray] = None
 
     @property
     def kept_score(self) -> np.ndarray:
@@ -285,3 +307,81 @@ def reject_fast_sources(
         with np.errstate(invalid="ignore"):
             keep = ~(score < min_kinetic_score)
     return KineticsTest(keep=keep, score=score, n_events=n_events)
+
+
+def mean_snr(
+    snrs: Sequence[Optional[np.ndarray]], n_sources: int
+) -> np.ndarray:
+    """Each source's SNR averaged over the trials that have one.
+
+    ``snrs`` holds each trial's per-source SNR (the solver's: the SD of the
+    denoised activity over its noise, ``TrialActivity.snr``), or None for a
+    trial without sources; NaN where no trial has one. Only NaN is left
+    out, as in the summary's ``SNR`` (an infinite SNR stays infinite).
+    """
+    total = np.zeros(n_sources)
+    count = np.zeros(n_sources)
+    for s in snrs:
+        if s is None or np.size(s) != n_sources:
+            continue
+        s = np.asarray(s, dtype=np.float64)
+        ok = ~np.isnan(s)
+        total[ok] += s[ok]
+        count[ok] += 1
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(count > 0, total / count, np.nan)
+
+
+def source_minutes(
+    traces: Sequence[Optional[np.ndarray]], n_sources: int, analyze_hz: float
+) -> np.ndarray:
+    """Minutes of each source's trace in which the kinetics test looks for
+    events: its frames that were not discarded (not NaN) in the trials with
+    traces (as for :func:`source_kinetics`), at ``analyze_hz``.
+
+    Returns
+    -------
+    ndarray, shape (sources,)
+    """
+    frames = np.zeros(n_sources)
+    for t in traces:
+        if t is None or np.size(t) == 0:
+            continue
+        t = np.asarray(t, dtype=np.float64)
+        frames += (~np.isnan(t)).sum(axis=1)
+    return frames / float(analyze_hz) / 60.0
+
+
+def weak_sources(
+    snr: np.ndarray,
+    event_rate: np.ndarray,
+    min_snr: float = 0.0,
+    min_event_rate: float = 0.0,
+) -> np.ndarray:
+    """Sources whose extracted activity is too weak (the evidence test).
+
+    A source is weak when its SNR averaged over trials (:func:`mean_snr`) is
+    below ``min_snr`` or when the kinetics test found fewer than
+    ``min_event_rate`` events per minute of its trace (its events,
+    :func:`source_kinetics`, over :func:`source_minutes`); 0 turns either
+    criterion off. A rate rather than a count, so that the criterion means
+    the same in short and long recordings. A source without an SNR or a
+    rate (NaN: no extracted trial, no valid frame) is not judged by it; the
+    caller turns the event criterion off where the kinetics test could not
+    count events (see
+    :func:`~giant_python.extraction.raster.summary.kinetics_test`).
+
+    Returns
+    -------
+    ndarray of bool, shape (sources,)
+    """
+    if min_snr < 0 or min_event_rate < 0:
+        raise ValueError("min_snr and min_event_rate must be nonnegative")
+    weak = np.zeros(np.shape(snr), bool)
+    if min_snr > 0:
+        with np.errstate(invalid="ignore"):
+            weak |= np.asarray(snr, dtype=np.float64) < min_snr
+    if min_event_rate > 0:
+        with np.errstate(invalid="ignore"):
+            weak |= np.asarray(event_rate, dtype=np.float64) < min_event_rate
+    return weak

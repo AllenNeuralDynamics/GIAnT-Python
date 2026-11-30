@@ -151,6 +151,7 @@ def path_result(
         _recorded,
         check_plan_alignment,
         check_plan_localizations,
+        check_plan_seeding,
         check_plan_support,
         read_user_rois,
     )
@@ -165,6 +166,7 @@ def path_result(
         "baseline_source",
     )
     plan = read_plan(pf)
+    check_plan_seeding(f"the plan {pf.name}", plan, params)
     check_plan_support(f"the plan {pf.name}", plan, params)
     check_plan_alignment(f"the plan {pf.name}", plan, params)
     labels, masks = read_user_rois(pf)
@@ -281,7 +283,13 @@ def collect(
         if r is None:
             continue
         kin = kinetics_test(
-            r, params.tau_s, params.analyze_hz, params.min_kinetic_score
+            r,
+            params.tau_s,
+            params.analyze_hz,
+            params.min_kinetic_score,
+            params.min_source_snr,
+            params.min_source_event_rate,
+            params.evidence_judge_below,
         )
         kept[d + 1] = (int(kin.keep.sum()), int(kin.keep.size))
     t1 = time.perf_counter()
@@ -317,6 +325,18 @@ def collect(
                 f.attrs["localization_network_baseline"] = json.dumps(
                     localized, sort_keys=True
                 )
+    spots = {}
+    if any(r is not None for r in results):
+        from .silo_spots import annotate_spots
+
+        spots = annotate_spots(
+            session,
+            params,
+            results,
+            baseline_dir,
+            verbose=ex.verbose,
+            workers=ex.workers,
+        )
     t2 = time.perf_counter()
     if update_table:
         update_trial_table(session, pm)
@@ -330,6 +350,7 @@ def collect(
         "kept_sources": kept,
         "kinetics_seconds": t1 - t0,
         "write_seconds": t2 - t1,
+        "spots": spots,
     }
     path = session.work_dir / "collect.json"
     path.parent.mkdir(parents=True, exist_ok=True)

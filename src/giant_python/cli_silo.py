@@ -11,7 +11,10 @@ so that they can be scattered over machines:
 * ``giant silo-solve JOB``: one job's results files (needs only the job file
   and the containers it names);
 * ``giant silo-collect TABLE``: the kinetics test, ``experiment_summary.h5``,
-  ``per_trial_summary.h5`` and the trial table's fields.
+  ``per_trial_summary.h5`` and the trial table's fields, and the spot
+  annotation (:mod:`~giant_python.pipeline.silo_spots`);
+* ``giant silo-spots TABLE``: the spot annotation of an existing
+  ``experiment_summary.h5`` again (for example one made before it existed).
 
 Scientific settings are :class:`~giant_python.models.params.SiloParams`
 fields: a few have their own options, any can be set with ``--set
@@ -45,6 +48,7 @@ SILO_COMMANDS = (
     "silo-dispatch",
     "silo-solve",
     "silo-collect",
+    "silo-spots",
 )
 
 
@@ -97,16 +101,17 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Baseline of the run (SiloParams.baseline_source): MATLAB's "
         "moving median and baseline fit, or the F0 network's baselines "
-        "(no surround, bootstrap null, peak-th 8, network baseline times "
-        "one gain per pixel). Default: network with --baseline-dir or "
-        "--f0-ckpt, median otherwise.",
+        "(no surround, bootstrap null, min-source-event-rate 2 for seeds "
+        "below peak-th + 2, network baseline times one gain per pixel). "
+        "Default: network with --baseline-dir or --f0-ckpt, median "
+        "otherwise.",
     )
     g.add_argument(
         "--peak-th",
         type=float,
         default=None,
-        help="Seed threshold, robust SDs (MATLAB peakth; default 3, 8 with "
-        "the network's baseline).",
+        help="Seed threshold, robust SDs (MATLAB peakth; default 3; 8 was "
+        "the network baseline's default until 2026-11-28).",
     )
     g.add_argument(
         "--min-kinetic-score",
@@ -115,11 +120,34 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         help="Kinetics test threshold (default 0.2; 0 keeps all sources).",
     )
     g.add_argument(
+        "--min-source-event-rate",
+        type=float,
+        default=None,
+        help="Remove sources seeded below peak-th + 2 (evidence_margin) "
+        "with fewer kinetics-test events per minute (default 0, off; 2 "
+        "with the network's baseline). --peak-th 8 "
+        "--min-source-event-rate 0 gives the network's defaults before "
+        "2026-11-28.",
+    )
+    g.add_argument(
         "--footprint-variance",
         choices=("model", "fixed"),
         default=None,
         help="Variance term of the footprint fit (default 'fixed', the "
         "solver's; 'model' is MATLAB's).",
+    )
+    g.add_argument(
+        "--f0-im-trim-s",
+        type=float,
+        default=None,
+        help="Per-trial F0 images (each pixel's final baseline averaged "
+        "over the trial's kept frames, for spine size): seconds left out "
+        "at each end of a trial (default 1).",
+    )
+    g.add_argument(
+        "--no-f0-images",
+        action="store_true",
+        help="No per-trial F0 images (GIAnT-MATLAB main's summaries).",
     )
     g.add_argument(
         "--valid-kernel",
@@ -286,6 +314,22 @@ def _add_execution(
         help="Trial loader device (default cpu).",
     )
     g.add_argument(
+        "--load-workers",
+        type=int,
+        default=d.load_workers,
+        help="Trials the streamed run (giant silo) loads at once, ahead of "
+        "the solver (threads; default 4; 1: each trial while the previous "
+        "one is solved).",
+    )
+    g.add_argument(
+        "--load-memory-gb",
+        type=float,
+        default=d.load_memory_gb,
+        help="With --load-workers above 1: load ahead only while the loaded "
+        "trials waiting for the solver are estimated below this many GB "
+        "(default: no limit).",
+    )
+    g.add_argument(
         "--overwrite",
         action="store_true",
         help="Redo units made with the same settings.",
@@ -404,6 +448,20 @@ def add_silo_commands(subparsers) -> None:
     )
     _add_baseline_files(col, predict=False)
 
+    spots = subparsers.add_parser(
+        "silo-spots",
+        help="Annotate the spots (sources linked within spot_link_px) of an "
+        "existing experiment_summary.h5: single / merge / continuum / "
+        "close_pair / undecided, from event-train correlation and single "
+        "events' positions in the registered movies. The signal settings "
+        "(activity channel, motion discards, baselines) are the run's own, "
+        "from the summary; the spot options apply.",
+    )
+    _add_session(spots)
+    _add_science(spots)
+    _add_execution(spots, solver=False)
+    _add_baseline_files(spots, predict=False)
+
 
 def _add_units(parser: argparse.ArgumentParser) -> None:
     """Selection of trial-paths."""
@@ -425,6 +483,17 @@ def _value(text: str):
         return text
 
 
+def _f0_image_options(args: argparse.Namespace, values: dict) -> None:
+    """``--f0-im-trim-s`` and ``--no-f0-images`` into ``values``."""
+    trim = getattr(args, "f0_im_trim_s", None)
+    if getattr(args, "no_f0_images", False):
+        if trim is not None:
+            raise ValueError("give --f0-im-trim-s or --no-f0-images, not both")
+        values["f0_im_trim_s"] = None
+    elif trim is not None:
+        values["f0_im_trim_s"] = trim
+
+
 def params_from_args(args: argparse.Namespace) -> SiloParams:
     """SiloParams from ``--params``, ``--set`` and the explicit options."""
     values: dict = {}
@@ -441,6 +510,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         "activity_channel",
         "peak_th",
         "min_kinetic_score",
+        "min_source_event_rate",
         "footprint_variance",
         "valid_kernel",
         "localization_baseline",
@@ -454,6 +524,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         values["baseline_source"] = args.baseline
     if getattr(args, "no_trial_peaks", False):
         values["trial_peaks"] = False
+    _f0_image_options(args, values)
     if getattr(args, "baseline_dir", None) or getattr(args, "f0_ckpt", None):
         # the network's baselines given: they are the default
         values.setdefault("baseline_source", "network")
@@ -469,6 +540,9 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
     values = {"workers": args.workers, "overwrite": args.overwrite}
     values["verbose"] = args.verbose
     values["loader_device"] = args.loader_device
+    for name in ("load_workers", "load_memory_gb"):
+        if hasattr(args, name):
+            values[name] = getattr(args, name)
     for name in (
         "solver_workers",
         "solver_threads",
@@ -488,7 +562,7 @@ def _session(args: argparse.Namespace):
 
     inputs = (
         "collect"
-        if args.command in ("silo-dispatch", "silo-collect")
+        if args.command in ("silo-dispatch", "silo-collect", "silo-spots")
         else "all"
     )
     return SiloSession.open(
@@ -608,6 +682,18 @@ def run_silo_command(args: argparse.Namespace) -> int:  # noqa: C901
                 ex,
                 update_table=not args.no_table_update,
                 baseline_dir=args.baseline_dir,
+            )
+        )
+    elif args.command == "silo-spots":
+        from .pipeline.silo_spots import annotate_spots
+
+        _print(
+            annotate_spots(
+                session,
+                params,
+                baseline_dir=args.baseline_dir,
+                verbose=ex.verbose,
+                workers=ex.workers,
             )
         )
     return 0
