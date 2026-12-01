@@ -111,12 +111,32 @@ def test_kernel_variance_mode_tracks_scan_phase_and_preserves_pooling(
         want.append(k_sc * float((w * w).sum()) / float(w.sum() ** 2))
     np.testing.assert_allclose(f_int[0], want, rtol=1e-10)
     assert not np.allclose(f_int[0], f_fresh[0], rtol=1e-3)
-    # When adjacent raw pixels have equal slot multiplicity, subpixel shift
-    # cancels out of sum(c * F2) / sum(c * F1)^2 (spatial pooling conservation)
-    for idx in range(r_d.size):
-        # Check whether all 4 corners have equal F1 (hence equal slot phase)
-        if np.allclose(f_fresh[idx], f_fresh[0], rtol=1e-6):
-            assert np.isfinite(f_half[idx]).all()
+    # Exact analytical mixed-corner factor at half-pixel shift (0.5, 0.5):
+    # linear (NOT squared!) bilinear weights 0.25 on both F2 and F1 preserve
+    # spatial ROI pooling conservation
+    r0_i, c0_i = int(r_d[0]), int(c_d[0])
+    corner_ids = [
+        (r0_i - 1) * layout.n_cols + c0_i,
+        r0_i * layout.n_cols + c0_i,
+        (r0_i - 1) * layout.n_cols + (c0_i + 1),
+        r0_i * layout.n_cols + (c0_i + 1),
+    ]
+    want_half = []
+    for t in times:
+        f1_mix = 0.0
+        f2_mix = 0.0
+        for pid in corner_ids:
+            sl = layout.slot_line[layout.slot_pixel == pid]
+            lines = (
+                np.arange(layout.num_cycles)[:, None] * layout.lines_per_cycle
+                + sl[None, :]
+            ).ravel()
+            d = np.abs(lines - t)
+            w = np.exp(-d[d <= reach] / dt)
+            f1_mix += 0.25 * float(w.sum())
+            f2_mix += 0.25 * float((w * w).sum())
+        want_half.append(k_sc * f2_mix / (f1_mix**2))
+    np.testing.assert_allclose(f_half[0], want_half, rtol=1e-10)
 
 
 def test_projected_snr_is_invariant_to_subpixel_phase_and_temporal_corr():
@@ -210,6 +230,33 @@ def test_projected_snr_is_invariant_to_subpixel_phase_and_temporal_corr():
         snr_mode="projected",
     )
     assert abs(xn_gap_p[0] / xn_gap_d[0] - 1.0) < 0.12
+
+    # Fitted activity (both unconstrained LS and nonnegative NNLS) absorbs
+    # footprint-aligned noise in y - b - h @ x, yet projected noise on y - b
+    # must still recover the true trace noise without inflating SNR!
+    y_noisy = b + h @ x + noise_half
+    x_ls = np.linalg.lstsq(h, y_noisy - b, rcond=None)[0]
+    x_nnls = np.maximum(0.0, x_ls)
+    _, xn_fit_ls, _ = activity_noise(
+        y_noisy, finv, b, h, x_ls, tau, snr_mode="projected"
+    )
+    _, xn_fit_nnls, _ = activity_noise(
+        y_noisy, finv, b, h, x_nnls, tau, snr_mode="projected"
+    )
+    assert abs(xn_fit_ls[0] / xn_p_half[0] - 1.0) < 0.08
+    assert abs(xn_fit_nnls[0] / xn_p_half[0] - 1.0) < 0.08
+
+    # Per-pixel synthetic filled samples (finish_pixels sets finv = 1000x at
+    # individual pixels, not whole frames) must be excluded per pixel & frame
+    y_syn = y_noisy.copy()
+    finv_syn = finv.copy()
+    peak_px = int(np.argmax(h[:, 0]))
+    y_syn[peak_px, 200:500] = 5000.0  # huge synthetic fill at peak pixel only
+    finv_syn[peak_px, 200:500] = 1000.0
+    _, xn_syn, _ = activity_noise(
+        y_syn, finv_syn, b, h, x_nnls, tau, snr_mode="projected"
+    )
+    assert abs(xn_syn[0] / xn_p_half[0] - 1.0) < 0.08
 
 
 def test_estimate_photon_scale_deattenuation():

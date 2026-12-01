@@ -244,10 +244,10 @@ def estimate_photon_scale(
         # Exclude filled frames (finv ~ 1000x median) and non-finite voxels
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            med_f = np.nanmedian(
-                np.where(fin_ok, finv_a, np.nan), axis=1, keepdims=True
+            ref_f = np.nanpercentile(
+                np.where(fin_ok, finv_a, np.nan), 25, axis=1, keepdims=True
             )
-        obs = fin_ok & (finv_a <= 50.0 * med_f)
+        obs = fin_ok & (finv_a <= 50.0 * ref_f)
         w_obs = np.where(obs, w, 0.0)
         eff_mult = np.where(
             obs, (finv_a / float(kernel_scale)) * q[:, None], 1.0
