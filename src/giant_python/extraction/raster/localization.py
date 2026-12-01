@@ -630,7 +630,7 @@ def localize_sources(  # noqa: C901
         )
         info["sd_source"] = "network"
         info["Vb_sd"] = vb_sd
-        del bsd_v
+        del bsd_v, fb_var
         if p.null != "bootstrap":
             del net_var, vf_raw
 
