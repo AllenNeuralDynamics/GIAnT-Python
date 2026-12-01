@@ -174,28 +174,56 @@ def compute_floor(
     return movmean_nan(low.T, n_base).T
 
 
-def _shorth_center_and_var(vals: np.ndarray) -> tuple[float, float] | None:
-    """Mode center and lower-half Gaussian variance from ``vals`` (1-D),
-    immune to positive neural spikes on up to ~45% of frames."""
+def _shorth_center(vals: np.ndarray) -> float | None:
+    """Mode center from shortest half of ``vals`` (1-D)."""
     n = vals.size
     if n < 16:
         return None
     s = np.sort(vals)
     m = max(n // 2, 1)
     idx = int(np.argmin(s[m:] - s[:-m]))
-    mu0 = float(np.median(s[idx : idx + m]))
-    c = vals - mu0
-    neg = c[c <= 0.0]
-    if neg.size < 8:
-        return None
-    return mu0, float((neg * neg).mean())
+    return float(np.median(s[idx : idx + m]))
+
+
+def _solve_wls_block(
+    nt_blk: np.ndarray, rhs_blk: np.ndarray, obs_blk: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Solve one ``(B, K, K)`` WLS block; fall back per frame if a frame's
+    observed footprints become collinear."""
+    b_len, n_src = rhs_blk.shape
+    idx_k = np.arange(n_src)
+    unobs = ~obs_blk
+    if unobs.any():
+        nt_blk[unobs[:, :, None] | unobs[:, None, :]] = 0.0
+        nt_blk[:, idx_k, idx_k] = np.where(unobs, 1.0, nt_blk[:, idx_k, idx_k])
+        rhs_blk[unobs] = 0.0
+    try:
+        z_b = np.linalg.solve(nt_blk, rhs_blk[..., None])[..., 0]
+        c_b = np.diagonal(np.linalg.inv(nt_blk), axis1=1, axis2=2)
+        return z_b, c_b, obs_blk
+    except np.linalg.LinAlgError:
+        z_b = np.zeros((b_len, n_src), dtype=np.float64)
+        c_b = np.ones((b_len, n_src), dtype=np.float64)
+        obs_out = obs_blk.copy()
+        for t in range(b_len):
+            try:
+                z_b[t] = np.linalg.solve(nt_blk[t], rhs_blk[t])
+                c_b[t] = np.diag(np.linalg.inv(nt_blk[t]))
+            except np.linalg.LinAlgError:
+                obs_out[t] = False
+        return z_b, c_b, obs_out
 
 
 def _per_frame_wls_traces(
-    yb: np.ndarray, finv_a: np.ndarray, h: np.ndarray, resid_var: np.ndarray
+    yb: np.ndarray,
+    finv_a: np.ndarray,
+    h: np.ndarray,
+    resid_var: np.ndarray,
+    block_frames: int = 256,
 ):
-    """Per-frame WLS projection of ``y - b`` onto ``h`` excluding synthetic
-    samples: ``(z_all, cov_t, obs_src)`` or ``None`` if insufficient."""
+    """Per-frame WLS projection of ``y - b`` onto ``h`` in bounded frame
+    blocks excluding synthetic samples: ``(z_all, cov_t, obs_src)`` or ``None``
+    if insufficient."""
     fin_f = np.isfinite(finv_a) & (finv_a > 0)
     if not fin_f.any():
         return None
@@ -212,25 +240,27 @@ def _per_frame_wls_traces(
         resid_var / np.maximum(ref_f[:, 0], 1e-12),
         0.0,
     )
-    denom_pf = np.where(obs_pf, rv_scale[:, None] * finv_a, 1.0)
-    w_pf = np.where(obs_pf & (denom_pf > 0), 1.0 / denom_pf, 0.0)
-    nt_all = np.einsum("pk,pt,pl->tkl", h, w_pf, h)
-    rhs_all = np.einsum("pk,pt,pt->tk", h, w_pf, np.where(obs_pf, yb, 0.0))
     info_ref = np.einsum(
         "pk,p,pk->k", h, np.where(resid_var > 0, 1.0 / resid_var, 0.0), h
     )
-    idx_k = np.arange(h.shape[1])
-    obs_src = (nt_all[:, idx_k, idx_k] >= 0.5 * info_ref[None, :]).T
-    unobs = ~obs_src.T
-    if unobs.any():
-        nt_all[unobs[:, :, None] | unobs[:, None, :]] = 0.0
-        nt_all[:, idx_k, idx_k] = np.where(unobs, 1.0, nt_all[:, idx_k, idx_k])
-        rhs_all[unobs] = 0.0
-    try:
-        z_all = np.linalg.solve(nt_all, rhs_all[..., None])[..., 0].T
-        cov_t = np.diagonal(np.linalg.inv(nt_all), axis1=1, axis2=2).T
-    except np.linalg.LinAlgError:
-        return None
+    n_src, n_f = h.shape[1], yb.shape[1]
+    idx_k = np.arange(n_src)
+    z_all = np.zeros((n_src, n_f), dtype=np.float64)
+    cov_t = np.ones((n_src, n_f), dtype=np.float64)
+    obs_src = np.zeros((n_src, n_f), dtype=bool)
+    for t0 in range(0, n_f, block_frames):
+        t1 = min(t0 + block_frames, n_f)
+        obs_b = obs_pf[:, t0:t1]
+        den_b = np.where(obs_b, rv_scale[:, None] * finv_a[:, t0:t1], 1.0)
+        w_b = np.where(obs_b & (den_b > 0), 1.0 / den_b, 0.0)
+        yb_b = np.where(obs_b, yb[:, t0:t1], 0.0)
+        nt_b = np.einsum("pk,pt,pl->tkl", h, w_b, h)
+        rhs_b = np.einsum("pk,pt,pt->tk", h, w_b, yb_b)
+        ok_b = nt_b[:, idx_k, idx_k] >= 0.5 * info_ref[None, :]
+        z_b, c_b, ok_b = _solve_wls_block(nt_b, rhs_b, ok_b)
+        z_all[:, t0:t1] = z_b.T
+        cov_t[:, t0:t1] = c_b.T
+        obs_src[:, t0:t1] = ok_b.T
     return z_all, cov_t, obs_src
 
 
@@ -286,18 +316,22 @@ def _projected_trace_noise(
         if ok_k.sum() < 16 or not (diag_var[k] > 0):
             out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
             continue
-        var_ref_k = float(np.mean(cov_t[k, ok_k]))
-        zk = np.where(
-            ok_k,
-            z_all[k] * np.sqrt(var_ref_k / np.where(ok_k, cov_t[k], 1.0)),
-            0.0,
-        )
-        est = _shorth_center_and_var(zk[ok_k])
-        if est is None:
+        mu0 = _shorth_center(z_all[k, ok_k])
+        if mu0 is None:
             out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
             continue
-        mu0, g0 = est
-        zc = np.where(ok_k, zk - mu0, 0.0)
+        var_ref_k = float(np.mean(cov_t[k, ok_k]))
+        zc = np.where(
+            ok_k,
+            (z_all[k] - mu0)
+            * np.sqrt(var_ref_k / np.where(ok_k, cov_t[k], 1.0)),
+            0.0,
+        )
+        neg = ok_k & (zc <= 0.0)
+        if neg.sum() < 8:
+            out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
+            continue
+        g0 = float((zc[neg] ** 2).mean())
         quiet = ok_k & (np.abs(zc) <= 2.5 * math.sqrt(g0))
         max_lag = min(max(int(math.floor(tau)), 0), 6, int(ok_k.sum()) // 4)
         c_temp = _source_lag_factor(zc, quiet, tau, max_lag)

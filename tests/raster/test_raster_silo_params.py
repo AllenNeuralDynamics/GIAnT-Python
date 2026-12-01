@@ -331,6 +331,13 @@ def test_stage_settings_change_only_with_their_fields():
     assert a.stage_settings("plan") != SiloParams(peak_th=4.0).stage_settings(
         "plan"
     )
+    p_net = SiloParams(baseline_mode="fit_from")
+    assert p_net.stage_settings("prepare") != SiloParams(
+        baseline_mode="fit_from", motion_thresh=3.0
+    ).stage_settings("prepare")
+    assert p_net.stage_settings("prepare") != SiloParams(
+        baseline_mode="fit_from", discard_initial_s=0.5
+    ).stage_settings("prepare")
     with pytest.raises(ValueError):
         a.stage_settings("other")
 

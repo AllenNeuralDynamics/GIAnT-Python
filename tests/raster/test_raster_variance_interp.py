@@ -258,6 +258,44 @@ def test_projected_snr_is_invariant_to_subpixel_phase_and_temporal_corr():
     )
     assert abs(xn_syn[0] / xn_p_half[0] - 1.0) < 0.08
 
+    # Varying finv + baseline offset must NOT turn constant offset into wave
+    finv_var = np.where(np.arange(n_t)[None, :] % 2 == 0, 0.6, 1.4)
+    white_var = rng.standard_normal((gh * gw, n_t)) * np.sqrt(finv_var)
+    _, xn_var_zero, _ = activity_noise(
+        5.0 + h @ x + white_var, finv_var, b, h, x, tau, snr_mode="projected"
+    )
+    _, xn_var_off, _ = activity_noise(
+        5.0 + h @ x + white_var,
+        finv_var,
+        b_over,
+        h,
+        x,
+        tau,
+        snr_mode="projected",
+    )
+    assert abs(xn_var_off[0] / xn_var_zero[0] - 1.0) < 0.08
+
+    # Single frame with collinear observed footprints must NOT revert trial
+    h2 = np.zeros((gh * gw, 2))
+    h2[:10, 0] = 0.1
+    h2[:10, 1] = 0.1
+    h2[10, 0] = 0.2  # pixel 10 distinguishes source 0 from source 1
+    h2[11, 1] = 0.2
+    x2 = np.zeros((2, n_t))
+    finv_col = np.ones((gh * gw, n_t))
+    finv_col[10:12, 5] = 1000.0  # frame 5 drops pixels 10..11 -> collinear!
+    _, xn_col_clean, _ = activity_noise(
+        b + noise_half, finv, b, h2, x2, tau, snr_mode="projected"
+    )
+    _, xn_col_p, _ = activity_noise(
+        b + noise_half, finv_col, b, h2, x2, tau, snr_mode="projected"
+    )
+    _, xn_col_d, _ = activity_noise(
+        b + noise_half, finv_col, b, h2, x2, tau, snr_mode="diagonal"
+    )
+    assert np.allclose(xn_col_p, xn_col_clean, rtol=0.02)
+    assert (xn_col_p > 1.12 * xn_col_d).all()
+
 
 def test_estimate_photon_scale_deattenuation():
     """estimate_photon_scale recovers true per-sample gain from kernel-formed

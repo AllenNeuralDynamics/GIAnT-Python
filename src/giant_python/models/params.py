@@ -1208,6 +1208,8 @@ class SiloParams:
                 out["warp_interp"] = self.warp_interp
             if self.solver_sd:
                 out["solver_sd"] = True
+                out["motion_thresh"] = self.motion_thresh
+                out["discard_initial_s"] = self.discard_initial_s
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
