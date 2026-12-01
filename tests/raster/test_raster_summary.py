@@ -212,7 +212,7 @@ def test_experiment_summary_schema(written):
         "row_major": ((1, 1), "u", 1),
     }
     params = {k for k in s if k.startswith("params/")}
-    assert len(params) == 48
+    assert len(params) == 51
     assert {k: v for k, v in s.items() if k not in params} == want
 
 
