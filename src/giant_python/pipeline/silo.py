@@ -892,7 +892,13 @@ def load_trial_baseline(
     )
     if params.solver_sd and params.baseline_mode != "fit":
         apply_trial_sd_finv(
-            trial, base, adata, tb, spatial_interp=params.warp_interp
+            trial,
+            base,
+            adata,
+            tb,
+            spatial_interp=params.warp_interp,
+            motion_thresh=params.motion_thresh,
+            discard_initial_s=params.discard_initial_s,
         )
     rec = check_baseline_record(base, None, adata, params)
     if rec is not None:

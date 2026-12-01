@@ -197,8 +197,9 @@ def _bilinear_bounds(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-point ``(min, max)`` of the 2 x 2 bilinear corner stencil."""
     h, w = im.shape
-    r = np.clip(rows, 0.0, max(h - 1, 0))
-    c = np.clip(cols, 0.0, max(w - 1, 0))
+    fin = np.isfinite(rows) & np.isfinite(cols)
+    r = np.clip(np.where(fin, rows, 0.0), 0.0, max(h - 1, 0))
+    c = np.clip(np.where(fin, cols, 0.0), 0.0, max(w - 1, 0))
     r0 = np.floor(r).astype(np.intp)
     c0 = np.floor(c).astype(np.intp)
     r1 = np.minimum(r0 + 1, h - 1)
@@ -208,7 +209,8 @@ def _bilinear_bounds(
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanmin(corners, axis=0), np.nanmax(corners, axis=0)
+        lo, hi = np.nanmin(corners, axis=0), np.nanmax(corners, axis=0)
+    return np.where(fin, lo, np.nan), np.where(fin, hi, np.nan)
 
 
 def interp2_cubic_clamped(im: np.ndarray, rows, cols) -> np.ndarray:

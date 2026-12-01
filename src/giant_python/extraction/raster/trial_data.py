@@ -587,6 +587,23 @@ def _kernel_scale(
     return float(w.sum() / (w * w).sum())
 
 
+def _freshness_scale(
+    dt: int, lines_per_cycle: int, exclusive: bool = True
+) -> float:
+    """Cycle-mean ``1 / mean(F2 / F1)`` scaling ``1 / D`` to ``F2 / D^2``."""
+    p = max(int(lines_per_cycle), 1)
+    reach = max(3 * int(dt), p) - (1 if exclusive else 0)
+    m_max = reach // p + 1
+    m = np.arange(-m_max, m_max + 1, dtype=np.float64)[:, None]
+    phi = np.arange(p, dtype=np.float64)[None, :]
+    u = np.abs(m * p + phi)
+    w = np.where(u <= reach, np.exp(-u / float(dt)), 0.0)
+    f1 = w.sum(0)
+    f2 = (w * w).sum(0)
+    ok = f1 > 0
+    return float(1.0 / np.mean(f2[ok] / f1[ok])) if ok.any() else 1.0
+
+
 def _weighted_sum(
     values, weight, neighbours, weight2=None, kernel_scale: float = 1.0
 ):
@@ -1404,6 +1421,7 @@ class TrialData:
     photon_scale: float
     timings: dict = field(default_factory=dict)
     q_spatial: Optional[np.ndarray] = None
+    kernel_scale: float = 1.0
 
 
 class _Traces:
@@ -1800,4 +1818,9 @@ def load_trial(  # noqa: C901
         photon_scale=float(p.photon_scale),
         timings=timings,
         q_spatial=q_sp,
+        kernel_scale=(
+            _kernel_scale(dtk, layout.lines_per_cycle, exclusive=True)
+            if p.variance_mode == "kernel"
+            else _freshness_scale(dtk, layout.lines_per_cycle, exclusive=True)
+        ),
     )

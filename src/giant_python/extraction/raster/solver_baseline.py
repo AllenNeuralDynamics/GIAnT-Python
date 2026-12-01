@@ -187,7 +187,7 @@ def _projected_trace_noise(
     diag_var = np.diag(cov)
     if not np.isfinite(diag_var).all():
         return np.sqrt(diag_var / tau)
-    # Exclude filled/discarded frames (given 1000x finv by finish_pixels)
+    # Exclude filled/discarded frames without compressing the time axis
     med_f = np.median(finv, axis=1, keepdims=True)
     obs = (finv <= 50.0 * med_f).any(axis=0)
     if obs.sum() < 16:
@@ -195,25 +195,31 @@ def _projected_trace_noise(
     with np.errstate(invalid="ignore", divide="ignore"):
         inv_rv = np.where(resid_var > 0, 1.0 / resid_var, 0.0)
         w_proj = (h * inv_rv[:, None]) @ cov  # (pixels, sources)
-    u = w_proj.T @ resid[:, obs]  # (sources, obs_frames)
-    n_src = h.shape[1]
-    max_lag = min(max(int(math.floor(tau)), 0), 6, u.shape[1] // 4)
+    r_obs = np.where(obs[None, :], resid, 0.0)
+    u = w_proj.T @ r_obs  # (sources, n_frames) preserving frame spacing
+    n_src, n_f = u.shape
+    max_lag = min(max(int(math.floor(tau)), 0), 6, int(obs.sum()) // 4)
     out = np.empty(n_src, dtype=np.float64)
     for k in range(n_src):
-        uk = u[k]
-        neg = uk < 0
+        uk = u[k] - float(np.median(u[k, obs]))
+        neg = obs & (uk < 0)
         if neg.sum() < 8 or not (diag_var[k] > 0):
             out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
             continue
         g0 = float((uk[neg] ** 2).mean())
         sd0 = math.sqrt(g0)
-        quiet = np.abs(uk) <= 2.5 * sd0
+        quiet = obs & (np.abs(uk) <= 2.5 * sd0)
         c_temp = 1.0
         for lag in range(1, max_lag + 1):
+            if lag >= n_f:
+                break
             pair = quiet[:-lag] & quiet[lag:]
             if pair.sum() < 8:
-                break
-            a, b_l = uk[:-lag][pair], uk[lag:][pair]
+                continue
+            a = uk[:-lag][pair]
+            b_l = uk[lag:][pair]
+            a = a - a.mean()
+            b_l = b_l - b_l.mean()
             den = math.sqrt(float((a * a).sum() * (b_l * b_l).sum()))
             rho = float((a * b_l).sum() / den) if den > 0 else 0.0
             if rho > 0 and math.isfinite(rho):

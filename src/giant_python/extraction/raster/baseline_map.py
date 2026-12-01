@@ -616,18 +616,34 @@ def subproblem_baseline(
 
 
 def _alignment_pooling_stats(
-    alignment_path: Path, r0: int, r1: int, c0: int, c1: int, n_t: int
+    alignment_path: Path,
+    r0: int,
+    r1: int,
+    c0: int,
+    c1: int,
+    n_t: int,
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
 ):
-    """Mean 80 Hz spatial attenuation ``q80``, ``kappa80``, and cropped
-    mean ``varFacDS`` from ``alignment_path``."""
+    """Retained-frame mask ``keep80``, 80 Hz spatial attenuation ``q80``,
+    ``kappa80``, and cropped mean ``varFacDS`` from ``alignment_path``."""
+    from .trial import discard_frames
+
     q80 = 4.0 / 9.0
     vf_box = None
     kappa80 = 1.0 / (2.0 * (1.0 - np.exp(-3.0)))
+    keep80 = np.ones(n_t, dtype=bool)
     with h5py.File(alignment_path, "r") as af:
+        if "recNegErr" in af and "alignHz" in af:
+            rne = np.asarray(af["recNegErr"], np.float64).ravel()[:n_t]
+            hz = float(np.asarray(af["alignHz"]).ravel()[0])
+            disc = discard_frames(rne, hz, motion_thresh, discard_initial_s)
+            if (~disc).any():
+                keep80 = ~disc
         if "motionDSr" in af and "motionDSc" in af:
             mr = np.asarray(af["motionDSr"], np.float64).ravel()[:n_t]
             mc = np.asarray(af["motionDSc"], np.float64).ravel()[:n_t]
-            ok_m = np.isfinite(mr) & np.isfinite(mc)
+            ok_m = keep80 & np.isfinite(mr) & np.isfinite(mc)
             if ok_m.any():
                 fr = np.mod(mr[ok_m], 1.0)
                 fc = np.mod(mc[ok_m], 1.0)
@@ -639,10 +655,10 @@ def _alignment_pooling_stats(
             if ds_vf.ndim == 3:
                 blk = np.asarray(
                     ds_vf[:n_t, c0 : c1 + 1, r0 : r1 + 1], np.float64
-                ).transpose(0, 2, 1)
+                ).transpose(0, 2, 1)[keep80]
                 with np.errstate(invalid="ignore"):
                     vf_box = np.nanmean(blk, axis=0)
-    return max(q80, 0.25), kappa80, vf_box
+    return keep80, max(q80, 0.25), kappa80, vf_box
 
 
 def apply_trial_sd_finv(
@@ -653,6 +669,8 @@ def apply_trial_sd_finv(
     *,
     min_weight: float = MIN_WEIGHT,
     spatial_interp: str = "linear",
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
 ) -> bool:
     """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
     relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present."""
@@ -665,29 +683,43 @@ def apply_trial_sd_finv(
         ds_sd = f["sd"]
         n_t, n_c, n_r = ds_sd.shape
         lo = np.floor(trial.trial_rc.min(0)).astype(np.int64) - 1
-        hi = np.floor(trial.trial_rc.max(0)).astype(np.int64) + 2
+        hi = (
+            np.floor(
+                trial.rc_max
+                if hasattr(trial, "rc_max")
+                else trial.trial_rc.max(0)
+            ).astype(np.int64)
+            + 2
+        )
         r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
         r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
         sd_stack = ds_sd[:, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)
     rel_rc = trial.trial_rc - np.array([r0, c0])
+    keep80, q80, kappa80, vf_box = _alignment_pooling_stats(
+        Path(alignment_path),
+        r0,
+        r1,
+        c0,
+        c1,
+        n_t,
+        motion_thresh,
+        discard_initial_s,
+    )
     sd_px, _ = sample_spatial(
-        sd_stack, rel_rc, min_weight=min_weight, method=spatial_interp
+        sd_stack[keep80], rel_rc, min_weight=min_weight, method=spatial_interp
     )
     del sd_stack
-    q80, kappa80, vf_box = _alignment_pooling_stats(
-        Path(alignment_path), r0, r1, c0, c1, n_t
-    )
+    b_keep = tb.values[:, keep80[: tb.values.shape[1]]].astype(np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
         var_pool = np.nanmean((sd_px / trial.photon_scale) ** 2, axis=1) / q80
-        b_mean = np.nanmean(np.maximum(0.0, tb.values.astype(np.float64)), 1)
+        b_mean = np.nanmean(np.maximum(0.0, b_keep), 1)
         if vf_box is not None:
             vf_px, _ = sample_bilinear(
                 vf_box[None], rel_rc, min_weight=min_weight
             )
             vf_m = vf_px[:, 0]
         else:
-            med_f = np.nanmedian(trial.finv, axis=1)
-            vf_m = med_f
+            vf_m = np.nanmedian(trial.finv, axis=1)
         denom = (b_mean + 1.0) * vf_m * kappa80
         scale = np.where(denom > 0, var_pool / denom, np.nan)
     good = np.isfinite(scale) & (scale > 0)

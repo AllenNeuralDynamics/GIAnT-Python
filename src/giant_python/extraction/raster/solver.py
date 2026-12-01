@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import re
 import time
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -211,6 +212,7 @@ def estimate_photon_scale(
     finv: np.ndarray,
     q_spatial: np.ndarray | None = None,
     *,
+    kernel_scale: float = 1.0,
     deattenuate: bool = False,
 ) -> float:
     """``extractTrial``'s photon scale for recordings without one.
@@ -219,34 +221,47 @@ def estimate_photon_scale(
     activity channel (pixels x frames): the 10th percentile, over pixels
     of middling brightness, of the variance above that of dim pixels per
     unit of mean. When ``deattenuate`` is True (or ``q_spatial`` is given),
-    divides each pixel's squared fluctuations by ``finv * q_spatial`` so
-    subpixel bilinear and temporal kernel attenuation do not bias the raw
-    per-sample gain low.
+    divides each observed pixel's squared fluctuations by
+    ``(finv / kernel_scale) * q_spatial`` so both subpixel bilinear
+    attenuation ``Q_r Q_c`` and exponential temporal-kernel calibration
+    ``kappa_dt = sum(w) / sum(w^2)`` are removed.
     """
     y = np.asarray(y, dtype=np.float64)
     finv_a = np.asarray(finv, dtype=np.float64)
-    w = 1.0 / finv_a
-    w = np.where(np.isnan(y), 0.0, w)
-    y0 = np.where(np.isnan(y), 0.0, y)
+    fin_ok = np.isfinite(y) & np.isfinite(finv_a) & (finv_a > 0)
+    w = np.where(fin_ok, 1.0 / np.where(fin_ok, finv_a, 1.0), 0.0)
+    y0 = np.where(fin_ok, y, 0.0)
     wsum = w.sum(1)
-    mean = (w * y0).sum(1) / wsum
-    sq = (y0 - mean[:, None]) ** 2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(wsum > 0, (w * y0).sum(1) / wsum, np.nan)
+    sq = np.where(fin_ok, (y0 - mean[:, None]) ** 2, 0.0)
     if deattenuate or q_spatial is not None:
         q = (
             np.ones(y.shape[0], dtype=np.float64)
             if q_spatial is None
             else np.maximum(np.asarray(q_spatial, dtype=np.float64), 1e-6)
         )
-        # Exclude filled frames (finv ~ 1000x median) from raw-gain division
-        med_f = np.nanmedian(finv_a, axis=1, keepdims=True)
-        obs = (finv_a > 0) & (finv_a <= 50.0 * med_f) & ~np.isnan(y)
+        # Exclude filled frames (finv ~ 1000x median) and non-finite voxels
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            med_f = np.nanmedian(
+                np.where(fin_ok, finv_a, np.nan), axis=1, keepdims=True
+            )
+        obs = fin_ok & (finv_a <= 50.0 * med_f)
         w_obs = np.where(obs, w, 0.0)
-        var = (w_obs * sq / (finv_a * q[:, None])).sum(1) / np.maximum(
-            w_obs.sum(1), 1e-12
+        eff_mult = np.where(
+            obs, (finv_a / float(kernel_scale)) * q[:, None], 1.0
         )
-        var[w_obs.sum(1) == 0] = np.nan
+        den_sum = w_obs.sum(1)
+        var = np.where(
+            den_sum > 0,
+            np.where(obs, w_obs * sq / eff_mult, 0.0).sum(1)
+            / np.maximum(den_sum, 1e-12),
+            np.nan,
+        )
     else:
-        var = (w * sq).sum(1) / wsum
+        with np.errstate(invalid="ignore", divide="ignore"):
+            var = (w * sq).sum(1) / wsum
     vb = matlab_prctile(var, 5)
     bright = (mean > matlab_prctile(mean, 40)) & (
         mean < matlab_prctile(mean, 90)

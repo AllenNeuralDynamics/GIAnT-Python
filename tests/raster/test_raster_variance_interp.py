@@ -21,7 +21,11 @@ from giant_python.extraction.raster.baseline_map import (
 )
 from giant_python.extraction.raster.solver import estimate_photon_scale
 from giant_python.extraction.raster.solver_baseline import activity_noise
-from giant_python.extraction.raster.trial_data import _kernel_scale, frames_at
+from giant_python.extraction.raster.trial_data import (
+    _freshness_scale,
+    _kernel_scale,
+    frames_at,
+)
 from tests.registration.synthetic import make_layout, write_recording
 
 
@@ -162,26 +166,111 @@ def test_projected_snr_is_invariant_to_subpixel_phase_and_temporal_corr():
         xn_p_int[0] > 1.15 * xn_d_int[0]
     )  # temporal lag correlation included
 
+    # White noise with negative mean residual (as after nonnegative x >= 0 fit)
+    # must NOT be mistaken for positive temporal lag correlation
+    white = rng.standard_normal((gh * gw, n_t))
+    b_over = np.full(
+        (gh * gw, n_t), 5.35
+    )  # positive baseline -> negative resid
+    _, xn_w_zero, _ = activity_noise(
+        5.0 + h @ x + white, finv, b, h, x, tau, snr_mode="projected"
+    )
+    _, xn_w_p, _ = activity_noise(
+        5.0 + h @ x + white, finv, b_over, h, x, tau, snr_mode="projected"
+    )
+    assert abs(xn_w_p[0] / xn_w_zero[0] - 1.0) < 0.08
+
+    # Discarded frames must NOT compress lag spacing across gaps: put positive
+    # correlation ONLY at lag 2, and discard every odd frame so obs-compressed
+    # indexing would falsely see lag-2 correlation as lag-1!
+    e0 = rng.standard_normal((gh * gw, n_t + 2))
+    lag2_only = (e0[:, :-2] + 0.8 * e0[:, 2:]) / np.sqrt(1.64)
+    finv_gap = np.ones((gh * gw, n_t))
+    finv_gap[:, 1::2] = (
+        1000.0  # odd frames discarded -> lag-1 pairs have 0 obs!
+    )
+    # With tau = 1.9, max_lag = 1: true lag-1 corr is 0, while compressed obs
+    # array has lag-1 corr = 0.8 / 1.64 = 0.49!
+    _, xn_gap_d, _ = activity_noise(
+        b + h @ x + lag2_only,
+        finv_gap,
+        b,
+        h,
+        x,
+        1.9,
+        snr_mode="diagonal",
+    )
+    _, xn_gap_p, _ = activity_noise(
+        b + h @ x + lag2_only,
+        finv_gap,
+        b,
+        h,
+        x,
+        1.9,
+        snr_mode="projected",
+    )
+    assert abs(xn_gap_p[0] / xn_gap_d[0] - 1.0) < 0.12
+
 
 def test_estimate_photon_scale_deattenuation():
-    """estimate_photon_scale(..., q_spatial=...) recovers true per-sample gain
-    despite subpixel Q_r Q_c = 0.25 attenuation and ignores filled frames."""
+    """estimate_photon_scale recovers true per-sample gain from kernel-formed
+    noise for both kernel and freshness modes, ignoring filled and NaN frames.
+    """
     rng = np.random.default_rng(13)
-    n_px, n_t = 80, 1500
+    n_px, p_cyc, dt = 100, 10, 10
+    n_cycles = 900
+    n_lines = n_cycles * p_cyc
     true_gain = 4.0
-    means = np.linspace(1.0, 30.0, n_px)
-    finv = np.full((n_px, n_t), 0.5)
-    q_sp = np.full(n_px, 0.25)  # half-pixel shift on both axes
-    sd = np.sqrt(true_gain * means[:, None] * finv * q_sp[:, None])
-    y = means[:, None] + sd * rng.standard_normal((n_px, n_t))
-    # Mark last 20 frames as filled (1000x finv, constant value)
-    finv[:, -20:] = 500.0
-    y[:, -20:] = means[:, None]
+    # Include dim background pixels (for 5th-percentile vb) + bright pixels
+    means = np.concatenate(
+        [np.full(15, 0.05), np.linspace(5.0, 40.0, n_px - 15)]
+    )
+    # 4 corner raw pixel streams per pixel at half-pixel shift (0.5, 0.5)
+    raw_corners = means[:, None, None] + np.sqrt(
+        true_gain * means[:, None, None]
+    ) * rng.standard_normal((n_px, 4, n_lines))
+    raw_half = raw_corners.mean(axis=1)  # Q_r * Q_c = 0.25 spatial variance
 
-    raw_est = estimate_photon_scale(y, finv)
-    corr_est = estimate_photon_scale(y, finv, q_spatial=q_sp)
-    assert raw_est < 0.3 * true_gain
-    assert 0.75 * true_gain < corr_est < 1.25 * true_gain
+    reach = max(3 * dt, p_cyc) - 1
+    times = np.arange(reach + p_cyc, n_lines - reach - p_cyc, 7)
+    n_t = times.size
+    y = np.empty((n_px, n_t), dtype=np.float64)
+    f1 = np.empty(n_t, dtype=np.float64)
+    f2 = np.empty(n_t, dtype=np.float64)
+    slot_lines = np.arange(0, n_lines, p_cyc)  # 1 visit per cycle at line 0
+    for ti, t in enumerate(times):
+        d = np.abs(slot_lines - t)
+        keep = d <= reach
+        w = np.exp(-d[keep] / float(dt))
+        f1[ti] = w.sum()
+        f2[ti] = (w * w).sum()
+        y[:, ti] = (raw_half[:, slot_lines[keep]] @ w) / f1[ti]
+
+    k_kern = _kernel_scale(dt, p_cyc, exclusive=True)
+    k_fresh = _freshness_scale(dt, p_cyc, exclusive=True)
+    finv_kern = np.broadcast_to(k_kern * (f2 / (f1**2)), (n_px, n_t)).copy()
+    finv_fresh = np.broadcast_to(1.0 / f1, (n_px, n_t)).copy()
+    q_sp = np.full(n_px, 0.25)
+
+    # Shared NaN frame + filled frames at end
+    y[:, 5] = np.nan
+    finv_kern[:, 5] = np.nan
+    finv_fresh[:, 5] = np.nan
+    finv_kern[:, -15:] = 500.0
+    finv_fresh[:, -15:] = 500.0
+    y[:, -15:] = means[:, None]
+
+    raw_est = estimate_photon_scale(y, finv_fresh)
+    est_kern = estimate_photon_scale(
+        y, finv_kern, q_spatial=q_sp, kernel_scale=k_kern
+    )
+    est_fresh = estimate_photon_scale(
+        y, finv_fresh, q_spatial=q_sp, kernel_scale=k_fresh
+    )
+    assert np.isfinite(est_kern) and np.isfinite(est_fresh)
+    assert raw_est < 0.25 * true_gain
+    assert 0.78 * true_gain < est_kern < 1.22 * true_gain
+    assert 0.78 * true_gain < est_fresh < 1.22 * true_gain
 
 
 def test_cubic_clamped_preserves_peaks_without_negative_ringing():
@@ -227,31 +316,45 @@ def test_cubic_clamped_preserves_peaks_without_negative_ringing():
         imp, TrialWarp.from_shifts([[0.5, 0.5]]), 0, "cubic_clamped"
     )
     assert np.nanmin(w) >= 0.0
+    # Unaligned trial with NaN warp coordinates returns NaNs without IndexError
+    w_nan = warp_trial_image(
+        imp, TrialWarp.from_shifts([[np.nan, np.nan]]), 0, "cubic_clamped"
+    )
+    assert np.isnan(w_nan).all()
 
 
 def test_apply_trial_sd_finv_and_discard_masked_read_varfac(tmp_path):
     """apply_trial_sd_finv scales finv by pooling-deattenuated /sd without
-    losing 200 Hz temporal modulation; read_varfac masks discarded frames."""
-    n80, rows, cols = 20, 10, 12
+    losing 200 Hz temporal modulation; read_varfac and apply_trial_sd_finv
+    both exclude motion-discarded frames."""
+    rng = np.random.default_rng(21)
+    n80, rows, cols = 400, 10, 12
     adata = tmp_path / "E1T1DMD1_ALIGNMENTDATA.h5"
     vf = np.ones((n80, cols, rows), dtype=np.float32)
-    vf[5] = 100.0  # huge motion spike on discarded frame 5
+    vf[200:202] = 500.0  # huge motion spike on discarded frames 200..201
+    rne = -0.5 + 0.001 * rng.standard_normal(n80)
+    rne[200:202] += 0.05  # triggers discard_frames
     disc = np.zeros(n80, dtype=bool)
-    disc[5] = True
+    disc[200:202] = True
     with h5py.File(adata, "w") as f:
+        f["alignHz"] = np.array([[80.0]])
+        f["recNegErr"] = rne[None]
         f["DSframes"] = np.arange(1, n80 * 10 + 1, 10, dtype=np.float64)
         f["motionDSr"] = np.full(n80, 0.5)  # half-pixel -> q80 = 0.25
         f["motionDSc"] = np.full(n80, 0.5)
         f.create_dataset("slap2/varFacDS", data=vf)
     got_unmasked = read_varfac(adata, (0, rows, 0, cols), "mean")
     got_masked = read_varfac(adata, (0, rows, 0, cols), "mean", disc)
-    assert np.allclose(got_masked, 1.0) and (got_unmasked > 5.0).all()
+    assert np.allclose(got_masked, 1.0) and (got_unmasked > 3.0).all()
 
     base_h5 = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
-    # Row 3 has 2x larger noise SD than row 6 at the same baseline
+    # Row 3 has 2x larger noise SD than row 6 at the same baseline; spike frame
+    # 200..201 also has corrupted SD/baseline that must be ignored via keep80!
     b_arr = np.full((n80, cols, rows), 50.0, dtype=np.float16)
     sd_arr = np.full((n80, cols, rows), 10.0, dtype=np.float16)
     sd_arr[:, :, 3] = 20.0
+    b_arr[200:202] = 5000.0
+    sd_arr[200:202] = 5000.0
     with h5py.File(base_h5, "w") as f:
         f.create_dataset("baseline", data=b_arr)
         f.create_dataset("sd", data=sd_arr)
@@ -265,15 +368,39 @@ def test_apply_trial_sd_finv_and_discard_masked_read_varfac(tmp_path):
         spatial_interp="cubic_clamped",
     )
     finv0 = np.array([[1.0, 2.0, 1.5], [1.0, 2.0, 1.5]], dtype=np.float64)
-    trial = SimpleNamespace(trial_rc=rc, photon_scale=25.0, finv=finv0.copy())
-    with h5py.File(adata, "r+") as f:
-        f["slap2/varFacDS"][5] = 1.0
+    trial_spike = SimpleNamespace(
+        trial_rc=rc, photon_scale=25.0, finv=finv0.copy()
+    )
     assert apply_trial_sd_finv(
-        trial, base_h5, adata, tb, spatial_interp="cubic_clamped"
+        trial_spike, base_h5, adata, tb, spatial_interp="cubic_clamped"
     )
     assert tb.identity.get("has_sd") is True
+    # Compare against identical clean file with no spike on frames 200..201
+    with h5py.File(adata, "r+") as f:
+        f["slap2/varFacDS"][200:202] = 1.0
+    with h5py.File(base_h5, "r+") as f:
+        f["baseline"][200:202] = 50.0
+        f["sd"][200:202] = 10.0
+        f["sd"][200:202, :, 3] = 20.0
+    tb_clean = read_trial_baseline(
+        base_h5,
+        rc,
+        np.arange(1, n80 * 10 + 1, 10.0),
+        25.0,
+        spatial_interp="cubic_clamped",
+    )
+    trial_clean = SimpleNamespace(
+        trial_rc=rc, photon_scale=25.0, finv=finv0.copy()
+    )
+    assert apply_trial_sd_finv(
+        trial_clean, base_h5, adata, tb_clean, spatial_interp="cubic_clamped"
+    )
+    # Discarded frames 200..201 must not bias scale relative to clean data!
+    np.testing.assert_allclose(trial_spike.finv, trial_clean.finv, rtol=1e-3)
     # Row 3 had 2x SD -> 4x finv relative to row 6, keeping 200 Hz ratios
-    np.testing.assert_allclose(trial.finv[0] / trial.finv[1], 4.0, rtol=0.05)
     np.testing.assert_allclose(
-        trial.finv[0] / trial.finv[0, 0], [1.0, 2.0, 1.5]
+        trial_spike.finv[0] / trial_spike.finv[1], 4.0, rtol=0.05
+    )
+    np.testing.assert_allclose(
+        trial_spike.finv[0] / trial_spike.finv[0, 0], [1.0, 2.0, 1.5]
     )
