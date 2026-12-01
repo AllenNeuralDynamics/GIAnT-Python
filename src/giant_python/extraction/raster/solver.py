@@ -206,21 +206,47 @@ class SubproblemResult:
     f0_image: np.ndarray | None = None
 
 
-def estimate_photon_scale(y: np.ndarray, finv: np.ndarray) -> float:
+def estimate_photon_scale(
+    y: np.ndarray,
+    finv: np.ndarray,
+    q_spatial: np.ndarray | None = None,
+    *,
+    deattenuate: bool = False,
+) -> float:
     """``extractTrial``'s photon scale for recordings without one.
 
     From the freshness-weighted variance and mean of each pixel of the
     activity channel (pixels x frames): the 10th percentile, over pixels
     of middling brightness, of the variance above that of dim pixels per
-    unit of mean.
+    unit of mean. When ``deattenuate`` is True (or ``q_spatial`` is given),
+    divides each pixel's squared fluctuations by ``finv * q_spatial`` so
+    subpixel bilinear and temporal kernel attenuation do not bias the raw
+    per-sample gain low.
     """
     y = np.asarray(y, dtype=np.float64)
-    w = 1.0 / np.asarray(finv, dtype=np.float64)
+    finv_a = np.asarray(finv, dtype=np.float64)
+    w = 1.0 / finv_a
     w = np.where(np.isnan(y), 0.0, w)
     y0 = np.where(np.isnan(y), 0.0, y)
     wsum = w.sum(1)
     mean = (w * y0).sum(1) / wsum
-    var = (w * (y0 - mean[:, None]) ** 2).sum(1) / wsum
+    sq = (y0 - mean[:, None]) ** 2
+    if deattenuate or q_spatial is not None:
+        q = (
+            np.ones(y.shape[0], dtype=np.float64)
+            if q_spatial is None
+            else np.maximum(np.asarray(q_spatial, dtype=np.float64), 1e-6)
+        )
+        # Exclude filled frames (finv ~ 1000x median) from raw-gain division
+        med_f = np.nanmedian(finv_a, axis=1, keepdims=True)
+        obs = (finv_a > 0) & (finv_a <= 50.0 * med_f) & ~np.isnan(y)
+        w_obs = np.where(obs, w, 0.0)
+        var = (w_obs * sq / (finv_a * q[:, None])).sum(1) / np.maximum(
+            w_obs.sum(1), 1e-12
+        )
+        var[w_obs.sum(1) == 0] = np.nan
+    else:
+        var = (w * sq).sum(1) / wsum
     vb = matlab_prctile(var, 5)
     bright = (mean > matlab_prctile(mean, 40)) & (
         mean < matlab_prctile(mean, 90)
@@ -459,7 +485,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
             xi = bt.member(x, i, nsrc)
             hi = bt.member(h, i, npx, nsrc)
             _, noise, _ = activity_noise(
-                y1[i], finv[i], b_np[i], hi, xi, p.tau_frames
+                y1[i], finv[i], b_np[i], hi, xi, p.tau_frames, p.snr_mode
             )
             floor = compute_floor(xi, p.denoise_window, p.baseline_window)
             xt = np.fmax(0, xi - floor - noise[:, None])
@@ -505,7 +531,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     for i in range(bt.n):
         xi = bt.member(x, i, bt.n_src[i])
         _, _, snr[i] = activity_noise(
-            y1[i], finv[i], b_np[i], h_np[i], xi, p.tau_frames
+            y1[i], finv[i], b_np[i], h_np[i], xi, p.tau_frames, p.snr_mode
         )
         snr[i] = np.real(snr[i])
         ls1.append(_lstsq(h_np[i], y1[i] - b_np[i]))

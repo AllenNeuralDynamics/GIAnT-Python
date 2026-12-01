@@ -751,6 +751,23 @@ class SiloParams:
         user ROIs; ``drawUserRois``). ROIs are never drawn here: without a
         file the session has no user ROIs, as MATLAB's SILo without the
         GUI.
+    variance_mode : {'freshness', 'kernel'}
+        Per-sample variance multiplier ``finv`` in 200 Hz extraction:
+        pooling-conserved exponential-kernel variance ``F2 / D^2``
+        (``'kernel'``, the default) or MATLAB's ``1 / D`` (``'freshness'``).
+    snr_mode : {'diagonal', 'projected'}
+        Trace noise SD in ``activity_noise``: WLS-projected residuals
+        capturing spatial bilinear and short-lag temporal correlations
+        (``'projected'``, the default) or MATLAB's diagonal normal matrix
+        (``'diagonal'``).
+    warp_interp : {'linear', 'cubic', 'cubic_clamped'}
+        Spatial interpolation when warping trial images into the consensus
+        frame and mapping 80 Hz network baselines: monotonicity-clamped
+        Keys' bicubic (``'cubic_clamped'``, the default), unclamped
+        ``'cubic'``, or MATLAB's ``'linear'``.
+    solver_sd : bool
+        Scale ``finv`` by pooling-deattenuated network ``/sd`` when
+        extracting with a network baseline that has ``/sd`` (default True).
     """
 
     activity_channel: int = 1
@@ -818,6 +835,10 @@ class SiloParams:
     min_frames: int = 100
     f0_im_trim_s: Optional[float] = 1.0
     user_rois: bool = True
+    variance_mode: str = "kernel"
+    snr_mode: str = "projected"
+    warp_interp: str = "cubic_clamped"
+    solver_sd: bool = True
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported."""
@@ -877,10 +898,18 @@ class SiloParams:
             "trial_peaks",
             "spot_event_test",
             "user_rois",
+            "solver_sd",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
+        _choice("variance_mode", self.variance_mode, ("freshness", "kernel"))
+        _choice("snr_mode", self.snr_mode, ("diagonal", "projected"))
+        _choice(
+            "warp_interp",
+            self.warp_interp,
+            ("linear", "cubic", "cubic_clamped"),
+        )
         self._seed_defaults()
         self._check_f0_images()
         self._solver_defaults()
@@ -1058,6 +1087,7 @@ class SiloParams:
             d_xy=self.d_xy,
             sigma_px=self.sigma_px,
             valid_kernel=self.valid_kernel,
+            warp_interp=self.warp_interp,
         )
 
     def load_params(self):
@@ -1072,6 +1102,7 @@ class SiloParams:
             photon_scale=self.photon_scale,
             baseline_window_s=self.baseline_window_s,
             nan_thresh=self.nan_thresh,
+            variance_mode=self.variance_mode,
         )
 
     def solver_params(self):
@@ -1099,6 +1130,7 @@ class SiloParams:
             baseline_penalty=self.baseline_penalty,
             baseline_mode=self.baseline_mode,
             valid_kernel=self.valid_kernel,
+            snr_mode=self.snr_mode,
         )
 
     @property
@@ -1171,6 +1203,11 @@ class SiloParams:
             # localization_sd=False; median localization never reads /sd
             if self.localization_sd:
                 out["localization_sd"] = True
+        if stage == "prepare" and self.baseline_mode != "fit":
+            if self.warp_interp != "linear":
+                out["warp_interp"] = self.warp_interp
+            if self.solver_sd:
+                out["solver_sd"] = True
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
@@ -1384,14 +1421,19 @@ _STAGE_FIELDS_ADDED = {
         "baseline_source": "median",
         # the zones that group sources
         "valid_kernel": 3,
+        "warp_interp": "linear",
     },
-    "prepare": {"baseline_source": "median"},
+    "prepare": {
+        "baseline_source": "median",
+        "variance_mode": "freshness",
+    },
     "solve": {
         "baseline_mode": "fit",
         "valid_kernel": 3,
         # per-trial F0 images (results files without them stay current
         # for runs that do not make them)
         "f0_im_trim_s": None,
+        "snr_mode": "diagonal",
     },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
@@ -1446,6 +1488,10 @@ _PYTHON_ONLY = {
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),
+    "variance_mode": ("varianceMode", "freshness"),
+    "snr_mode": ("snrMode", "diagonal"),
+    "warp_interp": ("warpInterp", "linear"),
+    "solver_sd": ("solverSd", True),
 }
 
 

@@ -27,6 +27,7 @@ registration lookup table written by GIAnT-MATLAB's ``BandRegistration``.
    file_formats
    architecture
    silo
+   variance_and_interpolation
    f0_export
    reg_stats
    spine

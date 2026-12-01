@@ -174,6 +174,54 @@ def compute_floor(
     return movmean_nan(low.T, n_base).T
 
 
+def _projected_trace_noise(
+    resid: np.ndarray,
+    finv: np.ndarray,
+    h: np.ndarray,
+    resid_var: np.ndarray,
+    cov: np.ndarray,
+    tau: float,
+) -> np.ndarray:
+    """WLS-projected trace noise SD accounting for spatial bilinear
+    covariance across footprint pixels and short-lag temporal correlation."""
+    diag_var = np.diag(cov)
+    if not np.isfinite(diag_var).all():
+        return np.sqrt(diag_var / tau)
+    # Exclude filled/discarded frames (given 1000x finv by finish_pixels)
+    med_f = np.median(finv, axis=1, keepdims=True)
+    obs = (finv <= 50.0 * med_f).any(axis=0)
+    if obs.sum() < 16:
+        return np.sqrt(diag_var / tau)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        inv_rv = np.where(resid_var > 0, 1.0 / resid_var, 0.0)
+        w_proj = (h * inv_rv[:, None]) @ cov  # (pixels, sources)
+    u = w_proj.T @ resid[:, obs]  # (sources, obs_frames)
+    n_src = h.shape[1]
+    max_lag = min(max(int(math.floor(tau)), 0), 6, u.shape[1] // 4)
+    out = np.empty(n_src, dtype=np.float64)
+    for k in range(n_src):
+        uk = u[k]
+        neg = uk < 0
+        if neg.sum() < 8 or not (diag_var[k] > 0):
+            out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
+            continue
+        g0 = float((uk[neg] ** 2).mean())
+        sd0 = math.sqrt(g0)
+        quiet = np.abs(uk) <= 2.5 * sd0
+        c_temp = 1.0
+        for lag in range(1, max_lag + 1):
+            pair = quiet[:-lag] & quiet[lag:]
+            if pair.sum() < 8:
+                break
+            a, b_l = uk[:-lag][pair], uk[lag:][pair]
+            den = math.sqrt(float((a * a).sum() * (b_l * b_l).sum()))
+            rho = float((a * b_l).sum() / den) if den > 0 else 0.0
+            if rho > 0 and math.isfinite(rho):
+                c_temp += 2.0 * (1.0 - lag / float(tau)) * rho
+        out[k] = math.sqrt(g0 * c_temp / float(tau))
+    return out
+
+
 def activity_noise(
     y: np.ndarray,
     finv: np.ndarray,
@@ -181,12 +229,16 @@ def activity_noise(
     h: np.ndarray,
     x: np.ndarray,
     tau: float,
+    snr_mode: str = "diagonal",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Noise and SNR of the activity, as ``extractSources`` estimates them.
 
     The variance of each pixel's residual is taken from its negative
     residuals, weighted by the freshness; the activity's noise follows
-    from the footprints by weighted least squares, over ``tau`` frames.
+    from the footprints by weighted least squares, over ``tau`` frames
+    (``snr_mode='diagonal'``), or directly from the WLS-projected negative
+    and quiet residuals so spatial bilinear covariance and short-lag
+    temporal correlation enter (``snr_mode='projected'``).
     When the weighted footprints' normal matrix is exactly singular (for
     example a source whose fitted footprint is all zero), MATLAB's ``inv``
     warns and returns Inf everywhere; so does this: every source's noise
@@ -212,7 +264,12 @@ def activity_noise(
                 stacklevel=2,
             )
             cov = np.full(normal.shape, np.inf)
-        x_noise = np.sqrt(np.diag(cov) / tau)
+        if snr_mode == "projected":
+            x_noise = _projected_trace_noise(
+                resid, finv, h, resid_var, cov, tau
+            )
+        else:
+            x_noise = np.sqrt(np.diag(cov) / tau)
         x_snr = np.std(x, axis=1, ddof=1) / x_noise
     return resid_var, x_noise, x_snr
 

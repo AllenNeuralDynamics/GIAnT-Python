@@ -18,7 +18,14 @@ the seeding's Gaussian fits are local and converged, and a residual peak
 that ends within 1.5 pixels of another is rejected (``seed_fit='local'``,
 ``seed_merge_px=1.5``; ``'matlab'`` and ``0`` are MATLAB's); and the
 footprints' support is 5 x 5 pixels (``valid_kernel=5``; ``3`` is
-MATLAB's).
+MATLAB's); 200 Hz extraction uses the pooling-conserved exponential-kernel
+variance factor (``variance_mode='kernel'``; ``'freshness'`` is MATLAB's),
+WLS-projected trace noise accounting for spatial bilinear and short-lag
+temporal correlations (``snr_mode='projected'``; ``'diagonal'`` is
+MATLAB's), and non-negativity-clamped Keys' bicubic resampling when warping
+trial images and 80 Hz F0 baselines across trials
+(``warp_interp='cubic_clamped'``; ``'linear'`` is MATLAB's; see
+:doc:`variance_and_interpolation`).
 
 .. code-block:: bash
 
@@ -69,8 +76,8 @@ settings it sets, below), and ``trial_peaks``. They are added to the saved
 default run records
 ``footprintVariance = 'fixed'``, ``seedFit = 'local'`` and
 ``seedMergePx = 1.5`` (and MATLAB's own fields ``validKernel`` at 5 x 5
-and ``interTrialAlignment = 'patchwise'``), and a run with ``--set
-footprint_variance=model --set seed_fit=matlab --set seed_merge_px=0
+and ``interTrialAlignment = 'patchwise'``), and a run with ``--set footprint_variance=model --set seed_fit=matlab --set seed_merge_px=0
+--set variance_mode=freshness --set snr_mode=diagonal --set warp_interp=linear
 --valid-kernel 3 --alignment rigid`` has MATLAB's fields exactly.
 
 Two seeding options are not MATLAB's (both on by default since the user's

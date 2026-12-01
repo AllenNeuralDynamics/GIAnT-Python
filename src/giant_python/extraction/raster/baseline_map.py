@@ -227,6 +227,67 @@ def sample_bilinear(
     return out, weight
 
 
+def sample_spatial(
+    stack: np.ndarray,
+    rc: np.ndarray,
+    min_weight: float = 0.5,
+    block: int = 2048,
+    method: str = "linear",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample a ``(frames, rows, cols)`` stack at sub-pixel positions using
+    ``'linear'``, ``'cubic'``, or monotonicity-clamped ``'cubic_clamped'``
+    Keys' bicubic interpolation (falling back to :func:`sample_bilinear`
+    where any of the 16 bicubic neighbours is NaN or outside the frame)."""
+    if method not in ("linear", "cubic", "cubic_clamped"):
+        raise ValueError(
+            "method must be 'linear', 'cubic', or 'cubic_clamped', not "
+            f"{method!r}"
+        )
+    lin, weight = sample_bilinear(
+        stack, rc, min_weight=min_weight, block=block
+    )
+    if method == "linear":
+        return lin, weight
+    stack = np.asarray(stack)
+    n_t, n_r, n_c = stack.shape
+    if n_r < 4 or n_c < 4 or n_t == 0:
+        return lin, weight
+    from .alignment import _keys_weights
+
+    rc = np.asarray(rc, dtype=np.float64).reshape(-1, 2)
+    r0 = np.floor(rc[:, 0]).astype(np.int64)
+    c0 = np.floor(rc[:, 1]).astype(np.int64)
+    # Interior points whose 4 x 4 stencil lies inside the frame
+    in4 = (r0 >= 1) & (r0 + 2 < n_r) & (c0 >= 1) & (c0 + 2 < n_c)
+    idx_in = np.flatnonzero(in4)
+    if idx_in.size == 0:
+        return lin, weight
+    out = lin.copy()
+    flat = stack.reshape(n_t, -1)
+    clamp = method == "cubic_clamped"
+    for a in range(0, idx_in.size, block):
+        sel = idx_in[a : a + block]
+        ri, ci = r0[sel], c0[sel]
+        wr = _keys_weights(rc[sel, 0] - ri)
+        wc = _keys_weights(rc[sel, 1] - ci)
+        acc = np.zeros((sel.size, n_t), dtype=np.float64)
+        all_ok = np.ones((sel.size, n_t), dtype=bool)
+        lo2 = np.full((sel.size, n_t), np.inf, dtype=np.float64)
+        for ia, dr in enumerate((-1, 0, 1, 2)):
+            for ib, dc in enumerate((-1, 0, 1, 2)):
+                v = flat[:, (ri + dr) * n_c + (ci + dc)].T.astype(np.float64)
+                fin = np.isfinite(v)
+                all_ok &= fin
+                w_ab = (wr[ia] * wc[ib])[:, None]
+                acc += np.where(fin, v, 0.0) * w_ab
+                if clamp and dr in (0, 1) and dc in (0, 1):
+                    lo2 = np.where(fin, np.minimum(lo2, v), lo2)
+        if clamp:
+            acc = np.maximum(acc, np.minimum(0.0, lo2))
+        out[sel] = np.where(all_ok, acc, out[sel])
+    return out, weight
+
+
 def interp_frames(
     values: np.ndarray,
     src_lines: np.ndarray,
@@ -293,6 +354,7 @@ def map_baseline(
     drop_frames: np.ndarray | None = None,
     fallback_data: np.ndarray | None = None,
     solver_params=None,
+    spatial_interp: str = "linear",
 ) -> MappedBaseline:
     """The network's baseline at a trial's selected pixels and frames.
 
@@ -351,9 +413,13 @@ def map_baseline(
     if not keep.any():
         raise ValueError("every registered frame is dropped")
     if keep.all():  # no copy of the whole movie
-        sampled, weight = sample_bilinear(baseline, trial_rc, min_weight)
+        sampled, weight = sample_spatial(
+            baseline, trial_rc, min_weight, method=spatial_interp
+        )
     else:
-        sampled, weight = sample_bilinear(baseline[keep], trial_rc, min_weight)
+        sampled, weight = sample_spatial(
+            baseline[keep], trial_rc, min_weight, method=spatial_interp
+        )
     values = interp_frames(sampled, ds_lines[keep], frame_lines)
     values /= photon_scale
     missing = ~np.isfinite(values).any(1)
@@ -428,6 +494,7 @@ def read_trial_baseline(
     photon_scale: float,
     *,
     min_weight: float = MIN_WEIGHT,
+    spatial_interp: str = "linear",
 ) -> TrialBaseline:
     """Space and units of :func:`map_baseline`, from a baseline file.
 
@@ -477,15 +544,17 @@ def read_trial_baseline(
         else:
             if not np.isfinite(trial_rc).all():
                 raise ValueError("positions must be finite")
-            lo = np.floor(trial_rc.min(0)).astype(np.int64)
-            hi = np.floor(trial_rc.max(0)).astype(np.int64) + 1
+            lo = np.floor(trial_rc.min(0)).astype(np.int64) - 1
+            hi = np.floor(trial_rc.max(0)).astype(np.int64) + 2
             r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
             r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
-            # every neighbour inside the frame is inside the box; those
-            # outside the frame are outside the box too
+            # every 4 x 4 neighbour inside the frame is inside the box
             stack = ds[:, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)
-            sampled, weight = sample_bilinear(
-                stack, trial_rc - np.array([r0, c0]), min_weight
+            sampled, weight = sample_spatial(
+                stack,
+                trial_rc - np.array([r0, c0]),
+                min_weight,
+                method=spatial_interp,
             )
             del stack
             values = (sampled / photon_scale).astype(np.float32)
@@ -497,6 +566,7 @@ def read_trial_baseline(
         },
         "network": attrs,
         "min_weight": float(min_weight),
+        "spatial_interp": spatial_interp,
         "missing_pixels": int((~np.isfinite(values).any(1)).sum()),
     }
     return TrialBaseline(values, ds_lines.copy(), weight, identity)
@@ -543,3 +613,88 @@ def subproblem_baseline(
             data[missing], solver_params or SolverParams()
         )
     return out.astype(np.float32)
+
+
+def _alignment_pooling_stats(
+    alignment_path: Path, r0: int, r1: int, c0: int, c1: int, n_t: int
+):
+    """Mean 80 Hz spatial attenuation ``q80``, ``kappa80``, and cropped
+    mean ``varFacDS`` from ``alignment_path``."""
+    q80 = 4.0 / 9.0
+    vf_box = None
+    kappa80 = 1.0 / (2.0 * (1.0 - np.exp(-3.0)))
+    with h5py.File(alignment_path, "r") as af:
+        if "motionDSr" in af and "motionDSc" in af:
+            mr = np.asarray(af["motionDSr"], np.float64).ravel()[:n_t]
+            mc = np.asarray(af["motionDSc"], np.float64).ravel()[:n_t]
+            ok_m = np.isfinite(mr) & np.isfinite(mc)
+            if ok_m.any():
+                fr = np.mod(mr[ok_m], 1.0)
+                fc = np.mod(mc[ok_m], 1.0)
+                q80 = float(
+                    np.mean(((1 - fr) ** 2 + fr**2) * ((1 - fc) ** 2 + fc**2))
+                )
+        if "slap2" in af and "varFacDS" in af["slap2"]:
+            ds_vf = af["slap2/varFacDS"]
+            if ds_vf.ndim == 3:
+                blk = np.asarray(
+                    ds_vf[:n_t, c0 : c1 + 1, r0 : r1 + 1], np.float64
+                ).transpose(0, 2, 1)
+                with np.errstate(invalid="ignore"):
+                    vf_box = np.nanmean(blk, axis=0)
+    return max(q80, 0.25), kappa80, vf_box
+
+
+def apply_trial_sd_finv(
+    trial,
+    base_path,
+    alignment_path,
+    tb: TrialBaseline,
+    *,
+    min_weight: float = MIN_WEIGHT,
+    spatial_interp: str = "linear",
+) -> bool:
+    """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
+    relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present."""
+    base_path = Path(base_path)
+    if trial.trial_rc.shape[0] == 0:
+        return False
+    with h5py.File(base_path, "r") as f:
+        if "sd" not in f:
+            return False
+        ds_sd = f["sd"]
+        n_t, n_c, n_r = ds_sd.shape
+        lo = np.floor(trial.trial_rc.min(0)).astype(np.int64) - 1
+        hi = np.floor(trial.trial_rc.max(0)).astype(np.int64) + 2
+        r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
+        r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
+        sd_stack = ds_sd[:, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)
+    rel_rc = trial.trial_rc - np.array([r0, c0])
+    sd_px, _ = sample_spatial(
+        sd_stack, rel_rc, min_weight=min_weight, method=spatial_interp
+    )
+    del sd_stack
+    q80, kappa80, vf_box = _alignment_pooling_stats(
+        Path(alignment_path), r0, r1, c0, c1, n_t
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        var_pool = np.nanmean((sd_px / trial.photon_scale) ** 2, axis=1) / q80
+        b_mean = np.nanmean(np.maximum(0.0, tb.values.astype(np.float64)), 1)
+        if vf_box is not None:
+            vf_px, _ = sample_bilinear(
+                vf_box[None], rel_rc, min_weight=min_weight
+            )
+            vf_m = vf_px[:, 0]
+        else:
+            med_f = np.nanmedian(trial.finv, axis=1)
+            vf_m = med_f
+        denom = (b_mean + 1.0) * vf_m * kappa80
+        scale = np.where(denom > 0, var_pool / denom, np.nan)
+    good = np.isfinite(scale) & (scale > 0)
+    if not good.any():
+        return False
+    fill = float(np.median(scale[good]))
+    scale = np.where(good, np.clip(scale, 0.05 * fill, 20.0 * fill), fill)
+    trial.finv = (trial.finv * scale[:, None]).astype(trial.finv.dtype)
+    tb.identity["has_sd"] = True
+    return True
