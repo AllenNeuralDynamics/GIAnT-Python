@@ -254,34 +254,93 @@ def _variance_factor(lam, a, b, h, vidx, rows, cols, kt, kr, kc):
     return f
 
 
-def _split_noise_var(baseline, var_factor, noise_var, noise):
-    """Split ``noise_var`` into shot-noise variance, additive Gaussian
-    variance, and compound-Poisson event rate ``lam_all``."""
-    nan_in = (
-        ~np.isfinite(noise_var)
-        | ~np.isfinite(baseline)
-        | ~np.isfinite(var_factor)
-    )
-    nv = np.where(
-        nan_in, np.nan, np.maximum(0.0, noise_var.astype(np.float64))
-    )
-    b_pos = np.where(
-        nan_in, np.nan, np.maximum(0.0, baseline.astype(np.float64))
-    )
-    vf64 = var_factor.astype(np.float64)
-    p_var = np.where(
-        nan_in, np.nan, np.maximum(0.0, noise["gain"] * b_pos * vf64)
-    )
-    shot_var = np.minimum(nv, p_var)
-    add_var = np.where(nan_in, np.nan, np.maximum(0.0, nv - shot_var))
+def _build_shot_arrays(
+    baseline, var_factor, std, noise_var, noise, block: int = 256
+):
+    """Build float32 ``(lam_all, gain_z)`` in bounded frame blocks."""
+    n_t = baseline.shape[0]
     lam_scale = noise["W2"] / (noise["q"] ** 2 * noise["gain"])
+    w2 = noise["W2"]
+    gain = noise["gain"]
+    lam_all = np.empty(baseline.shape, dtype=np.float32)
+    gain_z = np.empty(baseline.shape, dtype=np.float32)
     with np.errstate(invalid="ignore", divide="ignore"):
-        lam_all = np.where(
-            nan_in,
-            np.nan,
-            np.where(shot_var > 0, b_pos * lam_scale / vf64, 0.0),
-        )
-    return shot_var, add_var, lam_all
+        for a in range(0, n_t, block):
+            b = min(n_t, a + block)
+            b_blk = baseline[a:b].astype(np.float64)
+            vf_blk = var_factor[a:b].astype(np.float64)
+            nv_blk = noise_var[a:b].astype(np.float64)
+            st_blk = std[a:b].astype(np.float64)
+            nan_in = (
+                ~np.isfinite(nv_blk)
+                | ~np.isfinite(b_blk)
+                | ~np.isfinite(vf_blk)
+            )
+            nv = np.maximum(0.0, nv_blk)
+            b_pos = np.maximum(0.0, b_blk)
+            shot = np.minimum(nv, np.maximum(0.0, gain * b_pos * vf_blk))
+            lam = np.where(shot > 0, b_pos * lam_scale / vf_blk, 0.0)
+            lam[nan_in] = np.nan
+            gz = np.where(
+                (lam > 0) & (st_blk > 0),
+                np.sqrt(shot / (w2 * lam)) / st_blk,
+                0.0,
+            )
+            lam_all[a:b] = lam.astype(np.float32)
+            gain_z[a:b] = gz.astype(np.float32)
+    lam_all = _fill_unobserved(lam_all)
+    lam_all[~(lam_all > 0)] = 0.0
+    return lam_all, gain_z
+
+
+def _build_add_arrays(
+    baseline, var_factor, std, noise_var, noise, block: int = 256
+):
+    """Build float32 ``(add_all, inv_std)`` in blocks when additive variance
+    exists, else ``(None, None)`` with zero full-trial allocation."""
+    n_t = baseline.shape[0]
+    gain = noise["gain"]
+    any_add = False
+    with np.errstate(invalid="ignore"):
+        for a in range(0, n_t, block):
+            b = min(n_t, a + block)
+            nv = noise_var[a:b]
+            p_v = (
+                np.float32(gain)
+                * np.fmax(np.float32(0), baseline[a:b])
+                * var_factor[a:b]
+            )
+            if np.any(nv > p_v):
+                any_add = True
+                break
+    if not any_add:
+        return None, None
+    add_all = np.empty(baseline.shape, dtype=np.float32)
+    inv_std = np.empty(baseline.shape, dtype=np.float32)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for a in range(0, n_t, block):
+            b = min(n_t, a + block)
+            b_blk = baseline[a:b].astype(np.float64)
+            vf_blk = var_factor[a:b].astype(np.float64)
+            nv_blk = noise_var[a:b].astype(np.float64)
+            st_blk = std[a:b].astype(np.float64)
+            nan_in = (
+                ~np.isfinite(nv_blk)
+                | ~np.isfinite(b_blk)
+                | ~np.isfinite(vf_blk)
+            )
+            nv = np.maximum(0.0, nv_blk)
+            b_pos = np.maximum(0.0, b_blk)
+            shot = np.minimum(nv, np.maximum(0.0, gain * b_pos * vf_blk))
+            adv = np.maximum(0.0, nv - shot)
+            adv[nan_in] = np.nan
+            add_all[a:b] = adv.astype(np.float32)
+            inv_std[a:b] = np.where(st_blk > 0, 1.0 / st_blk, 0.0).astype(
+                np.float32
+            )
+    add_all = _fill_unobserved(add_all)
+    add_all[~(add_all > 0)] = 0.0
+    return add_all, inv_std
 
 
 def _filter_block(drawn, a, b, h, n_t, rows, cols, kr, kc, kt):
@@ -371,34 +430,19 @@ def null_movie(
     """
     rng = np.random.default_rng(seed)
     n_t, rows, cols = nans.shape
-    s = noise["q"] * noise["gain"] / noise["W2"]
-    lam_scale = noise["W2"] / (noise["q"] ** 2 * noise["gain"])
-    add_all = None
-    if noise_var is None:
-        with np.errstate(invalid="ignore", divide="ignore"):
-            lam_all = baseline.astype(np.float64) * lam_scale / var_factor
-            gain_z = (s * var_factor / std).astype(np.float32)
-    else:
-        shot_var, add_var, lam_all = _split_noise_var(
-            baseline, var_factor, noise_var, noise
-        )
-        with np.errstate(invalid="ignore", divide="ignore"):
-            gain_z = np.where(
-                (lam_all > 0) & (std > 0),
-                np.sqrt(shot_var / (noise["W2"] * lam_all)) / std,
-                0.0,
-            ).astype(np.float32)
-        add_all = _fill_unobserved(add_var)
-        add_all[~(add_all > 0)] = 0.0
-    # unobserved voxels (discarded frames) keep their latent noise, which
-    # reaches the observed frames next to them through the temporal kernel;
-    # the observation mask is applied after the filters
-    lam_all = _fill_unobserved(lam_all)
-    lam_all[~(lam_all > 0)] = 0.0
     out = np.full(nans.shape, np.nan, dtype=np.float32)
     flat_out = out.reshape(n_t, -1)
     flat_out[:, vidx] = 0.0
-    if noise_var is None or (lam_all > 0).any():
+    if noise_var is None:
+        s = noise["q"] * noise["gain"] / noise["W2"]
+        lam_scale = noise["W2"] / (noise["q"] ** 2 * noise["gain"])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lam_all = (
+                baseline.astype(np.float64) * lam_scale / var_factor
+            ).astype(np.float32)
+            gain_z = (s * var_factor / std).astype(np.float32)
+        lam_all = _fill_unobserved(lam_all)
+        lam_all[~(lam_all > 0)] = 0.0
         _accumulate_component(
             flat_out,
             lam_all,
@@ -411,24 +455,45 @@ def null_movie(
             block,
             lambda lam: (rng.poisson(lam) - lam).astype(np.float32),
         )
-    if add_all is not None and (add_all > 0).any():
-        with np.errstate(invalid="ignore", divide="ignore"):
-            inv_std = np.where(std > 0, 1.0 / std, 0.0).astype(np.float32)
-        inv_w2 = 1.0 / np.sqrt(noise["W2"])
-        _accumulate_component(
-            flat_out,
-            add_all,
-            inv_std,
-            vidx,
-            n_t,
-            rows,
-            cols,
-            noise,
-            block,
-            lambda av: (
-                rng.standard_normal(av.shape) * np.sqrt(av) * inv_w2
-            ).astype(np.float32),
+        del lam_all, gain_z
+    else:
+        lam_all, gain_z = _build_shot_arrays(
+            baseline, var_factor, std, noise_var, noise, block
         )
+        if (lam_all > 0).any():
+            _accumulate_component(
+                flat_out,
+                lam_all,
+                gain_z,
+                vidx,
+                n_t,
+                rows,
+                cols,
+                noise,
+                block,
+                lambda lam: (rng.poisson(lam) - lam).astype(np.float32),
+            )
+        del lam_all, gain_z
+        add_all, inv_std = _build_add_arrays(
+            baseline, var_factor, std, noise_var, noise, block
+        )
+        if add_all is not None:
+            inv_w2 = 1.0 / np.sqrt(noise["W2"])
+            _accumulate_component(
+                flat_out,
+                add_all,
+                inv_std,
+                vidx,
+                n_t,
+                rows,
+                cols,
+                noise,
+                block,
+                lambda av: (
+                    rng.standard_normal(av.shape) * np.sqrt(av) * inv_w2
+                ).astype(np.float32),
+            )
+            del add_all, inv_std
     out[nans] = np.nan
     return out
 
@@ -561,37 +626,221 @@ def _dark_null_values(
     return np.stack(vals)
 
 
-def _photons_and_nv(baseline, var_factor, noise_var, noise, shape, vidx):
-    """Effective photons-per-frame map and optional mean ``noise_var`` map."""
-    nv_map = None
+def _photons_and_nv(
+    baseline, var_factor, std, noise_var, noise, shape, vidx, block: int = 256
+):
+    """Effective photons, mean ``noise_var``, and floor-attenuation maps,
+    accumulated in bounded frame blocks without full-trial float64 copies."""
+    n_t, n_px = baseline.shape
+    gain = noise["gain"]
+    if noise_var is None:
+        ph_sum = np.zeros(n_px, dtype=np.float64)
+        cnt = np.zeros(n_px, dtype=np.int64)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            for a in range(0, n_t, block):
+                b = min(n_t, a + block)
+                q = baseline[a:b].astype(np.float64) / (
+                    gain * var_factor[a:b].astype(np.float64)
+                )
+                ok_q = np.isfinite(q)
+                ph_sum += np.where(ok_q, q, 0.0).sum(0)
+                cnt += ok_q.sum(0)
+            ph = np.where(cnt > 0, ph_sum / cnt, np.nan)
+        photons = np.full(shape[0] * shape[1], np.nan)
+        photons[vidx] = ph
+        return photons.reshape(shape), None, None
+
+    ph_sum = np.zeros(n_px, dtype=np.float64)
+    sv_sum = np.zeros(n_px, dtype=np.float64)
+    nv_sum = np.zeros(n_px, dtype=np.float64)
+    al_sum = np.zeros(n_px, dtype=np.float64)
+    cnt = np.zeros(n_px, dtype=np.int64)
+    cnt_al = np.zeros(n_px, dtype=np.int64)
     with np.errstate(invalid="ignore", divide="ignore"):
-        if noise_var is None:
-            ph = np.nanmean(
-                baseline.astype(np.float64)
-                / (noise["gain"] * var_factor.astype(np.float64)),
-                axis=0,
+        for a in range(0, n_t, block):
+            b = min(n_t, a + block)
+            b_blk = baseline[a:b].astype(np.float64)
+            vf_blk = var_factor[a:b].astype(np.float64)
+            nv_blk = noise_var[a:b].astype(np.float64)
+            st_blk = std[a:b].astype(np.float64)
+            ok_v = (
+                np.isfinite(nv_blk) & np.isfinite(b_blk) & np.isfinite(vf_blk)
             )
-        else:
-            shot_var, add_var, _ = _split_noise_var(
-                baseline, var_factor, noise_var, noise
-            )
-            ph_raw = np.nanmean(
-                np.maximum(0.0, baseline.astype(np.float64))
-                / (noise["gain"] * var_factor.astype(np.float64)),
-                axis=0,
-            )
-            sv_m = np.nanmean(shot_var, axis=0)
-            nv_m = np.nanmean(shot_var + add_var, axis=0)
-            ph = np.where(
-                (sv_m > 0) & (ph_raw > 0), ph_raw * (nv_m / sv_m) ** 3, 0.0
-            )
-            ph[np.isnan(nv_m)] = np.nan
-            nv_map = np.full(shape[0] * shape[1], np.nan)
-            nv_map[vidx] = nv_m
-            nv_map = nv_map.reshape(shape)
-    photons = np.full(shape[0] * shape[1], np.nan)
-    photons[vidx] = ph
-    return photons.reshape(shape), nv_map
+            nv = np.maximum(0.0, nv_blk)
+            b_pos = np.maximum(0.0, b_blk)
+            shot = np.minimum(nv, np.maximum(0.0, gain * b_pos * vf_blk))
+            q = b_pos / (gain * vf_blk)
+            ok_q = ok_v & np.isfinite(q)
+            ph_sum += np.where(ok_q, q, 0.0).sum(0)
+            sv_sum += np.where(ok_q, shot, 0.0).sum(0)
+            nv_sum += np.where(ok_q, nv, 0.0).sum(0)
+            cnt += ok_q.sum(0)
+            ok_a = ok_v & np.isfinite(st_blk) & (st_blk > 0)
+            al = np.where(ok_a, nv / (st_blk * st_blk), 0.0)
+            al_sum += al.sum(0)
+            cnt_al += ok_a.sum(0)
+        ph_raw = np.where(cnt > 0, ph_sum / cnt, np.nan)
+        sv_m = np.where(cnt > 0, sv_sum / cnt, np.nan)
+        nv_m = np.where(cnt > 0, nv_sum / cnt, np.nan)
+        al_m = np.where(cnt_al > 0, al_sum / cnt_al, np.nan)
+        ph = np.where(
+            (sv_m > 0) & (ph_raw > 0), ph_raw * (nv_m / sv_m) ** 3, 0.0
+        )
+        ph[np.isnan(nv_m)] = np.nan
+    n_all = shape[0] * shape[1]
+    photons, nv_map, al_map = (np.full(n_all, np.nan) for _ in range(3))
+    photons[vidx], nv_map[vidx], al_map[vidx] = ph, nv_m, al_m
+    return (
+        photons.reshape(shape),
+        nv_map.reshape(shape),
+        al_map.reshape(shape),
+    )
+
+
+def _positive_maps_soft_th(photons, alpha_map, ok, null_ims, params):
+    """2-D ``(alpha, log_photons)`` calibration maps when ``soft_threshold``
+    makes floor attenuation nonlinear."""
+    al_ok = alpha_map[ok]
+    if not (al_ok.size >= 4 and al_ok.max() > 1.05 * max(al_ok.min(), 1e-12)):
+        c, m0, s0, u = _fit_bins(
+            np.log(photons[ok]),
+            null_ims[:, ok],
+            params.null_draws,
+            params.null_scale,
+        )
+        if not c.size:
+            return None
+        return (*_calibration_maps(photons, c, m0, s0), c, m0, s0, u)
+    n_bands = int(
+        np.clip(al_ok.size * params.null_draws // _MIN_BIN_VALUES, 2, 4)
+    )
+    edges = np.unique(np.quantile(al_ok, np.linspace(0, 1, n_bands + 1)))
+    if edges.size < 2:
+        edges = np.repeat(edges, 2)
+    b_idx = np.clip(
+        np.searchsorted(edges, al_ok, side="right") - 1,
+        0,
+        max(edges.size - 2, 0),
+    )
+    al_centres, m_stack, s_stack = [], [], []
+    first_fit = None
+    ok_rows, ok_cols = np.nonzero(ok)
+    for b in range(max(edges.size - 1, 1)):
+        sel = b_idx == b
+        if sel.sum() < 2:
+            continue
+        sub_mask = np.zeros_like(ok)
+        sub_mask[ok_rows[sel], ok_cols[sel]] = True
+        c, m0, s0, u = _fit_bins(
+            np.log(photons[sub_mask]),
+            null_ims[:, sub_mask],
+            params.null_draws,
+            params.null_scale,
+        )
+        if not c.size:
+            continue
+        if first_fit is None:
+            first_fit = (c, m0, s0, u)
+        al_centres.append(float(np.median(al_ok[sel])))
+        mb, sb = _calibration_maps(photons, c, m0, s0)
+        m_stack.append(mb)
+        s_stack.append(sb)
+    if not al_centres:
+        return None
+    if len(al_centres) == 1:
+        return m_stack[0], s_stack[0], *first_fit
+    ac = np.asarray(al_centres)
+    ms, ss = np.stack(m_stack), np.stack(s_stack)
+    al_clamped = np.clip(
+        np.where(np.isfinite(alpha_map), alpha_map, ac[0]), ac[0], ac[-1]
+    )
+    hi = np.clip(np.searchsorted(ac, al_clamped, side="right"), 1, ac.size - 1)
+    lo = hi - 1
+    den = np.maximum(ac[hi] - ac[lo], 1e-12)
+    w = (al_clamped - ac[lo]) / den
+    rr, cc = np.indices(photons.shape)
+    m_map = (1.0 - w) * ms[lo, rr, cc] + w * ms[hi, rr, cc]
+    s_map = (1.0 - w) * ss[lo, rr, cc] + w * ss[hi, rr, cc]
+    return m_map, s_map, *first_fit
+
+
+def _fit_positive_maps(photons, alpha_map, ok, work_ims, params):
+    """Fit positive-baseline calibration maps and bin summary tuple."""
+    if ok.sum() < 2:
+        empty = np.array([])
+        return None, None, empty, empty, empty, empty
+    if alpha_map is not None and params.score == "soft_threshold":
+        got = _positive_maps_soft_th(photons, alpha_map, ok, work_ims, params)
+        if got is not None:
+            return got
+        empty = np.array([])
+        return None, None, empty, empty, empty, empty
+    centre, m0, s0, used = _fit_bins(
+        np.log(photons[ok]),
+        work_ims[:, ok],
+        params.null_draws,
+        params.null_scale,
+    )
+    if not centre.size:
+        return None, None, centre, m0, s0, used
+    m_map, s_map = _calibration_maps(photons, centre, m0, s0)
+    return m_map, s_map, centre, m0, s0, used
+
+
+def _apply_dark_calibration(
+    m_map,
+    s_map,
+    dark_pos,
+    dark_ok,
+    nv_map,
+    scale_div,
+    null_ims,
+    baseline,
+    var_factor,
+    std,
+    nans,
+    vidx,
+    noise,
+    noise_var,
+    params,
+    sd_u,
+    fallback_ms,
+):
+    """Fill ``(m_map, s_map)`` at nonpositive-baseline pixels and return the
+    dark-region bin tuple when fitted."""
+    dark_fit = None
+    if dark_ok.sum() >= 2:
+        d_vals = _dark_null_values(
+            dark_ok,
+            null_ims,
+            baseline,
+            var_factor,
+            std,
+            nans,
+            vidx,
+            noise,
+            noise_var,
+            params,
+            sd_u,
+        )
+        if scale_div is not None:
+            d_vals = d_vals / scale_div[dark_ok]
+        c_d, m_d, s_d, u_d = _fit_bins(
+            np.log(nv_map[dark_ok]),
+            d_vals,
+            d_vals.shape[0],
+            params.null_scale,
+        )
+        if c_d.size:
+            dark_fit = (c_d, m_d, s_d, u_d)
+    if m_map is not None:
+        if dark_fit is not None:
+            md_map, sd_map = _calibration_maps(nv_map, *dark_fit[:3])
+            m_map[dark_pos] = md_map[dark_pos]
+            s_map[dark_pos] = sd_map[dark_pos]
+        elif dark_pos.any() and fallback_ms is not None:
+            m_map[dark_pos], s_map[dark_pos] = fallback_ms
+    return dark_fit
 
 
 def null_calibration(
@@ -624,8 +873,8 @@ def null_calibration(
     from .localization import activity_score
 
     t0 = time.time()
-    photons, nv_map = _photons_and_nv(
-        baseline, var_factor, noise_var, noise, valid.shape, vidx
+    photons, nv_map, alpha_map = _photons_and_nv(
+        baseline, var_factor, std, noise_var, noise, valid.shape, vidx
     )
 
     null_ims = []
@@ -666,51 +915,41 @@ def null_calibration(
     dark_ok = dark_pos & ~edge & finite_null
     if ok.sum() < 2 and dark_ok.sum() < 2:
         raise NullUnavailable("too few imaged pixels for the null calibration")
-    centre = m0 = s0 = used = np.array([])
-    if ok.sum() >= 2:
-        centre, m0, s0, used = _fit_bins(
-            np.log(photons[ok]),
-            null_ims[:, ok],
-            params.null_draws,
-            params.null_scale,
-        )
-    dark_fit = None
-    if dark_ok.sum() >= 2:
-        d_vals = _dark_null_values(
-            dark_ok,
-            null_ims,
-            baseline,
-            var_factor,
-            std,
-            nans,
-            vidx,
-            noise,
-            noise_var,
-            params,
-            sd_u,
-        )
-        c_d, m_d, s_d, u_d = _fit_bins(
-            np.log(nv_map[dark_ok]),
-            d_vals,
-            d_vals.shape[0],
-            params.null_scale,
-        )
-        if c_d.size:
-            dark_fit = (c_d, m_d, s_d, u_d)
-    if not centre.size and dark_fit is None:
-        raise ValueError("the null activity image has no spread")
-    if centre.size:
-        m_map, s_map = _calibration_maps(photons, centre, m0, s0)
-        if dark_fit is not None:
-            md_map, sd_map = _calibration_maps(nv_map, *dark_fit[:3])
-            m_map[dark_pos] = md_map[dark_pos]
-            s_map[dark_pos] = sd_map[dark_pos]
-        elif dark_pos.any():
-            # Gaussian additive noise matches the high-photon Gaussian limit
-            m_map[dark_pos], s_map[dark_pos] = m0[-1], s0[-1]
-    else:
+    scale_div = None
+    if alpha_map is not None and params.score == "squared_maxima":
+        scale_div = np.where(alpha_map > 0, alpha_map, 1.0)
+    work_ims = null_ims if scale_div is None else null_ims / scale_div
+    m_map, s_map, centre, m0, s0, used = _fit_positive_maps(
+        photons, alpha_map, ok, work_ims, params
+    )
+    fb = (m0[-1], s0[-1]) if centre.size else None
+    dark_fit = _apply_dark_calibration(
+        m_map,
+        s_map,
+        dark_pos,
+        dark_ok,
+        nv_map,
+        scale_div,
+        null_ims,
+        baseline,
+        var_factor,
+        std,
+        nans,
+        vidx,
+        noise,
+        noise_var,
+        params,
+        sd_u,
+        fb,
+    )
+    if m_map is None:
+        if dark_fit is None:
+            raise ValueError("the null activity image has no spread")
         centre, m0, s0, used = dark_fit
         m_map, s_map = _calibration_maps(nv_map, centre, m0, s0)
+    if scale_div is not None:
+        m_map = m_map * scale_div
+        s_map = s_map * scale_div
     out = (act_im - m_map) / s_map
     info = dict(
         noise=noise,

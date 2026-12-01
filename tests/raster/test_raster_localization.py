@@ -408,3 +408,36 @@ def test_zero_baseline_additive_null_calibration():
     dark_tail = float(np.quantile(dark_cal, 0.995)) - dark_med
     assert abs(dark_med) < 0.35
     assert 0.7 * 2.576 < dark_tail < 1.3 * 2.576
+
+    # 3. Equal-baseline regions with distinct SDs under variance_floor=True
+    base_f = np.full((n_t2, rows, cols), 30.0, dtype=np.float32)
+    sd_f = np.full((n_t2, rows, cols), 2.0, dtype=np.float32)  # var = 4
+    sd_f[:, :, 36:] = 4.0  # var = 16 at the same baseline = 30
+    noise_f = dict(corr_noise, gain=100.0 / 30.0)
+    flat_f = base_f.reshape(n_t2, -1)
+    movie_f = base_f + null_movie(
+        flat_f,
+        ones,
+        ones,
+        np.zeros((n_t2, rows, cols), bool),
+        np.arange(rows * cols),
+        noise_f,
+        seed=13,
+        noise_var=(sd_f.reshape(n_t2, -1) ** 2),
+    )
+    p_floor = RasterLocalizationParams(
+        surround=False,
+        variance_floor=True,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=23,
+    )
+    loc_f = localize_sources(
+        movie_f, None, p_floor, base_f, sd_f, find_peaks=False
+    )
+    for sl in (slice(3, 33), slice(39, cols - 3)):
+        reg = loc_f.act_im[3:-3, sl].ravel()
+        med_r = float(np.median(reg))
+        tail_r = float(np.quantile(reg, 0.995)) - med_r
+        assert abs(med_r) < 0.35
+        assert 0.7 * 2.576 < tail_r < 1.3 * 2.576
