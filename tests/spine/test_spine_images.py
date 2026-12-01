@@ -65,6 +65,36 @@ def test_baseline_trial_mean_matches_numpy(tmp_path):
     assert np.isnan(mean[0, 0])
 
 
+def test_baseline_trial_mean_same_for_any_storage_chunks(tmp_path):
+    """Reading whole storage chunks gives the mean of the blockwise read
+    of an unchunked file, to the bit (storage chunks that are, and are
+    not, a multiple of the block)."""
+    rng = np.random.default_rng(2)
+    frames = (10 * rng.random((300, 5, 7))).astype(np.float16)
+    frames[40:60, 1, 1] = np.nan
+    keep = rng.random(300) > 0.3
+    keep[64:128] = False  # a block without kept frames
+    means = []
+    for depth in (None, 256, 100, 16):
+        path = tmp_path / f"b{depth}.h5"
+        with h5py.File(path, "w") as f:
+            f.create_dataset(
+                "baseline",
+                data=np.transpose(frames, (0, 2, 1)),
+                chunks=None if depth is None else (depth, 4, 3),
+                compression=None if depth is None else "gzip",
+            )
+        mean, n = baseline_trial_mean(path, keep)
+        assert n == keep.sum()
+        means.append(mean)
+    for mean in means[1:]:
+        np.testing.assert_array_equal(mean, means[0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        expect = np.nanmean(frames[keep].astype(np.float64), axis=0)
+    np.testing.assert_allclose(means[0], expect, rtol=1e-12)
+
+
 def test_baseline_trial_mean_checks_frame_count(tmp_path):
     """A frame mask of the wrong length is refused."""
     path = tmp_path / "b.h5"

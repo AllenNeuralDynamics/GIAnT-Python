@@ -2,6 +2,8 @@
 (:mod:`giant_python.spine.coverage`) and of their place in ``giant spine
 readout``."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -254,3 +256,25 @@ def test_wide_band_skipped_by_default():
     un, skipped = unimaged_pixels([ch], frac=0.5, with_skipped=True)
     assert not un.any()
     np.testing.assert_array_equal(skipped, [4, 5])
+
+
+def test_nanpercentile_over_trials_is_numpys():
+    """The sorted-stack percentile equals np.nanpercentile to the bit, for
+    pixels with few, one or no values and with infinite values."""
+    from giant_python.spine.coverage import nanpercentile_over_trials
+
+    rng = np.random.default_rng(0)
+    for trials in (1, 2, 3, 6, 17):
+        a = rng.gamma(2.0, 3.0, (trials, 20, 30))
+        a[rng.random(a.shape) < 0.2] = np.nan
+        a[:, 0, :5] = np.nan  # no value
+        a[: trials - 1, 1, :5] = np.nan  # one value
+        a[0, 2, 0] = np.inf
+        for q in (75, 50, 10, 0, 100):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                expect = np.nanpercentile(a, q, axis=0)
+            np.testing.assert_array_equal(
+                nanpercentile_over_trials(a, q), expect
+            )
+    assert np.isnan(nanpercentile_over_trials(np.zeros((0, 2, 2)), 75)).all()
