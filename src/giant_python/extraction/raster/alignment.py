@@ -45,6 +45,7 @@ MATLAB's arithmetic, with numpy's least-squares and linear solvers.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -189,6 +190,46 @@ def interp2_cubic(im: np.ndarray, rows, cols) -> np.ndarray:
     """MATLAB ``interp2(im, cols, rows, 'cubic')`` at zero-based points (see
     :class:`CubicInterpolant`)."""
     return CubicInterpolant(im)(rows, cols)
+
+
+def _bilinear_bounds(
+    im: np.ndarray, rows: np.ndarray, cols: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-point ``(min, max)`` of the 2 x 2 bilinear corner stencil."""
+    h, w = im.shape
+    fin = np.isfinite(rows) & np.isfinite(cols)
+    r = np.clip(np.where(fin, rows, 0.0), 0.0, max(h - 1, 0))
+    c = np.clip(np.where(fin, cols, 0.0), 0.0, max(w - 1, 0))
+    r0 = np.floor(r).astype(np.intp)
+    c0 = np.floor(c).astype(np.intp)
+    r1 = np.minimum(r0 + 1, h - 1)
+    c1 = np.minimum(c0 + 1, w - 1)
+    corners = np.stack(
+        [im[r0, c0], im[r1, c0], im[r0, c1], im[r1, c1]], axis=0
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        lo, hi = np.nanmin(corners, axis=0), np.nanmax(corners, axis=0)
+    return np.where(fin, lo, np.nan), np.where(fin, hi, np.nan)
+
+
+def interp2_cubic_clamped(im: np.ndarray, rows, cols) -> np.ndarray:
+    """Keys' bicubic interpolation with non-negativity preservation (clamped
+    below at ``min(0, min_2x2)`` so non-negative images never ring negative
+    while subpixel peaks above the 2 x 2 corners are reconstructed), falling
+    back to :func:`interp2_linear` where cubic is NaN."""
+    im = np.asarray(im, dtype=np.float64)
+    r, c = np.broadcast_arrays(
+        np.asarray(rows, dtype=np.float64), np.asarray(cols, dtype=np.float64)
+    )
+    lin = interp2_linear(im, r, c)
+    if im.shape[0] < 3 or im.shape[1] < 3:
+        return lin
+    cub = interp2_cubic(im, r, c)
+    lo, _ = _bilinear_bounds(im, r, c)
+    ok = np.isfinite(cub) & np.isfinite(lo)
+    clamped = np.where(ok, np.maximum(cub, np.minimum(0.0, lo)), np.nan)
+    return np.where(np.isnan(clamped), lin, clamped)
 
 
 def matlab_gradient(im: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -704,9 +745,10 @@ def warp_trial_image(
     ndarray
         The resampled image, in the shape of ``im``.
     """
-    if method not in ("linear", "cubic"):
+    if method not in ("linear", "cubic", "cubic_clamped"):
         raise ValueError(
-            f"interpolation {method!r} is not 'linear' or 'cubic'"
+            f"interpolation {method!r} is not 'linear', 'cubic', or "
+            "'cubic_clamped'"
         )
     im = np.asarray(im, dtype=np.float64)
     r_t, c_t = (
@@ -715,6 +757,8 @@ def warp_trial_image(
 
     def one(plane):
         """One channel."""
+        if method == "cubic_clamped":
+            return interp2_cubic_clamped(plane, r_t, c_t)
         lin = interp2_linear(plane, r_t, c_t)
         if method == "linear":
             return lin

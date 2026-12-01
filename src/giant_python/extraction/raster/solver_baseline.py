@@ -174,6 +174,171 @@ def compute_floor(
     return movmean_nan(low.T, n_base).T
 
 
+def _shorth_center(vals: np.ndarray) -> float | None:
+    """Mode center from shortest half of ``vals`` (1-D)."""
+    n = vals.size
+    if n < 16:
+        return None
+    s = np.sort(vals)
+    m = max(n // 2, 1)
+    idx = int(np.argmin(s[m:] - s[:-m]))
+    return float(np.median(s[idx : idx + m]))
+
+
+def _solve_wls_block(
+    nt_blk: np.ndarray, rhs_blk: np.ndarray, obs_blk: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Solve one ``(B, K, K)`` WLS block; fall back per frame if a frame's
+    observed footprints become collinear."""
+    b_len, n_src = rhs_blk.shape
+    idx_k = np.arange(n_src)
+    unobs = ~obs_blk
+    if unobs.any():
+        nt_blk[unobs[:, :, None] | unobs[:, None, :]] = 0.0
+        nt_blk[:, idx_k, idx_k] = np.where(unobs, 1.0, nt_blk[:, idx_k, idx_k])
+        rhs_blk[unobs] = 0.0
+    try:
+        z_b = np.linalg.solve(nt_blk, rhs_blk[..., None])[..., 0]
+        c_b = np.diagonal(np.linalg.inv(nt_blk), axis1=1, axis2=2)
+        return z_b, c_b, obs_blk
+    except np.linalg.LinAlgError:
+        z_b = np.zeros((b_len, n_src), dtype=np.float64)
+        c_b = np.ones((b_len, n_src), dtype=np.float64)
+        obs_out = obs_blk.copy()
+        for t in range(b_len):
+            try:
+                z_b[t] = np.linalg.solve(nt_blk[t], rhs_blk[t])
+                c_b[t] = np.diag(np.linalg.inv(nt_blk[t]))
+            except np.linalg.LinAlgError:
+                obs_out[t] = False
+        return z_b, c_b, obs_out
+
+
+def _per_frame_wls_traces(
+    yb: np.ndarray,
+    finv_a: np.ndarray,
+    h: np.ndarray,
+    resid_var: np.ndarray,
+    block_frames: int = 256,
+):
+    """Per-frame WLS projection of ``y - b`` onto ``h`` in bounded frame
+    blocks excluding synthetic samples: ``(z_all, cov_t, obs_src)`` or ``None``
+    if insufficient."""
+    fin_f = np.isfinite(finv_a) & (finv_a > 0)
+    if not fin_f.any():
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ref_f = np.nanpercentile(
+            np.where(fin_f, finv_a, np.nan), 25, axis=1, keepdims=True
+        )
+    obs_pf = np.isfinite(yb) & fin_f & (finv_a <= 50.0 * ref_f)
+    if obs_pf.any(axis=0).sum() < 16:
+        return None
+    rv_scale = np.where(
+        (resid_var > 0) & np.isfinite(ref_f[:, 0]) & (ref_f[:, 0] > 0),
+        resid_var / np.maximum(ref_f[:, 0], 1e-12),
+        0.0,
+    )
+    inv_rv = np.where(resid_var > 0, 1.0 / resid_var, 0.0)
+    info_ref = np.einsum("pk,p,pk->k", h, inv_rv, h)
+    n_src, n_f = h.shape[1], yb.shape[1]
+    z_all = np.zeros((n_src, n_f), dtype=np.float64)
+    cov_t = np.ones((n_src, n_f), dtype=np.float64)
+    obs_src = np.zeros((n_src, n_f), dtype=bool)
+    for t0 in range(0, n_f, block_frames):
+        t1 = min(t0 + block_frames, n_f)
+        obs_b = obs_pf[:, t0:t1]
+        den_b = np.where(obs_b, rv_scale[:, None] * finv_a[:, t0:t1], 1.0)
+        w_b = np.where(obs_b & (den_b > 0), 1.0 / den_b, 0.0)
+        yb_b = np.where(obs_b, yb[:, t0:t1], 0.0)
+        nt_b = np.einsum("pk,pt,pl->tkl", h, w_b, h)
+        rhs_b = np.einsum("pk,pt,pt->tk", h, w_b, yb_b)
+        # Spatial footprint coverage only (never drop high-finv scan phases)
+        cov_b = np.einsum("pk,pt,pk->tk", h, obs_b * inv_rv[:, None], h)
+        ok_b = cov_b >= 0.5 * info_ref[None, :]
+        z_b, c_b, ok_b = _solve_wls_block(nt_b, rhs_b, ok_b)
+        z_all[:, t0:t1] = z_b.T
+        cov_t[:, t0:t1] = c_b.T
+        obs_src[:, t0:t1] = ok_b.T
+    return z_all, cov_t, obs_src
+
+
+def _source_lag_factor(
+    zc: np.ndarray, quiet: np.ndarray, tau: float, max_lag: int
+) -> float:
+    """Short-lag correlation factor ``1 + 2 * sum((1 - l/tau) * rho_l)``."""
+    n_f = zc.size
+    c_temp = 1.0
+    for lag in range(1, max_lag + 1):
+        if lag >= n_f:
+            break
+        pair = quiet[:-lag] & quiet[lag:]
+        if pair.sum() < 8:
+            continue
+        a = zc[:-lag][pair] - zc[:-lag][pair].mean()
+        b_l = zc[lag:][pair] - zc[lag:][pair].mean()
+        den = math.sqrt(float((a * a).sum() * (b_l * b_l).sum()))
+        rho = float((a * b_l).sum() / den) if den > 0 else 0.0
+        if rho > 0 and math.isfinite(rho):
+            c_temp += 2.0 * (1.0 - lag / float(tau)) * rho
+    return c_temp
+
+
+def _projected_trace_noise(
+    y: np.ndarray,
+    b: np.ndarray,
+    finv: np.ndarray,
+    h: np.ndarray,
+    resid_var: np.ndarray,
+    cov: np.ndarray,
+    tau: float,
+) -> np.ndarray:
+    """WLS-projected trace noise SD from ``y - b`` (avoiding fitted-activity
+    noise absorption), with per-pixel/per-frame synthetic-sample exclusion,
+    footprint renormalization, and short-lag temporal correlation."""
+    diag_var = np.diag(cov)
+    if not np.isfinite(diag_var).all():
+        return np.sqrt(diag_var / tau)
+    yb = np.asarray(y, dtype=np.float64) - np.asarray(b, dtype=np.float64)
+    wls = _per_frame_wls_traces(yb, np.asarray(finv, np.float64), h, resid_var)
+    if wls is None:
+        return np.sqrt(np.maximum(0.0, diag_var) / tau)
+    z_all, cov_t, obs_src = wls
+    out = np.empty(h.shape[1], dtype=np.float64)
+    for k in range(h.shape[1]):
+        ok_k = (
+            obs_src[k]
+            & np.isfinite(z_all[k])
+            & np.isfinite(cov_t[k])
+            & (cov_t[k] > 0)
+        )
+        if ok_k.sum() < 16 or not (diag_var[k] > 0):
+            out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
+            continue
+        mu0 = _shorth_center(z_all[k, ok_k])
+        if mu0 is None:
+            out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
+            continue
+        var_ref_k = float(np.mean(cov_t[k, ok_k]))
+        zc = np.where(
+            ok_k,
+            (z_all[k] - mu0)
+            * np.sqrt(var_ref_k / np.where(ok_k, cov_t[k], 1.0)),
+            0.0,
+        )
+        neg = ok_k & (zc < 0.0)
+        if neg.sum() < 8:
+            out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
+            continue
+        g0 = float((zc[neg] ** 2).mean())
+        quiet = ok_k & (np.abs(zc) <= 2.5 * math.sqrt(g0))
+        max_lag = min(max(int(math.floor(tau)), 0), 6, int(ok_k.sum()) // 4)
+        c_temp = _source_lag_factor(zc, quiet, tau, max_lag)
+        out[k] = math.sqrt(g0 * c_temp / float(tau))
+    return out
+
+
 def activity_noise(
     y: np.ndarray,
     finv: np.ndarray,
@@ -181,12 +346,16 @@ def activity_noise(
     h: np.ndarray,
     x: np.ndarray,
     tau: float,
+    snr_mode: str = "diagonal",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Noise and SNR of the activity, as ``extractSources`` estimates them.
 
     The variance of each pixel's residual is taken from its negative
     residuals, weighted by the freshness; the activity's noise follows
-    from the footprints by weighted least squares, over ``tau`` frames.
+    from the footprints by weighted least squares, over ``tau`` frames
+    (``snr_mode='diagonal'``), or directly from the WLS-projected negative
+    and quiet residuals so spatial bilinear covariance and short-lag
+    temporal correlation enter (``snr_mode='projected'``).
     When the weighted footprints' normal matrix is exactly singular (for
     example a source whose fitted footprint is all zero), MATLAB's ``inv``
     warns and returns Inf everywhere; so does this: every source's noise
@@ -212,7 +381,12 @@ def activity_noise(
                 stacklevel=2,
             )
             cov = np.full(normal.shape, np.inf)
-        x_noise = np.sqrt(np.diag(cov) / tau)
+        if snr_mode == "projected":
+            x_noise = _projected_trace_noise(
+                y, b, finv, h, resid_var, cov, tau
+            )
+        else:
+            x_noise = np.sqrt(np.diag(cov) / tau)
         x_snr = np.std(x, axis=1, ddof=1) / x_noise
     return resid_var, x_noise, x_snr
 

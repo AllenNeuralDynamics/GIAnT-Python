@@ -51,8 +51,6 @@ from .alignment import (
 )
 from .localization import nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
-from .solver_setup import Subproblem
-from .trial_data import RigidShift
 from .seeding import (
     SEED_ACCEPTANCE,
     SEEDING_METHODS,
@@ -61,6 +59,8 @@ from .seeding import (
     select_source_pixels,
     sources_from_seeds,
 )
+from .solver_setup import Subproblem
+from .trial_data import RigidShift
 
 ALIGNMENT_MODES = ("rigid", "affine", "patchwise")
 PLAN_FORMAT = "giant-python extraction plan"
@@ -129,6 +129,9 @@ class PlanParams:
         MATLAB's is 3), which widens the zones that group sources.
     min_source_pixels : int
         A source needs more selected pixels than this (5).
+    warp_interp : {'linear', 'cubic', 'cubic_clamped'}
+        Interpolation of trial activity, null, and mean images into the
+        consensus frame (MATLAB's: ``'linear'``).
     """
 
     nan_thresh: float = 0.33
@@ -150,9 +153,15 @@ class PlanParams:
     sigma_px: float = 1.33
     valid_kernel: int = 5
     min_source_pixels: int = 5
+    warp_interp: str = "linear"
 
     def __post_init__(self) -> None:
         """Validate the option values."""
+        if self.warp_interp not in ("linear", "cubic", "cubic_clamped"):
+            raise ValueError(
+                "warp_interp must be 'linear', 'cubic', or 'cubic_clamped', "
+                f"not {self.warp_interp!r}"
+            )
         if self.inter_trial_alignment not in ALIGNMENT_MODES:
             raise ValueError(
                 f"inter_trial_alignment must be one of {ALIGNMENT_MODES}, "
@@ -706,7 +715,9 @@ def combined_null_image(
     return out
 
 
-def _aligned_nulls(trials, valid, warp, shape, refined) -> np.ndarray:
+def _aligned_nulls(
+    trials, valid, warp, shape, refined, method: str = "linear"
+) -> np.ndarray:
     """The valid trials' null images in the consensus frame,
     ``(trials, draws, rows, cols)``, placed and warped as the activity
     images."""
@@ -728,7 +739,9 @@ def _aligned_nulls(trials, valid, warp, shape, refined) -> np.ndarray:
             canvas = np.full(shape, np.nan)
             n = nulls[i][k]
             canvas[: n.shape[0], : n.shape[1]] = n
-            out[i, k] = warp_trial_image(canvas, warp, t, coords=grid)
+            out[i, k] = warp_trial_image(
+                canvas, warp, t, method=method, coords=grid
+            )
     return out
 
 
@@ -744,6 +757,7 @@ _PLAN_FIELDS_ADDED = {
     "seed_acceptance": "image",
     "seed_false_per_field": 1.0,
     "seed_amplitude_rule": "matlab",
+    "warp_interp": "linear",
 }
 
 
@@ -951,7 +965,9 @@ def plan_path(  # noqa: C901
     act_aligned = np.full(act_ims.shape, np.nan)
     mean_aligned = np.full(mean_ims.shape, np.nan)
     for t in aligned:
-        act_aligned[t] = warp_trial_image(act_ims[t], warp, t)
+        act_aligned[t] = warp_trial_image(
+            act_ims[t], warp, t, method=p.warp_interp
+        )
     valid, corr_thresh, covered = _valid_trials(
         ali.corr, act_aligned, p.max_corr_thresh
     )
@@ -974,8 +990,12 @@ def plan_path(  # noqa: C901
         # images and released before the next trial (rigid: per image)
         grid = warp.grid_coords(t, shape) if refined else None
         if refined:
-            act_aligned[t] = warp_trial_image(act_ims[t], warp, t, coords=grid)
-        mean_aligned[t] = warp_trial_image(mean_ims[t], warp, t, coords=grid)
+            act_aligned[t] = warp_trial_image(
+                act_ims[t], warp, t, method=p.warp_interp, coords=grid
+            )
+        mean_aligned[t] = warp_trial_image(
+            mean_ims[t], warp, t, method=p.warp_interp, coords=grid
+        )
         del grid
 
     act_im, med_im, nan_frac = combined_activity_image(
@@ -991,7 +1011,9 @@ def plan_path(  # noqa: C901
         null_im = None
         if p.seed_acceptance != "image":
             null_im = combined_null_image(
-                _aligned_nulls(trials, valid, warp, shape, refined),
+                _aligned_nulls(
+                    trials, valid, warp, shape, refined, p.warp_interp
+                ),
                 act_aligned[valid],
                 p.nan_thresh,
             )

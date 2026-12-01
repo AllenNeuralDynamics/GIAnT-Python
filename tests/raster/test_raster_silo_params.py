@@ -45,6 +45,9 @@ MATLAB_ALGORITHM = dict(
     seed_merge_px=0.0,
     valid_kernel=3,
     f0_im_trim_s=None,
+    variance_mode="freshness",
+    snr_mode="diagonal",
+    warp_interp="linear",
 )
 
 MATLAB_FIELDS = {
@@ -124,17 +127,20 @@ MATLAB_VALUES = {
 
 
 def test_defaults_are_matlabs_slap2_silo():
-    """The derived stage parameters keep each stage's MATLAB defaults."""
+    """The derived stage parameters keep each stage's MATLAB defaults aside
+    from SiloParams' explicit SLAP2 Python defaults."""
+    from dataclasses import replace
+
     p = SiloParams()
-    assert p.plan_params() == PlanParams()
-    assert p.load_params() == TrialLoadParams()
-    assert p.solver_params() == SolverParams()
+    assert replace(p.plan_params(), warp_interp="linear") == PlanParams()
+    assert replace(p.load_params(), variance_mode="freshness") == (
+        TrialLoadParams()
+    )
+    assert replace(p.solver_params(), snr_mode="diagonal") == SolverParams()
     loc = p.localization_params(80.0)
     # peakth is 3 for SLAP2 in every stage (RasterLocalizationParams' own
     # default, 8, is MATLAB's for other recordings)
     assert loc.peak_th == 3.0
-    from dataclasses import replace
-
     assert replace(loc, peak_th=8.0) == RasterLocalizationParams()
     assert p.sel_radius == 6
 
@@ -223,6 +229,9 @@ def test_python_only_settings_are_recorded_when_not_matlabs():
         "seedFit",
         "seedMergePx",
         "F0imTrim_s",
+        "varianceMode",
+        "snrMode",
+        "warpInterp",
     }
     m = SiloParams(
         localization_baseline="network",
@@ -231,6 +240,9 @@ def test_python_only_settings_are_recorded_when_not_matlabs():
         seed_fit="matlab",
         seed_merge_px=0.0,
         f0_im_trim_s=None,
+        variance_mode="freshness",
+        snr_mode="diagonal",
+        warp_interp="linear",
     ).to_matlab(2, 80.0)
     assert m["footprintVariance"] == "fixed"
     assert m["localizationBaseline"] == "network"
@@ -319,6 +331,13 @@ def test_stage_settings_change_only_with_their_fields():
     assert a.stage_settings("plan") != SiloParams(peak_th=4.0).stage_settings(
         "plan"
     )
+    p_net = SiloParams(baseline_mode="fit_from")
+    assert p_net.stage_settings("prepare") != SiloParams(
+        baseline_mode="fit_from", motion_thresh=3.0
+    ).stage_settings("prepare")
+    assert p_net.stage_settings("prepare") != SiloParams(
+        baseline_mode="fit_from", discard_initial_s=0.5
+    ).stage_settings("prepare")
     with pytest.raises(ValueError):
         a.stage_settings("other")
 

@@ -60,15 +60,12 @@ from ..models.params import (
 from .silo_session import (
     NO_DATA,
     SiloSession,
-    recording_ids,
-    attr as _attr,
-    file_id as _file_id,
-    make_pool,
-    run_jobs,
-    stage_hash as _hash,
-    skip_hash,
-    write_skip,
 )
+from .silo_session import attr as _attr
+from .silo_session import file_id as _file_id
+from .silo_session import make_pool, recording_ids, run_jobs, skip_hash
+from .silo_session import stage_hash as _hash
+from .silo_session import write_skip
 
 log = logging.getLogger(__name__)
 
@@ -876,16 +873,34 @@ def load_trial_baseline(
     with the checkpoint's identity and the prediction's settings added from
     the file's record (when it was predicted here).
     """
-    from ..extraction.raster.baseline_map import read_trial_baseline
+    from ..extraction.raster.baseline_map import (
+        apply_trial_sd_finv,
+        read_trial_baseline,
+    )
     from .silo_baseline import check_baseline_record
 
-    with h5py.File(session.alignment(d, t), "r") as f:
+    adata = session.alignment(d, t)
+    with h5py.File(adata, "r") as f:
         # the registered frames' lines (DSframes, as read_alignment)
         ds_lines = np.asarray(f["DSframes"], np.float64).ravel()
     tb = read_trial_baseline(
-        base, trial.trial_rc, ds_lines, trial.photon_scale
+        base,
+        trial.trial_rc,
+        ds_lines,
+        trial.photon_scale,
+        spatial_interp=params.warp_interp,
     )
-    rec = check_baseline_record(base, None, session.alignment(d, t), params)
+    if params.solver_sd and params.baseline_mode != "fit":
+        apply_trial_sd_finv(
+            trial,
+            base,
+            adata,
+            tb,
+            spatial_interp=params.warp_interp,
+            motion_thresh=params.motion_thresh,
+            discard_initial_s=params.discard_initial_s,
+        )
+    rec = check_baseline_record(base, None, adata, params)
     if rec is not None:
         # identified when it was predicted; a file without a record names
         # its checkpoint only by path and step (tb.identity["network"])

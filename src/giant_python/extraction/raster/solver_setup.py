@@ -195,6 +195,10 @@ class SolverParams:
         best at 1.56 px with 3 and at 1.74 px with 5.
         ``PlanParams.valid_kernel`` is the same quantity for the plan's
         zones.
+    snr_mode : {'diagonal', 'projected'}
+        Trace noise SD mode in ``activity_noise``: MATLAB's pixel-independent
+        normal matrix (``'diagonal'``), or WLS-projected residuals capturing
+        spatial bilinear and short-lag temporal correlations (``'projected'``).
     """
 
     analyze_hz: float = 200.0
@@ -217,6 +221,7 @@ class SolverParams:
     baseline_mode: str = "fit"
     outside_footprint: float = 0.1
     valid_kernel: int = 5
+    snr_mode: str = "diagonal"
 
     def __post_init__(self) -> None:
         """Reject values the solver cannot run with."""
@@ -226,6 +231,11 @@ class SolverParams:
                     f"{name} must be 'fixed' or 'model', not "
                     f"{getattr(self, name)!r}"
                 )
+        if self.snr_mode not in ("diagonal", "projected"):
+            raise ValueError(
+                "snr_mode must be 'diagonal' or 'projected', not "
+                f"{self.snr_mode!r}"
+            )
         if self.baseline_mode not in BASELINE_MODES:
             raise ValueError(
                 f"baseline_mode must be one of {BASELINE_MODES}, not "
