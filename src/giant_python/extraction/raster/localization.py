@@ -675,10 +675,18 @@ def localize_sources(  # noqa: C901
     if p.null == "bootstrap":
         from .null import NullUnavailable, null_calibration
 
+        imb_null = imb
         vf_null = vf_raw
         if use_sd and net_var is not None:
             with np.errstate(invalid="ignore", divide="ignore"):
-                denom = np.float32(noise["gain"]) * imb
+                g_f = np.float32(noise["gain"])
+                # floor baseline in the null draw where net_var > 0 so
+                # zero-baseline pixels still receive noise of variance net_var
+                floor_b = np.float32(0.01) * np.maximum(g_f, np.float32(1e-6))
+                imb_null = np.where(
+                    net_var > 0, np.maximum(imb, floor_b), imb
+                ).astype(np.float32)
+                denom = g_f * imb_null
                 vf_null = np.where(
                     (denom > 0) & (net_var > 0), net_var / denom, vf_raw
                 ).astype(np.float32)
@@ -686,11 +694,11 @@ def localize_sources(  # noqa: C901
         del vf_raw, net_var
         try:
             sk, info["null"] = null_calibration(
-                sk, imb, vf_null, std, nans, valid, vidx, noise, p, sd_u
+                sk, imb_null, vf_null, std, nans, valid, vidx, noise, p, sd_u
             )
         except NullUnavailable as exc:
             return _left_out(movie.shape[1:], find_peaks, exc)
-        del imb, vf, vf_null, std
+        del imb, imb_null, vf, vf_null, std
 
     summary = summary_image(sk, valid)
     sk[~valid] = np.nan

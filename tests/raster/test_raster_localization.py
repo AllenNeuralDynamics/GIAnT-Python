@@ -288,7 +288,15 @@ def test_localize_sources_uses_network_sd_and_scales_by_var_factor():
     )
     assert loc_burst.act_im[5, 5] < 0.25 * loc_spike_plain.act_im[5, 5]
 
-    # Bootstrap null uses spatially varying net_var (no 25x null distortion)
+    # Bootstrap null uses spatially varying net_var (no 25x null distortion),
+    # including zero-baseline regions with positive network uncertainty.
+    base_z = base.copy()
+    base_z[:, :4, :6] = 0.0
+    movie_z = (base_z + sd * rng.standard_normal(base.shape)).astype(
+        np.float32
+    )
+    movie_z[200:204, 10, 5] += 18.0
+    movie_z[300:304, 10, 18] += 25.0
     p_boot_nf = RasterLocalizationParams(
         surround=False,
         variance_floor=False,
@@ -297,9 +305,10 @@ def test_localize_sources_uses_network_sd_and_scales_by_var_factor():
         null_seed=0,
     )
     loc_boot_nf = localize_sources(
-        movie, None, p_boot_nf, base, sd, find_peaks=False
+        movie_z, None, p_boot_nf, base_z, sd, find_peaks=False
     )
     assert loc_boot_nf.act_im[10, 5] > loc_boot_nf.act_im[10, 18]
+    assert np.isfinite(loc_boot_nf.act_im[loc_boot_nf.valid]).all()
 
     # Floor enabled + bootstrap null compatibility
     p_boot = RasterLocalizationParams(
