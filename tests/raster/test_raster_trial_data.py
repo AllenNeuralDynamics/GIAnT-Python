@@ -1208,3 +1208,44 @@ def test_cuda_matches_cpu(recording):
     for (y0, f0), (y1, f1) in zip(*out):
         np.testing.assert_allclose(y0, y1, rtol=1e-9, equal_nan=True)
         np.testing.assert_allclose(f0, f1, rtol=1e-9, equal_nan=True)
+
+
+def test_leading_svd_gives_the_full_svds_leading_components():
+    """The leading components from the Gram matrix are numpy's, up to
+    sign, for wide, tall and rank-deficient data; and the user-ROI trace
+    is the one the full decomposition gives."""
+    from giant_python.extraction.raster import trial_data as td
+
+    rng = np.random.default_rng(0)
+    for shape in ((300, 500), (500, 300), (80, 80)):
+        low = rng.standard_normal((shape[0], 4)) @ rng.standard_normal(
+            (4, shape[1])
+        )
+        x = 5 * low + rng.standard_normal(shape)
+        u, s, vt = td.leading_svd(x, 3)
+        u0, s0, vt0 = np.linalg.svd(x, full_matrices=False)
+        np.testing.assert_allclose(s, s0[:3], rtol=1e-9)
+        np.testing.assert_allclose(
+            (u * s) @ vt, (u0[:, :3] * s0[:3]) @ vt0[:3], atol=1e-8
+        )
+    thin = np.outer(rng.standard_normal(200), rng.standard_normal(300))
+    u, s, vt = td.leading_svd(thin, 3)  # rank 1: falls back to the full SVD
+    np.testing.assert_allclose((u * s) @ vt, thin, atol=1e-9)
+
+    d = (
+        3
+        + rng.standard_normal((400, 600))
+        + np.outer(np.ones(400), np.sin(np.arange(600) / 20))
+    )
+    d[rng.random(d.shape) < 0.05] = np.nan
+    fast = td.roi_svd_trace(d, 0.33)
+    full = td.leading_svd
+    try:
+        td.leading_svd = lambda x, k: tuple(
+            a[..., :k] if i == 0 else a[:k]
+            for i, a in enumerate(np.linalg.svd(x, full_matrices=False))
+        )
+        slow = td.roi_svd_trace(d, 0.33)
+    finally:
+        td.leading_svd = full
+    np.testing.assert_allclose(fast, slow, rtol=1e-7, atol=1e-9)
