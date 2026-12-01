@@ -433,26 +433,29 @@ def check_inputs(
 
 def _network_std(
     bsd: np.ndarray,
-    vf: np.ndarray,
+    vf_raw: np.ndarray,
     y_raw: np.ndarray,
     first: np.ndarray,
     nan_v: np.ndarray,
     fallback_var: np.ndarray,
     params: RasterLocalizationParams,
-) -> tuple[np.ndarray, float]:
-    """Frame-scaled network noise SD and single-frame dim-pixel floor.
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Frame-scaled network noise SD, variance, and single-frame floor.
 
-    Scales ``bsd`` by ``sqrt(vf_t / mean_t(vf))`` so per-frame sampling
-    variations modulate the network's trial-varfac noise prediction, and
-    optionally adds the single-frame 10th-percentile variance floor
-    ``vif * prctile(var_1, 10)`` in quadrature.
+    Scales ``bsd`` by ``sqrt(vf_raw_t / mean_t(vf_raw))`` using the
+    unsmoothed per-frame variance factor so brief motion/sampling spikes
+    modulate the single-frame noise prediction, and optionally adds the
+    single-frame 10th-percentile variance floor ``vif * prctile(var_1, 10)``
+    in quadrature.
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        vf_mean = np.nanmean(vf.astype(np.float64), axis=0)
+        vf_mean = np.nanmean(vf_raw.astype(np.float64), axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         ratio = np.where(
-            vf_mean > 0, vf / vf_mean.astype(np.float32), np.float32(1.0)
+            vf_mean > 0,
+            vf_raw / vf_mean.astype(np.float32),
+            np.float32(1.0),
         )
         net_var = (bsd**2) * np.fmax(np.float32(0), ratio)
         bad = (~nan_v) & (~np.isfinite(net_var) | ~(net_var > 0))
@@ -464,6 +467,8 @@ def _network_std(
                 else 1.0
             )
             net_var = np.where(bad, np.float32(scale) * fallback_var, net_var)
+    net_var = np.fmax(np.float32(0), net_var)
+    net_var[nan_v] = np.nan
     vb_sd = 0.0
     if params.variance_floor:
         var1 = _nanvar1(y_raw[first])
@@ -472,9 +477,9 @@ def _network_std(
         if np.isfinite(cand) and cand > 0:
             vb_sd = cand
     with np.errstate(invalid="ignore"):
-        std = np.sqrt(np.fmax(np.float32(0), net_var) + np.float32(vb_sd))
+        std = np.sqrt(net_var + np.float32(vb_sd))
     std[nan_v] = np.nan
-    return std, vb_sd
+    return std, net_var, vb_sd
 
 
 def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -572,9 +577,10 @@ def localize_sources(  # noqa: C901
     # the variance model
     w = math.ceil(denoise_window / 2)
     ims = movmean_nan(y / vf, w)
-    # the bootstrap's noise follows the data's per-frame variance factor; the
-    # Z-score uses the smoothed one, as MATLAB
-    vf_raw = vf if p.null == "bootstrap" else None
+    # bootstrap null and single-frame network SD use unsmoothed per-frame vf;
+    # the fitted Vk model uses the smoothed one, as MATLAB
+    use_sd = baseline_sd is not None and p.use_baseline_sd
+    vf_raw = vf if (p.null == "bootstrap" or use_sd) else None
     vf = (1.0 / movmean_nan(1.0 / vf, w)).astype(np.float32)
     ims *= vf
 
@@ -610,8 +616,7 @@ def localize_sources(  # noqa: C901
     del ims
     vb_used = vb if p.variance_floor else 0.0
     info: dict = {"Vk": vk, "Vb": vb_used, "sd_source": "model"}
-    use_sd = baseline_sd is not None and p.use_baseline_sd
-    bsd_v = None
+    net_var = None
     if use_sd:
         bsd_v = np.array(
             np.asarray(baseline_sd).reshape(n_t, -1)[:, vidx],
@@ -620,10 +625,14 @@ def localize_sources(  # noqa: C901
         bsd_v[nan_v] = np.nan
         with np.errstate(invalid="ignore"):
             fb_var = np.fmax(np.float32(0), np.float32(vk) * imb * vf)
-        std, vb_sd = _network_std(bsd_v, vf, y, first, nan_v, fb_var, p)
+        std, net_var, vb_sd = _network_std(
+            bsd_v, vf_raw, y, first, nan_v, fb_var, p
+        )
         info["sd_source"] = "network"
         info["Vb_sd"] = vb_sd
         del bsd_v
+        if p.null != "bootstrap":
+            del net_var, vf_raw
 
     # high-pass in time (before the spatial filter, to avoid edge artifacts)
     y -= imb
@@ -659,13 +668,20 @@ def localize_sources(  # noqa: C901
     if p.null == "bootstrap":
         from .null import NullUnavailable, null_calibration
 
+        vf_null = vf_raw
+        if use_sd and net_var is not None:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                denom = np.float32(noise["gain"]) * imb
+                vf_null = np.where(
+                    (denom > 0) & (net_var > 0), net_var / denom, vf_raw
+                ).astype(np.float32)
         try:
             sk, info["null"] = null_calibration(
-                sk, imb, vf_raw, std, nans, valid, vidx, noise, p, sd_u
+                sk, imb, vf_null, std, nans, valid, vidx, noise, p, sd_u
             )
         except NullUnavailable as exc:
             return _left_out(movie.shape[1:], find_peaks, exc)
-        del imb, vf, vf_raw, std
+        del imb, vf, vf_raw, vf_null, net_var, std
 
     summary = summary_image(sk, valid)
     sk[~valid] = np.nan

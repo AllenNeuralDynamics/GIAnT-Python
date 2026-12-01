@@ -1166,6 +1166,11 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "localize" and self.localization_baseline == "network":
+            # before /sd was wired in, network localization behaved as
+            # localization_sd=False; median localization never reads /sd
+            if self.localization_sd:
+                out["localization_sd"] = True
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
@@ -1366,7 +1371,6 @@ _STAGE_FIELDS_ADDED = {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
         "localization_keep_null": False,
-        "localization_sd": True,
     },
     "plan": {
         "seed_fit": "matlab",

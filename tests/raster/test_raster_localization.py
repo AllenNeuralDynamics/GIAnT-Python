@@ -274,12 +274,32 @@ def test_localize_sources_uses_network_sd_and_scales_by_var_factor():
     )
     np.testing.assert_allclose(loc_sp.act_im, loc_sd.act_im, rtol=1e-5)
 
-    vf_burst = np.ones_like(movie)
-    vf_burst[190:215] = 4.0  # 4x variance factor around the left transient
-    loc_burst = localize_sources(
-        movie, vf_burst, p_sd, base, sd, find_peaks=False
+    # Single-frame sampling spike on an isolated 1-frame artifact: unsmoothed
+    # vf_raw suppresses that frame immediately, unlike smoothed vf.
+    one_frame = movie.copy()
+    one_frame[100, 4:7, 4:7] += 35.0
+    loc_spike_plain = localize_sources(
+        one_frame, None, p_sd, base, sd, find_peaks=False
     )
-    assert loc_burst.act_im[10, 5] < 0.5 * loc_sd.act_im[10, 5]
+    vf_burst = np.ones_like(movie)
+    vf_burst[100] = 25.0  # single-frame sampling spike (unsmoothed vf_raw)
+    loc_burst = localize_sources(
+        one_frame, vf_burst, p_sd, base, sd, find_peaks=False
+    )
+    assert loc_burst.act_im[5, 5] < 0.25 * loc_spike_plain.act_im[5, 5]
+
+    # Bootstrap null uses spatially varying net_var (no 25x null distortion)
+    p_boot_nf = RasterLocalizationParams(
+        surround=False,
+        variance_floor=False,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=0,
+    )
+    loc_boot_nf = localize_sources(
+        movie, None, p_boot_nf, base, sd, find_peaks=False
+    )
+    assert loc_boot_nf.act_im[10, 5] > loc_boot_nf.act_im[10, 18]
 
     # Floor enabled + bootstrap null compatibility
     p_boot = RasterLocalizationParams(

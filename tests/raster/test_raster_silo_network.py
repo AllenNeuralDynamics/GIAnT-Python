@@ -1128,6 +1128,9 @@ def test_localize_trial_reads_network_sd_when_present(tmp_path):
     assert loc_disabled.info["sd_source"] == "model"
     assert not np.allclose(loc_with_sd.act_im, loc_disabled.act_im)
 
+    p_on = SiloParams(baseline_source="network")
     p_off = SiloParams(baseline_source="network", localization_sd=False)
-    assert p_off.stage_settings("localize")["localization_sd"] is False
+    assert p_on.stage_settings("localize")["localization_sd"] is True
+    assert "localization_sd" not in p_off.stage_settings("localize")
+    assert "localization_sd" not in SiloParams().stage_settings("localize")
     assert p_off.to_matlab(2, 80.0)["localizationSd"] == np.bool_(False)
