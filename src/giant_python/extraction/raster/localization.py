@@ -448,16 +448,23 @@ def _network_std(
     single-frame 10th-percentile variance floor ``vif * prctile(var_1, 10)``
     in quadrature.
     """
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        vf_mean = np.nanmean(vf_raw.astype(np.float64), axis=0)
+    ok_vf = np.isfinite(vf_raw)
+    cnt_vf = ok_vf.sum(axis=0)
+    vf_sum = np.where(ok_vf, vf_raw, np.float32(0)).sum(
+        axis=0, dtype=np.float64
+    )
+    del ok_vf
     with np.errstate(invalid="ignore", divide="ignore"):
+        vf_mean = np.where(cnt_vf > 0, vf_sum / cnt_vf, np.nan)
+        del cnt_vf, vf_sum
         ratio = np.where(
             vf_mean > 0,
             vf_raw / vf_mean.astype(np.float32),
             np.float32(1.0),
         )
+        del vf_mean
         net_var = (bsd**2) * np.fmax(np.float32(0), ratio)
+        del ratio
         bad = (~nan_v) & (~np.isfinite(net_var) | ~(net_var > 0))
         if bad.any():
             good = (~nan_v) & ~bad & (fallback_var > 0)
@@ -675,13 +682,15 @@ def localize_sources(  # noqa: C901
                 vf_null = np.where(
                     (denom > 0) & (net_var > 0), net_var / denom, vf_raw
                 ).astype(np.float32)
+                del denom
+        del vf_raw, net_var
         try:
             sk, info["null"] = null_calibration(
                 sk, imb, vf_null, std, nans, valid, vidx, noise, p, sd_u
             )
         except NullUnavailable as exc:
             return _left_out(movie.shape[1:], find_peaks, exc)
-        del imb, vf, vf_raw, vf_null, net_var, std
+        del imb, vf, vf_null, std
 
     summary = summary_image(sk, valid)
     sk[~valid] = np.nan
