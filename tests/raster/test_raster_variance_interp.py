@@ -258,9 +258,13 @@ def test_projected_snr_is_invariant_to_subpixel_phase_and_temporal_corr():
     )
     assert abs(xn_syn[0] / xn_p_half[0] - 1.0) < 0.08
 
-    # Varying finv + baseline offset must NOT turn constant offset into wave
-    finv_var = np.where(np.arange(n_t)[None, :] % 2 == 0, 0.6, 1.4)
+    # Varying finv (3x range so 1/finv drops below 0.5x of 25th-pct ref) +
+    # baseline offset must keep high-finv frames without biasing noise low
+    finv_var = np.where(np.arange(n_t)[None, :] % 2 == 0, 0.5, 1.5)
     white_var = rng.standard_normal((gh * gw, n_t)) * np.sqrt(finv_var)
+    _, xn_var_d, _ = activity_noise(
+        5.0 + h @ x + white_var, finv_var, b, h, x, tau, snr_mode="diagonal"
+    )
     _, xn_var_zero, _ = activity_noise(
         5.0 + h @ x + white_var, finv_var, b, h, x, tau, snr_mode="projected"
     )
@@ -273,6 +277,10 @@ def test_projected_snr_is_invariant_to_subpixel_phase_and_temporal_corr():
         tau,
         snr_mode="projected",
     )
+    true_sd = float(
+        np.sqrt(finv_var.mean() / ((h[:, 0] ** 2).sum() * float(tau)))
+    )
+    assert abs(xn_var_zero[0] / true_sd - 1.0) < 0.08
     assert abs(xn_var_off[0] / xn_var_zero[0] - 1.0) < 0.08
 
     # Single frame with collinear observed footprints must NOT revert trial

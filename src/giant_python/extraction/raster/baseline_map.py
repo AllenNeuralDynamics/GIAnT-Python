@@ -653,11 +653,22 @@ def _alignment_pooling_stats(
         if "slap2" in af and "varFacDS" in af["slap2"]:
             ds_vf = af["slap2/varFacDS"]
             if ds_vf.ndim == 3:
-                blk = np.asarray(
-                    ds_vf[:n_t, c0 : c1 + 1, r0 : r1 + 1], np.float64
-                ).transpose(0, 2, 1)[keep80]
-                with np.errstate(invalid="ignore"):
-                    vf_box = np.nanmean(blk, axis=0)
+                shape2 = (r1 - r0 + 1, c1 - c0 + 1)
+                tot_vf = np.zeros(shape2, dtype=np.float64)
+                cnt_vf = np.zeros(shape2, dtype=np.int64)
+                for t0 in range(0, n_t, 256):
+                    t1 = min(t0 + 256, n_t)
+                    km = keep80[t0:t1]
+                    if not km.any():
+                        continue
+                    blk = np.asarray(
+                        ds_vf[t0:t1, c0 : c1 + 1, r0 : r1 + 1], np.float64
+                    ).transpose(0, 2, 1)[km]
+                    fin = np.isfinite(blk)
+                    tot_vf += np.where(fin, blk, 0.0).sum(0)
+                    cnt_vf += fin.sum(0)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    vf_box = np.where(cnt_vf > 0, tot_vf / cnt_vf, np.nan)
     return keep80, max(q80, 0.25), kappa80, vf_box
 
 
@@ -675,25 +686,17 @@ def apply_trial_sd_finv(
     """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
     relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present."""
     base_path = Path(base_path)
-    if trial.trial_rc.shape[0] == 0:
+    n_px = trial.trial_rc.shape[0]
+    if n_px == 0:
         return False
     with h5py.File(base_path, "r") as f:
         if "sd" not in f:
             return False
-        ds_sd = f["sd"]
-        n_t, n_c, n_r = ds_sd.shape
-        lo = np.floor(trial.trial_rc.min(0)).astype(np.int64) - 1
-        hi = (
-            np.floor(
-                trial.rc_max
-                if hasattr(trial, "rc_max")
-                else trial.trial_rc.max(0)
-            ).astype(np.int64)
-            + 2
-        )
-        r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
-        r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
-        sd_stack = ds_sd[:, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)
+        n_t, n_c, n_r = f["sd"].shape
+    lo = np.floor(trial.trial_rc.min(0)).astype(np.int64) - 1
+    hi = np.floor(trial.trial_rc.max(0)).astype(np.int64) + 2
+    r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
+    r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
     rel_rc = trial.trial_rc - np.array([r0, c0])
     keep80, q80, kappa80, vf_box = _alignment_pooling_stats(
         Path(alignment_path),
@@ -705,13 +708,26 @@ def apply_trial_sd_finv(
         motion_thresh,
         discard_initial_s,
     )
-    sd_px, _ = sample_spatial(
-        sd_stack[keep80], rel_rc, min_weight=min_weight, method=spatial_interp
-    )
-    del sd_stack
+    tot_sd2 = np.zeros(n_px, dtype=np.float64)
+    cnt_sd2 = np.zeros(n_px, dtype=np.int64)
+    inv_ps2 = 1.0 / (float(trial.photon_scale) ** 2)
+    with h5py.File(base_path, "r") as f:
+        ds_sd = f["sd"]
+        for t0 in range(0, n_t, 256):
+            t1 = min(t0 + 256, n_t)
+            km = keep80[t0:t1]
+            if not km.any():
+                continue
+            blk = ds_sd[t0:t1, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)[km]
+            sd_b, _ = sample_spatial(
+                blk, rel_rc, min_weight=min_weight, method=spatial_interp
+            )
+            fin = np.isfinite(sd_b)
+            tot_sd2 += np.where(fin, (sd_b**2) * inv_ps2, 0.0).sum(1)
+            cnt_sd2 += fin.sum(1)
     b_keep = tb.values[:, keep80[: tb.values.shape[1]]].astype(np.float64)
     with np.errstate(invalid="ignore", divide="ignore"):
-        var_pool = np.nanmean((sd_px / trial.photon_scale) ** 2, axis=1) / q80
+        var_pool = np.where(cnt_sd2 > 0, tot_sd2 / cnt_sd2, np.nan) / q80
         b_mean = np.nanmean(np.maximum(0.0, b_keep), 1)
         if vf_box is not None:
             vf_px, _ = sample_bilinear(

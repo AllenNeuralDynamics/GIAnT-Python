@@ -240,11 +240,9 @@ def _per_frame_wls_traces(
         resid_var / np.maximum(ref_f[:, 0], 1e-12),
         0.0,
     )
-    info_ref = np.einsum(
-        "pk,p,pk->k", h, np.where(resid_var > 0, 1.0 / resid_var, 0.0), h
-    )
+    inv_rv = np.where(resid_var > 0, 1.0 / resid_var, 0.0)
+    info_ref = np.einsum("pk,p,pk->k", h, inv_rv, h)
     n_src, n_f = h.shape[1], yb.shape[1]
-    idx_k = np.arange(n_src)
     z_all = np.zeros((n_src, n_f), dtype=np.float64)
     cov_t = np.ones((n_src, n_f), dtype=np.float64)
     obs_src = np.zeros((n_src, n_f), dtype=bool)
@@ -256,7 +254,9 @@ def _per_frame_wls_traces(
         yb_b = np.where(obs_b, yb[:, t0:t1], 0.0)
         nt_b = np.einsum("pk,pt,pl->tkl", h, w_b, h)
         rhs_b = np.einsum("pk,pt,pt->tk", h, w_b, yb_b)
-        ok_b = nt_b[:, idx_k, idx_k] >= 0.5 * info_ref[None, :]
+        # Spatial footprint coverage only (never drop high-finv scan phases)
+        cov_b = np.einsum("pk,pt,pk->tk", h, obs_b * inv_rv[:, None], h)
+        ok_b = cov_b >= 0.5 * info_ref[None, :]
         z_b, c_b, ok_b = _solve_wls_block(nt_b, rhs_b, ok_b)
         z_all[:, t0:t1] = z_b.T
         cov_t[:, t0:t1] = c_b.T
@@ -327,7 +327,7 @@ def _projected_trace_noise(
             * np.sqrt(var_ref_k / np.where(ok_k, cov_t[k], 1.0)),
             0.0,
         )
-        neg = ok_k & (zc <= 0.0)
+        neg = ok_k & (zc < 0.0)
         if neg.sum() < 8:
             out[k] = math.sqrt(max(0.0, float(diag_var[k])) / tau)
             continue
