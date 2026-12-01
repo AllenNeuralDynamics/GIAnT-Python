@@ -278,3 +278,12 @@ def test_nanpercentile_over_trials_is_numpys():
                 nanpercentile_over_trials(a, q), expect
             )
     assert np.isnan(nanpercentile_over_trials(np.zeros((0, 2, 2)), 75)).all()
+    # an infinite neighbour gives NaN in numpy (inf - inf in its
+    # interpolation), also at the exact ends; so it does here
+    for values, q in (([1, np.inf], 100), ([np.inf], 50), ([-np.inf, 1], 0)):
+        a = np.array(values, float)[:, None]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            expect = np.nanpercentile(a, q, axis=0)
+        assert np.isnan(expect).all()
+        np.testing.assert_array_equal(nanpercentile_over_trials(a, q), expect)

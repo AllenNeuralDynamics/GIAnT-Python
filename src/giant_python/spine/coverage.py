@@ -120,6 +120,8 @@ def nanpercentile_over_trials(stack: np.ndarray, q: float) -> np.ndarray:
     (seconds per call on a field of 500,000 pixels); here the stack is
     sorted along the trials once (NaN last) and the two neighbours of the
     percentile are picked per pixel, with numpy's 'linear' interpolation.
+    Where a neighbour is infinite the result is NaN, as numpy's is: its
+    interpolation takes the neighbours' difference first (inf - inf).
 
     Parameters
     ----------
@@ -145,6 +147,7 @@ def nanpercentile_over_trials(stack: np.ndarray, q: float) -> np.ndarray:
     below = np.take_along_axis(flat, lo[None], axis=0)[0]
     above = np.take_along_axis(flat, hi[None], axis=0)[0]
     with np.errstate(invalid="ignore"):
+        # numpy's _lerp, term for term (so NaN at an infinite neighbour too)
         diff = above - below
         out = np.where(
             gamma >= 0.5, above - diff * (1 - gamma), below + diff * gamma
