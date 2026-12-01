@@ -12,8 +12,10 @@ from giant_python.extraction.raster.plan import (
     PlanParams,
     TrialImages,
     combined_activity_image,
+    frame_offsets,
     group_sources,
     plan_path,
+    read_frame_origins,
     read_plan,
     write_plan,
 )
@@ -600,3 +602,107 @@ def test_plans_written_before_the_seed_options_read_as_matlabs(
         f.attrs["params"] = json.dumps(saved)
     old = read_plan(fn).params
     assert (old.seed_fit, old.seed_merge_px) == ("matlab", 0.0)
+
+
+def _cropped(trial, c0):
+    """A trial whose registered image starts ``c0`` columns later (the
+    leftmost ROIs were deleted before it)."""
+    return TrialImages(
+        trial.mean_im[:, c0:], trial.act_im[:, c0:], trial.peaks, trial.discard
+    )
+
+
+def test_frame_offsets_and_origins(tmp_path):
+    """Offsets are relative to the earliest start; unknown starts and a
+    session without any give zero. Origins come from the alignment files'
+    ``slap2/cropRow`` and ``cropCol``; NaN without the file or the fields."""
+    o = np.array([[115, 147], [115, 196], [NAN, NAN], [117, 285]])
+    np.testing.assert_array_equal(
+        frame_offsets(o, 4), [[0, 0], [0, 49], [0, 0], [2, 138]]
+    )
+    assert not frame_offsets(None, 3).any()
+    assert not frame_offsets(np.full((2, 2), NAN), 2).any()
+    files = []
+    for k, (row, col) in enumerate([(16.0, 203.0), (16.0, 252.0)]):
+        f = tmp_path / f"t{k}.h5"
+        with h5py.File(f, "w") as h:
+            h["slap2/cropRow"] = np.array([[row]])
+            h["slap2/cropCol"] = np.array([[col]])
+        files.append(f)
+    bare = tmp_path / "bare.h5"
+    with h5py.File(bare, "w") as h:
+        h["meanIM"] = np.zeros((2, 2))
+    got = read_frame_origins(files + [None, bare, tmp_path / "missing.h5"])
+    np.testing.assert_array_equal(got[:2], [[16, 203], [16, 252]])
+    assert np.isnan(got[2:]).all()
+
+
+def test_plan_places_trials_by_frame_origin(tmp_path):
+    """Trials whose registered images start elsewhere on the raster (the
+    ROIs changed) are placed by their start: their maps include the
+    offset, the consensus images agree with those of the uncropped
+    session, and the sources are found where every trial imaged them. The
+    same origin in every trial changes nothing."""
+    full = _synthetic_trials()
+    p = PlanParams(peak_th=12.0)
+    ref = plan_path(full, params=p)
+    same = plan_path(
+        full, params=p, frame_origins=np.tile([100.0, 200.0], (5, 1))
+    )
+    np.testing.assert_array_equal(same.shifts, ref.shifts)
+    np.testing.assert_array_equal(same.act_im, ref.act_im)
+    assert not same.frame_offset.any()
+
+    c0 = 30
+    trials = full[:3] + [_cropped(t, c0) for t in full[3:]]
+    origins = np.array([[100, 200]] * 3 + [[100, 200 + c0]] * 2, float)
+    plan = plan_path(trials, params=p, frame_origins=origins)
+    np.testing.assert_array_equal(plan.frame_offset[:, 1], [0, 0, 0, c0, c0])
+    assert not plan.frame_offset[:, 0].any()
+    assert plan.shape == ref.shape
+    np.testing.assert_array_equal(plan.valid_trials, np.arange(5))
+    # the cropped trials' own images are read c0 columns to the left; the
+    # consensus frame itself may sit a whole pixel or two elsewhere (it
+    # follows the template), by the same amount for every trial
+    d = plan.shifts + plan.frame_offset - ref.shifts
+    g = np.round(np.median(d, axis=0)).astype(int)
+    np.testing.assert_allclose(d, np.tile(g, (5, 1)), atol=0.15)
+    assert np.abs(g).max() <= 2
+    # aligned images: the cropped trials match the full ones where imaged
+    want = np.roll(ref.mean_aligned[3, :, :, 0], tuple(-g), axis=(0, 1))
+    got = plan.mean_aligned[3, :, :, 0]
+    both = ~np.isnan(got) & ~np.isnan(want)
+    both[:3], both[-3:], both[:, :3], both[:, -3:] = False, False, False, False
+    assert both.sum() > 2000 and not both[:, : c0 - 5].any()
+    np.testing.assert_allclose(got[both], want[both], rtol=0.02)
+    # sources right of the columns that only three of five trials imaged
+    right = ref.source_cols > c0 + 8
+    assert right.sum() == 4
+    found = np.column_stack([plan.source_rows, plan.source_cols])
+    for r, c in zip(ref.source_rows[right], ref.source_cols[right]):
+        assert (
+            np.hypot(found[:, 0] - (r - g[0]), found[:, 1] - (c - g[1])).min()
+            <= 1.0
+        )
+    assert (plan.source_cols > c0 - 3).all()
+    # the plan file keeps the offsets
+    f = tmp_path / "plan.h5"
+    write_plan(f, plan)
+    np.testing.assert_array_equal(read_plan(f).frame_offset, plan.frame_offset)
+    assert read_plan(f).frame_offset.dtype == np.int64
+
+    # a soma mask drawn on a cropped trial lands on the same tissue
+    soma_full = np.zeros(ref.shape, bool)
+    soma_full[36:45, 46:56] = True
+    a = plan_path(trials, soma_mask=soma_full, params=p, frame_origins=origins)
+    b = plan_path(
+        trials,
+        soma_mask=soma_full[:, c0:],
+        soma_mask_trial=3,
+        params=p,
+        frame_origins=origins,
+    )
+    moved = np.round(b.shifts[3] + b.frame_offset[3]).astype(int)
+    np.testing.assert_array_equal(
+        b.soma_mask, np.roll(a.soma_mask, tuple(-moved), axis=(0, 1))
+    )

@@ -532,18 +532,40 @@ def check_plan_localizations(session, d) -> None:
             )
 
 
-def _plan_hash(session, params, d, seeds, annotations) -> str:
-    """Settings hash of a path's plan."""
+def _plan_hash(
+    session, params, d, seeds, annotations, frame_origins=None
+) -> str:
+    """Settings hash of a path's plan. The trials' frame origins enter it
+    only when they differ among the kept trials (so that plans of sessions
+    whose ROIs never changed keep their hash)."""
     locs = _localization_hashes(session, d)
-    return _hash(
-        {
-            "stage": "plan",
-            "settings": params.stage_settings("plan"),
-            "localization": locs,
-            "seeds": None if seeds is None else np.asarray(seeds).tolist(),
-            "annotations": annotations,
-        }
-    )
+    record = {
+        "stage": "plan",
+        "settings": params.stage_settings("plan"),
+        "localization": locs,
+        "seeds": None if seeds is None else np.asarray(seeds).tolist(),
+        "annotations": annotations,
+    }
+    if frame_origins is not None:
+        o = np.asarray(frame_origins, dtype=np.float64)[session.keep[d]]
+        o = o[np.isfinite(o).all(axis=1)]
+        if o.size and np.ptp(o, axis=0).any():
+            record["frame_origins"] = np.asarray(frame_origins).tolist()
+    return _hash(record)
+
+
+def trial_frame_origins(session, d: int) -> np.ndarray:
+    """Raster start ``[row, col]`` of the registered image of every trial
+    of path ``d`` (NaN for trials without an alignment file or without
+    the fields), see
+    :func:`~giant_python.extraction.raster.plan.read_frame_origins`."""
+    from ..extraction.raster.plan import read_frame_origins
+
+    files = []
+    for t in range(session.n_trials):
+        f = session.alignment(d, t) if session.keep[d, t] else None
+        files.append(f if f is not None and Path(f).is_file() else None)
+    return read_frame_origins(files)
 
 
 def write_user_rois(path: Path, labels: Sequence[str], masks) -> None:
@@ -572,6 +594,20 @@ def read_user_rois(path: Path) -> tuple[list, list]:
         labels = json.loads(g.attrs["labels"])
         masks = [m.astype(bool) for m in g["masks"][()]]
     return labels, masks
+
+
+def _warn_frame_offsets(plan, d: int) -> None:
+    """Say so when a path's trials start at different raster positions."""
+    if plan.frame_offset is None or not plan.frame_offset.any():
+        return
+    off = plan.frame_offset[plan.keep_trials]
+    warnings.warn(
+        f"path {d + 1}: the trials' registered images start at "
+        "different raster positions (the ROIs changed between "
+        "acquisitions); trials are placed by their start, row offsets "
+        f"{np.unique(off[:, 0]).tolist()}, column offsets "
+        f"{np.unique(off[:, 1]).tolist()} px"
+    )
 
 
 def plan_one(
@@ -616,7 +652,8 @@ def plan_one(
         ann = session_annotations(session.annotations, session.n_paths)[d]
         ann_id = _file_id(session.annotations)
     _check_localizations(session, params, d)
-    h = _plan_hash(session, params, d, seeds, ann_id)
+    origins = trial_frame_origins(session, d)
+    h = _plan_hash(session, params, d, seeds, ann_id, origins)
     out = session.plan_file(d)
     if not overwrite and _attr(out, "settings_hash") == h:
         return out
@@ -637,7 +674,9 @@ def plan_one(
         params=params.plan_params(),
         seeds=seeds,
         soma_mask_trial=soma_trial,
+        frame_origins=origins,
     )
+    _warn_frame_offsets(plan, d)
     rois = (
         rois_to_consensus(ann, session.fn_reg_ds[d], plan.warp, plan.shape)
         if ann is not None

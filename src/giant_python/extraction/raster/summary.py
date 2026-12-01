@@ -298,6 +298,9 @@ def _write_path(  # noqa: C901
 ) -> None:
     """Write one path's groups of both summaries."""
     plan = result.plan
+    frame_offset = (
+        None if plan.frame_offset is None else np.asarray(plan.frame_offset)
+    )
     kin = result.kinetics
     n_src_all = plan.n_sources
     keep = kin.keep if kin is not None else np.ones(n_src_all, bool)
@@ -404,6 +407,10 @@ def _write_path(  # noqa: C901
         al = result.alignment[t] if t < len(result.alignment) else None
         if al is not None and al.ds_frames is not None:
             dr, dc = plan.shifts[t]
+            if frame_offset is not None and t < frame_offset.shape[0]:
+                # the shifts include the trial's frame offset; without it
+                # the motion does not jump where the ROIs changed
+                dr, dc = dr + frame_offset[t, 0], dc + frame_offset[t, 1]
             if al.motion_c is not None:
                 fi["oX"][idx] = _pchip(al.ds_frames, al.motion_c, fl) + dc
             if al.motion_r is not None:
@@ -473,6 +480,13 @@ def _write_path(  # noqa: C901
     m = min(n_trials, plan.warp.affine.shape[0])
     affine[:m] = plan.warp.affine[:m]
     ew.put(f"{name}/frame_info/trial_alignment_affine", affine)
+    if frame_offset is not None and frame_offset.any():
+        # where each trial's registered image starts on the raster,
+        # relative to the earliest (the maps above include it)
+        off = np.zeros((n_trials, 2), np.int32)
+        m = min(n_trials, frame_offset.shape[0])
+        off[:m] = frame_offset[:m]
+        ew.put(f"{name}/frame_info/trial_frame_offset", off)
     if plan.warp.is_patchwise:
         # the full map as a displacement field: consensus pixel (r, c) is
         # read from the trial's registered image at (r, c) + displacement
