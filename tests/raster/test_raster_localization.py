@@ -328,3 +328,83 @@ def test_localize_sources_uses_network_sd_and_scales_by_var_factor():
         localize_sources(movie, None, p_sd, None, sd)
     with pytest.raises(ValueError, match="baseline_sd is"):
         localize_sources(movie, None, p_sd, base, sd[:10])
+
+
+def test_zero_baseline_additive_null_calibration():
+    """Zero-baseline regions with positive network SD draw additive Gaussian
+    noise in null_movie and calibrate to median ~0, 99.5% tail ~2.576."""
+    from giant_python.extraction.raster.null import (
+        null_movie,
+        spatial_kernel,
+        temporal_kernel,
+    )
+
+    # 1. Exact null_movie check on Copilot's scenario: SD=2, gain=4/30, b=0
+    n_t, h, w = 600, 6, 8
+    n_px = h * w
+    noise = dict(
+        gain=4.0 / 30.0,
+        kt=temporal_kernel(0.0, 0.0),
+        kr=spatial_kernel(0.0),
+        kc=spatial_kernel(0.0),
+        W2=1.0,
+        q=1.0,
+    )
+    z0 = null_movie(
+        np.zeros((n_t, n_px), np.float32),
+        np.ones((n_t, n_px), np.float32),
+        np.full((n_t, n_px), 2.0, np.float32),
+        np.zeros((n_t, h, w), bool),
+        np.arange(n_px),
+        noise,
+        seed=5,
+        noise_var=np.full((n_t, n_px), 4.0, np.float32),
+    )
+    assert np.count_nonzero(z0) > 0.99 * z0.size
+    np.testing.assert_allclose(float(z0.mean()), 0.0, atol=0.05)
+    np.testing.assert_allclose(float(z0.var()), 1.0, rtol=0.06)
+
+    # 2. Calibration inside a zero-baseline region next to dim shot noise
+    n_t2, rows, cols, gain = 1500, 44, 72, 8.0
+    corr_noise = dict(
+        gain=gain,
+        kt=temporal_kernel(0.6, 0.25),
+        kr=spatial_kernel(0.23),
+        kc=spatial_kernel(0.37),
+        q=1.0,
+    )
+    corr_noise["W2"] = float(
+        (corr_noise["kt"] ** 2).sum()
+        * (corr_noise["kr"] ** 2).sum()
+        * (corr_noise["kc"] ** 2).sum()
+    )
+    base = np.full((n_t2, rows, cols), 0.2 * gain, dtype=np.float32)
+    base[:, :, :30] = 0.0  # nonpositive-baseline region
+    sd = np.where(base > 0, np.sqrt(gain * base), np.float32(2.0)).astype(
+        np.float32
+    )
+    flat_b = base.reshape(n_t2, -1)
+    ones = np.ones_like(flat_b)
+    movie = base + null_movie(
+        flat_b,
+        ones,
+        ones,
+        np.zeros((n_t2, rows, cols), bool),
+        np.arange(rows * cols),
+        corr_noise,
+        seed=7,
+        noise_var=(sd.reshape(n_t2, -1) ** 2),
+    )
+    p = RasterLocalizationParams(
+        surround=False,
+        variance_floor=False,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=19,
+    )
+    loc = localize_sources(movie, None, p, base, sd, find_peaks=False)
+    dark_cal = loc.act_im[3:-3, 3:27].ravel()
+    dark_med = float(np.median(dark_cal))
+    dark_tail = float(np.quantile(dark_cal, 0.995)) - dark_med
+    assert abs(dark_med) < 0.35
+    assert 0.7 * 2.576 < dark_tail < 1.3 * 2.576

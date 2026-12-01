@@ -32,6 +32,7 @@ through the same filters and score:
 
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
@@ -253,6 +254,80 @@ def _variance_factor(lam, a, b, h, vidx, rows, cols, kt, kr, kc):
     return f
 
 
+def _split_noise_var(baseline, var_factor, noise_var, noise):
+    """Split ``noise_var`` into shot-noise variance, additive Gaussian
+    variance, and compound-Poisson event rate ``lam_all``."""
+    nan_in = (
+        ~np.isfinite(noise_var)
+        | ~np.isfinite(baseline)
+        | ~np.isfinite(var_factor)
+    )
+    nv = np.where(
+        nan_in, np.nan, np.maximum(0.0, noise_var.astype(np.float64))
+    )
+    b_pos = np.where(
+        nan_in, np.nan, np.maximum(0.0, baseline.astype(np.float64))
+    )
+    vf64 = var_factor.astype(np.float64)
+    p_var = np.where(
+        nan_in, np.nan, np.maximum(0.0, noise["gain"] * b_pos * vf64)
+    )
+    shot_var = np.minimum(nv, p_var)
+    add_var = np.where(nan_in, np.nan, np.maximum(0.0, nv - shot_var))
+    lam_scale = noise["W2"] / (noise["q"] ** 2 * noise["gain"])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        lam_all = np.where(
+            nan_in,
+            np.nan,
+            np.where(shot_var > 0, b_pos * lam_scale / vf64, 0.0),
+        )
+    return shot_var, add_var, lam_all
+
+
+def _filter_block(drawn, a, b, h, n_t, rows, cols, kr, kc, kt):
+    """Apply spatial ``(kr, kc)`` and temporal ``kt`` kernels to ``drawn``."""
+    f = _filter_rows_cols(drawn.reshape(-1, rows, cols), kr, kc)
+    f = np.concatenate(
+        [
+            np.zeros((max(0, h - a), rows, cols), np.float32),
+            f,
+            np.zeros((max(0, b + h - n_t), rows, cols), np.float32),
+        ]
+    )
+    n_out = f.shape[0] - kt.size + 1  # 'valid' in time: frames a .. b-1
+    g = np.zeros((n_out, rows, cols), np.float32)
+    for j, w in enumerate(kt[::-1]):
+        g += np.float32(w) * f[j : j + n_out]
+    return g
+
+
+def _accumulate_component(
+    flat_out, rate, scale_z, vidx, n_t, rows, cols, noise, block, draw_fn
+):
+    """Draw, filter, and variance-correct one latent noise component."""
+    kt, kr, kc = noise["kt"], noise["kr"], noise["kc"]
+    h = (kt.size - 1) // 2
+    drawn = np.zeros((0, rows * cols), dtype=np.float32)
+    d0 = 0
+    for a in range(0, n_t, block):
+        b = min(n_t, a + block)
+        hi = min(n_t, b + h)
+        start = d0 + drawn.shape[0]
+        if hi > start:
+            fresh = np.zeros((hi - start, rows * cols), dtype=np.float32)
+            fresh[:, vidx] = draw_fn(rate[start:hi])
+            drawn = np.concatenate([drawn, fresh])
+        drop = max(0, a - h - d0)
+        if drop:
+            drawn = drawn[drop:]
+            d0 += drop
+        f = _filter_block(drawn, a, b, h, n_t, rows, cols, kr, kc, kt)
+        corr = _variance_factor(rate, a, b, h, vidx, rows, cols, kt, kr, kc)
+        flat_out[a:b, vidx] += (
+            f.reshape(b - a, -1)[:, vidx] * scale_z[a:b] * corr
+        )
+
+
 def null_movie(
     baseline: np.ndarray,
     var_factor: np.ndarray,
@@ -262,6 +337,7 @@ def null_movie(
     noise: dict,
     seed: int,
     block: int = 256,
+    noise_var: np.ndarray | None = None,
 ) -> np.ndarray:
     """A Z-scored noise movie with the trial's baseline and noise model.
 
@@ -280,6 +356,12 @@ def null_movie(
         Seed of the draw.
     block : int
         Frames drawn and filtered at a time.
+    noise_var : ndarray of shape (frames, n_valid), optional
+        Target single-frame noise variance at the valid pixels (before any
+        variance floor). Splits into compound-Poisson shot noise up to
+        ``gain * max(0, baseline) * var_factor`` plus zero-mean correlated
+        Gaussian additive noise for any remaining variance (including at
+        nonpositive baselines).
 
     Returns
     -------
@@ -289,13 +371,25 @@ def null_movie(
     """
     rng = np.random.default_rng(seed)
     n_t, rows, cols = nans.shape
-    kt, kr, kc = noise["kt"], noise["kr"], noise["kc"]
-    h = (kt.size - 1) // 2
     s = noise["q"] * noise["gain"] / noise["W2"]
     lam_scale = noise["W2"] / (noise["q"] ** 2 * noise["gain"])
-    with np.errstate(invalid="ignore", divide="ignore"):
-        lam_all = baseline.astype(np.float64) * lam_scale / var_factor
-        gain_z = (s * var_factor / std).astype(np.float32)
+    add_all = None
+    if noise_var is None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            lam_all = baseline.astype(np.float64) * lam_scale / var_factor
+            gain_z = (s * var_factor / std).astype(np.float32)
+    else:
+        shot_var, add_var, lam_all = _split_noise_var(
+            baseline, var_factor, noise_var, noise
+        )
+        with np.errstate(invalid="ignore", divide="ignore"):
+            gain_z = np.where(
+                (lam_all > 0) & (std > 0),
+                np.sqrt(shot_var / (noise["W2"] * lam_all)) / std,
+                0.0,
+            ).astype(np.float32)
+        add_all = _fill_unobserved(add_var)
+        add_all[~(add_all > 0)] = 0.0
     # unobserved voxels (discarded frames) keep their latent noise, which
     # reaches the observed frames next to them through the temporal kernel;
     # the observation mask is applied after the filters
@@ -303,37 +397,37 @@ def null_movie(
     lam_all[~(lam_all > 0)] = 0.0
     out = np.full(nans.shape, np.nan, dtype=np.float32)
     flat_out = out.reshape(n_t, -1)
-    drawn = np.zeros((0, rows * cols), dtype=np.float32)
-    d0 = 0  # frame index of drawn[0]
-    for a in range(0, n_t, block):
-        b = min(n_t, a + block)
-        hi = min(n_t, b + h)
-        start = d0 + drawn.shape[0]
-        if hi > start:
-            lam = lam_all[start:hi]
-            fresh = np.zeros((hi - start, rows * cols), dtype=np.float32)
-            fresh[:, vidx] = (rng.poisson(lam) - lam).astype(np.float32)
-            drawn = np.concatenate([drawn, fresh])
-        drop = max(0, a - h - d0)
-        if drop:
-            drawn = drawn[drop:]
-            d0 += drop
-        f = _filter_rows_cols(drawn.reshape(-1, rows, cols), kr, kc)
-        f = np.concatenate(
-            [
-                np.zeros((max(0, h - a), rows, cols), np.float32),
-                f,
-                np.zeros((max(0, b + h - n_t), rows, cols), np.float32),
-            ]
+    flat_out[:, vidx] = 0.0
+    if noise_var is None or (lam_all > 0).any():
+        _accumulate_component(
+            flat_out,
+            lam_all,
+            gain_z,
+            vidx,
+            n_t,
+            rows,
+            cols,
+            noise,
+            block,
+            lambda lam: (rng.poisson(lam) - lam).astype(np.float32),
         )
-        n_out = f.shape[0] - kt.size + 1  # 'valid' in time: frames a .. b-1
-        g = np.zeros((n_out, rows, cols), np.float32)
-        for j, w in enumerate(kt[::-1]):
-            g += np.float32(w) * f[j : j + n_out]
-        f = g
-        corr = _variance_factor(lam_all, a, b, h, vidx, rows, cols, kt, kr, kc)
-        flat_out[a:b, vidx] = (
-            f.reshape(b - a, -1)[:, vidx] * gain_z[a:b] * corr
+    if add_all is not None and (add_all > 0).any():
+        with np.errstate(invalid="ignore", divide="ignore"):
+            inv_std = np.where(std > 0, 1.0 / std, 0.0).astype(np.float32)
+        inv_w2 = 1.0 / np.sqrt(noise["W2"])
+        _accumulate_component(
+            flat_out,
+            add_all,
+            inv_std,
+            vidx,
+            n_t,
+            rows,
+            cols,
+            noise,
+            block,
+            lambda av: (
+                rng.standard_normal(av.shape) * np.sqrt(av) * inv_w2
+            ).astype(np.float32),
         )
     out[nans] = np.nan
     return out
@@ -388,6 +482,118 @@ def _calibration_maps(photons, centre, m0, s0):
     return m_map, s_map
 
 
+def _fit_bins(lp: np.ndarray, vals: np.ndarray, draws: int, null_scale: str):
+    """Centre, location ``m0``, scale ``s0``, and sample counts per bin."""
+    bins, counts = _brightness_bins(lp, draws)
+    centre, m0, s0, used = [], [], [], []
+    for k in range(counts.size):
+        in_bin = bins == k
+        x = vals[:, in_bin].ravel()
+        if x.size < 2:
+            continue
+        if null_scale == "tail":
+            mid_x = float(np.median(x))
+            sd = (float(np.quantile(x, _TAIL_Q)) - mid_x) / _TAIL_Z
+        else:
+            mid_x, sd = float(np.mean(x)), float(np.std(x, ddof=1))
+        if sd > 0:
+            centre.append(float(np.median(lp[in_bin])))
+            m0.append(mid_x)
+            s0.append(sd)
+            used.append(int(counts[k]))
+    return np.array(centre), np.array(m0), np.array(s0), np.array(used)
+
+
+def _dark_null_values(
+    dark_ok,
+    null_ims,
+    baseline,
+    var_factor,
+    std,
+    nans,
+    vidx,
+    noise,
+    noise_var,
+    params,
+    sd_u,
+):
+    """Null scores on nonpositive-baseline pixels, adding cropped draws when
+    needed to reach ``_MIN_BIN_VALUES`` samples."""
+    from .localization import activity_score
+
+    vals = [null_ims[k, dark_ok] for k in range(params.null_draws)]
+    n_dark = int(dark_ok.sum())
+    need = math.ceil(_MIN_BIN_VALUES / n_dark) - params.null_draws
+    if need > 0:
+        extra = min(30, need)
+        rows, cols = dark_ok.shape
+        pad = (
+            math.ceil(2 * params.sigma_px)
+            + (math.ceil(10 * params.sigma_px) if params.surround else 0)
+            + 3
+        )
+        rr, cc = np.nonzero(dark_ok)
+        r0, r1 = max(0, int(rr.min()) - pad), min(
+            rows, int(rr.max()) + pad + 1
+        )
+        c0, c1 = max(0, int(cc.min()) - pad), min(
+            cols, int(cc.max()) + pad + 1
+        )
+        vr, vc = vidx // cols, vidx % cols
+        in_c = (vr >= r0) & (vr < r1) & (vc >= c0) & (vc < c1)
+        c_vidx = (vr[in_c] - r0) * (c1 - c0) + (vc[in_c] - c0)
+        c_nans = nans[:, r0:r1, c0:c1]
+        c_dark = dark_ok[r0:r1, c0:c1]
+        for j in range(extra):
+            z_c = null_movie(
+                baseline[:, in_c],
+                var_factor[:, in_c],
+                std[:, in_c],
+                c_nans,
+                c_vidx,
+                noise,
+                params.null_seed + params.null_draws + j,
+                noise_var=noise_var[:, in_c],
+            )
+            sk_c, _ = activity_score(z_c, c_nans, params, sd_u)
+            vals.append(sk_c[c_dark])
+            del z_c
+    return np.stack(vals)
+
+
+def _photons_and_nv(baseline, var_factor, noise_var, noise, shape, vidx):
+    """Effective photons-per-frame map and optional mean ``noise_var`` map."""
+    nv_map = None
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if noise_var is None:
+            ph = np.nanmean(
+                baseline.astype(np.float64)
+                / (noise["gain"] * var_factor.astype(np.float64)),
+                axis=0,
+            )
+        else:
+            shot_var, add_var, _ = _split_noise_var(
+                baseline, var_factor, noise_var, noise
+            )
+            ph_raw = np.nanmean(
+                np.maximum(0.0, baseline.astype(np.float64))
+                / (noise["gain"] * var_factor.astype(np.float64)),
+                axis=0,
+            )
+            sv_m = np.nanmean(shot_var, axis=0)
+            nv_m = np.nanmean(shot_var + add_var, axis=0)
+            ph = np.where(
+                (sv_m > 0) & (ph_raw > 0), ph_raw * (nv_m / sv_m) ** 3, 0.0
+            )
+            ph[np.isnan(nv_m)] = np.nan
+            nv_map = np.full(shape[0] * shape[1], np.nan)
+            nv_map[vidx] = nv_m
+            nv_map = nv_map.reshape(shape)
+    photons = np.full(shape[0] * shape[1], np.nan)
+    photons[vidx] = ph
+    return photons.reshape(shape), nv_map
+
+
 def null_calibration(
     act_im: np.ndarray,
     baseline: np.ndarray,
@@ -399,6 +605,7 @@ def null_calibration(
     noise: dict,
     params,
     sd_u: float | None,
+    noise_var: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Calibrate a trial's activity image per pixel brightness.
 
@@ -417,20 +624,21 @@ def null_calibration(
     from .localization import activity_score
 
     t0 = time.time()
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ph = np.nanmean(
-            baseline.astype(np.float64)
-            / (noise["gain"] * var_factor.astype(np.float64)),
-            axis=0,
-        )
-    photons = np.full(valid.size, np.nan)
-    photons[vidx] = ph
-    photons = photons.reshape(valid.shape)
+    photons, nv_map = _photons_and_nv(
+        baseline, var_factor, noise_var, noise, valid.shape, vidx
+    )
 
     null_ims = []
     for k in range(params.null_draws):
         z0 = null_movie(
-            baseline, var_factor, std, nans, vidx, noise, params.null_seed + k
+            baseline,
+            var_factor,
+            std,
+            nans,
+            vidx,
+            noise,
+            params.null_seed + k,
+            noise_var=noise_var,
         )
         sk0, _ = activity_score(z0, nans, params, sd_u)
         sk0[~valid] = np.nan
@@ -448,39 +656,68 @@ def null_calibration(
         ).mean(0)
         > 0.5
     )
-    ok = valid & ~edge & (photons > 0) & np.isfinite(null_ims).all(0)
-    if ok.sum() < 2:
+    finite_null = np.isfinite(null_ims).all(0)
+    ok = valid & ~edge & (photons > 0) & finite_null
+    dark_pos = (
+        valid & ~np.isnan(photons) & ~(photons > 0) & (nv_map > 0)
+        if nv_map is not None
+        else np.zeros_like(valid)
+    )
+    dark_ok = dark_pos & ~edge & finite_null
+    if ok.sum() < 2 and dark_ok.sum() < 2:
         raise NullUnavailable("too few imaged pixels for the null calibration")
-    lp = np.log(photons[ok])
-    bins, counts = _brightness_bins(lp, params.null_draws)
-    vals = null_ims[:, ok]
-    centre, m0, s0, used = [], [], [], []
-    for k in range(counts.size):
-        in_bin = bins == k
-        x = vals[:, in_bin].ravel()
-        if x.size < 2:
-            continue
-        if params.null_scale == "tail":
-            mid_x = float(np.median(x))
-            sd = (float(np.quantile(x, _TAIL_Q)) - mid_x) / _TAIL_Z
-        else:
-            mid_x, sd = float(np.mean(x)), float(np.std(x, ddof=1))
-        if sd > 0:
-            centre.append(float(np.median(lp[in_bin])))
-            m0.append(mid_x)
-            s0.append(sd)
-            used.append(int(counts[k]))
-    if not centre:
+    centre = m0 = s0 = used = np.array([])
+    if ok.sum() >= 2:
+        centre, m0, s0, used = _fit_bins(
+            np.log(photons[ok]),
+            null_ims[:, ok],
+            params.null_draws,
+            params.null_scale,
+        )
+    dark_fit = None
+    if dark_ok.sum() >= 2:
+        d_vals = _dark_null_values(
+            dark_ok,
+            null_ims,
+            baseline,
+            var_factor,
+            std,
+            nans,
+            vidx,
+            noise,
+            noise_var,
+            params,
+            sd_u,
+        )
+        c_d, m_d, s_d, u_d = _fit_bins(
+            np.log(nv_map[dark_ok]),
+            d_vals,
+            d_vals.shape[0],
+            params.null_scale,
+        )
+        if c_d.size:
+            dark_fit = (c_d, m_d, s_d, u_d)
+    if not centre.size and dark_fit is None:
         raise ValueError("the null activity image has no spread")
-    centre, m0, s0 = np.array(centre), np.array(m0), np.array(s0)
-    m_map, s_map = _calibration_maps(photons, centre, m0, s0)
+    if centre.size:
+        m_map, s_map = _calibration_maps(photons, centre, m0, s0)
+        if dark_fit is not None:
+            md_map, sd_map = _calibration_maps(nv_map, *dark_fit[:3])
+            m_map[dark_pos] = md_map[dark_pos]
+            s_map[dark_pos] = sd_map[dark_pos]
+        elif dark_pos.any():
+            # Gaussian additive noise matches the high-photon Gaussian limit
+            m_map[dark_pos], s_map[dark_pos] = m0[-1], s0[-1]
+    else:
+        centre, m0, s0, used = dark_fit
+        m_map, s_map = _calibration_maps(nv_map, centre, m0, s0)
     out = (act_im - m_map) / s_map
     info = dict(
         noise=noise,
         photons=np.exp(centre),
         m0=m0,
         s0=s0,
-        counts=np.array(used),
+        counts=used,
         draws=params.null_draws,
         # the null movies' activity images, calibrated like the trial's:
         # what the calibrated image would be if the trial held only noise
