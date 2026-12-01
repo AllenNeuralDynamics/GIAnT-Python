@@ -697,6 +697,42 @@ def _photons_and_nv(
     )
 
 
+def _alpha_bands(al_ok: np.ndarray, draws: int):
+    """Band index per pixel for ``alpha_map``, keeping imbalanced plateaus."""
+    n_bands = int(np.clip(al_ok.size * draws // _MIN_BIN_VALUES, 2, 4))
+    u_al = np.unique(al_ok)
+    if u_al.size <= n_bands:
+        mids = 0.5 * (u_al[:-1] + u_al[1:])
+        edges = np.concatenate([[u_al[0] - 1.0], mids, [u_al[-1] + 1.0]])
+    else:
+        edges = np.linspace(float(al_ok.min()), float(al_ok.max()), 8 + 1)
+
+    def assign(ed):
+        """Band of each pixel and null sample count per band."""
+        b = np.clip(np.searchsorted(ed, al_ok, side="right") - 1, 0, None)
+        b = np.minimum(b, ed.size - 2)
+        return b, np.bincount(b, minlength=ed.size - 1) * draws
+
+    bins, counts = assign(edges)
+    while counts.size > 1 and (
+        counts.min() < _MIN_BIN_VALUES or counts.size > n_bands
+    ):
+        if counts.min() < _MIN_BIN_VALUES:
+            k = int(np.argmin(counts))
+        else:
+            # merge the smallest adjacent pair to cap at n_bands
+            k = int(np.argmin(counts[:-1] + counts[1:]))
+            edges = np.delete(edges, k + 1)
+            bins, counts = assign(edges)
+            continue
+        if k == 0 or (k < counts.size - 1 and counts[k + 1] < counts[k - 1]):
+            edges = np.delete(edges, k + 1)
+        else:
+            edges = np.delete(edges, k)
+        bins, counts = assign(edges)
+    return bins, counts.size
+
+
 def _positive_maps_soft_th(photons, alpha_map, ok, null_ims, params):
     """2-D ``(alpha, log_photons)`` calibration maps when ``soft_threshold``
     makes floor attenuation nonlinear."""
@@ -711,21 +747,11 @@ def _positive_maps_soft_th(photons, alpha_map, ok, null_ims, params):
         if not c.size:
             return None
         return (*_calibration_maps(photons, c, m0, s0), c, m0, s0, u)
-    n_bands = int(
-        np.clip(al_ok.size * params.null_draws // _MIN_BIN_VALUES, 2, 4)
-    )
-    edges = np.unique(np.quantile(al_ok, np.linspace(0, 1, n_bands + 1)))
-    if edges.size < 2:
-        edges = np.repeat(edges, 2)
-    b_idx = np.clip(
-        np.searchsorted(edges, al_ok, side="right") - 1,
-        0,
-        max(edges.size - 2, 0),
-    )
+    b_idx, n_groups = _alpha_bands(al_ok, params.null_draws)
     al_centres, m_stack, s_stack = [], [], []
     first_fit = None
     ok_rows, ok_cols = np.nonzero(ok)
-    for b in range(max(edges.size - 1, 1)):
+    for b in range(max(n_groups, 1)):
         sel = b_idx == b
         if sel.sum() < 2:
             continue

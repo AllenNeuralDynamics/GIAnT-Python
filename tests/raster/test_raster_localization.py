@@ -441,3 +441,47 @@ def test_zero_baseline_additive_null_calibration():
         tail_r = float(np.quantile(reg, 0.995)) - med_r
         assert abs(med_r) < 0.35
         assert 0.7 * 2.576 < tail_r < 1.3 * 2.576
+
+    # 4. Imbalanced attenuation plateaus (9:1) under score='soft_threshold'
+    from giant_python.extraction.raster.null import _alpha_bands
+
+    al_imb = np.concatenate([np.full(9000, 0.4), np.full(1000, 0.7)])
+    b_imb, n_imb = _alpha_bands(al_imb, draws=1)
+    assert (
+        n_imb == 2 and (b_imb[:9000] == 0).all() and (b_imb[9000:] == 1).all()
+    )
+    p_soft = RasterLocalizationParams(
+        surround=False,
+        variance_floor=True,
+        score="soft_threshold",
+        soft_th=1.2,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=29,
+    )
+    rows_s, cols_s = 104, 108  # ~90% low-SD plateau, ~10% high-SD plateau
+    base_s = np.full((600, rows_s, cols_s), 30.0, dtype=np.float32)
+    sd_s = np.full((600, rows_s, cols_s), 2.0, dtype=np.float32)
+    sd_s[:, :, 92:] = (
+        4.5  # ~15% columns -> ~12% interior pixels (> 500 null vals)
+    )
+    ones_s = np.ones((600, rows_s * cols_s), dtype=np.float32)
+    movie_s = base_s + null_movie(
+        base_s.reshape(600, -1),
+        ones_s,
+        ones_s,
+        np.zeros((600, rows_s, cols_s), bool),
+        np.arange(rows_s * cols_s),
+        noise_f,
+        seed=31,
+        noise_var=(sd_s.reshape(600, -1) ** 2),
+    )
+    loc_s = localize_sources(
+        movie_s, None, p_soft, base_s, sd_s, find_peaks=False
+    )
+    for sl in (slice(3, 88), slice(95, cols_s - 3)):
+        reg = loc_s.act_im[3:-3, sl].ravel()
+        med_r = float(np.median(reg))
+        tail_r = float(np.quantile(reg, 0.995)) - med_r
+        assert abs(med_r) < 0.4
+        assert 0.65 * 2.576 < tail_r < 1.35 * 2.576
