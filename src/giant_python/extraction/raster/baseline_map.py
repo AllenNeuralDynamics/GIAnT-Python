@@ -108,6 +108,30 @@ def read_network_baseline(path) -> tuple[np.ndarray, dict]:
     return np.ascontiguousarray(values.transpose(0, 2, 1)), attrs
 
 
+def read_network_sd(path) -> np.ndarray | None:
+    """Optional ``/sd`` dataset of a network baseline file as
+    ``(frames, rows, cols)`` float32 counts, or None when absent.
+
+    Parameters
+    ----------
+    path : str or Path
+        The trial's ``*_BASELINE-80Hz.h5``.
+
+    Returns
+    -------
+    ndarray of float32, shape (frames, rows, cols), or None
+    """
+    with h5py.File(path, "r") as f:
+        if "sd" not in f:
+            return None
+        values = np.asarray(f["sd"][()], dtype=np.float32)
+    if values.ndim != 3:
+        raise ValueError(
+            f"{path}: /sd must be (frame, col, row), not {values.shape}"
+        )
+    return np.ascontiguousarray(values.transpose(0, 2, 1))
+
+
 @dataclass
 class MappedBaseline:
     """The network's baseline at a trial's selected pixels and frames.

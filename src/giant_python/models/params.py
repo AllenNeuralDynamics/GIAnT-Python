@@ -607,6 +607,10 @@ class SiloParams:
         Threshold of the soft-threshold score, robust SDs.
     localization_peak_th : float or None
         Threshold of the per-trial peaks; None uses ``peak_th``.
+    localization_sd : bool
+        Use ``/sd`` from ``*_BASELINE-80Hz.h5`` (scaled by
+        ``sqrt(varFacDS_t / mean_t(varFacDS))``) in localization when
+        present (default True; False keeps the fitted ``Vk`` slope).
     localization_keep_null : bool or None
         Keep each trial's calibrated null images (the bootstrap null's
         activity images) in its localization file, for the null seed
@@ -776,6 +780,7 @@ class SiloParams:
     localization_score: str = "squared_maxima"
     localization_soft_th: float = 2.0
     localization_peak_th: Optional[float] = None
+    localization_sd: bool = True
     localization_keep_null: Optional[bool] = None
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
@@ -991,6 +996,8 @@ class SiloParams:
             self.localization_baseline,
             ("median", "network"),
         )
+        if not isinstance(self.localization_sd, bool):
+            raise ValueError("localization_sd must be a bool")
         if (
             not self.localization_variance_floor
             and self.localization_baseline != "network"
@@ -1133,6 +1140,7 @@ class SiloParams:
             variance_floor=self.localization_variance_floor,
             score=self.localization_score,
             soft_th=self.localization_soft_th,
+            use_baseline_sd=self.localization_sd,
         )
 
     def stage_settings(self, stage: str) -> dict:
@@ -1358,6 +1366,7 @@ _STAGE_FIELDS_ADDED = {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
         "localization_keep_null": False,
+        "localization_sd": True,
     },
     "plan": {
         "seed_fit": "matlab",
@@ -1417,6 +1426,7 @@ _PYTHON_ONLY = {
     "localization_score": ("localizationScore", "squared_maxima"),
     "localization_soft_th": ("localizationSoftTh", 2.0),
     "localization_peak_th": ("localizationPeakth", None),
+    "localization_sd": ("localizationSd", True),
     "trial_peaks": ("trialPeaks", True),
     "baseline_knot_factor": ("baselineKnotFactor", 0.5),
     "baseline_penalty": ("baselinePenalty", 30.0),

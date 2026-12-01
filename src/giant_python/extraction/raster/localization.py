@@ -96,6 +96,9 @@ class RasterLocalizationParams:
         ``"squared_maxima"`` or ``"soft_threshold"``.
     soft_th : float
         Threshold of the soft-threshold score, in robust SD units.
+    use_baseline_sd : bool
+        Use ``baseline_sd`` when provided to :func:`localize_sources` or
+        present as ``/sd`` in ``*_BASELINE-80Hz.h5`` (:func:`localize_trial`).
     """
 
     align_hz: float = 80.0
@@ -115,6 +118,7 @@ class RasterLocalizationParams:
     variance_floor: bool = True
     score: str = "squared_maxima"
     soft_th: float = 2.0
+    use_baseline_sd: bool = True
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -146,6 +150,8 @@ class RasterLocalizationParams:
             raise ValueError("null_draws must be a positive integer")
         if not (np.isfinite(self.soft_th) and self.soft_th >= 0):
             raise ValueError("soft_th must be a finite number >= 0")
+        if not isinstance(self.use_baseline_sd, bool):
+            raise ValueError("use_baseline_sd must be a bool")
 
     @property
     def tau_frames(self) -> float:
@@ -393,15 +399,16 @@ def check_inputs(
     params: RasterLocalizationParams,
     baseline=None,
     var_factor=None,
+    baseline_sd=None,
 ) -> None:
     """Reject inputs :func:`localize_sources` cannot use (before any retry).
 
     Raises
     ------
     ValueError
-        If ``variance_floor=False`` has no external baseline, or the baseline
-        or the variance factor does not have the movie's shape (a transposed
-        one of the same size would otherwise scramble the pixels).
+        If ``variance_floor=False`` has no external baseline, if
+        ``baseline_sd`` is given without ``baseline``, or if the baseline,
+        its SD, or the variance factor does not have the movie's shape.
     """
     if var_factor is not None and np.shape(var_factor) != tuple(shape):
         raise ValueError(
@@ -415,6 +422,59 @@ def check_inputs(
         raise ValueError(
             f"external baseline is {np.shape(baseline)}, the movie {shape}"
         )
+    if baseline_sd is not None:
+        if baseline is None:
+            raise ValueError("baseline_sd needs an external baseline")
+        if np.shape(baseline_sd) != tuple(shape):
+            raise ValueError(
+                f"baseline_sd is {np.shape(baseline_sd)}, the movie {shape}"
+            )
+
+
+def _network_std(
+    bsd: np.ndarray,
+    vf: np.ndarray,
+    y_raw: np.ndarray,
+    first: np.ndarray,
+    nan_v: np.ndarray,
+    fallback_var: np.ndarray,
+    params: RasterLocalizationParams,
+) -> tuple[np.ndarray, float]:
+    """Frame-scaled network noise SD and single-frame dim-pixel floor.
+
+    Scales ``bsd`` by ``sqrt(vf_t / mean_t(vf))`` so per-frame sampling
+    variations modulate the network's trial-varfac noise prediction, and
+    optionally adds the single-frame 10th-percentile variance floor
+    ``vif * prctile(var_1, 10)`` in quadrature.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        vf_mean = np.nanmean(vf.astype(np.float64), axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ratio = np.where(
+            vf_mean > 0, vf / vf_mean.astype(np.float32), np.float32(1.0)
+        )
+        net_var = (bsd**2) * np.fmax(np.float32(0), ratio)
+        bad = (~nan_v) & (~np.isfinite(net_var) | ~(net_var > 0))
+        if bad.any():
+            good = (~nan_v) & ~bad & (fallback_var > 0)
+            scale = (
+                float(np.nanmedian(net_var[good] / fallback_var[good]))
+                if good.any()
+                else 1.0
+            )
+            net_var = np.where(bad, np.float32(scale) * fallback_var, net_var)
+    vb_sd = 0.0
+    if params.variance_floor:
+        var1 = _nanvar1(y_raw[first])
+        var1[nan_v.mean(0) > _VAR_NAN_FRAC] = np.nan
+        cand = float(params.vif * matlab_prctile(var1, 10))
+        if np.isfinite(cand) and cand > 0:
+            vb_sd = cand
+    with np.errstate(invalid="ignore"):
+        std = np.sqrt(np.fmax(np.float32(0), net_var) + np.float32(vb_sd))
+    std[nan_v] = np.nan
+    return std, vb_sd
 
 
 def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -447,6 +507,7 @@ def localize_sources(  # noqa: C901
     var_factor: np.ndarray | None = None,
     params: RasterLocalizationParams | None = None,
     baseline: np.ndarray | None = None,
+    baseline_sd: np.ndarray | None = None,
     *,
     find_peaks: bool = True,
 ) -> RasterLocalization:
@@ -463,6 +524,10 @@ def localize_sources(  # noqa: C901
     baseline : ndarray of the same shape, optional
         External baseline in the movie's units (e.g. the F0 network's); it
         replaces the moving median in the high-pass and the variance model.
+    baseline_sd : ndarray of the same shape, optional
+        External single-frame noise SD in the movie's units (the F0 network's
+        ``/sd``); when ``params.use_baseline_sd`` is True, scales by
+        ``sqrt(var_factor_t / mean_t(var_factor))`` to form the Z-score SD.
     find_peaks : bool
         Seed sources at ``params.peak_th`` (MATLAB's ``P``).
 
@@ -472,7 +537,7 @@ def localize_sources(  # noqa: C901
     """
     p = params or RasterLocalizationParams()
     movie = np.asarray(movie)
-    check_inputs(movie.shape, p, baseline, var_factor)
+    check_inputs(movie.shape, p, baseline, var_factor, baseline_sd)
     n_t = movie.shape[0]
     baseline_window = math.ceil(p.baseline_window_s * p.align_hz)
     denoise_window = math.ceil(p.denoise_window_s * p.align_hz)
@@ -544,7 +609,21 @@ def localize_sources(  # noqa: C901
             vk = float(np.nanmedian(var_im / var_pred))
     del ims
     vb_used = vb if p.variance_floor else 0.0
-    info: dict = {"Vk": vk, "Vb": vb_used}
+    info: dict = {"Vk": vk, "Vb": vb_used, "sd_source": "model"}
+    use_sd = baseline_sd is not None and p.use_baseline_sd
+    bsd_v = None
+    if use_sd:
+        bsd_v = np.array(
+            np.asarray(baseline_sd).reshape(n_t, -1)[:, vidx],
+            dtype=np.float32,
+        )
+        bsd_v[nan_v] = np.nan
+        with np.errstate(invalid="ignore"):
+            fb_var = np.fmax(np.float32(0), np.float32(vk) * imb * vf)
+        std, vb_sd = _network_std(bsd_v, vf, y, first, nan_v, fb_var, p)
+        info["sd_source"] = "network"
+        info["Vb_sd"] = vb_sd
+        del bsd_v
 
     # high-pass in time (before the spatial filter, to avoid edge artifacts)
     y -= imb
@@ -557,11 +636,12 @@ def localize_sources(  # noqa: C901
         except NullUnavailable as exc:
             return _left_out(movie.shape[1:], find_peaks, exc)
 
-    with np.errstate(invalid="ignore"):
-        std = np.sqrt(
-            np.fmax(np.float32(0), np.float32(vk) * imb * vf)
-            + np.float32(vb_used)
-        )
+    if not use_sd:
+        with np.errstate(invalid="ignore"):
+            std = np.sqrt(
+                np.fmax(np.float32(0), np.float32(vk) * imb * vf)
+                + np.float32(vb_used)
+            )
     if not p.variance_floor:
         guard = 0.01 * np.nanmedian(std[~nan_v])
         if not guard > 0:

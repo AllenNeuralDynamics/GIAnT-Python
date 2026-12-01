@@ -236,3 +236,66 @@ def test_pixels_mostly_missing_leave_the_variance_model():
         assert loc.valid[:5, :5].all()
         vb.append(loc.info["Vb"])
     assert vb[0] == vb[1]
+
+
+def test_localize_sources_uses_network_sd_and_scales_by_var_factor():
+    """Network baseline_sd whitens heteroscedastic noise and modulates by
+    sqrt(vf_t / mean_t(vf)), with or without the floor and bootstrap null."""
+    rng = np.random.default_rng(11)
+    n_t, h, w = 600, 20, 24
+    base = np.full((n_t, h, w), 30.0, np.float32)
+    sd = np.full((n_t, h, w), 2.0, np.float32)
+    sd[:, :, w // 2 :] = 10.0  # right half has 5x higher noise SD
+    movie = (base + sd * rng.standard_normal(base.shape)).astype(np.float32)
+    # Equal-SNR transient on quiet left vs large raw spike on noisy right
+    movie[200:204, 10, 5] += 18.0
+    movie[300:304, 10, 18] += 25.0
+
+    p_sd = RasterLocalizationParams(surround=False, variance_floor=False)
+    p_mod = RasterLocalizationParams(
+        surround=False, variance_floor=False, use_baseline_sd=False
+    )
+    loc_sd = localize_sources(movie, None, p_sd, base, sd, find_peaks=False)
+    loc_mod = localize_sources(movie, None, p_mod, base, sd, find_peaks=False)
+    assert loc_sd.info["sd_source"] == "network"
+    assert loc_sd.info["Vb_sd"] == 0.0
+    assert loc_mod.info["sd_source"] == "model"
+    # Model uses one global Vk, so the noisy right spike dominates; network SD
+    # suppresses the noisy right half so the true left transient wins.
+    assert loc_mod.act_im[10, 18] > loc_mod.act_im[10, 5]
+    assert loc_sd.act_im[10, 5] > loc_sd.act_im[10, 18]
+
+    # Constant spatial var_factor cancels in vf_t / mean_t(vf), whereas a
+    # temporal burst of var_factor downweights noisy frames.
+    vf_spatial = np.ones_like(movie)
+    vf_spatial[:, :10, :] = 3.0
+    loc_sp = localize_sources(
+        movie, vf_spatial, p_sd, base, sd, find_peaks=False
+    )
+    np.testing.assert_allclose(loc_sp.act_im, loc_sd.act_im, rtol=1e-5)
+
+    vf_burst = np.ones_like(movie)
+    vf_burst[190:215] = 4.0  # 4x variance factor around the left transient
+    loc_burst = localize_sources(
+        movie, vf_burst, p_sd, base, sd, find_peaks=False
+    )
+    assert loc_burst.act_im[10, 5] < 0.5 * loc_sd.act_im[10, 5]
+
+    # Floor enabled + bootstrap null compatibility
+    p_boot = RasterLocalizationParams(
+        surround=False,
+        variance_floor=True,
+        null="bootstrap",
+        null_draws=1,
+        null_seed=0,
+    )
+    loc_boot = localize_sources(
+        movie, None, p_boot, base, sd, find_peaks=False
+    )
+    assert loc_boot.info["Vb_sd"] > 0
+    assert np.isfinite(loc_boot.act_im[loc_boot.valid]).all()
+
+    with pytest.raises(ValueError, match="external baseline"):
+        localize_sources(movie, None, p_sd, None, sd)
+    with pytest.raises(ValueError, match="baseline_sd is"):
+        localize_sources(movie, None, p_sd, base, sd[:10])
