@@ -236,3 +236,252 @@ def test_pixels_mostly_missing_leave_the_variance_model():
         assert loc.valid[:5, :5].all()
         vb.append(loc.info["Vb"])
     assert vb[0] == vb[1]
+
+
+def test_localize_sources_uses_network_sd_and_scales_by_var_factor():
+    """Network baseline_sd whitens heteroscedastic noise and modulates by
+    sqrt(vf_t / mean_t(vf)), with or without the floor and bootstrap null."""
+    rng = np.random.default_rng(11)
+    n_t, h, w = 600, 20, 24
+    base = np.full((n_t, h, w), 30.0, np.float32)
+    sd = np.full((n_t, h, w), 2.0, np.float32)
+    sd[:, :, w // 2 :] = 10.0  # right half has 5x higher noise SD
+    movie = (base + sd * rng.standard_normal(base.shape)).astype(np.float32)
+    # Equal-SNR transient on quiet left vs large raw spike on noisy right
+    movie[200:204, 10, 5] += 18.0
+    movie[300:304, 10, 18] += 25.0
+
+    p_sd = RasterLocalizationParams(surround=False, variance_floor=False)
+    p_mod = RasterLocalizationParams(
+        surround=False, variance_floor=False, use_baseline_sd=False
+    )
+    loc_sd = localize_sources(movie, None, p_sd, base, sd, find_peaks=False)
+    loc_mod = localize_sources(movie, None, p_mod, base, sd, find_peaks=False)
+    assert loc_sd.info["sd_source"] == "network"
+    assert loc_sd.info["Vb_sd"] == 0.0
+    assert loc_mod.info["sd_source"] == "model"
+    # Model uses one global Vk, so the noisy right spike dominates; network SD
+    # suppresses the noisy right half so the true left transient wins.
+    assert loc_mod.act_im[10, 18] > loc_mod.act_im[10, 5]
+    assert loc_sd.act_im[10, 5] > loc_sd.act_im[10, 18]
+
+    # Constant spatial var_factor cancels in vf_t / mean_t(vf), whereas a
+    # temporal burst of var_factor downweights noisy frames.
+    vf_spatial = np.ones_like(movie)
+    vf_spatial[:, :10, :] = 3.0
+    loc_sp = localize_sources(
+        movie, vf_spatial, p_sd, base, sd, find_peaks=False
+    )
+    np.testing.assert_allclose(loc_sp.act_im, loc_sd.act_im, rtol=1e-5)
+
+    # Single-frame sampling spike on an isolated 1-frame artifact: unsmoothed
+    # vf_raw suppresses that frame immediately, unlike smoothed vf.
+    one_frame = movie.copy()
+    one_frame[100, 4:7, 4:7] += 35.0
+    loc_spike_plain = localize_sources(
+        one_frame, None, p_sd, base, sd, find_peaks=False
+    )
+    vf_burst = np.ones_like(movie)
+    vf_burst[100] = 25.0  # single-frame sampling spike (unsmoothed vf_raw)
+    loc_burst = localize_sources(
+        one_frame, vf_burst, p_sd, base, sd, find_peaks=False
+    )
+    assert loc_burst.act_im[5, 5] < 0.25 * loc_spike_plain.act_im[5, 5]
+
+    # Bootstrap null uses spatially varying net_var (no 25x null distortion),
+    # including zero-baseline regions with positive network uncertainty.
+    base_z = base.copy()
+    base_z[:, :4, :6] = 0.0
+    movie_z = (base_z + sd * rng.standard_normal(base.shape)).astype(
+        np.float32
+    )
+    movie_z[200:204, 10, 5] += 18.0
+    movie_z[300:304, 10, 18] += 25.0
+    p_boot_nf = RasterLocalizationParams(
+        surround=False,
+        variance_floor=False,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=0,
+    )
+    loc_boot_nf = localize_sources(
+        movie_z, None, p_boot_nf, base_z, sd, find_peaks=False
+    )
+    assert loc_boot_nf.act_im[10, 5] > loc_boot_nf.act_im[10, 18]
+    assert np.isfinite(loc_boot_nf.act_im[loc_boot_nf.valid]).all()
+
+    # Floor enabled + bootstrap null compatibility
+    p_boot = RasterLocalizationParams(
+        surround=False,
+        variance_floor=True,
+        null="bootstrap",
+        null_draws=1,
+        null_seed=0,
+    )
+    loc_boot = localize_sources(
+        movie, None, p_boot, base, sd, find_peaks=False
+    )
+    assert loc_boot.info["Vb_sd"] > 0
+    assert np.isfinite(loc_boot.act_im[loc_boot.valid]).all()
+
+    with pytest.raises(ValueError, match="external baseline"):
+        localize_sources(movie, None, p_sd, None, sd)
+    with pytest.raises(ValueError, match="baseline_sd is"):
+        localize_sources(movie, None, p_sd, base, sd[:10])
+
+
+def test_zero_baseline_additive_null_calibration():
+    """Zero-baseline regions with positive network SD draw additive Gaussian
+    noise in null_movie and calibrate to median ~0, 99.5% tail ~2.576."""
+    from giant_python.extraction.raster.null import (
+        null_movie,
+        spatial_kernel,
+        temporal_kernel,
+    )
+
+    # 1. Exact null_movie check on Copilot's scenario: SD=2, gain=4/30, b=0
+    n_t, h, w = 600, 6, 8
+    n_px = h * w
+    noise = dict(
+        gain=4.0 / 30.0,
+        kt=temporal_kernel(0.0, 0.0),
+        kr=spatial_kernel(0.0),
+        kc=spatial_kernel(0.0),
+        W2=1.0,
+        q=1.0,
+    )
+    z0 = null_movie(
+        np.zeros((n_t, n_px), np.float32),
+        np.ones((n_t, n_px), np.float32),
+        np.full((n_t, n_px), 2.0, np.float32),
+        np.zeros((n_t, h, w), bool),
+        np.arange(n_px),
+        noise,
+        seed=5,
+        noise_var=np.full((n_t, n_px), 4.0, np.float32),
+    )
+    assert np.count_nonzero(z0) > 0.99 * z0.size
+    np.testing.assert_allclose(float(z0.mean()), 0.0, atol=0.05)
+    np.testing.assert_allclose(float(z0.var()), 1.0, rtol=0.06)
+
+    # 2. Calibration inside a zero-baseline region next to dim shot noise
+    n_t2, rows, cols, gain = 1500, 44, 72, 8.0
+    corr_noise = dict(
+        gain=gain,
+        kt=temporal_kernel(0.6, 0.25),
+        kr=spatial_kernel(0.23),
+        kc=spatial_kernel(0.37),
+        q=1.0,
+    )
+    corr_noise["W2"] = float(
+        (corr_noise["kt"] ** 2).sum()
+        * (corr_noise["kr"] ** 2).sum()
+        * (corr_noise["kc"] ** 2).sum()
+    )
+    base = np.full((n_t2, rows, cols), 0.2 * gain, dtype=np.float32)
+    base[:, :, :30] = 0.0  # nonpositive-baseline region
+    sd = np.where(base > 0, np.sqrt(gain * base), np.float32(2.0)).astype(
+        np.float32
+    )
+    flat_b = base.reshape(n_t2, -1)
+    ones = np.ones_like(flat_b)
+    movie = base + null_movie(
+        flat_b,
+        ones,
+        ones,
+        np.zeros((n_t2, rows, cols), bool),
+        np.arange(rows * cols),
+        corr_noise,
+        seed=7,
+        noise_var=(sd.reshape(n_t2, -1) ** 2),
+    )
+    p = RasterLocalizationParams(
+        surround=False,
+        variance_floor=False,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=19,
+    )
+    loc = localize_sources(movie, None, p, base, sd, find_peaks=False)
+    dark_cal = loc.act_im[3:-3, 3:27].ravel()
+    dark_med = float(np.median(dark_cal))
+    dark_tail = float(np.quantile(dark_cal, 0.995)) - dark_med
+    assert abs(dark_med) < 0.35
+    assert 0.7 * 2.576 < dark_tail < 1.3 * 2.576
+
+    # 3. Equal-baseline regions with distinct SDs under variance_floor=True
+    base_f = np.full((n_t2, rows, cols), 30.0, dtype=np.float32)
+    sd_f = np.full((n_t2, rows, cols), 2.0, dtype=np.float32)  # var = 4
+    sd_f[:, :, 36:] = 4.0  # var = 16 at the same baseline = 30
+    noise_f = dict(corr_noise, gain=100.0 / 30.0)
+    flat_f = base_f.reshape(n_t2, -1)
+    movie_f = base_f + null_movie(
+        flat_f,
+        ones,
+        ones,
+        np.zeros((n_t2, rows, cols), bool),
+        np.arange(rows * cols),
+        noise_f,
+        seed=13,
+        noise_var=(sd_f.reshape(n_t2, -1) ** 2),
+    )
+    p_floor = RasterLocalizationParams(
+        surround=False,
+        variance_floor=True,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=23,
+    )
+    loc_f = localize_sources(
+        movie_f, None, p_floor, base_f, sd_f, find_peaks=False
+    )
+    for sl in (slice(3, 33), slice(39, cols - 3)):
+        reg = loc_f.act_im[3:-3, sl].ravel()
+        med_r = float(np.median(reg))
+        tail_r = float(np.quantile(reg, 0.995)) - med_r
+        assert abs(med_r) < 0.35
+        assert 0.7 * 2.576 < tail_r < 1.3 * 2.576
+
+    # 4. Imbalanced attenuation plateaus (9:1) under score='soft_threshold'
+    from giant_python.extraction.raster.null import _alpha_bands
+
+    al_imb = np.concatenate([np.full(9000, 0.4), np.full(1000, 0.7)])
+    b_imb, n_imb = _alpha_bands(al_imb, draws=1)
+    assert (
+        n_imb == 2 and (b_imb[:9000] == 0).all() and (b_imb[9000:] == 1).all()
+    )
+    p_soft = RasterLocalizationParams(
+        surround=False,
+        variance_floor=True,
+        score="soft_threshold",
+        soft_th=1.2,
+        null="bootstrap",
+        null_draws=2,
+        null_seed=29,
+    )
+    rows_s, cols_s = 104, 108  # ~90% low-SD plateau, ~10% high-SD plateau
+    base_s = np.full((600, rows_s, cols_s), 30.0, dtype=np.float32)
+    sd_s = np.full((600, rows_s, cols_s), 2.0, dtype=np.float32)
+    sd_s[:, :, 92:] = (
+        4.5  # ~15% columns -> ~12% interior pixels (> 500 null vals)
+    )
+    ones_s = np.ones((600, rows_s * cols_s), dtype=np.float32)
+    movie_s = base_s + null_movie(
+        base_s.reshape(600, -1),
+        ones_s,
+        ones_s,
+        np.zeros((600, rows_s, cols_s), bool),
+        np.arange(rows_s * cols_s),
+        noise_f,
+        seed=31,
+        noise_var=(sd_s.reshape(600, -1) ** 2),
+    )
+    loc_s = localize_sources(
+        movie_s, None, p_soft, base_s, sd_s, find_peaks=False
+    )
+    for sl in (slice(3, 88), slice(95, cols_s - 3)):
+        reg = loc_s.act_im[3:-3, sl].ravel()
+        med_r = float(np.median(reg))
+        tail_r = float(np.quantile(reg, 0.995)) - med_r
+        assert abs(med_r) < 0.4
+        assert 0.65 * 2.576 < tail_r < 1.35 * 2.576

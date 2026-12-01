@@ -24,6 +24,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from .baseline_map import read_network_sd
 from .localization import (
     RasterLocalization,
     RasterLocalizationParams,
@@ -386,23 +387,37 @@ def localize_trial(
     )
     p = replace(p, align_hz=trial.align_hz)
     baseline = None
+    baseline_sd = None
     if baseline_dir:
         stem = fn[: fn.index("_REGISTERED")]
-        with h5py.File(Path(baseline_dir) / f"{stem}_BASELINE-80Hz.h5") as f:
+        bpath = Path(baseline_dir) / f"{stem}_BASELINE-80Hz.h5"
+        with h5py.File(bpath, "r") as f:
             # (frame, MATLAB col, MATLAB row) as written by slap2-f0
             baseline = np.ascontiguousarray(
                 np.asarray(f["baseline"][()], np.float32).transpose(0, 2, 1)
             )
-    check_inputs(trial.movie.shape, p, baseline, trial.var_factor)
+        if p.use_baseline_sd:
+            baseline_sd = read_network_sd(bpath)
+    check_inputs(trial.movie.shape, p, baseline, trial.var_factor, baseline_sd)
     try:
         loc = localize_sources(
-            trial.movie, trial.var_factor, p, baseline, find_peaks=find_peaks
+            trial.movie,
+            trial.var_factor,
+            p,
+            baseline,
+            baseline_sd,
+            find_peaks=find_peaks,
         )
     except Exception:  # MATLAB's catch: retry without the outer pixels
         movie = trial.movie.copy()
         movie[:, [0, -1], :] = np.nan
         movie[:, :, [0, -1]] = np.nan
         loc = localize_sources(
-            movie, trial.var_factor, p, baseline, find_peaks=find_peaks
+            movie,
+            trial.var_factor,
+            p,
+            baseline,
+            baseline_sd,
+            find_peaks=find_peaks,
         )
     return loc, trial

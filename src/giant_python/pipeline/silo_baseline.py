@@ -357,6 +357,7 @@ def _predict_args(
         repr(float(params.discard_initial_s)),
         "--device",
         device,
+        "--sd",
     ]
     if out_frames:
         args += ["--out_frames", str(int(out_frames))]
