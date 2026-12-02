@@ -286,8 +286,29 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
 
     Only the windows that hold a value are sorted: a SLAP2 frame is imaged
     at a few percent of its pixels, and the windows away from them (most of
-    the frame) are NaN whatever is done with them.
+    the frame) are NaN whatever is done with them. Such a window gives the
+    plain ``np.nan``, as ``np.nanmedian`` does for windows of fewer than 600
+    elements (for larger ones numpy may hand on the bits of a NaN of the
+    window).
+
+    Parameters
+    ----------
+    a : ndarray of shape (rows, cols)
+    size : int
+        Side of the window, odd.
+
+    Raises
+    ------
+    ValueError
+        If ``size`` is not a positive odd whole number.
     """
+    if (
+        isinstance(size, bool)
+        or not isinstance(size, (int, np.integer))
+        or size < 1
+        or size % 2 == 0
+    ):
+        raise ValueError(f"size must be a positive odd integer, not {size!r}")
     m = (size - 1) // 2
     a = np.asarray(a, np.float64)
     padded = np.pad(a, m, constant_values=np.nan)
@@ -298,7 +319,10 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
     out = np.full(a.shape, np.nan)
     if has.any():
         win = sliding_window_view(padded, (size, size))[has]
-        out[has] = np.nanmedian(win.reshape(-1, size * size), axis=-1)
+        with warnings.catch_warnings():
+            # a window whose two middle values are +inf and -inf
+            warnings.simplefilter("ignore", RuntimeWarning)
+            out[has] = np.nanmedian(win.reshape(-1, size * size), axis=-1)
     return out
 
 

@@ -541,9 +541,11 @@ def test_tiled_score_equals_the_whole_frame_score(surround):
 def test_nanmedfilt2_is_the_median_of_every_window(size):
     """Sorting only the windows that hold a value gives, bit for bit, the
     NaN-median of every window (the form it replaces): on mostly-NaN
-    images with imaged islands, values at the border, infinite values, an
-    image without values and one without NaN, and images smaller than the
-    window."""
+    images with imaged islands, values at the border, infinite values
+    (also +inf next to -inf, whose median is NaN), NaN of other bit
+    patterns, an image without values and one without NaN, and images
+    smaller than the window. Neither form warns."""
+    import struct
     import warnings
 
     from numpy.lib.stride_tricks import sliding_window_view
@@ -570,9 +572,18 @@ def test_nanmedfilt2_is_the_median_of_every_window(size):
     islands[52, 5] = np.nan  # a hole
     with_inf = islands.copy()
     with_inf[8, 15], with_inf[53, 4] = np.inf, -np.inf
+    other_nan = islands.copy()  # NaN as 0/0 gives it, and one with a payload
+    other_nan[30, 60] = struct.unpack("d", struct.pack("Q", 0xFFF8 << 48))[0]
+    other_nan[6, 12] = struct.unpack(
+        "d", struct.pack("Q", (0x7FF8 << 48) + 1)
+    )[0]
+    other_nan[45:48, 70:75] = other_nan[30, 60]
     cases = [
         islands,
         with_inf,
+        other_nan,
+        np.array([[np.inf, -np.inf]]),
+        np.array([[np.inf, -np.inf, 1.0], [np.nan, -np.inf, np.inf]]),
         np.full((9, 11), np.nan),
         rng.normal(size=(12, 7)),
         rng.normal(size=(2, 2)),
@@ -586,3 +597,14 @@ def test_nanmedfilt2_is_the_median_of_every_window(size):
         want = every_window(a)
         assert got.dtype == want.dtype and got.shape == want.shape
         assert got.tobytes() == want.tobytes()
+
+
+@pytest.mark.parametrize("size", [0, 2, 4, -3, 5.0, True])
+def test_nanmedfilt2_wants_an_odd_window(size):
+    """A window that has no centre pixel is refused whatever the image
+    holds (the form it replaces raised ValueError for even sizes too)."""
+    from giant_python.extraction.raster.localization import nanmedfilt2
+
+    for a in (np.full((3, 3), np.nan), np.eye(3)):
+        with pytest.raises(ValueError, match="odd"):
+            nanmedfilt2(a, size)
