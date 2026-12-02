@@ -1,4 +1,4 @@
-"""``giant annotate-raster``: draw ROIs and mark trials in the browser.
+"""``giant annotate-raster``: draw the ROIs of a raster session in the browser.
 
 ``giant annotate-raster TRIAL_TABLE`` reads a registered raster session's
 alignment files (:mod:`.session`), serves http://127.0.0.1:8791 (one
@@ -9,11 +9,11 @@ page, :data:`PAGE`) and writes ``<savedr>/annotations/annotations.h5``
   trials), one trial's mean image, or a trial relative to the session;
   either channel or both, with zoom, pan, gain and gamma;
 * **ROIs**: polygons drawn by clicking corners or by dragging freehand:
-  somata (no sources are seeded inside; SILo extracts a trace), plain
-  ROIs (a trace) and exclusion zones;
+  somata (no sources are seeded inside; SILo extracts a trace) and plain
+  ROIs (a trace);
 * **trials**: a timeline of every trial's brightness, match to the session
-  template, sharpness, motion, discarded frames and online z, with
-  suggestions, and marks (bad on both paths or on one, reasons, a note).
+  template, sharpness, motion, discarded frames and online z, which points
+  out the trials that look unusual.
 
 API (used by the page): GET ``/api/meta``; ``/api/pixels?path=`` (uint32
 flat canvas indices of the path's imaged pixels); ``/api/image?path=&kind=
@@ -51,7 +51,7 @@ from ..spine.view.server import _Handler as _BaseHandler
 from ..spine.view.server import _Server6, allowed_hosts
 from .files import anchor_stems, read_state, write_annotations
 from .session import MOTION_SD_FLAG, STAT_NAMES, AnnotatorSession
-from .state import REASONS, clean_state, excluded_trials, polygon_mask
+from .state import clean_state, polygon_mask
 
 PAGE = Path(__file__).with_name("page.html")
 DEFAULT_PORT = 8791
@@ -244,7 +244,6 @@ class AnnotatorStore:
             "saved": self.saved,
             "n_trials": s.n_trials,
             "start_min": _round(s.start_min, 3),
-            "reasons": list(REASONS),
             "motion_sd_flag": MOTION_SD_FLAG,
             "paths": paths,
             "state": self.state,
@@ -258,9 +257,9 @@ class AnnotatorStore:
         d : int
             Zero-based path.
         kind : {'session', 'range', 'trial'}
-            The mean over good trials not marked bad on this path; the
-            mean over the present, unmarked trials ``first``..``last``;
-            or trial ``trial``'s mean image.
+            The mean over the path's good trials; the mean over the
+            present trials ``first``..``last``; or trial ``trial``'s mean
+            image.
         q : dict
             The request's other parameters (one-based trials).
 
@@ -276,26 +275,23 @@ class AnnotatorStore:
             if not 0 <= t < n:
                 raise ValueError(f"no trial {t + 1}")
             return p.vals[t].T
-        marked = excluded_trials(self.state, len(self.paths), n)[d]
         if kind == "session":
-            return p.mean_values(p.good & ~marked).T
+            return p.mean_values(p.good).T
         if kind == "range":
             first = max(1, int(q.get("first", 1)))
             last = min(n, int(q.get("last", n)))
             sel = np.zeros(n, bool)
             sel[first - 1 : last] = True
-            return p.mean_values(sel & p.present & ~marked).T
+            return p.mean_values(sel & p.present).T
         raise ValueError(f"unknown image kind {kind!r}")
 
     def coverage(self, d: int) -> np.ndarray:
         """How many of the session image's trials imaged each pixel of
         zero-based path ``d``: uint8 per imaged pixel, 255 = every good
-        trial not marked bad on this path. SILo seeds sources only where
-        every valid trial was imaged."""
+        trial. SILo seeds sources only where every valid trial was
+        imaged."""
         p = self.paths[d]
-        marked = excluded_trials(self.state, len(self.paths), p.n_trials)[d]
-        sel = p.good & ~marked
-        sel = sel if sel.any() else p.present
+        sel = p.good if p.good.any() else p.present
         frac = np.isfinite(p.vals[sel]).all(2).mean(0)
         return np.floor(frac * 255).astype(np.uint8)
 
@@ -336,7 +332,7 @@ class AnnotatorStore:
             ``state`` (cleaned), ``saved`` (time) and ``soma`` per path.
         """
         s = self.session
-        state = clean_state(obj, s.n_paths, s.n_trials)
+        state = clean_state(obj, s.n_paths)
         with self._lock:
             write_annotations(self.file, s, state)
             self.state = state

@@ -24,7 +24,6 @@ from giant_python.annotator.session import (
 )
 from giant_python.annotator.state import (
     clean_state,
-    excluded_trials,
     mask_outline,
     polygon_mask,
 )
@@ -144,7 +143,8 @@ def test_cache_is_reused_until_a_file_changes(tmp_path):
 
 def test_clean_state_fits_labels_and_drops_what_is_invalid():
     """Labels fit their kind and are unique over the whole session; bad
-    ROIs and marks go."""
+    ROIs go, and so do the exclusion zones and trial marks that earlier
+    versions kept."""
     tri = [[1, 1], [9, 1], [5, 8]]
     raw = {
         "paths": [
@@ -176,32 +176,27 @@ def test_clean_state_fits_labels_and_drops_what_is_invalid():
             "3": {"paths": []},
         },
     }
-    out = clean_state(raw, 2, 4)
+    out = clean_state(raw, 2)
     got = [(r["kind"], r["label"]) for r in out["paths"][0]["rois"]]
     assert got == [
         ("soma", "soma1"),
         ("soma", "soma cell A"),
         ("soma", "my soma"),
         ("soma", "soma2"),
-        ("exclude", "exclude1"),
     ]
     got = [(r["kind"], r["label"]) for r in out["paths"][1]["rois"]]
     assert got == [
         ("soma", "soma3"),
         ("soma", "soma4"),
-        ("exclude", "exclude2"),
         ("soma", "My Soma 2"),
         ("roi", "dend"),
         ("roi", "dend 2"),
     ]
     labels = [r["label"].lower() for p in out["paths"] for r in p["rois"]]
     assert len(set(labels)) == len(labels)
-    assert out["trials"] == {
-        "2": {"paths": [1, 2], "reasons": ["dim"], "note": "n"}
-    }
-    assert excluded_trials(out, 2, 4).tolist() == [[0, 1, 0, 0]] * 2
+    assert set(out) == {"version", "paths"}
     with pytest.raises(ValueError):
-        clean_state({"paths": [{"rois": [{"kind": "zzz"}]}]}, 1, 1)
+        clean_state({"paths": [{"rois": [{"kind": "zzz"}]}]}, 1)
 
 
 def test_polygon_mask_and_outline():
@@ -225,11 +220,6 @@ STATE = {
                     "points": [[20, 15], [32, 15], [32, 27], [20, 27]],
                 },
                 {
-                    "kind": "exclude",
-                    "label": "vessel",
-                    "points": [[40, 30], [52, 30], [46, 41]],
-                },
-                {
                     "kind": "roi",
                     "label": "dendrite",
                     "points": [[10, 40], [18, 40], [18, 45], [10, 45]],
@@ -238,13 +228,12 @@ STATE = {
         },
         {"rois": []},
     ],
-    "trials": {"3": {"paths": [1, 2], "reasons": ["dim"], "note": "a"}},
 }
 
 
 def test_the_file_is_what_silo_reads(session, tmp_path):
     """Somata and ROIs are written as SILo's reader expects, in the anchor
-    trial's frame; zones and marks go to the annotator's group."""
+    trial's frame."""
     out = files.write_annotations(
         tmp_path / "a" / "annotations.h5", session, STATE
     )
@@ -266,14 +255,6 @@ def test_the_file_is_what_silo_reads(session, tmp_path):
     assert np.allclose(
         soma.position[0], [20 + off[1] + 0.5, 15 + off[0] + 0.5]
     )
-    excluded, masks = files.read_exclusions(out, 2, 6)
-    assert excluded[:, 2].all() and excluded.sum() == 2
-    assert masks[1] is None and masks[0].shape == want.shape
-    zone = polygon_mask(
-        p.canvas_to_trial([[40, 30], [52, 30], [46, 41]], p.anchor),
-        want.shape,
-    )
-    assert np.array_equal(masks[0], zone)
     with h5py.File(out, "r") as f:
         assert f["schema_version"][()].item() == 2
         assert f["coords_zero_indexed"][()].item() == 1
@@ -286,7 +267,7 @@ def test_the_state_comes_back_and_survives_a_new_canvas(session, tmp_path):
     """A saved state is restored exactly, also on a canvas with another
     origin (the polygons are stored in the anchor trial's frame)."""
     out = files.write_annotations(tmp_path / "annotations.h5", session, STATE)
-    want = clean_state(STATE, 2, 6)
+    want = clean_state(STATE, 2)
     assert files.read_state(out, session) == want
     assert (
         files.anchor_stems(out, 2)[0]
@@ -301,7 +282,6 @@ def test_the_state_comes_back_and_survives_a_new_canvas(session, tmp_path):
     a = np.array(want["paths"][0]["rois"][0]["points"])
     b = np.array(moved["paths"][0]["rois"][0]["points"])
     assert np.allclose(b - a, [2, -3])
-    assert moved["trials"] == want["trials"]
 
 
 def test_a_matlab_file_is_imported_and_kept(session, tmp_path):
@@ -498,7 +478,7 @@ def test_server_opens_and_switches_sessions(tmp_path):
         code, meta = _post(base + "/api/close", {})
         assert code == 200 and meta["empty"]
         code, meta = _post(base + "/api/open", {"table": str(first)})
-        assert len(meta["state"]["paths"][0]["rois"]) == 3
+        assert len(meta["state"]["paths"][0]["rois"]) == 2
     finally:
         srv.shutdown()
         srv.server_close()

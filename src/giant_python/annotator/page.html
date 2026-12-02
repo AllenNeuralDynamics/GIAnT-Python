@@ -11,7 +11,7 @@
   --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #7a7974; --border: #d9d8d3; --grid: #e6e5e0;
   --accent: #2a78d6; --band: #e3e2dd; --bad: #e34948; --flag: #8f8e86;
   --ch1: #e34948; --ch2: #1baf7a; --match: #2a78d6; --sharp: #6250d6; --motion: #eb6834; --discard: #eda100; --z: #008300;
-  --soma: #e87ba4; --roi: #eda100; --exclude: #e34948;
+  --soma: #e87ba4; --roi: #eda100;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
@@ -79,10 +79,6 @@ table.stats tr.warn td { color: var(--bad); }
 .badge { font-size: 11.5px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); color: var(--text-secondary); }
 .badge.bad { border-color: var(--bad); color: var(--bad); }
 .btnrow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.reasons button.on { background: var(--bad); border-color: var(--bad); color: #fff; }
-#note { width: 100%; margin-top: 6px; }
-.marks { margin: 0; padding: 0; list-style: none; max-height: 16vh; overflow: auto; }
-.marks li { padding: 2px 0; cursor: pointer; } .marks li:hover { color: var(--accent); }
 #tlwrap { position: relative; }
 #tl { width: 100%; display: block; }
 #tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
@@ -157,7 +153,6 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
     <dl>
       <dt><kbd>S</kbd></dt><dd>soma</dd>
       <dt><kbd>R</kbd></dt><dd>ROI (trace only)</dd>
-      <dt><kbd>X</kbd></dt><dd>exclusion zone</dd>
       <dt>click</dt><dd>add a corner</dd>
       <dt>drag</dt><dd>freehand outline</dd>
       <dt><kbd>Enter</kbd></dt><dd>finish (or double click)</dd>
@@ -187,10 +182,7 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
     <dl>
       <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>previous / next</dd>
       <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>acquisition</dd>
-      <dt><kbd>N</kbd></dt><dd>next suggested</dd>
-      <dt><kbd>B</kbd></dt><dd>bad, all paths</dd>
-      <dt><kbd>⇧</kbd>+<kbd>B</kbd></dt><dd>bad, this path</dd>
-      <dt><kbd>C</kbd></dt><dd>clear the mark</dd>
+      <dt><kbd>N</kbd></dt><dd>next unusual</dd>
     </dl>
     <h3>Session</h3>
     <dl>
@@ -204,7 +196,6 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
           <button data-v="select" title="Select, move and reshape (Esc)">Select</button>
           <button data-v="soma" title="Draw a soma: no sources are seeded inside (S)"><span class="chip" style="background:var(--soma)"></span> Soma</button>
           <button data-v="roi" title="Draw a ROI that only gets a trace (R)"><span class="chip" style="background:var(--roi)"></span> ROI</button>
-          <button data-v="exclude" title="Draw an exclusion zone (X)"><span class="chip" style="background:var(--exclude)"></span> Exclusion zone</button>
         </span>
         <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
         <button id="fit" title="Fit the image to the window (F)">Fit</button>
@@ -228,23 +219,12 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
       <div class="btnrow" style="margin-top:0">
         <button id="prev" title="Previous trial (←)">←</button>
         <button id="next" title="Next trial (→)">→</button>
-        <button id="nextsug" title="Next suggested trial (N)">Next suggested</button>
+        <button id="nextsug" title="Next trial that looks unusual (N)">Next unusual</button>
       </div>
       <div class="badges" id="badges"></div>
       <table class="stats" id="stats"></table>
       <div class="hint" style="margin-top:6px">motion found by registration (px)</div>
       <canvas id="mot" style="width:100%;height:92px;display:block" aria-label="Registration motion of the selected trial"></canvas>
-      <div class="btnrow">
-        <button id="bad-both" title="Bad on every path (B)">Bad, all paths</button>
-        <button id="bad-one" title="Bad on this path only (Shift+B)">Bad, this path</button>
-        <button id="clear" title="Clear the mark (C)">Clear</button>
-      </div>
-      <div class="btnrow reasons" id="reasons"></div>
-      <input id="note" placeholder="note for this trial" maxlength="300">
-    </div>
-    <div class="panel">
-      <h2 id="marks-title">Marked trials</h2>
-      <ul class="marks" id="marks"></ul>
     </div>
   </div>
 </div>
@@ -252,7 +232,7 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
   <div class="tools">
     <h2 style="margin:0">Every trial</h2>
     <span class="seg" id="seg-x"><button data-v="trial">by trial</button><button data-v="time">by time (min)</button></span>
-    <span class="hint">suggest trials with brightness &lt;</span><input type="number" id="th-bright" value="0.6" step="0.05" min="0" max="2">
+    <span class="hint">point out trials with brightness &lt;</span><input type="number" id="th-bright" value="0.6" step="0.05" min="0" max="2">
     <span class="hint">sharpness &lt;</span><input type="number" id="th-sharp" value="0.7" step="0.05" min="0" max="2">
     <span class="hint">discarded frames &gt;</span><input type="number" id="th-disc" value="0.1" step="0.05" min="0" max="1">
     <span class="hint">, a match below the dashed line, or a registration flag</span>
@@ -264,27 +244,25 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
   <summary>How this works, and the keys</summary>
   <ul>
     <li><b>Images.</b> Each trial's mean image comes from its registration file; trials are put on one canvas by their frame origin and a
-      whole-pixel shift onto a session template. <i>Session</i> is the mean of the trials that are not flagged, match the template and are not
-      marked bad on this path (or of a range of trials). There, pixels that some of those trials did not image are shaded towards the
+      whole-pixel shift onto a session template. <i>Session</i> is the mean of the trials that are not flagged and match the template
+      (or of a range of trials). There, pixels that some of those trials did not image are shaded towards the
       background (<kbd>G</kbd>): SILo seeds sources only where every valid trial was imaged, so the unshaded area is where sources can be
       found. Both channels are shown as red (1) and cyan (2). Zoom with the wheel, pan by dragging
       with the right or middle button (or the left button on empty space with the Select tool).</li>
-    <li><b>Drawing.</b> Pick Soma, ROI or Exclusion zone, then click corners and finish with a double click, <kbd>Enter</kbd> or a click on the
+    <li><b>Drawing.</b> Pick Soma or ROI, then click corners and finish with a double click, <kbd>Enter</kbd> or a click on the
       first corner; or hold the button and drag for a freehand outline. <kbd>Backspace</kbd> removes the last corner, <kbd>Esc</kbd> cancels.
       With Select, drag a ROI or its corners, double click an edge to add a corner, right click a corner to remove it; <kbd>Delete</kbd>
       removes the ROI. Every change is written to the file at once.</li>
     <li><b>What is saved.</b> Somata and ROIs go into <code>annotations.h5</code> as GIAnT's SILo reads them, in the frame of the anchor trial
-      (shown as a badge on that trial). A soma keeps sources from being seeded inside it and gets a trace; a ROI only gets a trace.
-      Exclusion zones and trial marks are stored in the same file under <code>/annotator</code>; <code>giant silo</code> does not read
-      those two yet.</li>
+      (shown as a badge on that trial). A soma keeps sources from being seeded inside it and gets a trace; a ROI only gets a trace.</li>
     <li><b>Statistics</b> (relative values are relative to the session's median): <i>brightness</i> over the pixels imaged in nearly every
       trial; <i>match</i>, the correlation of the trial's mean image with the session template (dashed: the rule of SILo's valid-trial test,
       min(0.9, median − 2 SD), applied to these images); <i>sharpness</i>, fine detail relative to brightness; <i>motion SD</i> of the
       registration's motion (dashed: its 1.5 px flag); <i>discarded frames</i>, the share SILo's motion rule would discard; <i>online z</i>,
-      the microscope's median focus offset.</li>
-    <li><b>Keys.</b> <kbd>←</kbd> <kbd>→</kbd> trial, <kbd>[</kbd> <kbd>]</kbd> acquisition, <kbd>N</kbd> next suggested, <kbd>B</kbd> bad on all paths,
-      <kbd>Shift</kbd>+<kbd>B</kbd> bad on this path, <kbd>C</kbd> clear, <kbd>V</kbd> session / trial, <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> channel,
-      <kbd>D</kbd> other path, <kbd>S</kbd> <kbd>R</kbd> <kbd>X</kbd> draw, <kbd>F</kbd> fit, <kbd>H</kbd> hide or show the ROIs, <kbd>G</kbd> shading, <kbd>O</kbd> open another session, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo.</li>
+      the microscope's median focus offset. Trials outside the thresholds are pointed out (▼, <i>unusual</i>) so that you can look at them;
+      nothing is done with them.</li>
+    <li><b>Keys.</b> <kbd>←</kbd> <kbd>→</kbd> trial, <kbd>[</kbd> <kbd>]</kbd> acquisition, <kbd>N</kbd> next unusual, <kbd>V</kbd> session / trial, <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> channel,
+      <kbd>D</kbd> other path, <kbd>S</kbd> <kbd>R</kbd> draw, <kbd>F</kbd> fit, <kbd>H</kbd> hide or show the ROIs, <kbd>G</kbd> shading, <kbd>O</kbd> open another session, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo.</li>
     <li><b>Several sessions.</b> Nothing needs saving or closing: every change is already in the session's file. <i>Open…</i> lists folders and
       the trial tables in them (or below them), marks the sessions that already have annotations, and switches to the one you pick.</li>
   </ul>
@@ -294,8 +272,8 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
 'use strict';
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const KIND_COLOR = { soma: '--soma', roi: '--roi', exclude: '--exclude' };
-const KIND_NAME = { soma: 'soma', roi: 'ROI', exclude: 'exclusion zone' };
+const KIND_COLOR = { soma: '--soma', roi: '--roi' };
+const KIND_NAME = { soma: 'soma', roi: 'ROI' };
 const STAT_ROWS = [
   ['bright_ch1', 'brightness, ch 1', 3], ['bright_ch2', 'brightness, ch 2', 3], ['match', 'match to session', 4],
   ['sharp', 'sharpness', 3], ['motion_sd', 'motion SD (px)', 2], ['discard', 'discarded frames', 3],
@@ -494,10 +472,9 @@ function drawRois(ctx) {
     ctx.beginPath();
     r.points.forEach((pt, j) => { const [x, y] = toScreen(pt); if (j) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
     ctx.closePath();
-    ctx.globalAlpha = r.kind === 'exclude' ? 0.28 : 0.10; ctx.fillStyle = col; ctx.fill();
+    ctx.globalAlpha = 0.10; ctx.fillStyle = col; ctx.fill();
     ctx.globalAlpha = 1; ctx.lineWidth = i === sel ? 2.5 : 1.6; ctx.strokeStyle = col;
-    if (r.kind === 'exclude') ctx.setLineDash([6, 4]);
-    ctx.stroke(); ctx.setLineDash([]);
+    ctx.stroke();
     const top = r.points.reduce((a, b) => (b[1] < a[1] ? b : a));
     const [lx, ly] = toScreen(top);
     ctx.font = '600 12px system-ui'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,.75)';
@@ -538,7 +515,7 @@ function changed() {
   setStatus('saving…');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 350);
-  renderRois(); renderTrial(); renderMarks(); paint(); drawTimeline();
+  renderRois(); renderTrial(); paint(); drawTimeline();
 }
 async function save() {
   const seq = ++saveSeq;
@@ -562,7 +539,7 @@ function undo() {
 
 // ----------------------------------------------------------------- ROIs
 function nextLabel(kind) {
-  const prefix = { soma: 'soma', roi: 'roi', exclude: 'exclude' }[kind];
+  const prefix = { soma: 'soma', roi: 'roi' }[kind];
   const taken = new Set();        // of every path: no two ROIs of a session share a label
   for (const pp of state.paths) for (const r of pp.rois) taken.add(r.label.toLowerCase());
   let k = 1; while (taken.has(prefix + k)) k++;
@@ -593,10 +570,10 @@ function renderRois() {
     const li = document.createElement('li'); if (i === sel) li.className = 'sel';
     const chip = document.createElement('span'); chip.className = 'chip'; chip.style.background = `var(${KIND_COLOR[r.kind]})`;
     const kind = document.createElement('select');
-    for (const k of ['soma', 'roi', 'exclude']) { const o = document.createElement('option'); o.value = k; o.textContent = KIND_NAME[k]; o.selected = k === r.kind; kind.appendChild(o); }
+    for (const k of ['soma', 'roi']) { const o = document.createElement('option'); o.value = k; o.textContent = KIND_NAME[k]; o.selected = k === r.kind; kind.appendChild(o); }
     kind.onchange = () => mutate(() => {
       const old = r.kind; r.kind = kind.value;
-      if (/^(soma|roi|exclude)\d+$/i.test(r.label) || (old === 'soma' && r.kind !== 'soma')) { r.label = ''; r.label = nextLabel(r.kind); }
+      if (/^(soma|roi)\d+$/i.test(r.label) || (old === 'soma' && r.kind !== 'soma')) { r.label = ''; r.label = nextLabel(r.kind); }
     });
     const label = document.createElement('input'); label.value = r.label; label.maxLength = 80; label.setAttribute('aria-label', 'label');
     label.onchange = () => mutate(() => { r.label = label.value.trim() || nextLabel(r.kind); });
@@ -610,7 +587,7 @@ function setHint() {
   const t = S.tool;
   $('hint').textContent = t === 'select'
     ? 'drag a ROI or its corners · double click an edge to add a corner, right click a corner to remove it · wheel zooms, drag the background to pan'
-    : `drawing ${t === 'roi' ? 'a ROI' : 'a' + (t === 'exclude' ? 'n ' : ' ') + KIND_NAME[t]}: click corners and finish with a double click or Enter, or hold and drag freehand · Esc cancels · right-drag pans`;
+    : `drawing a ${KIND_NAME[t]}: click corners and finish with a double click or Enter, or hold and drag freehand · Esc cancels · right-drag pans`;
   $('cv').classList.toggle('select', t === 'select'); $('cv').style.cursor = '';
 }
 function setTool(t) {
@@ -744,8 +721,6 @@ function onDblClick(e) {
 }
 
 // --------------------------------------------------------------- trials
-const markOf = (t) => state.trials[String(t)];
-const badHere = (t) => { const m = markOf(t); return !!m && m.paths.includes(S.d + 1); };
 function suggestion(t) {
   const p = P(), i = t - 1, s = p.stats, why = [];
   if (!p.present[i]) return why;
@@ -763,21 +738,8 @@ function selectTrial(t, keepView) {
   if (!keepView && S.view === 'session') setView('trial', true);
   renderTrial(); paint(); drawTimeline(); prefetch();
 }
-function setMark(paths) {
-  mutate(() => {
-    const key = String(S.t), old = state.trials[key];
-    if (!paths.length) { delete state.trials[key]; return; }
-    state.trials[key] = { paths, reasons: old ? old.reasons : [], note: old ? old.note : '' };
-  });
-}
-function markBoth() { setMark(M.paths.map((p) => p.path)); }
-function markOne() {
-  const m = markOf(S.t), here = S.d + 1;
-  const cur = m ? m.paths.slice() : [];
-  setMark(cur.includes(here) ? cur.filter((x) => x !== here) : cur.concat(here).sort());
-}
 function renderTrial() {
-  const p = P(), i = S.t - 1, m = markOf(S.t);
+  const p = P(), i = S.t - 1;
   const chunk = p.chunks.findIndex(([a, b]) => S.t >= a && S.t <= b) + 1;
   const tmin = M.start_min[i];
   $('trial-title').textContent = `Trial ${S.t} of ${M.n_trials}` + (tmin != null ? ` · ${fmt(tmin, 1)} min` : '')
@@ -785,9 +747,8 @@ function renderTrial() {
   const badges = [];
   if (!p.present[i]) badges.push(['no registration on this path', true]);
   if (p.failed[i]) badges.push(['flagged by registration: SILo leaves it out', true]);
-  if (m) badges.push([m.paths.length === M.paths.length ? 'marked bad, all paths' : `marked bad, path ${m.paths.join(', ')}`, true]);
   const why = suggestion(S.t).filter((w) => w !== 'registration flag');
-  if (why.length) badges.push([`suggested: ${why.join(', ')}`, false]);
+  if (why.length) badges.push([`unusual: ${why.join(', ')}`, false]);
   if (S.t === p.anchor) badges.push(['anchor trial', false]);
   $('badges').innerHTML = badges.map(([b, bad]) => `<span class="badge${bad ? ' bad' : ''}">${b}</span>`).join('');
   const rows = STAT_ROWS.map(([k, name, nd]) => {
@@ -797,15 +758,7 @@ function renderTrial() {
   });
   if (p.soma && p.soma.ch1) for (const c of Object.keys(p.soma).sort().reverse()) rows.splice(2, 0, `<tr><td>soma brightness, ${c.replace('ch', 'ch ')}</td><td>${fmt(p.soma[c][i], 3)}</td></tr>`);
   $('stats').innerHTML = rows.join('');
-  $('reasons').innerHTML = '';
-  for (const r of M.reasons) {
-    const b = document.createElement('button'); b.textContent = r; b.disabled = !m; if (m && m.reasons.includes(r)) b.className = 'on';
-    b.onclick = () => mutate(() => { const mm = markOf(S.t); mm.reasons = mm.reasons.includes(r) ? mm.reasons.filter((x) => x !== r) : mm.reasons.concat(r); });
-    $('reasons').appendChild(b);
-  }
-  const note = $('note'); note.disabled = !m; if (document.activeElement !== note) note.value = m ? m.note : '';
-  $('clear').disabled = !m;
-  const n = M.paths[S.d].good.filter((g, j) => g && !badHere(j + 1)).length;
+  const n = M.paths[S.d].good.filter((g) => g).length;
   $('sessinfo').textContent = S.useRange ? '' : `(${n} of ${M.n_trials} trials in the session image)`;
   drawMotion();
 }
@@ -844,22 +797,10 @@ function drawMotion() {         // the selected trial's registration motion over
   ctx.fillText(`0 to ${fmt(n / (tr.align_hz || 80), 0)} s`, left, H - 6);
   series.forEach(([, c, nm], k) => { ctx.fillStyle = css(c); ctx.fillRect(left + k * 58, 3, 8, 8); ctx.fillStyle = css('--text-muted'); ctx.fillText(nm, left + 12 + k * 58, 8); });
 }
-function renderMarks() {
-  const keys = Object.keys(state.trials).map(Number).sort((a, b) => a - b);
-  $('marks-title').textContent = `Marked trials (${keys.length})`;
-  $('marks').innerHTML = keys.length ? '' : '<li class="empty">none</li>';
-  for (const t of keys) {
-    const m = state.trials[String(t)], li = document.createElement('li');
-    li.textContent = `trial ${t} · ${m.paths.length === M.paths.length ? 'all paths' : 'path ' + m.paths.join(', ')}`
-      + (m.reasons.length ? ` · ${m.reasons.join(', ')}` : '') + (m.note ? ` · ${m.note}` : '');
-    li.onclick = () => selectTrial(t);
-    $('marks').appendChild(li);
-  }
-}
 function nextSuggested() {
   for (let k = 1; k <= M.n_trials; k++) {
     const t = ((S.t - 1 + k) % M.n_trials) + 1;
-    if (suggestion(t).length && !markOf(t)) { selectTrial(t); return; }
+    if (suggestion(t).length) { selectTrial(t); return; }
   }
 }
 function stepChunk(dir) {
@@ -898,13 +839,12 @@ function drawTimeline() {
   const half = Math.max(1.5, pw / (n + 1) / 2);
   const ink2 = css('--text-secondary'), grid = css('--grid'), muted = css('--text-muted');
   ctx.font = '11.5px system-ui'; ctx.textBaseline = 'middle';
-  // bands across all rows: chunks, flags, marks
+  // bands across all rows: chunks, flags
   const y0 = top, y1 = top + rows.length * rowH;
   p.chunks.forEach(([a, b], i) => { if (i % 2) { ctx.fillStyle = css('--band'); ctx.globalAlpha = 0.5; ctx.fillRect(X(xs[a - 1]) - half, y0, X(xs[b - 1]) - X(xs[a - 1]) + 2 * half, y1 - y0); ctx.globalAlpha = 1; } });
   for (let t = 1; t <= n; t++) {
-    const bad = badHere(t), flag = p.failed[t - 1] || !p.present[t - 1];
-    if (!bad && !flag) continue;
-    ctx.fillStyle = bad ? css('--bad') : css('--flag'); ctx.globalAlpha = bad ? 0.26 : 0.22;
+    if (!(p.failed[t - 1] || !p.present[t - 1])) continue;
+    ctx.fillStyle = css('--flag'); ctx.globalAlpha = 0.22;
     ctx.fillRect(X(xs[t - 1]) - half, y0, 2 * half, y1 - y0); ctx.globalAlpha = 1;
   }
   rows.forEach((row, ri) => {
@@ -938,9 +878,9 @@ function drawTimeline() {
       if (n <= 400) v.forEach((y, i) => { if (y == null) return; ctx.beginPath(); ctx.arc(X(xs[i]), Y(y), n > 150 ? 1.6 : 2.4, 0, 2 * Math.PI); ctx.fill(); });
     }
   });
-  // suggestions, selection, axis
+  // unusual trials, selection, axis
   for (let t = 1; t <= n; t++) {
-    if (!suggestion(t).length || markOf(t)) continue;
+    if (!suggestion(t).length) continue;
     const x = X(xs[t - 1]); ctx.fillStyle = css('--motion');
     ctx.beginPath(); ctx.moveTo(x - 4, 2); ctx.lineTo(x + 4, 2); ctx.lineTo(x, 9); ctx.closePath(); ctx.fill();
   }
@@ -951,9 +891,9 @@ function drawTimeline() {
   for (let t = 1; t <= n; t += stepT) ctx.fillText(hasTime ? fmt(xs[t - 1], 1) : String(t), X(xs[t - 1]), y1 + 11);
   ctx.textAlign = 'left'; ctx.fillText(hasTime ? 'min' : 'trial', left + pw + 5, y1 + 11);
   tlGeom = { xs, X, left, pw, rows, y0, y1 };
-  let nSug = 0, nFlag = 0, nBad = 0;
-  for (let t = 1; t <= n; t++) { if (badHere(t)) nBad++; else if (p.failed[t - 1]) nFlag++; else if (suggestion(t).length) nSug++; }
-  $('counts').textContent = `${nBad} marked bad · ${nFlag} flagged by registration · ${nSug} suggested (▼)`;
+  let nSug = 0, nFlag = 0;
+  for (let t = 1; t <= n; t++) { if (p.failed[t - 1]) nFlag++; else if (suggestion(t).length) nSug++; }
+  $('counts').textContent = `${nFlag} flagged by registration · ${nSug} unusual (▼)`;
 }
 function nearestTrial(e) {
   const r = $('tl').getBoundingClientRect(), x = e.clientX - r.left;
@@ -968,8 +908,7 @@ function tlHover(e) {
   for (const row of tlGeom.rows) for (const [nm, v, c] of row.series) {
     lines.push(`<span class="k" style="background:var(${c})"></span>${row.series.length > 1 ? row.name + ', ' + nm : row.name}: ${fmt(v[t - 1], 3)}`);
   }
-  const why = suggestion(t); if (why.length) lines.push(`suggested: ${why.join(', ')}`);
-  if (badHere(t)) lines.push('marked bad on this path');
+  const why = suggestion(t); if (why.length) lines.push(`unusual: ${why.join(', ')}`);
   tip.innerHTML = lines.join('<br>'); tip.style.display = 'block';
   const r = $('tlwrap').getBoundingClientRect();
   let x = tlGeom.X(tlGeom.xs[t - 1]) + 12; if (x + tip.offsetWidth > r.width) x -= tip.offsetWidth + 24;
@@ -1067,13 +1006,10 @@ function onKey(e) {
   if (k === ']') { stepChunk(1); return; }
   const u = k.toLowerCase();
   if (u === 'n') nextSuggested();
-  else if (u === 'b') { if (e.shiftKey) markOne(); else markBoth(); }
-  else if (u === 'c') { if (markOf(S.t)) setMark([]); }
   else if (u === 'v') setView(S.view === 'session' ? 'trial' : 'session');
   else if (u === 'd') setPath((S.d + 1) % M.paths.length);
   else if (u === 's') setTool('soma');
   else if (u === 'r') setTool('roi');
-  else if (u === 'x') setTool('exclude');
   else if (u === 'f') fitView();
   else if (u === 'h') { showRois = !showRois; paint(); }
   else if (u === 'o') showPicker();
@@ -1093,8 +1029,6 @@ function wire() {
   $('auto').onchange = (e) => { S.auto = e.target.checked; paint(); };
   $('undo').onclick = undo; $('fit').onclick = fitView;
   $('prev').onclick = () => selectTrial(S.t - 1); $('next').onclick = () => selectTrial(S.t + 1); $('nextsug').onclick = nextSuggested;
-  $('bad-both').onclick = markBoth; $('bad-one').onclick = markOne; $('clear').onclick = () => { if (markOf(S.t)) setMark([]); };
-  $('note').onchange = (e) => { if (markOf(S.t)) mutate(() => { markOf(S.t).note = e.target.value; }); };
   const range = () => {
     S.useRange = $('userange').checked;
     S.first = Math.max(1, Math.min(M.n_trials, +$('r-first').value || 1));
@@ -1134,7 +1068,7 @@ async function start() {
     await loadPixels();
     $('loading').hidden = true; $('main').hidden = false;
     wire();
-    segOn('seg-view', S.view); segOn('seg-ch', S.ch); segOn('seg-x', S.x); setTool('select'); renderMarks();
+    segOn('seg-view', S.view); segOn('seg-ch', S.ch); segOn('seg-x', S.x); setTool('select');
     setPath(0); prefetch();
     setStatus(M.had_file ? `opened ${M.file}` : `nothing saved yet · ${M.file}`);
   } catch (e) { $('loading').textContent = `Could not load the session: ${e.message || e}`; setStatus('error', true); }

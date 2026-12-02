@@ -13,11 +13,7 @@ ignore (both look only at root groups named ``Path<n>`` or ``DMD<n>``):
 * ``/annotator/state_json``: the whole state (:mod:`.state`) with the
   polygons in each path's anchor-trial coordinates and the anchor's stem,
   so that a later session restores it exactly;
-* ``/annotator/Path<n>/zone_###`` (``label``, ``mask``, ``position``) and
-  ``/annotator/Path<n>/exclusion_mask`` (their union): the exclusion
-  zones, in the anchor trial's frame like the ROIs;
-* ``/annotator/excluded_trials``: uint8, MATLAB size paths x trials, 1
-  where a trial is marked bad on a path.
+* ``/annotator/Path<n>/fn``: the anchor trial's stem.
 
 Arrays are stored column-major and strings as UTF-16 code units, as
 MATLAB's ``h5write`` does. A file that was not written by the annotator
@@ -43,13 +39,7 @@ from ..extraction.raster.annotations import (
     read_annotations,
 )
 from .session import AnnotatorSession, PathData
-from .state import (
-    clean_state,
-    empty_state,
-    excluded_trials,
-    mask_outline,
-    polygon_mask,
-)
+from .state import clean_state, empty_state, mask_outline, polygon_mask
 
 SCHEMA_VERSION = 2  # GIAnT-MATLAB's annotationsSchemaVersion
 GROUP = "annotator"
@@ -138,7 +128,7 @@ def read_state(path, session: AnnotatorSession) -> dict:
 
     A file written by the annotator gives back what was saved. Another
     file (GIAnT-MATLAB's) gives its ROIs as polygons (``position`` if
-    stored, else the outline of the mask) and no zones or marks.
+    stored, else the outline of the mask).
 
     Parameters
     ----------
@@ -152,7 +142,7 @@ def read_state(path, session: AnnotatorSession) -> dict:
     dict
         A cleaned state (:func:`~giant_python.annotator.state.clean_state`).
     """
-    n_paths, n_trials = session.n_paths, session.n_trials
+    n_paths = session.n_paths
     if path is None or not Path(path).exists():
         return empty_state(n_paths)
     with h5py.File(path, "r") as f:
@@ -169,8 +159,7 @@ def read_state(path, session: AnnotatorSession) -> dict:
                     roi.get("points") or [], data, stem
                 )
                 state["paths"][d]["rois"].append(moved)
-        state["trials"] = saved.get("trials") or {}
-        return clean_state(state, n_paths, n_trials)
+        return clean_state(state, n_paths)
     for entry in read_annotations(path):
         d = entry.path - 1
         if not 0 <= d < n_paths:
@@ -192,7 +181,7 @@ def read_state(path, session: AnnotatorSession) -> dict:
                     "points": _anchor_points(pts, data, entry.fn),
                 }
             )
-    return clean_state(state, n_paths, n_trials)
+    return clean_state(state, n_paths)
 
 
 def _write_roi(group: h5py.Group, label: str, pts, shape) -> None:
@@ -227,12 +216,11 @@ def write_annotations(path, session: AnnotatorSession, state: dict) -> Path:
         The file.
     """
     path = Path(path)
-    n_paths, n_trials = session.n_paths, session.n_trials
-    state = clean_state(state, n_paths, n_trials)
+    n_paths = session.n_paths
+    state = clean_state(state, n_paths)
     path.parent.mkdir(parents=True, exist_ok=True)
     _backup_foreign(path)
-    saved = {"version": state["version"], "paths": [], "trials": {}}
-    saved["trials"] = state["trials"]
+    saved = {"version": state["version"], "paths": []}
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
     with h5py.File(tmp, "w") as f:
         f["row_major"] = _scalar(0, np.uint8)
@@ -250,8 +238,7 @@ def write_annotations(path, session: AnnotatorSession, state: dict) -> Path:
             g["fn"] = _chars(stem)
             x = extra.create_group(f"Path{d + 1}")
             x["fn"] = _chars(stem)
-            union = np.zeros(shape, bool)
-            n_roi = n_zone = 0
+            n_roi = 0
             rois = []
             for roi in state["paths"][d]["rois"]:
                 pts = data.canvas_to_trial(roi["points"], data.anchor)
@@ -262,26 +249,15 @@ def write_annotations(path, session: AnnotatorSession, state: dict) -> Path:
                         "points": np.round(pts, 3).tolist(),
                     }
                 )
-                if roi["kind"] == "exclude":
-                    n_zone += 1
-                    z = x.create_group(f"zone_{n_zone:03d}")
-                    _write_roi(z, roi["label"], pts, shape)
-                    union |= polygon_mask(pts, shape)
-                else:
-                    n_roi += 1
-                    _write_roi(
-                        g.create_group(f"roi_{n_roi:03d}"),
-                        roi["label"],
-                        pts,
-                        shape,
-                    )
+                n_roi += 1
+                _write_roi(
+                    g.create_group(f"roi_{n_roi:03d}"),
+                    roi["label"],
+                    pts,
+                    shape,
+                )
             g["n_rois"] = _scalar(n_roi, np.uint32)
-            x["n_zones"] = _scalar(n_zone, np.uint32)
-            _mask(x, "exclusion_mask", union)
             saved["paths"].append({"anchor_fn": stem, "rois": rois})
-        extra["excluded_trials"] = _matlab(
-            excluded_trials(state, n_paths, n_trials).astype(np.uint8)
-        )
         extra.create_dataset(
             "state_json",
             data=json.dumps(saved),
@@ -308,41 +284,3 @@ def _backup_foreign(path: Path) -> None:
             f"{path.name}.before-annotator-{time.strftime('%Y%m%d-%H%M%S')}"
         )
     shutil.copy2(path, backup)
-
-
-def read_exclusions(path, n_paths: int, n_trials: int) -> tuple:
-    """What the annotator adds to a file, for the pipeline.
-
-    Parameters
-    ----------
-    path : str, Path or None
-        ``annotations.h5``.
-    n_paths, n_trials : int
-        The session's paths and trials.
-
-    Returns
-    -------
-    excluded : ndarray of bool, (paths, trials)
-        Trials marked bad (all False without the annotator's group).
-    masks : list of (ndarray of bool or None)
-        Each path's exclusion mask in its annotation trial's frame
-        (rows x cols); None where the file has none.
-    """
-    excluded = np.zeros((n_paths, n_trials), bool)
-    masks: list = [None] * n_paths
-    if path is None or not Path(path).exists():
-        return excluded, masks
-    with h5py.File(path, "r") as f:
-        if GROUP not in f:
-            return excluded, masks
-        g = f[GROUP]
-        if "excluded_trials" in g:
-            grid = np.asarray(g["excluded_trials"][()]).T.astype(bool)
-            if grid.shape == excluded.shape:
-                excluded = grid
-        for d in range(n_paths):
-            name = f"Path{d + 1}/exclusion_mask"
-            if name in g:
-                m = np.asarray(g[name][()]).T.astype(bool)
-                masks[d] = m if m.any() else None
-    return excluded, masks

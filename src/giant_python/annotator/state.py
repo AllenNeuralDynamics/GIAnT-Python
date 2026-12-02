@@ -1,11 +1,10 @@
-"""The annotator's editable state: ROIs, exclusion zones and trial marks.
+"""The annotator's editable state: the ROIs.
 
 The state is a JSON-serializable dict::
 
     {"version": 1,
      "paths": [{"rois": [{"kind": "soma", "label": "soma1",
-                          "points": [[x, y], ...]}, ...]}, ...],
-     "trials": {"12": {"paths": [1, 2], "reasons": ["dim"], "note": ""}}}
+                          "points": [[x, y], ...]}, ...]}, ...]}
 
 ``paths`` has one entry per imaging path, in order. A ROI is a polygon
 with ``points`` ``[x, y]`` (column, row) in image coordinates in which
@@ -16,11 +15,11 @@ anchor trial's (:mod:`.files`). ``kind`` is
 
 * ``'soma'``: SILo seeds no sources inside and extracts a trace (the label
   contains ``soma`` in any case, which is how SILo recognizes a soma);
-* ``'roi'``: SILo extracts a trace;
-* ``'exclude'``: an exclusion zone, to be left out of source finding.
+* ``'roi'``: SILo extracts a trace.
 
-``trials`` maps a one-based trial number to the one-based paths on which
-the trial is marked bad, with reasons and a note.
+Earlier versions also kept exclusion zones (ROIs of kind ``'exclude'``)
+and marks of bad trials (``trials``). They did not improve source finding
+and were removed; :func:`clean_state` drops them from an old state.
 """
 
 from __future__ import annotations
@@ -32,10 +31,10 @@ from typing import Optional
 import numpy as np
 
 STATE_VERSION = 1
-KINDS = ("soma", "roi", "exclude")
-REASONS = ("dim", "blurry / focus", "motion", "artifact", "other")
-_PREFIX = {"soma": "soma", "roi": "roi", "exclude": "exclude"}
-_DEFAULT = re.compile(r"(soma|roi|exclude)\d+", re.IGNORECASE)
+KINDS = ("soma", "roi")
+_REMOVED_KINDS = ("exclude",)  # exclusion zones of earlier versions
+_PREFIX = {"soma": "soma", "roi": "roi"}
+_DEFAULT = re.compile(r"(soma|roi)\d+", re.IGNORECASE)
 MAX_POINTS = 2000
 MAX_TEXT = 500
 
@@ -45,7 +44,6 @@ def empty_state(n_paths: int) -> dict:
     return {
         "version": STATE_VERSION,
         "paths": [{"rois": []} for _ in range(n_paths)],
-        "trials": {},
     }
 
 
@@ -55,7 +53,7 @@ def _label(kind: str, label, taken: set) -> str:
     The given label is kept if it is free. A soma's label that does not say
     so gets ``soma`` in front (SILo knows a soma by its label). Without a
     label, or when a default label such as ``soma1`` is taken, the next
-    free default of the kind is used (``soma1``, ``roi2``, ``exclude1``);
+    free default of the kind is used (``soma1``, ``roi2``);
     another taken label gets a number after it.
     """
     text = str(label or "").strip()[:MAX_TEXT]
@@ -88,18 +86,18 @@ def _points(raw) -> Optional[list]:
     return [[round(float(x), 3), round(float(y), 3)] for x, y in pts]
 
 
-def clean_state(obj, n_paths: int, n_trials: int) -> dict:  # noqa: C901
-    """A state made valid: unknown fields dropped, labels fitted to their
-    kind and made unique over the whole session (so that a soma of one
-    path is never taken for a soma of the other), marks limited to
-    existing trials and paths.
+def clean_state(obj, n_paths: int) -> dict:
+    """A state made valid: unknown fields dropped (among them the
+    exclusion zones and trial marks of earlier versions), labels fitted to
+    their kind and made unique over the whole session (so that a soma of
+    one path is never taken for a soma of the other).
 
     Parameters
     ----------
     obj : dict
         A state as the page sends it or as a file holds it.
-    n_paths, n_trials : int
-        The session's paths and trials.
+    n_paths : int
+        The session's paths.
 
     Returns
     -------
@@ -119,6 +117,8 @@ def clean_state(obj, n_paths: int, n_trials: int) -> dict:  # noqa: C901
     for d in range(min(n_paths, len(paths))):
         for roi in (paths[d] or {}).get("rois") or []:
             kind = str(roi.get("kind", "roi"))
+            if kind in _REMOVED_KINDS:
+                continue
             if kind not in KINDS:
                 raise ValueError(f"unknown ROI kind {kind!r}")
             pts = _points(roi.get("points"))
@@ -132,46 +132,7 @@ def clean_state(obj, n_paths: int, n_trials: int) -> dict:  # noqa: C901
             out["paths"][d]["rois"].append(
                 {"kind": kind, "label": label, "points": pts}
             )
-    for key, mark in (obj.get("trials") or {}).items():
-        try:
-            t = int(key)
-        except (TypeError, ValueError):
-            continue
-        if not 1 <= t <= n_trials or not isinstance(mark, dict):
-            continue
-        which = sorted(
-            {
-                int(p)
-                for p in mark.get("paths") or []
-                if isinstance(p, (int, float))
-                and not isinstance(p, bool)
-                and math.isfinite(p)
-                and 1 <= int(p) <= n_paths
-            }
-        )
-        reasons = [
-            str(r)[:MAX_TEXT] for r in mark.get("reasons") or [] if str(r)
-        ]
-        note = str(mark.get("note") or "")[:MAX_TEXT]
-        if which:
-            out["trials"][str(t)] = {
-                "paths": which,
-                "reasons": reasons,
-                "note": note,
-            }
     return out
-
-
-def excluded_trials(state: dict, n_paths: int, n_trials: int) -> np.ndarray:
-    """The trial marks as a grid: True where a trial is marked bad on a
-    path, shape ``(paths, trials)``."""
-    grid = np.zeros((n_paths, n_trials), bool)
-    for key, mark in state.get("trials", {}).items():
-        t = int(key) - 1
-        for p in mark.get("paths", []):
-            if 0 <= p - 1 < n_paths and 0 <= t < n_trials:
-                grid[p - 1, t] = True
-    return grid
 
 
 def polygon_mask(points, shape: tuple) -> np.ndarray:

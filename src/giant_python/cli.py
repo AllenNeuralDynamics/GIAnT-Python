@@ -402,15 +402,14 @@ def _cmd_view(args: argparse.Namespace) -> int:
 
 
 def _add_annotate_raster_command(subparsers) -> None:
-    """``giant annotate-raster``: ROIs and trial marks of a raster session."""
+    """``giant annotate-raster``: soma and plain ROIs of a raster session."""
     from .annotator.server import add_arguments
 
     annotate = subparsers.add_parser(
         "annotate-raster",
-        help="Draw soma ROIs, plain ROIs and exclusion zones and mark bad "
-        "trials of a registered raster session in the browser, on images "
-        "of the whole session; writes the annotations.h5 that giant silo "
-        "reads.",
+        help="Draw soma ROIs and plain ROIs of a registered raster session "
+        "in the browser, on images of the whole session; writes the "
+        "annotations.h5 that giant silo reads.",
     )
     add_arguments(annotate)
 
