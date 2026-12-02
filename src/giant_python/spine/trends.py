@@ -479,32 +479,55 @@ def _perm_p(
     return [(1 + h) / (n_perm + 1) for h in hits]
 
 
+def _perm_job(args):
+    """:func:`_perm_p` of one source (a pool task)."""
+    return _perm_p(*args)
+
+
 def _permute(
-    out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progress
+    out,
+    idx,
+    x,
+    resid,
+    seed,
+    n_perm,
+    blocks,
+    max_brief,
+    workers,
+    progress,
+    pool=None,
 ) -> None:
     """Fill ``out``'s step, brief and resid p-values of the sources ``idx``
-    (rows of ``x`` and ``resid``), in threads (numpy releases the GIL)."""
+    (rows of ``x`` and ``resid``): in ``pool`` (worker processes) when
+    given, else in ``workers`` threads (numpy releases the GIL)."""
     import os
     from concurrent.futures import ThreadPoolExecutor
 
-    if workers is None:
-        workers = min(8, os.cpu_count() or 1)
+    from .parallel import ordered_map
+
     names = ("step", "brief", "resid")
 
-    def one(j):
-        """p-values of the j-th tested source."""
+    def task(j):
+        """The arguments of the j-th tested source's p-values."""
         s = idx[j]
         t_obs = [out[f"{nm}_t"][s] for nm in names]
-        return _perm_p(
-            x[j], resid[j], t_obs, seed, s, n_perm, blocks, max_brief
-        )
+        return (x[j], resid[j], t_obs, seed, s, n_perm, blocks, max_brief)
 
-    with ThreadPoolExecutor(max(1, int(workers))) as pool:
-        for j, ps in enumerate(pool.map(one, range(idx.size))):
+    def store(results):
+        """Put each source's p-values in ``out``."""
+        for j, ps in enumerate(results):
             for nm, pv in zip(names, ps):
                 out[f"{nm}_p"][idx[j]] = pv
             if progress is not None:
                 progress(j + 1, idx.size)
+
+    if pool is not None:
+        store(ordered_map(pool, _perm_job, (task(j) for j in range(idx.size))))
+        return
+    if workers is None:
+        workers = min(8, os.cpu_count() or 1)
+    with ThreadPoolExecutor(max(1, int(workers))) as threads:
+        store(threads.map(lambda j: _perm_job(task(j)), range(idx.size)))
 
 
 def trend_tests(
@@ -520,6 +543,7 @@ def trend_tests(
     unknown_consecutive: bool = True,
     blocks=None,
     min_change: float = 0.1,
+    pool=None,
 ) -> dict:
     """The step, brief and beyond-trend tests of every source.
 
@@ -556,6 +580,10 @@ def trend_tests(
     min_change : float
         Smallest relative change beyond the shared trend that makes a call
         (``call``), in [0, 1).
+    pool : concurrent.futures.Executor, optional
+        Worker processes for the permutations, one source per task
+        (:func:`~giant_python.spine.parallel.make_pool`), used instead of
+        ``workers`` threads; the result does not depend on it.
 
     Returns
     -------
@@ -628,6 +656,7 @@ def trend_tests(
                 max_brief,
                 workers,
                 progress,
+                pool,
             )
     counts = {}
     for name in ("step", "brief", "resid"):

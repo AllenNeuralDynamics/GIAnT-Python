@@ -30,6 +30,7 @@ import numpy as np
 from ..extraction.raster.alignment import interp2_linear
 from ..extraction.raster.baseline_map import baseline_file
 from ..extraction.raster.trial import discard_frames
+from .parallel import ordered_map
 
 ALIGNMENT_SUFFIX = "_ALIGNMENTDATA.h5"
 
@@ -184,11 +185,17 @@ def to_consensus(
     ndarray of float64, shape ``shape``
         NaN outside the image or next to NaN.
     """
+    rows, cols = trial_map.grid_coords(trial, tuple(shape))
+    return _resample(image, rows, cols, shape)
+
+
+def _resample(image: np.ndarray, rows, cols, shape) -> np.ndarray:
+    """:func:`to_consensus` with the trial's grid positions ``(rows,
+    cols)`` already computed."""
     canvas = np.full(tuple(shape), np.nan)
     h = min(shape[0], image.shape[0])
     w = min(shape[1], image.shape[1])
     canvas[:h, :w] = image[:h, :w]
-    rows, cols = trial_map.grid_coords(trial, tuple(shape))
     return interp2_linear(canvas, rows, cols)
 
 
@@ -248,6 +255,7 @@ def network_f0_stack(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
     progress=None,
+    pool=None,
 ) -> F0Stack:
     """Per-trial F0 images of one path from the network's baselines.
 
@@ -267,7 +275,11 @@ def network_f0_stack(
     align_hz, trim_s, motion_thresh, discard_initial_s : float
         See :func:`kept_frames`.
     progress : callable, optional
-        Called with ``(trial, n_trials, stem)`` before each trial.
+        Called with ``(trial, n_trials, stem)`` as each trial is done.
+    pool : concurrent.futures.Executor, optional
+        Workers that average the trials' baselines (one trial per task;
+        :func:`~giant_python.spine.parallel.make_pool`); the images do not
+        depend on it.
 
     Returns
     -------
@@ -286,24 +298,24 @@ def network_f0_stack(
         "discard_initial_s": float(discard_initial_s),
     }
     aligned = np.asarray(trial_map.aligned, bool)  # scans every map
+    jobs = _trial_files(baseline_dir, moco_dir, stems, aligned)
+    settings = (align_hz, trim_s, motion_thresh, discard_initial_s)
+
+    def job(t):
+        """The worker's task of trial ``t``."""
+        rows, cols = trial_map.grid_coords(t, tuple(shape))
+        return jobs[t] + (settings, rows, cols, tuple(shape))
+
+    done = ordered_map(pool, _trial_image, (job(t) for t in jobs))
     for t, stem in enumerate(stems):
+        if t not in jobs:
+            if progress is not None:
+                progress(t, n, stem)
+            continue
+        bpath, apath = jobs[t]
+        images[t], used, keep = next(done)
         if progress is not None:
             progress(t, n, stem)
-        if stem is None or not aligned[t]:
-            continue
-        bpath = baseline_file(baseline_dir, stem)
-        apath = Path(moco_dir) / f"{stem}{ALIGNMENT_SUFFIX}"
-        if not bpath.is_file() or not apath.is_file():
-            continue
-        keep = kept_frames(
-            read_rec_neg_err(apath),
-            align_hz,
-            trim_s,
-            motion_thresh,
-            discard_initial_s,
-        )
-        mean, used = baseline_trial_mean(bpath, keep)
-        images[t] = to_consensus(mean, trial_map, t, shape)
         n_frames[t] = used
         untrimmed[t] = used > 0 and trim_dropped(keep, n_trim)
         inputs[t] = {
@@ -311,12 +323,44 @@ def network_f0_stack(
             "alignment": file_identity(apath),
         }
         if "checkpoint" not in attrs:
-            with h5py.File(bpath, "r") as f:
-                for key in ("checkpoint", "step", "precision"):
-                    if key in f.attrs:
-                        v = f.attrs[key]
-                        attrs[key] = v.item() if hasattr(v, "item") else v
+            _network_attrs(bpath, attrs)
     return F0Stack(images, n_frames, untrimmed, inputs, attrs)
+
+
+def _network_attrs(bpath, attrs: dict) -> None:
+    """Add a baseline file's network attributes (checkpoint, step,
+    precision) to ``attrs``."""
+    with h5py.File(bpath, "r") as f:
+        for key in ("checkpoint", "step", "precision"):
+            if key in f.attrs:
+                v = f.attrs[key]
+                attrs[key] = v.item() if hasattr(v, "item") else v
+
+
+def _trial_files(baseline_dir, moco_dir, stems, aligned) -> dict:
+    """Trial to ``(baseline file, alignment file)`` of the trials that have
+    a stem, a map and both files."""
+    jobs = {}
+    for t, stem in enumerate(stems):
+        if stem is None or not aligned[t]:
+            continue
+        bpath = baseline_file(baseline_dir, stem)
+        apath = Path(moco_dir) / f"{stem}{ALIGNMENT_SUFFIX}"
+        if bpath.is_file() and apath.is_file():
+            jobs[t] = (bpath, apath)
+    return jobs
+
+
+def _trial_image(job) -> tuple[np.ndarray, int, np.ndarray]:
+    """One trial's F0 image in the consensus frame (a pool task): ``job`` is
+    ``(baseline file, alignment file, (align_hz, trim_s, motion_thresh,
+    discard_initial_s), grid rows, grid cols, shape)``. Returns the image
+    (float32), the frames averaged and the kept-frame flags."""
+    bpath, apath, settings, rows, cols, shape = job
+    keep = kept_frames(read_rec_neg_err(apath), *settings)
+    mean, used = baseline_trial_mean(bpath, keep)
+    image = _resample(mean, rows, cols, shape).astype(np.float32)
+    return image, used, keep
 
 
 def stack_key(*parts) -> str:

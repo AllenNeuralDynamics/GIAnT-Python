@@ -176,7 +176,11 @@ def add_spine_commands(subparsers) -> None:
         "--workers",
         type=int,
         default=None,
-        help="Threads for the permutations (default: up to 8).",
+        help=(
+            "Worker processes for the network's per-trial F0 images and "
+            "the permutations (default: up to 8; results do not depend on "
+            "it)."
+        ),
     )
     images = sub.add_parser(
         "images",

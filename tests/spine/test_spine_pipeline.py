@@ -733,3 +733,41 @@ def test_default_image_needs_finite_sizes(tmp_path):
     assert np.isnan(p["normalized"]["sources"]["f0_silo_ch1"]).all()
     assert p["primary_image"] == "mean_ch1"
     assert rep["paths"][1]["calls"]["image"] == "mean_ch1"
+
+
+@pytest.mark.processes
+def test_worker_processes_give_the_same_product(session, tmp_path):
+    """Worker processes (F0 images and permutations) give the product of
+    one process, dataset by dataset and bit for bit."""
+    import h5py
+
+    reps = {
+        w: make_spine_summary(
+            session["run"],
+            session["table"],
+            tmp_path / f"w{w}",
+            baseline_dir=session["baselines"],
+            moco_dir=session["moco"],
+            trim_s=0.1,
+            n_perm=300,
+            workers=w,
+        )
+        for w in (1, 2)
+    }
+
+    def datasets(path):
+        """Every dataset of a file, as bytes."""
+        out = {}
+        with h5py.File(path, "r") as f:
+            f.visititems(
+                lambda n, o: (
+                    out.__setitem__(n, o[()].tobytes())
+                    if isinstance(o, h5py.Dataset) and o.dtype.kind != "O"
+                    else None
+                )
+            )
+        return out
+
+    a, b = (datasets(reps[w]["output"]) for w in (1, 2))
+    assert a.keys() == b.keys() and len(a) > 50
+    assert [k for k in a if a[k] != b[k]] == []

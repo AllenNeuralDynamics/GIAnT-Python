@@ -258,3 +258,38 @@ def test_trim_dropped_flags_untrimmed_trials():
     keep = kept_frames(rne, 10.0, trim_s=1.0)  # 10 + 10 frames: nothing left
     assert keep.all() and trim_dropped(keep, 10)
     assert not trim_dropped(keep, 0)
+
+
+def test_network_f0_stack_is_the_same_with_a_pool(tmp_path):
+    """Trials averaged by a pool's workers (here threads; the readout uses
+    processes) give the stack made here, bit for bit, in order, with the
+    progress of every trial."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from giant_python.spine.parallel import LazyPool
+
+    s = syn.make_session(tmp_path)
+    affine = np.zeros((syn.N_TRIALS, 2, 3))
+    affine[:, :, :2] = np.eye(2)
+    affine[:, 0, 2] = [dr for dr, _ in syn.SHIFTS]
+    affine[:, 1, 2] = [dc for _, dc in syn.SHIFTS]
+    stems = [f"E1T{t + 1}DMD1" for t in range(syn.N_TRIALS)]
+    stems[1] = None
+    args = (s["baselines"], s["moco"], stems, TrialMap(affine))
+    ref = network_f0_stack(*args, (syn.H, syn.W), trim_s=0.1)
+    seen = []
+    with ThreadPoolExecutor(3) as pool:
+        got = network_f0_stack(
+            *args,
+            (syn.H, syn.W),
+            trim_s=0.1,
+            pool=pool,
+            progress=lambda t, n, stem: seen.append(t),
+        )
+    one = network_f0_stack(*args, (syn.H, syn.W), trim_s=0.1, pool=LazyPool(1))
+    for st in (got, one):
+        assert st.images.tobytes() == ref.images.tobytes()
+        np.testing.assert_array_equal(st.n_frames, ref.n_frames)
+        np.testing.assert_array_equal(st.untrimmed, ref.untrimmed)
+        assert st.inputs == ref.inputs and st.attrs == ref.attrs
+    assert seen == list(range(syn.N_TRIALS))
