@@ -1038,7 +1038,10 @@ def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
 
 def _path_plan(session: SiloSession, params: SiloParams, plans: dict, d):
     """Path ``d``'s plan, user-ROI masks and settings hash, read and
-    checked against the settings once (kept in ``plans``)."""
+    checked against the settings once (kept in ``plans``). The plan's
+    per-trial image stacks stay in the file (``read_plan(...,
+    trial_images=False)``): a trial's aligned mean image is read when the
+    trial is loaded."""
     from ..extraction.raster.plan import read_plan
 
     if d not in plans:
@@ -1051,7 +1054,7 @@ def _path_plan(session: SiloSession, params: SiloParams, plans: dict, d):
             "baseline_source",
         )
         plans[d] = (
-            read_plan(f),
+            read_plan(f, trial_images=False),
             read_user_rois(f)[1],
             _attr(f, "settings_hash"),
         )

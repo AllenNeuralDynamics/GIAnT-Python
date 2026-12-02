@@ -420,3 +420,29 @@ def test_solver_processes_start_with_their_threads():
             assert pool.submit(os.getenv, name).result() == "3"
     finally:
         pool.shutdown()
+
+
+def test_plan_without_trial_images(tmp_path, fake):
+    """A plan read without its per-trial image stacks gives each trial's
+    aligned mean image from the file, equal to the whole stack's, and
+    everything else the prepare stage uses."""
+    from giant_python.extraction.raster.plan import TrialStack, read_plan
+
+    session = _planned(tmp_path / "s")
+    f = session.plan_file(0)
+    full = read_plan(f)
+    light = read_plan(f, trial_images=False)
+    assert isinstance(light.mean_aligned, TrialStack)
+    assert light.mean_aligned.shape == full.mean_aligned.shape
+    assert len(light.mean_aligned) == stages.N_TRIALS
+    for t in range(stages.N_TRIALS):
+        got = light.mean_aligned[t]
+        assert got.dtype == full.mean_aligned.dtype
+        np.testing.assert_array_equal(got, full.mean_aligned[t])
+    assert light.mean_ims is None and light.act_ims is None
+    assert light.act_aligned is None
+    np.testing.assert_array_equal(light.sel, full.sel)
+    np.testing.assert_array_equal(light.valid_trials, full.valid_trials)
+    np.testing.assert_array_equal(light.mean_im, full.mean_im)
+    assert len(light.groups) == len(full.groups) == silo.plan_subproblems(f)
+    assert light.params == full.params and light.shape == full.shape
