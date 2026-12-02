@@ -529,7 +529,8 @@ def test_unguarded_script_runs_once(tmp_path):
     ``if __name__ == "__main__":``, runs once: its workers, which import
     the script again, end at their own attempt to start workers instead
     of refitting here and running the rest of the script (starts a Python
-    process, which starts 2 more)."""
+    process, which starts 2 more). The script's process is told that its
+    workers could not be started and refits in itself."""
     import subprocess
     import sys
 
@@ -544,12 +545,15 @@ def test_unguarded_script_runs_once(tmp_path):
         "class Layout:\n"
         "    def refine(self, s_t, template, d):\n"
         "        return d + s_t.sum()\n"
-        "warnings.simplefilter('ignore')\n"
-        "with alignment._TrialRefiner(Layout(), 2) as r:\n"
-        "    out = r.refine(np.ones((8, 2, 4)), np.ones(2),\n"
-        "                   np.zeros((8, 2, 3)), np.arange(8))\n"
+        "alignment.blas_threads = lambda: {'lib': 2}\n"
+        "with warnings.catch_warnings(record=True) as got:\n"
+        "    warnings.simplefilter('always')\n"
+        "    with alignment._TrialRefiner(Layout(), 2) as r:\n"
+        "        out = r.refine(np.ones((8, 2, 4)), np.ones(2),\n"
+        "                       np.zeros((8, 2, 3)), np.arange(8))\n"
+        "told = sum('could not be started' in str(w.message) for w in got)\n"
         f"with open({str(done)!r}, 'a') as f:\n"
-        "    f.write(f'{out.shape}\\n')\n"
+        "    f.write(f'{out.shape} {told}\\n')\n"
     )
     src = os.path.dirname(os.path.dirname(giant_python.__file__))
     env = dict(os.environ, PYTHONPATH=src, OPENBLAS_NUM_THREADS="2")
@@ -561,7 +565,8 @@ def test_unguarded_script_runs_once(tmp_path):
         timeout=300,
     )
     assert run.returncode == 0, run.stderr[-2000:]
-    assert done.read_text().splitlines() == ["(8, 2, 3)"]
+    # once, in the script's own process, after its failed start
+    assert done.read_text().splitlines() == ["(8, 2, 3) 1"]
 
 
 def test_a_failed_refit_cancels_those_still_waiting():

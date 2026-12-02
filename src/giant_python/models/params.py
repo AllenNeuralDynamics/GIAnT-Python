@@ -1521,7 +1521,9 @@ class SiloExecution:
         more, ``silo.run_silo`` plans each path in a process of its own and
         ``silo.plan`` plans the paths in up to this many processes (one
         path: in this one), and each path's patchwise alignment refits
-        its trials in up to 8 more (``silo.refine_workers``).
+        its trials in up to 8 more (``silo.refine_workers``; for a single
+        path planned by ``silo.plan`` only with its
+        ``workers_from_here``, which ``giant silo-plan`` sets).
     solver_workers : int
         Processes that solve subproblems at once.
     solver_threads : int

@@ -316,7 +316,7 @@ def spawn_pool(
     Parameters
     ----------
     workers : int
-        Worker processes.
+        Worker processes (a positive integer, else ValueError).
     env : dict
         Variables (names and string values) the workers start with.
     initializer, initargs
@@ -333,7 +333,7 @@ def spawn_pool(
     import multiprocessing
     import time
 
-    workers = pool_workers(max(1, int(workers)))
+    workers = pool_workers(check_workers(workers))
     ctx = multiprocessing.get_context("spawn")
     barrier = ctx.Barrier(workers)
     with _START_LOCK:

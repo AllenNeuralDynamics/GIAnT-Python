@@ -995,6 +995,19 @@ def test_forked_child_gets_a_free_start_lock():
     assert os.waitstatus_to_exitcode(status) == 0
 
 
+@pytest.mark.parametrize("bad", [0, -1, 2.5, True])
+def test_pool_size_must_be_a_positive_integer(bad):
+    """A pool of no, or not a whole number of, workers is refused before
+    anything starts."""
+    from giant_python import parallel
+    from giant_python.pipeline import silo_session
+
+    with pytest.raises(ValueError, match="workers"):
+        parallel.spawn_pool(bad, {})
+    with pytest.raises(ValueError, match="workers"):
+        silo_session.make_pool(bad, 1)
+
+
 def test_pool_starts_without_a_blas_report(monkeypatch):
     """A worker whose BLAS thread counts cannot be read reports None and
     the start goes on; a count threadpoolctl gives as None is "cannot be
@@ -1104,6 +1117,18 @@ def test_plan_stage_processes(tmp_path, fake, monkeypatch, workers):
     threads = max(1, (os.cpu_count() or 1) // N_PATHS)
     assert calls == [(min(workers, N_PATHS), True)]
     assert refits == [1 if workers == 1 else min(8, threads)] * N_PATHS
+    # a single path is planned here: refit workers only when asked for
+    # (as the silo-plan command does)
+    del refits[:]
+    one = min(8, os.cpu_count() or 1)
+    ex.overwrite = True
+    silo.plan(s, PARAMS, ex, paths=[0], seeds=_seeds(s, tmp_path))
+    silo.plan(s, PARAMS, ex, [0], _seeds(s, tmp_path), workers_from_here=True)
+    assert refits == [1, 1 if workers == 1 else one]
+    planned = []
+    monkeypatch.setattr(silo, "plan", lambda *a, **kw: planned.append(kw))
+    assert main(["silo-plan", str(s.table_path)]) == 0
+    assert planned == [{"workers_from_here": True}]
 
 
 @pytest.mark.parametrize("workers", [1, 2])

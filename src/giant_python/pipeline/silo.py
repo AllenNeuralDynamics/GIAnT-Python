@@ -783,15 +783,17 @@ def plan(
     execution: Optional[SiloExecution] = None,
     paths: Optional[Iterable[int]] = None,
     seeds: Optional[list] = None,
+    workers_from_here: bool = False,
 ) -> list:
     """Stage ``plan`` for several paths (in parallel processes).
 
     With ``execution.workers`` 1 the paths are planned here, one after
     another, without child processes. With more, the paths are planned in
     a pool of up to ``execution.workers`` processes (a process plans more
-    than one path when there are fewer; one path is planned here), and
-    each path's patchwise alignment refits its trials in up to
-    :data:`REFINE_WORKERS` more (:func:`refine_workers`).
+    than one path when there are fewer), and each path's patchwise
+    alignment refits its trials in up to :data:`REFINE_WORKERS` more
+    (:func:`refine_workers`). A single path is planned here, and then
+    starts no process either unless ``workers_from_here`` is set.
 
     Parameters
     ----------
@@ -799,6 +801,14 @@ def plan(
         Zero-based paths (default: all).
     seeds : list of (ndarray or None), optional
         Per path, seeds to use instead of seeding (``read_seeds``).
+    workers_from_here : bool
+        Whether a single path, which is planned in this process, may
+        start the refit workers from it. False by default, so that a call
+        that plans one path starts no process, as before there were refit
+        workers; ``giant silo-plan`` sets it. A script that sets it must
+        call this under ``if __name__ == "__main__":`` (the workers are
+        spawned and import the script), as one that plans several paths
+        with several workers must.
 
     Returns
     -------
@@ -818,8 +828,11 @@ def plan(
         for d in paths
     ]
     threads = max(1, (os.cpu_count() or 1) // max(1, len(jobs)))
+    refits = refine_workers(threads, ex.workers)
+    if len(jobs) == 1 and not workers_from_here:
+        refits = 1  # planned here: no process unless asked for
     for job in jobs:
-        job["refine_workers"] = refine_workers(threads, ex.workers)
+        job["refine_workers"] = refits
     # idle BLAS threads sleep: the plan's many small calls left 64 threads
     # per path spinning (the thread count is kept: it can change the seeds'
     # last bits)

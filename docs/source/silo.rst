@@ -507,7 +507,9 @@ With ``--workers 1`` the plan stage runs in the calling process and starts
 no child processes. With more, ``giant silo`` plans each path in a process
 of its own; ``silo-plan`` plans several paths in a pool of up to
 ``--workers`` processes (so with fewer workers than paths a process plans
-more than one path) and a single path in the calling process. The
+more than one path) and a single path in the calling process (a Python
+call of ``silo.plan`` for a single path starts the refit processes below
+only with ``workers_from_here=True``, which ``giant silo-plan`` sets). The
 patchwise alignment then refits each round's trials, and the halves', in
 up to 8 more processes per path (at most one per 4 trials), each holding a
 copy of the field matrix (fit pixels x patches). They start only when they

@@ -664,6 +664,7 @@ def run_silo_command(args: argparse.Namespace) -> int:  # noqa: C901
                 ex,
                 None if paths is None else [p - 1 for p in paths],
                 seeds,
+                workers_from_here=True,
             )
         )
     elif args.command == "silo-prepare":
