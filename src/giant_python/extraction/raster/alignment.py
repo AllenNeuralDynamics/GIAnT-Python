@@ -1714,12 +1714,12 @@ class _TrialRefiner:
     libraries use different numbers, a worker's differs, this process is
     daemonic, or the workers cannot be started (then with a warning), the
     workers are stopped and the trials are refit here. Each refit runs
-    under this process's numpy error handling (``np.geterr()``; here, and without
-    starting workers, when that calls a function, writes to a log
-    object or prints), and the warnings it gives are issued here, before the
-    exception it ends with, if any. The workers'
-    idle BLAS threads sleep at once
-    (:data:`~giant_python.parallel.BLAS_IDLE`), which changes no result.
+    under this process's numpy error handling (``np.geterr()``; here, and
+    without starting workers, when that calls a function, writes to a log
+    object or prints), and the warnings it gives are issued here, before
+    the exception it ends with, if any. The workers' idle BLAS threads
+    sleep at once (:data:`~giant_python.parallel.BLAS_IDLE`), which
+    changes no result.
 
     Each worker holds the layout (its field matrix: fit pixels x centres,
     8 bytes each, and the pixels' coordinates) and, while it refits a
