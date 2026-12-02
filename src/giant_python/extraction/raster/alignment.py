@@ -1660,18 +1660,15 @@ class _TrialRefiner:
     image, the round's template, its own centre displacements and the
     layout, so the trials can be refit at once. The workers are spawned
     (not forked: a forked worker inherits this process's numerical
-    libraries and their threads) with one thread each for those libraries
-    and get the layout once; a task carries one trial's image, the
-    template and its displacements. The refits do the same arithmetic in a
-    worker as here. Used as a context manager (the workers stop at its
-    end).
+    libraries and their threads) and get the layout once; a task carries
+    one trial's image, the template and its displacements. They inherit
+    this process's environment, so their BLAS uses the same number of
+    threads as here: a refit's last bits can depend on it (the split of a
+    product between threads), and the refits are then the same as here.
+    Their idle BLAS threads sleep at once (``OPENBLAS_THREAD_TIMEOUT``),
+    which changes no result. Used as a context manager (the workers stop at
+    its end).
     """
-
-    _THREAD_VARS = (
-        "OMP_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "OPENBLAS_NUM_THREADS",
-    )
 
     def __init__(self, lay, workers: int = 1) -> None:
         """The layout and the number of workers (1: no workers)."""
@@ -1686,9 +1683,8 @@ class _TrialRefiner:
             import os
             from concurrent.futures import ProcessPoolExecutor
 
-            saved = {k: os.environ.get(k) for k in self._THREAD_VARS}
-            for k in self._THREAD_VARS:
-                os.environ[k] = "1"
+            saved = os.environ.get("OPENBLAS_THREAD_TIMEOUT")
+            os.environ["OPENBLAS_THREAD_TIMEOUT"] = "4"
             try:
                 self.pool = ProcessPoolExecutor(
                     max_workers=self.workers,
@@ -1698,11 +1694,10 @@ class _TrialRefiner:
                 )
                 list(self.pool.map(_refiner_started, range(self.workers)))
             finally:
-                for k, v in saved.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
+                if saved is None:
+                    os.environ.pop("OPENBLAS_THREAD_TIMEOUT", None)
+                else:
+                    os.environ["OPENBLAS_THREAD_TIMEOUT"] = saved
         return self
 
     def __exit__(self, *exc) -> None:
