@@ -1757,7 +1757,11 @@ class _TrialRefiner:
         cannot import, such as a script read from standard input, or no
         more processes), warn, and the trials are refit here. A daemonic
         process (a ``multiprocessing.Pool`` worker) may not have
-        children: none are started there."""
+        children: none are started there. In a spawned process that is
+        still importing its main module (the worker of a script that
+        starts processes outside ``if __name__ == "__main__":``) the
+        standard library's error is raised as it is, so that such a
+        worker ends instead of running the caller's script again."""
         import multiprocessing
 
         self._tried = True
@@ -1778,6 +1782,8 @@ class _TrialRefiner:
                 self.workers, env, _refiner_init, (self.lay,)
             )
         except (OSError, RuntimeError) as exc:
+            if getattr(multiprocessing.current_process(), "_inheriting", 0):
+                raise
             warnings.warn(
                 "the patchwise alignment's worker processes could not be "
                 f"started ({type(exc).__name__}: {exc}); the trials are "

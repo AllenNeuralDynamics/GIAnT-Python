@@ -497,25 +497,71 @@ def test_refits_stay_here_when_workers_cannot_start(monkeypatch, where):
     start warns."""
     from concurrent.futures.process import BrokenProcessPool
 
-    def failing(*args, **kw):
-        """A probe or a start that fails (in a daemonic process as a
-        real start does)."""
-        if where == "daemon":
-            raise AssertionError("daemonic processes may not have children")
-        raise OSError("no") if where == "probe" else BrokenProcessPool("no")
+    starts = []
+
+    def probe():
+        """A probe that fails, or a readable thread count."""
+        if where == "probe":
+            raise OSError("no")
+        return {"lib": 2}
+
+    def start(*args, **kw):
+        """A start that fails."""
+        starts.append(args)
+        raise BrokenProcessPool("no")
 
     if where == "daemon":
         monkeypatch.setattr(multiprocessing.current_process(), "daemon", True)
-    name = "blas_threads" if where == "probe" else "spawn_pool"
-    monkeypatch.setattr(alignment_mod, name, failing)
+    monkeypatch.setattr(alignment_mod, "blas_threads", probe)
+    monkeypatch.setattr(alignment_mod, "spawn_pool", start)
     s = np.arange(24.0).reshape(3, 2, 4) + 1
     with warnings.catch_warnings(record=True) as got:
         warnings.simplefilter("always")
         out, r = _refit(2, s)
     told = [w for w in got if "could not be started" in str(w.message)]
-    assert len(told) == (where == "start")
+    assert len(starts) == len(told) == (where == "start")
     assert r.pool is None and r.in_workers == 0
     assert out.tobytes() == _refit(1, s)[0].tobytes()
+
+
+def test_unguarded_script_runs_once(tmp_path):
+    """A script that refits with workers at its top level, outside
+    ``if __name__ == "__main__":``, runs once: its workers, which import
+    the script again, end at their own attempt to start workers instead
+    of refitting here and running the rest of the script (starts a Python
+    process, which starts 2 more)."""
+    import subprocess
+    import sys
+
+    import giant_python
+
+    script = tmp_path / "script.py"
+    done = tmp_path / "done.txt"
+    script.write_text(
+        "import warnings\n"
+        "import numpy as np\n"
+        "from giant_python.extraction.raster import alignment\n"
+        "class Layout:\n"
+        "    def refine(self, s_t, template, d):\n"
+        "        return d + s_t.sum()\n"
+        "warnings.simplefilter('ignore')\n"
+        "with alignment._TrialRefiner(Layout(), 2) as r:\n"
+        "    out = r.refine(np.ones((8, 2, 4)), np.ones(2),\n"
+        "                   np.zeros((8, 2, 3)), np.arange(8))\n"
+        f"with open({str(done)!r}, 'a') as f:\n"
+        "    f.write(f'{out.shape}\\n')\n"
+    )
+    src = os.path.dirname(os.path.dirname(giant_python.__file__))
+    env = dict(os.environ, PYTHONPATH=src, OPENBLAS_NUM_THREADS="2")
+    run = subprocess.run(
+        [sys.executable, str(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert done.read_text().splitlines() == ["(8, 2, 3)"]
 
 
 def test_a_failed_refit_cancels_those_still_waiting():
