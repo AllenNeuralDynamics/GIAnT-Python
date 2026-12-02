@@ -1296,3 +1296,42 @@ def test_leading_svd_and_nansvd_with_no_components():
     d[rng.random(d.shape) < 0.05] = np.nan
     u, s, v, _ = td.nansvd(d, 0, 10, 0.33)
     assert u.shape == (100, 0) and s.shape == (0,) and v.shape == (150, 0)
+
+
+def test_leading_svd_accuracy_over_conditioning_and_types():
+    """From well-conditioned data down to a third singular value 1e-6 of
+    the first, the three leading components reconstruct what the full
+    SVD's do, to 1e-10 of the largest singular value (1e-14 while the third
+    is at least 1e-3 of the first); below 1e-7 and for float32 data the
+    full SVD is used, so the result is numpy's exactly."""
+    from giant_python.extraction.raster import trial_data as td
+
+    rng = np.random.default_rng(7)
+    q_u, _ = np.linalg.qr(rng.standard_normal((400, 400)))
+    q_v, _ = np.linalg.qr(rng.standard_normal((300, 300)))
+
+    def data(third):
+        """400 x 300 with singular values 1, 3 * third, third, then less."""
+        tail = third * 0.5 * rng.random(297)
+        s_true = np.r_[1.0, min(0.7, 3 * third), third, tail]
+        return (q_u[:, :300] * np.sort(s_true)[::-1]) @ q_v.T
+
+    for third, tol in (
+        (0.2, 1e-14),
+        (1e-3, 1e-14),
+        (1e-5, 1e-11),
+        (1e-6, 1e-10),
+    ):
+        x = data(third)
+        u, s, vt = td.leading_svd(x, 3)
+        u0, s0, vt0 = np.linalg.svd(x, full_matrices=False)
+        err = np.abs((u * s) @ vt - (u0[:, :3] * s0[:3]) @ vt0[:3]).max()
+        assert err <= tol * s0[0], (third, err)
+        np.testing.assert_allclose(s, s0[:3], rtol=0, atol=tol * s0[0])
+    for x in (data(5e-8), data(0.2).astype(np.float32)):
+        u, s, vt = td.leading_svd(x, 3)
+        u0, s0, vt0 = np.linalg.svd(x, full_matrices=False)
+        np.testing.assert_array_equal(u, u0[:, :3])
+        np.testing.assert_array_equal(s, s0[:3])
+        np.testing.assert_array_equal(vt, vt0[:3])
+        assert u.dtype == x.dtype

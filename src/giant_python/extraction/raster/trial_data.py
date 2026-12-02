@@ -1269,12 +1269,18 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     leading singular values agree to 1e-7 of the largest, the data do not
     determine how the components split between them, and an eigensolver may
     split them otherwise than the SVD does; the full SVD is used then, as
-    for a component at the rounding level of the Gram matrix.
+    for a component at the rounding level of the Gram matrix (a singular
+    value under 1e-7 of the largest) and for data that are not float64.
+    The Gram matrix squares the condition number: the reconstruction from
+    the ``k`` components agrees with the full SVD's to about 1e-15 of the
+    largest singular value for well-conditioned data and to about 1e-11
+    where the smallest of the ``k`` is 1e-6 of the largest.
 
     Parameters
     ----------
     x : ndarray of shape (m, n)
-        Finite data.
+        Finite data (float64 for the Gram-matrix path; :func:`nansvd`
+        passes float64).
     k : int
         Components, 0 to ``min(m, n)``.
 
@@ -1286,7 +1292,14 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     vt : ndarray of shape (k, n)
     """
     m, n = x.shape
-    if k < 1 or k >= min(m, n) or min(m, n) < 64:
+    if (
+        k < 1
+        or k >= min(m, n)
+        or min(m, n) < 64
+        or np.asarray(x).dtype != np.float64
+    ):
+        # also data of lower precision: the Gram matrix squares the
+        # condition number, and the limits below are those of float64
         u, s, vt = np.linalg.svd(x, full_matrices=False)
         return u[:, :k], s[:k], vt[:k]
     from scipy.linalg import eigh
