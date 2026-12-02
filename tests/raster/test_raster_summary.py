@@ -500,3 +500,64 @@ def test_evidence_events_skipped_without_counts():
     assert np.isnan(kin.event_rate).all()
     kin = kinetics_test(result, 0.005, 200.0, 0.0, 3.5, 3.0)
     np.testing.assert_array_equal(kin.weak, [True, True, False, False])
+
+
+def test_frame_offset_is_written_and_added_to_the_offline_shifts(tmp_path):
+    """With trials that start at different raster positions (the ROIs
+    changed), the summary holds each trial's offset, the typed reader
+    returns it, and the offline motion of a trial is its registration's
+    motion plus the plan's shift plus the offset; without an offset the
+    dataset is left out and the reader gives None."""
+    from giant_python.models.experiment_summary import ExperimentSummary
+
+    def write(offset, name):
+        """The summary of one path whose plan has this frame offset."""
+        plan = make_plan()
+        plan.frame_offset = offset
+        result = PathResult(
+            plan=plan,
+            trials=[
+                None,
+                outcome(1, plan.n_pixels),
+                outcome(2, plan.n_pixels),
+            ],
+            alignment=[None, alignment(1), alignment(2)],
+        )
+        kinetics_test(result, 0.024, 200.0, 0.2)
+        exp = tmp_path / f"{name}.h5"
+        write_summaries(
+            exp,
+            tmp_path / f"{name}_p.h5",
+            [result],
+            {"x": 1.0},
+            N_TRIALS,
+            C,
+            1,
+        )
+        return exp, result
+
+    offset = np.array([[0, 0], [0, 0], [3, 49]])
+    plain, _ = write(None, "plain")
+    exp, result = write(offset, "offset")
+    fi0 = load_struct_h5(plain)["Path1"]["frame_info"]
+    fi = load_struct_h5(exp)["Path1"]["frame_info"]
+    assert "trial_frame_offset" not in fi0
+    np.testing.assert_array_equal(fi["trial_frame_offset"], offset)
+    # trial 1 (no offset) is unchanged; trial 2's frames (from frame 30)
+    # are moved by exactly its offset, columns in X and rows in Y
+    x0, x = fi0["offlineXshifts"].ravel(), fi["offlineXshifts"].ravel()
+    y0, y = fi0["offlineYshifts"].ravel(), fi["offlineYshifts"].ravel()
+    np.testing.assert_array_equal(x[:30], x0[:30])
+    np.testing.assert_array_equal(y[:30], y0[:30])
+    np.testing.assert_allclose(x[30:] - x0[30:], 49, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(y[30:] - y0[30:], 3, rtol=0, atol=1e-12)
+    a = alignment(2)
+    lines = result.trials[2].record.frame_lines
+    first = np.interp(lines[0], a.ds_frames, a.motion_c)
+    assert x[30] == pytest.approx(first - 2.0 + 49)
+    # the typed reader
+    info = ExperimentSummary.from_h5(exp).paths[0].frame_info
+    np.testing.assert_array_equal(info.trial_frame_offset, offset)
+    assert "trial_frame_offset" in info.to_dict()
+    none = ExperimentSummary.from_h5(plain).paths[0].frame_info
+    assert none.trial_frame_offset is None

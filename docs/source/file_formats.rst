@@ -310,7 +310,8 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``.
            ├── frame_line_idxs              (total frames x 1)
            ├── discard_frames               (total frames x 1)
            ├── trial_alignment_affine       (trials x 2 x 3; raster)
-           └── trial_alignment_displacement (trials x 2 x rows x cols; raster, patchwise alignment)
+           ├── trial_alignment_displacement (trials x 2 x rows x cols; raster, patchwise alignment)
+           └── trial_frame_offset           (trials x 2; raster, only when the ROIs changed)
 
 Raster SILo's root also carries attributes when a run's baseline is not
 MATLAB's algorithm throughout: ``baseline_source``, ``baseline_mode`` and
@@ -940,6 +941,13 @@ or Z shifts when unavailable.
        displacement field: common-frame pixel ``[row; col]`` is read from the
        trial's registered image at ``[row; col] + displacement(trial, :, row,
        col)``. NaN for trials that were not aligned.
+   * - ``Path{n}/frame_info/trial_frame_offset``
+     - trials x 2
+     - int32
+     - *Raster, only when the ROIs changed between the acquisitions of a
+       session.* Where each trial's registered image starts on the raster,
+       ``[row, col]`` in pixels relative to the earliest start of the path.
+       The trial maps above include this offset; the offline shifts do not.
    * - ``Path{n}/visualizations/mean_im``
      - channels x fastz x rows x cols
      - numeric

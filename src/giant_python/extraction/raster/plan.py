@@ -533,6 +533,11 @@ class ExtractionPlan:
         Each trial's own seeds, when given.
     trial_discard : list of (ndarray or None)
         Each trial's discarded frames, when given.
+    frame_offset : ndarray of int, shape (T, 2), optional
+        Where each trial's registered image starts on the raster, relative
+        to the earliest kept trial (rows, columns; zero unless the ROIs
+        changed between acquisitions). ``shifts`` and ``warp`` include it.
+        None in plans made before it existed (all zero).
     """
 
     params: PlanParams
@@ -562,6 +567,7 @@ class ExtractionPlan:
     groups: list
     trial_peaks: list = field(default_factory=list)
     trial_discard: list = field(default_factory=list)
+    frame_offset: np.ndarray | None = None
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -604,12 +610,103 @@ class ExtractionPlan:
         return mask
 
 
-def _canvas(trials: Sequence, keep: np.ndarray):
+def read_frame_origins(alignment_files: Sequence) -> np.ndarray:
+    """Where each trial's registered image starts on the raster.
+
+    Port of ``trialFrameOrigins.m`` (GIAnT-MATLAB ``wisc_dev``). A
+    registered image covers the bounding box of the imaged ROIs plus the
+    motion margin, so its start is the same in every trial unless the ROIs
+    changed between acquisitions: deleting the leftmost ROIs moves it
+    right, and the same tissue then sits further left in the later trials'
+    images.
+
+    Parameters
+    ----------
+    alignment_files : sequence of (str, Path or None)
+        Each trial's ``_ALIGNMENTDATA.h5`` (None for a trial without one).
+
+    Returns
+    -------
+    ndarray of shape (trials, 2)
+        ``[row, col]`` of the raster (``slap2/cropRow``, ``slap2/cropCol``);
+        NaN where the file or the fields are missing.
+    """
+    out = np.full((len(alignment_files), 2), np.nan)
+    for t, name in enumerate(alignment_files):
+        if name is None:
+            continue
+        try:
+            with h5py.File(name, "r") as f:
+                out[t, 0] = float(np.ravel(f["slap2/cropRow"][()])[0])
+                out[t, 1] = float(np.ravel(f["slap2/cropCol"][()])[0])
+        except (OSError, KeyError, IndexError, ValueError):
+            out[t] = np.nan
+    return out
+
+
+def frame_offsets(origins, n_trials: int) -> np.ndarray:
+    """Each trial's start relative to the earliest of the path, whole
+    pixels ``(trials, 2)``; zero for trials without a known origin (and
+    for all trials when ``origins`` is None)."""
+    off = np.zeros((n_trials, 2), np.int64)
+    if origins is None:
+        return off
+    o = np.asarray(origins, dtype=np.float64).reshape(n_trials, 2)
+    if not np.isfinite(o).any():
+        return off
+    with np.errstate(invalid="ignore"):
+        rel = o - np.nanmin(o, axis=0)
+    rel[~np.isfinite(rel)] = 0
+    return np.round(rel).astype(np.int64)
+
+
+def _trial_size(trial) -> tuple[int, int]:
+    """Rows and columns that a trial's images take on the canvas."""
+    return (
+        max(trial.mean_im.shape[0], trial.act_im.shape[0]),
+        max(trial.mean_im.shape[1], trial.act_im.shape[1]),
+    )
+
+
+def _place_trials(
+    mean_sum: np.ndarray, trials: Sequence, keep: np.ndarray, offset
+) -> np.ndarray:
+    """The trials' images moved to where they start on the raster, for the
+    template and the rigid alignment (``Mplaced`` in ``SILo.m``).
+
+    When no trial is offset and all images have one size this is
+    ``mean_sum`` itself. Otherwise the trials image different areas (the
+    ROIs changed), and only the pixels that at least 90% of the kept
+    trials imaged are left: areas imaged in some trials only (deleted
+    ROIs) would otherwise set the template and the shifts.
+    """
+    sizes = {_trial_size(t) for t, k in zip(trials, keep) if k}
+    if not offset[keep].any() and len(sizes) <= 1:
+        return mean_sum
+    placed = np.full(mean_sum.shape, np.nan)
+    for k, trial in enumerate(trials):
+        if not keep[k]:
+            continue
+        h, w = _trial_size(trial)
+        r0, c0 = offset[k]
+        placed[k, r0 : r0 + h, c0 : c0 + w] = mean_sum[k, :h, :w]
+    common = (~np.isnan(placed[keep])).mean(axis=0) >= COMMON_FRACTION
+    placed[:, ~common] = np.nan
+    return placed
+
+
+def _canvas(trials: Sequence, keep: np.ndarray, offset=None):
     """The trials' mean and activity images on one canvas (top left),
-    NaN elsewhere and for trials that are not kept."""
+    NaN elsewhere and for trials that are not kept. With ``offset`` the
+    canvas also holds every trial moved by its offset."""
     kept = [t for t, k in zip(trials, keep) if k]
-    h = max(max(t.mean_im.shape[0], t.act_im.shape[0]) for t in kept)
-    w = max(max(t.mean_im.shape[1], t.act_im.shape[1]) for t in kept)
+    off = (
+        np.zeros((len(trials), 2), np.int64)
+        if offset is None
+        else np.asarray(offset)
+    )[np.asarray(keep, dtype=bool)]
+    h = max(_trial_size(t)[0] + o[0] for t, o in zip(kept, off))
+    w = max(_trial_size(t)[1] + o[1] for t, o in zip(kept, off))
     n_channels = np.atleast_3d(kept[0].mean_im).shape[2]
     for t in kept:
         if np.atleast_3d(t.mean_im).shape[2] != n_channels:
@@ -744,6 +841,11 @@ def _aligned_nulls(
             )
     return out
 
+
+#: Share of the kept trials that must have imaged a pixel for it to take
+#: part in the template and the rigid alignment when the trials image
+#: different areas (``SILo.m``)
+COMMON_FRACTION = 0.9
 
 # fields added to PlanParams after plans were first written, or whose
 # default changed, with the value that describes plans written before them
@@ -893,8 +995,17 @@ def plan_path(  # noqa: C901
     details: dict | None = None,
     seeds: np.ndarray | None = None,
     soma_mask_trial: int | None = None,
+    frame_origins: np.ndarray | None = None,
 ) -> ExtractionPlan:
     """Plan the extraction of one imaging path (the path stage of SiLo).
+
+    ``frame_origins`` (:func:`read_frame_origins`) places the trials where
+    their registered images start on the raster: for the template and the
+    rigid alignment each trial is moved by its start relative to the
+    earliest of the path, and that offset becomes part of the trial's map
+    from the consensus frame (``shifts``, ``warp``), so that ROI masks,
+    per-trial peaks and extraction follow it. Without it, or when every
+    trial starts at the same place, trials share their top left corner.
 
     Parameters
     ----------
@@ -947,20 +1058,24 @@ def plan_path(  # noqa: C901
         keep &= np.asarray(keep_trials, dtype=bool).ravel()
     if not keep.any():
         raise ValueError("no trials to plan")
-    mean_ims, act_ims = _canvas(trials, keep)
+    offset = frame_offsets(frame_origins, len(trials))
+    offset[~keep] = 0
+    offset[keep] -= offset[keep].min(axis=0)  # relative to the kept trials
+    mean_ims, act_ims = _canvas(trials, keep, offset)
     shape = act_ims.shape[1:]
 
     mean_sum = mean_ims.sum(axis=3)
     ali = align_trials(
-        mean_sum,
+        _place_trials(mean_sum, trials, keep, offset),
         act_ims,
         keep,
         p.max_shift,
         p.align_clip,
         p.template_trials,
     )
-    warp = TrialWarp.from_shifts(ali.shifts)
-    shifts = ali.shifts.copy()
+    # aligned(x) = placed(x + shift) = own(x + shift - offset)
+    shifts = ali.shifts - offset
+    warp = TrialWarp.from_shifts(shifts)
     aligned = np.flatnonzero(warp.aligned)
     act_aligned = np.full(act_ims.shape, np.nan)
     mean_aligned = np.full(mean_ims.shape, np.nan)
@@ -1097,6 +1212,7 @@ def plan_path(  # noqa: C901
             None if t is None or t.discard is None else np.asarray(t.discard)
             for t in trials
         ],
+        frame_offset=offset,
     )
 
 
@@ -1139,7 +1255,8 @@ def write_plan(
 
     * attributes ``format``, ``version``, ``params`` (JSON), ``corr_thresh``;
     * ``alignment/``: ``keep_trials``, ``template``, ``template_trials``,
-      ``shifts``, ``corr``, ``act_valid_pix``, ``valid_trials`` and
+      ``shifts``, ``frame_offset``, ``corr``, ``act_valid_pix``,
+      ``valid_trials`` and
       ``warp/`` (``affine``, ``nodes``, ``disp``, attribute ``sigma``, and
       for a patchwise field ``patch``);
     * ``images/``: ``mean_ims``, ``act_ims``, ``mean_aligned``,
@@ -1177,6 +1294,8 @@ def write_plan(
         _write_images(a, "template", plan.template)
         a["template_trials"] = plan.template_trials.astype(np.int32)
         a["shifts"] = plan.shifts
+        if plan.frame_offset is not None:
+            a["frame_offset"] = np.asarray(plan.frame_offset, np.int32)
         a["corr"] = plan.corr
         a["act_valid_pix"] = plan.act_valid_pix
         a["valid_trials"] = plan.valid_trials.astype(np.int32)
@@ -1343,4 +1462,9 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
             ),
             trial_peaks=trial_data("peaks"),
             trial_discard=trial_data("discard", as_bool=True),
+            frame_offset=(
+                a["frame_offset"][()].astype(np.int64)
+                if "frame_offset" in a
+                else None
+            ),
         )

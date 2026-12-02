@@ -503,6 +503,20 @@ trials as GIAnT-MATLAB main does:
   between the two halves of each trial (``alignTrialsPatchwise``). The
   default.
 
+A registered image covers the bounding box of the imaged ROIs, so its
+start on the raster (``slap2/cropRow``, ``slap2/cropCol`` of the alignment
+file) moves when ROIs are added or deleted between the acquisitions of a
+session, and the same tissue then sits elsewhere in the later trials'
+images. The trials are therefore placed by their start, relative to the
+earliest of the path, for the template and the rigid alignment; when they
+image different areas (an offset, or images of different sizes), both use
+only the pixels that at least 90% of the kept trials imaged, so that areas
+imaged in some trials only do not set the shifts. The offset is part of
+each trial's map, and ``frame_info/trial_frame_offset`` (trials x 2, rows
+and columns) records it when it is not zero; the motion records leave it
+out, so that they do not jump where the ROIs changed. Sessions whose
+trials all start at the same place run as before.
+
 Trials that are aligned but not valid keep their shift. Every per-trial
 image, the extraction's sampling of each trial (each selected pixel at its
 own mapped position), the network baseline's mapping, the user ROIs (masks
