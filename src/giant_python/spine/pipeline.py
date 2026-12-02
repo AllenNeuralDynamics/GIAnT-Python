@@ -190,7 +190,15 @@ def _normalize(r: dict, images: dict, window: list, used) -> dict:
 
 
 def _trends(
-    n, norm: dict, acq, opts: dict, workers, say, note, activity_channel=1
+    n,
+    norm: dict,
+    acq,
+    opts: dict,
+    workers,
+    say,
+    note,
+    activity_channel=1,
+    pool=None,
 ) -> tuple:
     """The trend tests of every image's normalized source sizes
     (:func:`~giant_python.spine.trends.trend_tests`), over the trials in
@@ -199,7 +207,8 @@ def _trends(
     Every other image also gets the structural channel's change beyond its
     trend at the image's own beyond-trend split (``structural_d``;
     :func:`~giant_python.spine.qc.structural_change`), when the run has a
-    channel other than ``activity_channel``.
+    channel other than ``activity_channel``. ``pool`` (worker processes)
+    runs the permutations instead of ``workers`` threads.
 
     Returns
     -------
@@ -257,6 +266,7 @@ def _trends(
             workers=workers,
             blocks=image_blocks(path_blocks, rows),
             min_change=opts["min_change"],
+            pool=pool,
         )
         resid_k[name] = (rows, r["resid_k"])
         skip = ("counts", "var_share", "shared_v", "blocks", "brief_start")
@@ -534,8 +544,10 @@ def cached_f0_stack(
     shape,
     settings: dict,
     progress=None,
+    pool=None,
 ) -> tuple[F0Stack, str, bool]:
-    """A path's network F0 stack, from the cache when its key matches.
+    """A path's network F0 stack, from the cache when its key matches
+    (otherwise made with ``pool``'s workers when given).
 
     Returns
     -------
@@ -574,6 +586,7 @@ def cached_f0_stack(
         motion_thresh=settings["motion_thresh"],
         discard_initial_s=settings["discard_initial_s"],
         progress=progress,
+        pool=pool,
     )
 
     def write(tmp):
@@ -685,7 +698,18 @@ def make_spine_summary(  # noqa: C901
         only), FDR level, longest brief run and seed
         (:func:`~giant_python.spine.trends.trend_tests`).
     workers : int, optional
-        Threads for the permutations (the results do not depend on it).
+        Worker processes for the network's per-trial F0 images and the
+        permutations (at most 61 on Windows; the results do not depend on
+        it, :mod:`~giant_python.spine.parallel`). None (the default) and 1
+        run everything in the calling process and start none; the
+        ``giant spine`` commands ask for up to 8, one per CPU. They are
+        spawned when there is work for them, so a script that calls this
+        with more than one worker must do so under ``if __name__ ==
+        "__main__":``. In a daemonic process (such as a
+        ``multiprocessing.Pool`` worker, which cannot start processes), and
+        with a warning where the workers cannot be started, everything
+        runs in the calling process too. The value is checked only when
+        the workers have work.
     progress : callable, optional
         Called with a message string.
     min_change : float
@@ -703,6 +727,77 @@ def make_spine_summary(  # noqa: C901
         file is reused, they are read back and the notes passed to
         ``progress`` again.
     """
+    from .parallel import LazyPool
+
+    pool = LazyPool(1 if workers is None else workers)
+    try:
+        report = _spine_summary(
+            run_dir,
+            table_path,
+            out_dir,
+            baseline_dir,
+            moco_dir,
+            paths,
+            trim_s,
+            align_hz,
+            motion_thresh,
+            discard_initial_s,
+            cache_dir,
+            overwrite,
+            images_only,
+            affine_base,
+            gain_work_dir,
+            unimaged_frac,
+            unimaged_dilate,
+            unimaged_max_share,
+            min_window,
+            n_perm,
+            fdr_q,
+            max_brief,
+            seed,
+            workers,
+            progress,
+            min_change,
+            pool,
+        )
+    except BaseException:
+        # stop at once: the workers' tasks are only reads and computations
+        pool.shutdown(cancel=True)
+        raise
+    pool.shutdown()
+    return report
+
+
+def _spine_summary(  # noqa: C901
+    run_dir,
+    table_path,
+    out_dir,
+    baseline_dir,
+    moco_dir,
+    paths,
+    trim_s,
+    align_hz,
+    motion_thresh,
+    discard_initial_s,
+    cache_dir,
+    overwrite,
+    images_only,
+    affine_base,
+    gain_work_dir,
+    unimaged_frac,
+    unimaged_dilate,
+    unimaged_max_share,
+    min_window,
+    n_perm,
+    fdr_q,
+    max_brief,
+    seed,
+    workers,
+    progress,
+    min_change,
+    pool,
+) -> dict:
+    """:func:`make_spine_summary` with its worker processes ``pool``."""
     if (baseline_dir is None) != (moco_dir is None):
         raise ValueError("give both --baseline-dir and --moco-dir, or neither")
     check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change)
@@ -778,7 +873,8 @@ def make_spine_summary(  # noqa: C901
             shape = run.shape(n)
 
             def prog(t, total, stem, n=n):
-                """Report a trial's start."""
+                """Report a trial's start (when it is handed to the
+                workers, with more than one)."""
                 say(f"Path{n}: network F0 image {t + 1}/{total} ({stem})")
 
             st, key, reused = cached_f0_stack(
@@ -791,6 +887,7 @@ def make_spine_summary(  # noqa: C901
                 shape,
                 f0_settings,
                 prog,
+                pool,
             )
             stacks[n] = st
             inputs["f0_keys"][n] = key
@@ -984,6 +1081,7 @@ def make_spine_summary(  # noqa: C901
                 say,
                 note,
                 run.activity_channel(),
+                pool,
             )
             report["paths"].setdefault(n, {})["trends"] = summ
             # the default image is one with sizes (an image with fewer than

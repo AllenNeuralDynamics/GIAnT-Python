@@ -329,6 +329,18 @@ def test_trend_tests_p_does_not_depend_on_the_others_or_threads():
     b = trend_tests(x, np.ones(6, bool), acq, n_perm=500, workers=4)
     for key in ("step_p", "brief_p", "resid_p"):
         np.testing.assert_array_equal(a[key], b[key])
+    # a pool of workers (the readout's processes; threads here) and the
+    # pool that runs its tasks here give the same p-values
+    from concurrent.futures import ThreadPoolExecutor
+
+    from giant_python.spine.parallel import LazyPool
+
+    with ThreadPoolExecutor(3) as pool:
+        c = trend_tests(x, np.ones(6, bool), acq, n_perm=500, pool=pool)
+    d = trend_tests(x, np.ones(6, bool), acq, n_perm=500, pool=LazyPool(1))
+    for key in ("step_p", "brief_p", "resid_p"):
+        np.testing.assert_array_equal(a[key], c[key])
+        np.testing.assert_array_equal(a[key], d[key])
     ok = np.zeros(6, bool)
     ok[[0, 2]] = True
     c = trend_tests(x, ok, acq, n_perm=500)
