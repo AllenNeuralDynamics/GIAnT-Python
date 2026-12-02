@@ -133,7 +133,14 @@ def nanpercentile_over_trials(stack: np.ndarray, q: float) -> np.ndarray:
     -------
     ndarray of float64, shape ``stack.shape[1:]``
         NaN where no trial has a value.
+
+    Raises
+    ------
+    ValueError
+        If ``q`` is not within 0 to 100 (as numpy).
     """
+    if not 0 <= q <= 100:  # also NaN
+        raise ValueError("Percentiles must be in the range [0, 100]")
     stack = np.asarray(stack, dtype=np.float64)
     if stack.shape[0] == 0:
         return np.full(stack.shape[1:], np.nan)

@@ -278,6 +278,12 @@ def test_nanpercentile_over_trials_is_numpys():
                 nanpercentile_over_trials(a, q), expect
             )
     assert np.isnan(nanpercentile_over_trials(np.zeros((0, 2, 2)), 75)).all()
+    # a percentile outside 0 to 100 is refused, as by numpy
+    for q in (101, -1, np.nan):
+        with pytest.raises(ValueError, match="range"):
+            np.nanpercentile(np.ones((2, 1)), q, axis=0)
+        with pytest.raises(ValueError, match="range"):
+            nanpercentile_over_trials(np.ones((2, 1)), q)
     # an infinite neighbour gives NaN in numpy (inf - inf in its
     # interpolation), also at the exact ends; so it does here
     for values, q in (([1, np.inf], 100), ([np.inf], 50), ([-np.inf, 1], 0)):
