@@ -488,18 +488,24 @@ def test_refit_workers_give_their_warnings_before_their_exception():
     assert _no_children()
 
 
-@pytest.mark.parametrize("where", ["probe", "start"])
+@pytest.mark.parametrize("where", ["probe", "start", "daemon"])
 def test_refits_stay_here_when_workers_cannot_start(monkeypatch, where):
-    """When this process's BLAS threads cannot be read (the probe fails)
-    or the workers cannot be started (a broken pool, as from a script read
-    from standard input), the trials are refit here; a failed start
-    warns."""
+    """When this process's BLAS threads cannot be read (the probe fails),
+    the workers cannot be started (a broken pool, as from a script read
+    from standard input) or this process is daemonic (it may not have
+    children: no start is tried), the trials are refit here; a failed
+    start warns."""
     from concurrent.futures.process import BrokenProcessPool
 
     def failing(*args, **kw):
-        """A probe or a start that fails."""
+        """A probe or a start that fails (in a daemonic process as a
+        real start does)."""
+        if where == "daemon":
+            raise AssertionError("daemonic processes may not have children")
         raise OSError("no") if where == "probe" else BrokenProcessPool("no")
 
+    if where == "daemon":
+        monkeypatch.setattr(multiprocessing.current_process(), "daemon", True)
     name = "blas_threads" if where == "probe" else "spawn_pool"
     monkeypatch.setattr(alignment_mod, name, failing)
     s = np.arange(24.0).reshape(3, 2, 4) + 1

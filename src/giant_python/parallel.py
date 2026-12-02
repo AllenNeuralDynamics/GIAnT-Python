@@ -247,11 +247,14 @@ def pool_workers(workers: int) -> int:
 def stop_pool(pool, end_workers: bool = False) -> None:
     """Stop a process pool without waiting for it.
 
-    Its waiting tasks are cancelled; its workers end by themselves once the
-    tasks they hold have ended (those they are running and the few already
-    handed to them, at most one more than there are workers). They are not
-    killed: a worker killed while it hands over a large result can leave
-    the pool waiting for the rest of it.
+    Its workers end by themselves once the tasks they hold have ended
+    (those they are running and the few already handed to them, at most
+    one more than there are workers). They are not killed: a worker killed
+    while it hands over a large result can leave the pool waiting for the
+    rest of it. The pool is asked to cancel its waiting tasks, which it
+    does only while the caller keeps the pool object; a caller that drops
+    it should cancel the futures it holds (closing the iterator of
+    ``pool.map`` does).
 
     With ``end_workers`` the worker processes are killed as well. That is
     for a pool whose start failed (:func:`spawn_pool`), whose workers hand

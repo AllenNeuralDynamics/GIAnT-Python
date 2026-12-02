@@ -46,6 +46,7 @@ MATLAB's arithmetic, with numpy's least-squares and linear solvers.
 from __future__ import annotations
 
 import warnings
+from contextlib import closing
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -1710,10 +1711,10 @@ class _TrialRefiner:
     threads). That number is read from the loaded libraries
     (:func:`~giant_python.parallel.blas_threads`), and each worker's is
     checked once it has started; when this process's cannot be read, its
-    libraries use different numbers, a worker's differs, or the workers
-    cannot be started (then with a warning), the workers are stopped and
-    the trials are refit here. Each refit runs under this
-    process's numpy error handling (``np.geterr()``; here, and without
+    libraries use different numbers, a worker's differs, this process is
+    daemonic, or the workers cannot be started (then with a warning), the
+    workers are stopped and the trials are refit here. Each refit runs
+    under this process's numpy error handling (``np.geterr()``; here, and without
     starting workers, when that calls a function, writes to a log
     object or prints), and the warnings it gives are issued here, before the
     exception it ends with, if any. The workers'
@@ -1754,8 +1755,14 @@ class _TrialRefiner:
         """Start the workers if they can compute as this process; if
         they cannot be started (a caller whose main module the workers
         cannot import, such as a script read from standard input, or no
-        more processes), warn, and the trials are refit here."""
+        more processes), warn, and the trials are refit here. A daemonic
+        process (a ``multiprocessing.Pool`` worker) may not have
+        children: none are started there."""
+        import multiprocessing
+
         self._tried = True
+        if multiprocessing.current_process().daemon:
+            return
         try:
             here = blas_threads()
         except Exception:  # noqa: BLE001  (cannot be told)
@@ -1798,11 +1805,13 @@ class _TrialRefiner:
         else:
             out = []
             tasks = ((s[t], template, disp[t], errors) for t in trials)
-            for d, caught, error in self.pool.map(_refine_task, tasks):
-                _reissue(caught)
-                if error is not None:
-                    raise error
-                out.append(d)
+            # closed at an error: the refits still waiting are cancelled
+            with closing(self.pool.map(_refine_task, tasks)) as done:
+                for d, caught, error in done:
+                    _reissue(caught)
+                    if error is not None:
+                        raise error
+                    out.append(d)
             self.in_workers += len(trials)
         return np.array(out).reshape((len(trials),) + disp.shape[1:])
 

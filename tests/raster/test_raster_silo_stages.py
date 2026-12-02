@@ -963,6 +963,7 @@ def test_failed_start_with_a_worker_still_there_ends(monkeypatch, how):
     import multiprocessing as mp
     import os
     import time
+    from concurrent.futures.process import BrokenProcessPool
 
     from giant_python import parallel
 
@@ -970,9 +971,10 @@ def test_failed_start_with_a_worker_still_there_ends(monkeypatch, how):
     monkeypatch.setattr(parallel, "START_TIMEOUT", 6.0)
     lock = mp.get_context("spawn").Lock()
     t0 = time.monotonic()
-    with pytest.raises(RuntimeError):  # a broken pool, or the deadline
+    # the pool's own error, well before the start's deadline (12 s)
+    with pytest.raises(BrokenProcessPool):
         parallel.spawn_pool(3, {name: "x"}, _first_only_init, (lock, how))
-    assert time.monotonic() - t0 < 30
+    assert time.monotonic() - t0 < 10
     assert _all_ended(mp.active_children())
     assert name not in os.environ
 
