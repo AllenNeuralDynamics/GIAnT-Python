@@ -291,6 +291,53 @@ _BAD = {
 _BAD_DISCARD = {"empty discard": 0, "discard of other frames": 3}
 
 
+def _reshaped(n_ch=2, n_t=N_T, n_src=None, fp3=False):
+    """Results of every subproblem with ``n_ch`` channels, ``n_t``
+    frames, ``n_src`` sources each (default: as solved), footprints with
+    a third axis if ``fp3``; and the matching record."""
+    res, rec = solved(), record()
+    out = {}
+    for k, (pix, src, r) in res.items():
+        src = src if n_src is None else src[:n_src]
+        m = src.size
+        fp = np.ones((pix.size, m, 1) if fp3 else (pix.size, m))
+        traces = np.ones((n_ch, m, n_t))
+        out[k] = (
+            pix,
+            src,
+            _with(
+                r,
+                footprints=fp,
+                events=traces,
+                ls=traces + 0,
+                f0=traces + 0,
+                snr=np.ones(m),
+            ),
+        )
+    if n_t != N_T:
+        rec = TrialRecord(
+            frame_lines=np.arange(n_t),
+            discard=np.zeros(n_t, bool),
+            global_f=np.zeros((2, n_t)),
+            roi_f=np.zeros((3, 2, n_t)),
+            roi_fsvd=np.zeros((3, 2, n_t)),
+        )
+    return out, rec
+
+
+# layouts the solve stage does not write (built by hand): results, record
+# and attributes
+_ODD = {
+    "no frames": lambda: (*_reshaped(n_t=0), {}),
+    "no sources": lambda: (*_reshaped(n_src=0), {"n_sources": 0}),
+    "three-dimensional footprints": lambda: (*_reshaped(fp3=True), {}),
+    "no channels": lambda: (*_reshaped(n_ch=0), {}),
+    "negative subproblems": lambda: (*_reshaped(), {"n_subproblems": -1}),
+    "negative pixels": lambda: (*_reshaped(), {"n_pixels": -1}),
+    "negative sources": lambda: (*_reshaped(), {"n_sources": -1}),
+}
+
+
 def _float_sources(h):
     """Store subproblem 1's sources as floats (write_results writes
     integers)."""
@@ -374,6 +421,9 @@ def _shards(tmp_path, case):
         with h5py.File(f, "a") as h:
             edit(h)
         return [put("a.h5", (0, 1)), f] if keys == (2,) else [f]
+    if case in _ODD:
+        odd, rec, kw = _ODD[case]()
+        return [put("all.h5", (0, 1, 2), rec=rec, results=odd, **kw)]
     if case in _BAD_DISCARD:
         n = _BAD_DISCARD[case]
         rec = TrialRecord(**{**rec.__dict__, "discard": np.zeros(n, bool)})
@@ -415,6 +465,13 @@ def _shards(tmp_path, case):
         "f0 image of other pixels",
         "empty discard",
         "discard of other frames",
+        "no frames",
+        "no sources",
+        "three-dimensional footprints",
+        "no channels",
+        "negative subproblems",
+        "negative pixels",
+        "negative sources",
     ],
 )
 def test_shortcuts_accept_and_reject_what_the_assembly_does(tmp_path, case):
@@ -483,13 +540,60 @@ def test_shortcuts_read_no_traces(tmp_path, monkeypatch):
     get = h5py.Dataset.__getitem__
 
     def spy(self, key):
-        """Record which datasets' data are read."""
-        read.append(self.name.split("/")[-1])
+        """Record which datasets' data are read, and the selection."""
+        read.append((self.name.split("/")[-1], key))
         return get(self, key)
 
     monkeypatch.setattr(h5py.Dataset, "__getitem__", spy)
     trial_shape(files)
-    assert set(read) == {"index", "pixels", "sources"}
-    read.clear()
-    trial_ls(files, 0)
-    assert set(read) == {"index", "pixels", "sources", "discard", "ls", "snr"}
+    assert {name for name, _ in read} == {"index", "pixels", "sources"}
+    for channel in (0, 1):
+        read.clear()
+        trial_ls(files, channel)
+        assert {name for name, _ in read} == {
+            "index",
+            "pixels",
+            "sources",
+            "discard",
+            "ls",
+            "snr",
+        }
+        # of ls, the one channel only, once per subproblem
+        assert [key for name, key in read if name == "ls"] == [channel] * 3
+
+
+def test_traces_come_from_the_files_checked(tmp_path, monkeypatch):
+    """A shard replaced (as silo-solve publishes one, by renaming) after
+    trial_ls has checked the files and before it reads their traces does
+    not mix in: the traces are trial_outcome's of the file versions that
+    were checked, while the pair with the new version is one that
+    trial_outcome rejects."""
+    import os
+
+    from giant_python.extraction.raster import results
+    from giant_python.extraction.raster.results import trial_ls
+
+    rec, res, other = record(), solved(), solved(seed=5)
+    a, b, new = tmp_path / "a.h5", tmp_path / "b.h5", tmp_path / "new.h5"
+    write_results(a, rec, {0: res[0], 1: res[1]}, attrs(solve_settings="x"))
+    write_results(b, rec, {2: res[2]}, attrs(solve_settings="x"))
+    write_results(new, rec, {2: other[2]}, attrs(solve_settings="y"))
+    p = SolverParams()
+    ref = trial_outcome([read_results(a), read_results(b)], p)
+    with pytest.raises(ValueError, match="different settings"):
+        trial_outcome([read_results(a), read_results(new)], p)
+    checked = results._check_entries
+
+    def replace_after(*args):
+        """Check, then publish the new version of shard b."""
+        got = checked(*args)
+        os.replace(new, b)
+        return got
+
+    monkeypatch.setattr(results, "_check_entries", replace_after)
+    ls, snr = trial_ls([a, b], 0)
+    assert ls.tobytes() == ref.activity.ls[0].tobytes()
+    assert snr.tobytes() == ref.activity.snr.tobytes()
+    monkeypatch.setattr(results, "_check_entries", checked)
+    with pytest.raises(ValueError, match="different settings"):
+        trial_ls([a, b], 0)

@@ -122,10 +122,13 @@ def _read_pixels(
 
 def _page_chunks(ds) -> bool:
     """Whether each page of a dataset ``(pages, ...)`` is stored in chunks
-    of its own (a registered movie written deflated), so that reading one
-    page decompresses no other: then reading only the pages needed is
-    faster than reading blocks of pages; with chunks of several pages, or
-    none (contiguous), it is slower."""
+    of its own (a registered movie written deflated): only then can the
+    pages of the other channels be skipped, reading one page decompressing
+    no other, so only then are the pages read one at a time. That saves
+    the other channels' decompression, which on the registered movies
+    outweighs the cost of one read per page; it need not on small pages.
+    With chunks of several pages, or none (contiguous), the other pages
+    would be read anyway, and blocks of pages are read."""
     return ds.chunks is not None and ds.chunks[0] == 1
 
 

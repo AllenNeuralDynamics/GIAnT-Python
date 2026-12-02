@@ -567,10 +567,13 @@ how the work was split (with the same threads per process, precision and
 device). ``--containers`` and ``--results`` say where the containers are and
 where the results go.
 
-**collect**: the results files of each trial are assembled
-(``assembleResults``, ``processResult``), the kinetics test is run
-(``rejectFastSources``), and the summaries and the trial table's fields are
-written.
+**collect**: the kinetics test (``rejectFastSources``) is run on each
+trial's activity-channel least-squares traces, read from its results files
+without assembling the trial (placed, scaled and blanked as the assembly
+does; the files are checked as the assembly checks them, with the same
+errors); the summaries first read each trial's sizes the same way, then
+assemble the trials one at a time (``assembleResults``, ``processResult``)
+as they write them; last the trial table's fields are written.
 
 ``giant silo`` streams as MATLAB does: per path, each valid trial is loaded
 while the previous trial's subproblems are solved in a pool of

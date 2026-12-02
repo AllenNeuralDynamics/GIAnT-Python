@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
@@ -445,8 +446,9 @@ class _Layout:
     record : dict
         The shapes of the first file's record datasets (``_RECORD``).
     files : list
-        ``(path, indices)``: the subproblems ``0 .. n_subproblems - 1``
-        that each file holds (each in one file).
+        ``(file, indices)``: each file, open (the handle that was
+        checked), and the subproblems ``0 .. n_subproblems - 1`` it holds
+        (each in one file).
     sources : dict
         Subproblem index to its sources.
     channels_frames : tuple or None
@@ -490,12 +492,16 @@ def _integers(index) -> bool:
     return np.issubdtype(np.asarray(index).dtype, np.integer)
 
 
-def _layout(paths: Sequence) -> Optional[_Layout]:
+def _layout(paths: Sequence, stack: ExitStack) -> Optional[_Layout]:
     """A trial's results files checked as :func:`trial_outcome` checks
     them, in the same order and with the same errors, without reading
     their traces: format and version, one container and one setting,
     every subproblem present, each subproblem's placement and the shapes
     of its datasets, the discard mask's length.
+
+    The files are opened in ``stack`` and stay open in the layout, so that
+    what is read of them afterwards is of the versions checked (a shard
+    the solve stage replaces meanwhile is not mixed in).
 
     Returns
     -------
@@ -503,8 +509,9 @@ def _layout(paths: Sequence) -> Optional[_Layout]:
         None where the files cannot be judged without their data: a
         subproblem in more than one file (:func:`trial_outcome` compares
         the results), a dataset or attribute missing, an ``info`` that is
-        not JSON, placement indices that are not integers. The caller then
-        assembles the trial, which raises what it raises.
+        not JSON, a layout that the solve stage does not write
+        (:func:`_check_entries`). The caller then assembles the trial,
+        which raises what it raises.
 
     Raises
     ------
@@ -514,12 +521,13 @@ def _layout(paths: Sequence) -> Optional[_Layout]:
     """
     if not len(paths):
         raise ValueError("no results files for the trial")
-    scanned = [None] * len(paths)
-    for i, path in enumerate(paths):
-        with h5py.File(path, "r") as f:
-            _check_format(path, f)
-            scanned[i] = _scan_file(f)
-        if scanned[i] is None:
+    handles, scanned = [], []
+    for path in paths:
+        f = stack.enter_context(h5py.File(path, "r"))
+        _check_format(path, f)
+        handles.append(f)
+        scanned.append(_scan_file(f))
+        if scanned[-1] is None:
             return None
     attrs = [a for a, _, _ in scanned]
     held = [subs for _, _, subs in scanned]
@@ -533,14 +541,14 @@ def _layout(paths: Sequence) -> Optional[_Layout]:
     if not int(first.get("extracted", 1)):
         return out
     n_sub = int(first["n_subproblems"])
-    if n_sub == 0:
-        return out
+    if n_sub <= 0:
+        return out if n_sub == 0 else None
     entries = [held[where[k]][k] for k in range(n_sub)]
     out.channels_frames = _check_entries(first, entries, out.record)
     if out.channels_frames is None:
         return None
-    for i, path in enumerate(paths):
-        out.files.append((path, [k for k in range(n_sub) if where[k] == i]))
+    for i, f in enumerate(handles):
+        out.files.append((f, [k for k in range(n_sub) if where[k] == i]))
     out.sources = {k: entries[k][1] for k in range(n_sub)}
     return out
 
@@ -562,13 +570,22 @@ def _check_entries(first: dict, entries: list, record: dict):
     """``(channels, frames)`` of a trial whose subproblems ``entries``
     (``(pixels, sources, shapes)`` of each, in order) and record (its
     datasets' shapes) pass the checks of :func:`assemble_results` and
-    :func:`process_result`, which raise what they raise; None for
-    placement indices that are not integers (left to them)."""
+    :func:`process_result`, which raise what they raise.
+
+    None, to leave them to the assembly, for layouts that the solve stage
+    does not write and where the assembly fails elsewhere than in its
+    checks: no channels, no frames or no sources, a negative count of
+    pixels, footprints that are not two-dimensional, placement indices
+    that are not integers."""
     # in trial_outcome's order: its arguments, then subproblem by
     # subproblem, then the discard mask
     n_pixels, n_sources = int(first["n_pixels"]), int(first["n_sources"])
     float(first["photon_scale"])  # an error here comes before the checks
     n_ch, _, n_t = entries[0][2]["events"]
+    if min(n_ch, n_t, n_sources) < 1 or n_pixels < 0:
+        return None
+    if any(len(shapes["footprints"]) != 2 for _, _, shapes in entries):
+        return None
     with_image = all(e[2]["f0_image"] is not None for e in entries)
     for pixels, sources, shapes in entries:
         if not (_integers(pixels) and _integers(sources)):
@@ -599,9 +616,13 @@ def trial_shape(
     Read are the files' attributes, the subproblems' indices, pixels,
     sources and ``info``, and the other datasets' shapes; no traces, no
     footprints and none of the record's data. The files are checked as
-    :func:`trial_outcome` checks them and raise what it raises. Where that
-    needs the data (a subproblem in several files, whose results must be
-    equal, or a file with a dataset missing), the trial is assembled.
+    :func:`trial_outcome` checks them, and raise what it raises, for
+    results files as ``silo-solve`` writes them. Where the check needs
+    the data (a subproblem in several files, whose results must be
+    equal), a file lacks a dataset, or the layout is one the solve stage
+    does not write (no channels, frames or sources, footprints that are
+    not two-dimensional, negative counts), the trial is assembled.
+    Damage inside a dataset that is not read is not seen.
 
     Parameters
     ----------
@@ -620,7 +641,8 @@ def trial_shape(
     ValueError
         Where :func:`trial_outcome` raises it.
     """
-    layout = _layout(paths)
+    with ExitStack() as stack:
+        layout = _layout(paths, stack)
     if layout is None:
         return TrialShape.of(_assembled(paths, params))
     rec = layout.record
@@ -641,10 +663,11 @@ def trial_ls(
     ``activity.ls[channel]`` (placed, in movie units, NaN at the discarded
     frames) and ``activity.snr``. Read are what :func:`trial_shape` reads,
     the first file's discard mask, and of each subproblem its ``ls`` of
-    ``channel`` and its ``snr``. The files are checked as
-    :func:`trial_outcome` checks them and raise what it raises; where that
-    needs the data (a subproblem in several files, or a dataset missing),
-    the trial is assembled and the traces are taken from it.
+    ``channel`` and its ``snr``, from the same open files that were
+    checked (a shard replaced meanwhile is not mixed in). The files are
+    checked as :func:`trial_shape` says, with the same errors as
+    :func:`trial_outcome` for results files as ``silo-solve`` writes them;
+    where it assembles the trial, the traces are taken from it.
 
     Parameters
     ----------
@@ -667,25 +690,32 @@ def trial_ls(
     ValueError
         Where :func:`trial_outcome` raises it.
     """
-    layout = _layout(paths)
+    with ExitStack() as stack:
+        layout = _layout(paths, stack)
+        if layout is not None and layout.channels_frames is not None:
+            # from the files as they were checked (still open)
+            return _read_ls(layout, channel)
     if layout is None:
         out = _assembled(paths, params)
         if out.activity is None:
             return None
         return out.activity.ls[channel], out.activity.snr
-    if layout.channels_frames is None:
-        return None
+    return None
+
+
+def _read_ls(layout: _Layout, channel: int) -> tuple:
+    """:func:`trial_ls` of a checked trial with activity, from its open
+    files."""
     n_ch, n_t = layout.channels_frames
     channel = range(n_ch)[channel]  # numpy's indexing of the channels
     attrs = layout.attrs
-    with h5py.File(paths[0], "r") as f:
-        discard = np.asarray(f["trial/discard"][()], dtype=bool).ravel()
+    first = layout.files[0][0]
+    discard = np.asarray(first["trial/discard"][()], dtype=bool).ravel()
     parts: dict = {}
-    for path, ks in layout.files:
-        with h5py.File(path, "r") as f:
-            for k in ks:
-                g = f[f"subproblems/{k}"]
-                parts[k] = (g["ls"][channel], g["snr"][()])
+    for f, ks in layout.files:
+        for k in ks:
+            g = f[f"subproblems/{k}"]
+            parts[k] = (g["ls"][channel], g["snr"][()])
     # as assemble_results and process_result: placed in the subproblems'
     # order, scaled, blanked
     n_src = int(attrs["n_sources"])

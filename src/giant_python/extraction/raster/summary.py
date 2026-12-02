@@ -334,8 +334,10 @@ _DEFLATE_THREADS = 8
 GIL)."""
 
 _DEFLATE_MEMORY = 4 * 2**30
-"""Bound of the buffers :func:`_write_deflated` holds at once, bytes (for
-chunks up to the 1 GiB that :meth:`_Writer.create` makes)."""
+"""What :func:`_write_deflated`'s scheduling aims its buffers at, bytes:
+a target for choosing the threads (:func:`_deflate_threads`), not a hard
+limit; the true peak can exceed it by about a chunk (up to the 1 GiB that
+:meth:`_Writer.create` makes), besides the block itself."""
 
 
 def _deflated_by_column(ds, block: np.ndarray, n_cols: int):
@@ -345,18 +347,21 @@ def _deflated_by_column(ds, block: np.ndarray, n_cols: int):
     HDF5 stores; None otherwise (it is then written through h5py).
 
     That needs the dataset as :meth:`_Writer.create` makes a compressed
-    one: chunks of one index of the first axis, whole along the middle
-    axes; the filters shuffle then deflate, and no other; the block of
-    the dataset's type and of its shape there (no conversion, no
-    broadcasting). Where the chunks overhang the last axis, HDF5 completes
-    the last one with the fill value, as :func:`_write_deflated` with
-    zeros: the fill value must be zero and written (fill time not
-    'never'), which also makes an extended dataset read zeros there as it
-    would.
+    one: at least two-dimensional, of a fixed-width numeric type (booleans,
+    integers, floats), in chunks of one index of the first axis, whole
+    along the middle axes; the filters shuffle then deflate, and no
+    other; the block of the dataset's type and of its shape there (no
+    conversion, no broadcasting). Where the chunks overhang the last
+    axis, HDF5 completes the last one with the fill value, as
+    :func:`_write_deflated` with zeros: the fill value must be zero and
+    written (fill time not 'never'), which also makes an extended dataset
+    read zeros there as it would.
     """
     chunks = ds.chunks
     if (
         chunks is None
+        or ds.ndim < 2
+        or ds.dtype.kind not in "biuf"
         or chunks[0] != 1
         or tuple(chunks[1:-1]) != tuple(ds.shape[1:-1])
         or block.dtype != ds.dtype
@@ -399,9 +404,10 @@ def _shuffled(data: np.ndarray, chunks: tuple) -> np.ndarray:
 
 
 def _deflate_threads(chunk_bytes: int) -> int:
-    """Threads for :func:`_write_deflated`: as many as keep its buffers
-    (about 4 chunks per thread, see there) within ``_DEFLATE_MEMORY``,
-    1 to ``_DEFLATE_THREADS``."""
+    """Threads for :func:`_write_deflated`, 1 to ``_DEFLATE_THREADS``: as
+    many as fit ``_DEFLATE_MEMORY`` at the estimate of about four chunk
+    sizes per thread (see there). The estimate is what the scheduling
+    aims at, not a bound: the true peak can exceed it by about a chunk."""
     fit = _DEFLATE_MEMORY // (4 * max(int(chunk_bytes), 1))
     return int(max(1, min(_DEFLATE_THREADS, fit)))
 
@@ -417,13 +423,18 @@ def _write_deflated(ds, c0: int, block: np.ndarray, level: int) -> None:
     completed with zeros, as HDF5 completes it with the zero fill value.
 
     Memory: at most ``2 x threads`` chunks are given to the threads and
-    not yet written. A chunk being deflated holds its shuffled copy and
-    zlib's output (at most about twice the chunk while zlib builds it,
-    for data that do not compress); a deflated one waiting to be written,
-    its compressed bytes (at most about the chunk). That is at most about
-    ``4 x threads x chunk bytes``, and :func:`_deflate_threads` keeps it
-    within ``_DEFLATE_MEMORY`` (4 GiB; 4 chunks with one thread for
-    chunks over 1 GiB), besides the block itself.
+    not yet written (the queue is bounded; a slow write holds back the
+    deflating). The buffers are estimated at about four chunk sizes per
+    thread: a chunk being deflated holds its shuffled copy and the
+    compressed output zlib is making (for data that do not compress,
+    about the chunk, more while zlib grows it), while earlier results
+    are still held until they are written (their compressed bytes, at
+    most about a chunk each). :func:`_deflate_threads` chooses the
+    threads so that this estimate fits ``_DEFLATE_MEMORY`` (4 GiB). It is
+    what the scheduling aims at, not a bound: the true peak can exceed it
+    by about a chunk (a result held while the next output is made),
+    besides the block itself. Footprint images are mostly zeros and
+    compress far below a chunk.
     """
     import zlib
     from collections import deque

@@ -513,10 +513,52 @@ def test_deflated_columns_only_where_the_bytes_are_hdf5s(
             assert summary._deflated_by_column(whole, data, 10) == 1
 
 
-def test_deflating_threads_and_queue_are_bounded(tmp_path, monkeypatch):
-    """The deflating threads are chosen from the chunk's size so that the
-    buffers in flight (about 4 chunks per thread) stay within 4 GiB, and
-    no more than 2 x threads chunks are deflated ahead of a slow write."""
+@pytest.mark.parametrize("kind", ["one-dimensional", "strings"])
+def test_deflated_columns_only_of_images_of_numbers(
+    tmp_path, monkeypatch, kind
+):
+    """A one-dimensional dataset and one of variable-length strings, even
+    shuffled and deflated in chunks of one index, are written through h5py
+    (same values), not chunk by chunk."""
+    from giant_python.extraction.raster import summary
+
+    if kind == "one-dimensional":
+        block = np.arange(10, dtype=np.float32)
+        dtype = np.float32
+    else:
+        dtype = h5py.string_dtype()
+        block = np.array([f"s{i}" for i in range(10)], dtype=dtype)
+    direct = []
+    monkeypatch.setattr(
+        summary, "_write_deflated", lambda *a: direct.append(a[1])
+    )
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        ds = f.create_dataset(
+            "x",
+            shape=(10,),
+            dtype=dtype,
+            chunks=(1,),
+            compression="gzip",
+            compression_opts=1,
+            shuffle=True,
+        )
+        assert summary._deflated_by_column(ds, block, 10) is None
+        summary._profile_blocks(
+            ds, lambda c0, c1: block[c0:c1], reversed_order=True
+        )
+        assert not direct
+        got = ds.asstr()[()] if kind == "strings" else ds[()]
+        assert list(got) == list(block)
+
+
+def test_deflating_threads_sizing_rule_and_chunks_in_flight(
+    tmp_path, monkeypatch
+):
+    """The sizing rule: the deflating threads are chosen from the chunk's
+    size so that the estimate of four chunk sizes per thread fits the 4
+    GiB target (an estimate the scheduling aims at; buffers are not
+    measured here). The chunks in flight: no more than 2 x threads chunks
+    are deflated ahead of a slow write."""
     import threading
     import time
 
@@ -530,7 +572,7 @@ def test_deflating_threads_and_queue_are_bounded(tmp_path, monkeypatch):
     assert summary._deflate_threads(3 * gib) == 1
     for size in (2**20, 100 * 2**20, 300 * 2**20, gib):
         n = summary._deflate_threads(size)
-        assert 4 * n * size <= summary._DEFLATE_MEMORY
+        assert 4 * n * size <= summary._DEFLATE_MEMORY  # the estimate
 
     deflated = []
     shuffled = summary._shuffled
