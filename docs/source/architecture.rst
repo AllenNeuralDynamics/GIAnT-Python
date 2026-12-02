@@ -106,6 +106,9 @@ All module names below are relative to ``giant_python``.
    * - ``parallel`` / ``progress``
      - Ordered trial mapping and opt-in logging/progress; the declared
        ``tqdm`` dependency is imported lazily for verbose progress.
+       Process pools whose workers all start under given thread variables
+       (``spawn_pool``), and the loaded BLAS libraries' thread counts
+       (``blas_threads``).
    * - ``assets/psfs/``
      - Bundled PSF templates.
 

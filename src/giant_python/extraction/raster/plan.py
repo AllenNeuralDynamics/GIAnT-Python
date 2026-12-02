@@ -41,6 +41,7 @@ import h5py
 import numpy as np
 import scipy.ndimage as ndimage
 
+from ...parallel import check_workers
 from .alignment import (
     TrialWarp,
     align_trials,
@@ -919,6 +920,7 @@ def refine_alignment(
     valid: np.ndarray,
     params: PlanParams,
     halves: np.ndarray | None = None,
+    workers: int = 1,
 ):
     """Refine the rigid alignment of the valid trials (``SILo.m`` after the
     rigid fit): affine maps or patchwise fields, groupwise. Trials that are
@@ -938,6 +940,9 @@ def refine_alignment(
         ``align_patch_px``.
     halves : ndarray of shape (trials, 2, rows, cols), optional
         The trials' half images summed over channels (patchwise only).
+    workers : int
+        Worker processes for the patchwise trials' refits (1: none; the
+        result does not depend on it; see :func:`align_trials_patchwise`).
 
     Returns
     -------
@@ -949,13 +954,14 @@ def refine_alignment(
         records).
     info : AlignmentInfo
     """
+    check_workers(workers)
     n_trials = warp.n_trials
     start = np.full(warp.affine.shape, np.nan)
     start[valid] = warp.affine[valid]
     affine = warp.affine.copy()
     if params.inter_trial_alignment == "patchwise":
         fit, info = align_trials_patchwise(
-            mean_sum, start, halves, params.align_patch_px
+            mean_sum, start, halves, params.align_patch_px, workers=workers
         )
         nodes = fit.nodes
         disp = np.full((n_trials, nodes.shape[0], 2), np.nan)
@@ -996,6 +1002,7 @@ def plan_path(  # noqa: C901
     seeds: np.ndarray | None = None,
     soma_mask_trial: int | None = None,
     frame_origins: np.ndarray | None = None,
+    workers: int = 1,
 ) -> ExtractionPlan:
     """Plan the extraction of one imaging path (the path stage of SiLo).
 
@@ -1036,6 +1043,10 @@ def plan_path(  # noqa: C901
         the mask is moved into the consensus frame through that trial's
         map (MATLAB's ``roisToConsensusFrame``). A trial that was not aligned
         leaves the mask where it is, with a warning.
+    workers : int
+        Worker processes for the patchwise alignment's per-trial refits
+        (:func:`refine_alignment`; 1: none; the plan does not depend on
+        it).
 
     Returns
     -------
@@ -1049,6 +1060,7 @@ def plan_path(  # noqa: C901
         For WMF seeding (not ported).
     """
     p = params or PlanParams()
+    workers = check_workers(workers)
     if seeds is None and p.peak_method != "getactimpeaks":
         raise NotImplementedError(
             "WMF seeding (findSourcesWMF) is not ported yet"
@@ -1095,7 +1107,7 @@ def plan_path(  # noqa: C901
             else None
         )
         warp, shifts, refine_info = refine_alignment(
-            warp, mean_sum, valid, p, halves
+            warp, mean_sum, valid, p, halves, workers
         )
         if details is not None:
             details["alignment_info"] = refine_info

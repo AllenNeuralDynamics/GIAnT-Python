@@ -275,7 +275,12 @@ def _add_execution(
         "--workers",
         type=int,
         default=d.workers,
-        help=f"Trials localized at once (default {d.workers}).",
+        help=f"Trials localized at once (default {d.workers}). 1 also "
+        "keeps the plan stage in this process, without child processes; "
+        "with more, giant silo plans each path in a process of its own "
+        "and silo-plan plans the paths in up to this many processes (one "
+        "path: in this one), and each path's patchwise alignment refits "
+        "its trials in up to 8 more.",
     )
     if solver:
         g.add_argument(
@@ -659,6 +664,7 @@ def run_silo_command(args: argparse.Namespace) -> int:  # noqa: C901
                 ex,
                 None if paths is None else [p - 1 for p in paths],
                 seeds,
+                workers_from_here=True,
             )
         )
     elif args.command == "silo-prepare":

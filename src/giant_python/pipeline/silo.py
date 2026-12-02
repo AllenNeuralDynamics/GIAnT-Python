@@ -616,6 +616,7 @@ def plan_one(
     d: int,
     seeds: Optional[np.ndarray] = None,
     overwrite: bool = False,
+    refine_workers: int = 1,
 ) -> Optional[Path]:
     """Stage ``plan`` for path ``d``: ``plan/path<d>.h5``.
 
@@ -630,6 +631,9 @@ def plan_one(
         plan's own seeding (MATLAB's ``thetaf``, for parity runs).
     overwrite : bool
         Redo a plan made with the same settings.
+    refine_workers : int
+        Worker processes for the patchwise alignment's per-trial refits
+        (1: none; the plan does not depend on it).
 
     Returns
     -------
@@ -642,7 +646,9 @@ def plan_one(
         session_annotations,
     )
     from ..extraction.raster.plan import plan_path, write_plan
+    from ..parallel import check_workers
 
+    check_workers(refine_workers)
     if not session.keep[d].any():
         warnings.warn(f"path {d + 1}: no trial passed file verification")
         return None
@@ -675,6 +681,7 @@ def plan_one(
         seeds=seeds,
         soma_mask_trial=soma_trial,
         frame_origins=origins,
+        workers=refine_workers,
     )
     _warn_frame_offsets(plan, d)
     rois = (
@@ -740,6 +747,21 @@ def _z_depth(session: SiloSession, d: int) -> float:
     return read_alignment_record(session.alignment(d, int(kept[0]))).z_depth
 
 
+REFINE_WORKERS = 8
+"""Most worker processes that refine a path's trials in the patchwise
+alignment (the plan's longest step on a long session)."""
+
+
+def refine_workers(threads: int, workers: int) -> int:
+    """Worker processes for a path's per-trial refits, given the threads
+    its plan has and the run's ``workers`` (``SiloExecution.workers``):
+    up to :data:`REFINE_WORKERS`; none (1) when the run has one worker,
+    which keeps the whole plan in one process."""
+    if workers <= 1:
+        return 1
+    return max(1, min(REFINE_WORKERS, int(threads)))
+
+
 def _plan_job(job: dict):
     """:func:`plan_one` as a pool task."""
     session = job["session"]
@@ -750,6 +772,7 @@ def _plan_job(job: dict):
         job["d"],
         job["seeds"],
         job["overwrite"],
+        job.get("refine_workers", 1),
     )
     return {"path": job["d"], "file": out, "seconds": time.perf_counter() - t0}
 
@@ -760,8 +783,17 @@ def plan(
     execution: Optional[SiloExecution] = None,
     paths: Optional[Iterable[int]] = None,
     seeds: Optional[list] = None,
+    workers_from_here: bool = False,
 ) -> list:
-    """Stage ``plan`` for several paths (in parallel, one process each).
+    """Stage ``plan`` for several paths (in parallel processes).
+
+    With ``execution.workers`` 1 the paths are planned here, one after
+    another, without child processes. With more, the paths are planned in
+    a pool of up to ``execution.workers`` processes (a process plans more
+    than one path when there are fewer), and each path's patchwise
+    alignment refits its trials in up to :data:`REFINE_WORKERS` more
+    (:func:`refine_workers`). A single path is planned here, and then
+    starts no process either unless ``workers_from_here`` is set.
 
     Parameters
     ----------
@@ -769,6 +801,14 @@ def plan(
         Zero-based paths (default: all).
     seeds : list of (ndarray or None), optional
         Per path, seeds to use instead of seeding (``read_seeds``).
+    workers_from_here : bool
+        Whether a single path, which is planned in this process, may
+        start the refit workers from it. False by default, so that a call
+        that plans one path starts no process, as before there were refit
+        workers; ``giant silo-plan`` sets it. A script that sets it must
+        call this under ``if __name__ == "__main__":`` (the workers are
+        spawned and import the script), as one that plans several paths
+        with several workers must.
 
     Returns
     -------
@@ -788,7 +828,17 @@ def plan(
         for d in paths
     ]
     threads = max(1, (os.cpu_count() or 1) // max(1, len(jobs)))
-    return run_jobs(_plan_job, jobs, min(ex.workers, len(jobs)), threads)
+    refits = refine_workers(threads, ex.workers)
+    if len(jobs) == 1 and not workers_from_here:
+        refits = 1  # planned here: no process unless asked for
+    for job in jobs:
+        job["refine_workers"] = refits
+    # idle BLAS threads sleep: the plan's many small calls left 64 threads
+    # per path spinning (the thread count is kept: it can change the seeds'
+    # last bits)
+    return run_jobs(
+        _plan_job, jobs, min(ex.workers, len(jobs)), threads, blas_idle=True
+    )
 
 
 # ---------------------------------------------------------------- prepare
@@ -1719,7 +1769,9 @@ def _ready_paths(  # noqa: C901
         )
         pools.append(loc_pool)
     plan_pool = make_pool(
-        max(1, len(paths)), max(1, cpus // max(1, len(paths)))
+        max(1, len(paths)),
+        max(1, cpus // max(1, len(paths))),
+        blas_idle=True,
     )
     pools.append(plan_pool)
     pending = {d: 0 for d in paths}
@@ -1741,6 +1793,9 @@ def _ready_paths(  # noqa: C901
                     "d": d,
                     "seeds": seeds_of(d),
                     "overwrite": ex.overwrite,
+                    "refine_workers": refine_workers(
+                        cpus // max(1, len(paths)), ex.workers
+                    ),
                 },
             )
         ] = d
