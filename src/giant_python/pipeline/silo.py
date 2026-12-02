@@ -616,6 +616,7 @@ def plan_one(
     d: int,
     seeds: Optional[np.ndarray] = None,
     overwrite: bool = False,
+    refine_workers: int = 1,
 ) -> Optional[Path]:
     """Stage ``plan`` for path ``d``: ``plan/path<d>.h5``.
 
@@ -630,6 +631,9 @@ def plan_one(
         plan's own seeding (MATLAB's ``thetaf``, for parity runs).
     overwrite : bool
         Redo a plan made with the same settings.
+    refine_workers : int
+        Worker processes for the patchwise alignment's per-trial refits
+        (the plan does not depend on it).
 
     Returns
     -------
@@ -675,6 +679,7 @@ def plan_one(
         seeds=seeds,
         soma_mask_trial=soma_trial,
         frame_origins=origins,
+        workers=refine_workers,
     )
     _warn_frame_offsets(plan, d)
     rois = (
@@ -740,6 +745,17 @@ def _z_depth(session: SiloSession, d: int) -> float:
     return read_alignment_record(session.alignment(d, int(kept[0]))).z_depth
 
 
+REFINE_WORKERS = 8
+"""Most worker processes that refine a path's trials in the patchwise
+alignment (the plan's longest step on a long session)."""
+
+
+def refine_workers(threads: int) -> int:
+    """Worker processes for a path's per-trial refits, given the threads
+    its plan has: up to :data:`REFINE_WORKERS`."""
+    return max(1, min(REFINE_WORKERS, int(threads)))
+
+
 def _plan_job(job: dict):
     """:func:`plan_one` as a pool task."""
     session = job["session"]
@@ -750,6 +766,7 @@ def _plan_job(job: dict):
         job["d"],
         job["seeds"],
         job["overwrite"],
+        job.get("refine_workers", 1),
     )
     return {"path": job["d"], "file": out, "seconds": time.perf_counter() - t0}
 
@@ -788,6 +805,8 @@ def plan(
         for d in paths
     ]
     threads = max(1, (os.cpu_count() or 1) // max(1, len(jobs)))
+    for job in jobs:
+        job["refine_workers"] = refine_workers(threads)
     # idle BLAS threads sleep: the plan's many small calls left 64 threads
     # per path spinning (the thread count is kept: it can change the seeds'
     # last bits)
@@ -1748,6 +1767,9 @@ def _ready_paths(  # noqa: C901
                     "d": d,
                     "seeds": seeds_of(d),
                     "overwrite": ex.overwrite,
+                    "refine_workers": refine_workers(
+                        cpus // max(1, len(paths))
+                    ),
                 },
             )
         ] = d

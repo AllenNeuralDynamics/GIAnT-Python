@@ -291,3 +291,41 @@ def test_too_few_trials_or_pixels_keep_the_start():
     assert fit.nodes.shape[0] == 0
     np.testing.assert_array_equal(fit.affine, a0)
     assert CubicInterpolant(m[0]).shape == (30, 40)
+
+
+def test_patchwise_refits_in_workers_are_the_same(synthetic_neuron):
+    """The trials refit by worker processes give the fit and the
+    reliability of the fit made here, bit for bit (starts 2 processes)."""
+    truth, scan, rng = synthetic_neuron
+    m, mh, _, a0 = trials(
+        truth, scan, True, np.random.default_rng(3), n_trials=8
+    )
+    here, info = align_trials_patchwise(m, a0, mh, 1500)
+    assert m.shape[0] >= 8  # enough trials for 2 workers
+    there, info2 = align_trials_patchwise(m, a0, mh, 1500, workers=2)
+    for name in ("disp", "affine", "nodes", "patch"):
+        a, b = getattr(here, name), getattr(there, name)
+        assert a.tobytes() == b.tobytes(), name
+    for name in ("weight", "noise_sd", "bend_sd", "n_px", "corr"):
+        a, b = getattr(info, name), getattr(info2, name)
+        assert np.asarray(a).tobytes() == np.asarray(b).tobytes(), name
+
+
+def test_trial_refiner_without_workers_refits_here():
+    """With one worker the refiner refits in this process, in the order of
+    the trials, as the layout's own refit."""
+    from giant_python.extraction.raster.alignment import _TrialRefiner
+
+    class Layout:
+        """A layout whose refit adds the trial's image mean."""
+
+        def refine(self, s_t, template, d):
+            """A refit."""
+            return d + s_t.mean() + template.sum()
+
+    s = np.arange(12.0).reshape(3, 2, 2)
+    disp = np.zeros((3, 2, 4))
+    with _TrialRefiner(Layout(), 1) as r:
+        assert r.pool is None
+        out = r.refine(s, np.ones(1), disp, np.array([2, 0]))
+    np.testing.assert_array_equal(out[:, 0, 0], [9.5 + 1, 1.5 + 1])

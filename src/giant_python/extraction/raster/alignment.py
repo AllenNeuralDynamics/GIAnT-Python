@@ -1508,6 +1508,7 @@ def align_trials_patchwise(
     patch_px: float = 1500,
     n_rounds: int = 3,
     patches: tuple[np.ndarray, np.ndarray] | None = None,
+    workers: int = 1,
 ) -> tuple[PatchwiseFit, AlignmentInfo]:
     """Align the trials with patchwise displacement fields, groupwise.
 
@@ -1541,6 +1542,10 @@ def align_trials_patchwise(
     patches : (ndarray, ndarray), optional
         ``(patch, nodes)`` to use instead of :func:`make_patches` (MATLAB's
         ``warp.patch`` and zero-based ``warp.nodes``, for parity tests).
+    workers : int
+        Worker processes that refine the trials of a round (each trial's
+        refit is independent of the others'; :class:`_TrialRefiner`), at
+        most one per 4 trials; 1: here. The fit does not depend on it.
 
     Returns
     -------
@@ -1577,11 +1582,36 @@ def align_trials_patchwise(
         disp[t] = a[:, :2] @ lay.nodes.T + a[:, 2:3] - lay.nodes.T
     disp0 = disp.copy()
     mean0 = disp[trials].mean(axis=0)
-    for _ in range(n_rounds):
-        template = lay.template(s, disp, trials)
-        for t in trials:
-            disp[t] = lay.refine(s[t], template, disp[t])
-        disp[trials] = disp[trials] - disp[trials].mean(axis=0) + mean0
+    # a worker for every 4 trials at most: starting one costs about as
+    # much as refitting a few trials of a short session
+    workers = max(1, min(int(workers), trials.size // 4))
+    with _TrialRefiner(lay, workers) as refiner:
+        for _ in range(n_rounds):
+            template = lay.template(s, disp, trials)
+            disp[trials] = refiner.refine(s, template, disp, trials)
+            disp[trials] = disp[trials] - disp[trials].mean(axis=0) + mean0
+        bend, noise_var, weight = _bends(
+            lay, s, halves, disp, trials, mean0, refiner
+        )
+    for t in trials:
+        disp[t] = disp[t] - (1 - weight) * bend[t]
+
+    fit.nodes, fit.sigma, fit.patch = lay.nodes, lay.sigma, lay.patch
+    fit.disp = disp.transpose(0, 2, 1).copy()
+    fit.affine[trials] = _field_planes(lay, disp[trials])
+    info.n_px = np.bincount(lay.pix, minlength=lay.k)
+    info.noise_sd = np.sqrt(noise_var)
+    info.bend_sd = np.sqrt((bend[trials] ** 2).mean(axis=(0, 1)))
+    info.weight = weight
+    _fit_quality(info, lay, s, disp, disp0, trials)
+    return fit, info
+
+
+def _bends(lay, s, halves, disp, trials, mean0, refiner):
+    """Each trial's departures from the plane, their noise variance per
+    centre (from the halves; NaN without) and the weight that keeps them
+    (``align_trials_patchwise``'s reliability step)."""
+    n_trials = disp.shape[0]
 
     # reliability: refit each half against the final template
     bend = np.full((n_trials, 2, lay.k), np.nan)
@@ -1592,22 +1622,108 @@ def align_trials_patchwise(
         noise_var = np.full(lay.k, np.nan)
         weight = np.ones(lay.k)
     else:
-        noise_var = _halves_noise(lay, s, halves, disp, trials, mean0)
+        noise_var = _halves_noise(lay, s, halves, disp, trials, mean0, refiner)
         with np.errstate(invalid="ignore", divide="ignore"):
             weight = np.maximum(0.0, 1 - noise_var / bend_var)
         weight[~(bend_var > 0)] = 0.0
-    for t in trials:
-        disp[t] = disp[t] - (1 - weight) * bend[t]
+    return bend, noise_var, weight
 
-    fit.nodes, fit.sigma, fit.patch = lay.nodes, lay.sigma, lay.patch
-    fit.disp = disp.transpose(0, 2, 1).copy()
-    fit.affine[trials] = _field_planes(lay, disp[trials])
-    info.n_px = np.bincount(lay.pix, minlength=lay.k)
-    info.noise_sd = np.sqrt(noise_var)
-    info.bend_sd = np.sqrt(bend_var)
-    info.weight = weight
-    _fit_quality(info, lay, s, disp, disp0, trials)
-    return fit, info
+
+_REFINE_LAYOUT = None  # a refining worker's field layout (_TrialRefiner)
+
+
+def _refiner_init(lay) -> None:
+    """Give a refining worker the field layout."""
+    global _REFINE_LAYOUT
+    _REFINE_LAYOUT = lay
+
+
+def _refiner_started(_) -> int:
+    """A first task, so that every worker starts at once."""
+    import os
+    import time
+
+    time.sleep(0.2)
+    return os.getpid()
+
+
+def _refine_task(args) -> np.ndarray:
+    """One trial's refit in a worker: ``(image, template, d)``."""
+    s_t, template, d = args
+    return _REFINE_LAYOUT.refine(s_t, template, d)
+
+
+class _TrialRefiner:
+    """Refits the trials of a round, here or in worker processes.
+
+    Each trial's refit (:meth:`_FieldLayout.refine`) depends only on its
+    image, the round's template, its own centre displacements and the
+    layout, so the trials can be refit at once. The workers are spawned
+    (not forked: a forked worker inherits this process's numerical
+    libraries and their threads) with one thread each for those libraries
+    and get the layout once; a task carries one trial's image, the
+    template and its displacements. The refits do the same arithmetic in a
+    worker as here. Used as a context manager (the workers stop at its
+    end).
+    """
+
+    _THREAD_VARS = (
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+    )
+
+    def __init__(self, lay, workers: int = 1) -> None:
+        """The layout and the number of workers (1: no workers)."""
+        self.lay = lay
+        self.workers = max(1, int(workers))
+        self.pool = None
+
+    def __enter__(self):
+        """Start the workers (when there are to be any)."""
+        if self.workers > 1:
+            import multiprocessing
+            import os
+            from concurrent.futures import ProcessPoolExecutor
+
+            saved = {k: os.environ.get(k) for k in self._THREAD_VARS}
+            for k in self._THREAD_VARS:
+                os.environ[k] = "1"
+            try:
+                self.pool = ProcessPoolExecutor(
+                    max_workers=self.workers,
+                    mp_context=multiprocessing.get_context("spawn"),
+                    initializer=_refiner_init,
+                    initargs=(self.lay,),
+                )
+                list(self.pool.map(_refiner_started, range(self.workers)))
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+        return self
+
+    def __exit__(self, *exc) -> None:
+        """Stop the workers."""
+        if self.pool is not None:
+            self.pool.shutdown()
+            self.pool = None
+
+    def refine(self, s, template, disp, trials) -> np.ndarray:
+        """The refit displacements ``(len(trials), 2, K)`` of ``trials``,
+        from their images ``s[t]`` and displacements ``disp[t]``."""
+        if self.pool is None:
+            out = [self.lay.refine(s[t], template, disp[t]) for t in trials]
+        else:
+            out = list(
+                self.pool.map(
+                    _refine_task,
+                    ((s[t], template, disp[t]) for t in trials),
+                )
+            )
+        return np.array(out).reshape((len(trials),) + disp.shape[1:])
 
 
 def _field_planes(lay, disp: np.ndarray) -> np.ndarray:
@@ -1705,7 +1821,9 @@ class _FieldLayout:
         )
 
 
-def _halves_noise(lay, s, halves, disp, trials, mean0) -> np.ndarray:
+def _halves_noise(
+    lay, s, halves, disp, trials, mean0, refiner=None
+) -> np.ndarray:
     """Each centre's noise variance of its departure from the plane: the
     trials refit on each half against the final template; a quarter of the
     variance of the halves' difference (halves of equal size each have
@@ -1714,10 +1832,10 @@ def _halves_noise(lay, s, halves, disp, trials, mean0) -> np.ndarray:
     template = lay.template(s, disp, trials)
     n_trials = disp.shape[0]
     disp_h = np.full((2, n_trials, 2, lay.k), np.nan)
+    refiner = refiner or _TrialRefiner(lay, 1)
     for half in range(2):
         sh = _sqrt_nan(hv[:, half])
-        for t in trials:
-            disp_h[half, t] = lay.refine(sh[t], template, disp[t])
+        disp_h[half, trials] = refiner.refine(sh, template, disp, trials)
         disp_h[half, trials] += mean0 - disp_h[half, trials].mean(axis=0)
     d_bend = np.full((n_trials, 2, lay.k), np.nan)
     for t in trials:

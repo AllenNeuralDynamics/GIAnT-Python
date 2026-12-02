@@ -919,6 +919,7 @@ def refine_alignment(
     valid: np.ndarray,
     params: PlanParams,
     halves: np.ndarray | None = None,
+    workers: int = 1,
 ):
     """Refine the rigid alignment of the valid trials (``SILo.m`` after the
     rigid fit): affine maps or patchwise fields, groupwise. Trials that are
@@ -938,6 +939,9 @@ def refine_alignment(
         ``align_patch_px``.
     halves : ndarray of shape (trials, 2, rows, cols), optional
         The trials' half images summed over channels (patchwise only).
+    workers : int
+        Worker processes for the patchwise trials' refits (the result does
+        not depend on it).
 
     Returns
     -------
@@ -955,7 +959,7 @@ def refine_alignment(
     affine = warp.affine.copy()
     if params.inter_trial_alignment == "patchwise":
         fit, info = align_trials_patchwise(
-            mean_sum, start, halves, params.align_patch_px
+            mean_sum, start, halves, params.align_patch_px, workers=workers
         )
         nodes = fit.nodes
         disp = np.full((n_trials, nodes.shape[0], 2), np.nan)
@@ -996,6 +1000,7 @@ def plan_path(  # noqa: C901
     seeds: np.ndarray | None = None,
     soma_mask_trial: int | None = None,
     frame_origins: np.ndarray | None = None,
+    workers: int = 1,
 ) -> ExtractionPlan:
     """Plan the extraction of one imaging path (the path stage of SiLo).
 
@@ -1036,6 +1041,9 @@ def plan_path(  # noqa: C901
         the mask is moved into the consensus frame through that trial's
         map (MATLAB's ``roisToConsensusFrame``). A trial that was not aligned
         leaves the mask where it is, with a warning.
+    workers : int
+        Worker processes for the patchwise alignment's per-trial refits
+        (:func:`refine_alignment`; the plan does not depend on it).
 
     Returns
     -------
@@ -1095,7 +1103,7 @@ def plan_path(  # noqa: C901
             else None
         )
         warp, shifts, refine_info = refine_alignment(
-            warp, mean_sum, valid, p, halves
+            warp, mean_sum, valid, p, halves, workers
         )
         if details is not None:
             details["alignment_info"] = refine_info
