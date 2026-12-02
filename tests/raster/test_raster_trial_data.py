@@ -1281,3 +1281,18 @@ def test_leading_svd_uses_the_full_svd_at_tied_singular_values():
     np.testing.assert_allclose(
         (u * s) @ vt, (u0[:, :3] * s0[:3]) @ vt0[:3], atol=1e-12
     )
+
+
+def test_leading_svd_and_nansvd_with_no_components():
+    """Zero components give empty arrays of the full SVD's shapes, also for
+    data large enough for the Gram-matrix path."""
+    from giant_python.extraction.raster import trial_data as td
+
+    rng = np.random.default_rng(5)
+    x = rng.standard_normal((100, 150))
+    u, s, vt = td.leading_svd(x, 0)
+    assert u.shape == (100, 0) and s.shape == (0,) and vt.shape == (0, 150)
+    d = x.copy()
+    d[rng.random(d.shape) < 0.05] = np.nan
+    u, s, v, _ = td.nansvd(d, 0, 10, 0.33)
+    assert u.shape == (100, 0) and s.shape == (0,) and v.shape == (150, 0)

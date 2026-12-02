@@ -1276,7 +1276,7 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     x : ndarray of shape (m, n)
         Finite data.
     k : int
-        Components, at most ``min(m, n)``.
+        Components, 0 to ``min(m, n)``.
 
     Returns
     -------
@@ -1286,7 +1286,7 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     vt : ndarray of shape (k, n)
     """
     m, n = x.shape
-    if k >= min(m, n) or min(m, n) < 64:
+    if k < 1 or k >= min(m, n) or min(m, n) < 64:
         u, s, vt = np.linalg.svd(x, full_matrices=False)
         return u[:, :k], s[:k], vt[:k]
     from scipy.linalg import eigh
