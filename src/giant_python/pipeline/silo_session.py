@@ -222,6 +222,19 @@ def make_pool(
     return spawn_pool(workers, env, _worker_init, (threads,))[0]
 
 
+def run_jobs(
+    func, jobs: list, workers: int, threads: int, blas_idle: bool = False
+) -> list:
+    """Run tasks in a process pool (or here, for one worker; ``blas_idle``:
+    see :func:`make_pool`)."""
+    if not jobs:
+        return []
+    if workers <= 1 or len(jobs) == 1:
+        return [func(j) for j in jobs]
+    with make_pool(min(workers, len(jobs)), threads, blas_idle) as pool:
+        return list(pool.map(func, jobs))
+
+
 def pool_result(future, what: str):
     """A pool task's result; a worker that died (killed, most often for
     memory) is reported as such, with ``what`` it was doing."""
@@ -235,19 +248,6 @@ def pool_result(future, what: str):
             "probably killed for lack of memory; every worker holds one "
             "trial, so run fewer of them"
         ) from exc
-
-
-def run_jobs(
-    func, jobs: list, workers: int, threads: int, blas_idle: bool = False
-) -> list:
-    """Run tasks in a process pool (or here, for one worker; ``blas_idle``:
-    see :func:`make_pool`)."""
-    if not jobs:
-        return []
-    if workers <= 1 or len(jobs) == 1:
-        return [func(j) for j in jobs]
-    with make_pool(min(workers, len(jobs)), threads, blas_idle) as pool:
-        return list(pool.map(func, jobs))
 
 
 def _decode(value) -> str:
