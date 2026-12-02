@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "giant-python"
 description = "Python translation of the GIAnT-MATLAB analysis package."
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
 authors = [
-    {name = "Allen Institute for Neural Dynamics"}
+    {name = "Neural Dynamics accelerator at the Allen Institute"}
 ]
 classifiers = [
     "Programming Language :: Python :: 3"
@@ -39,52 +39,65 @@ giant = "giant_python.cli:main"
 
 [dependency-groups]
 dev = [
-    'black',
-    'flake8',
-    'interrogate',
-    'isort',
-    'Sphinx',
-    'furo'
+    "ruff>=0.15.20,<1.0.0",
+    "pytest-cov>=7.1.0,<8.0.0",
+    "interrogate>=1.7.0,<2.0.0"
+]
+docs = [
+    "Sphinx>=9.1.0,<10.0.0",
+    "furo==2025.12.19"
 ]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.12" }
 
-[tool.setuptools.package-data]
-# Bundle the default point-spread-function template used by the BandSILo
-# (band-scan) source-extraction backend, and the pages of `giant view` and
-# `giant spine view`.
-giant_python = ["assets/psfs/*.tif", "viewer/page.html", "spine/view/page.html"]
 
-[tool.setuptools.dynamic]
-version = {attr = "giant_python.__version__"}
 
-[tool.black]
-line-length = 79
-target_version = ['py310']
-exclude = '''
+[tool.pytest.ini_options]
+addopts = [
+    "--cov=src",
+    "--cov-report=term-missing"
+]
 
-(
-  /(
-      \.eggs         # exclude a few common directories in the
-    | \.git          # root of the project
-    | \.hg
-    | \.mypy_cache
-    | \.venv
-    | _build
-    | build
-    | dist
-    | .conda
-  )/
-  | .gitignore
-)
-'''
+[tool.coverage.report]
+exclude_lines = [
+    "if __name__ == .__main__.:",
+    "^from .* import .*",
+    "^import .*",
+    "pragma: no cover"
+]
+fail_under = 100
 
-[tool.isort]
-line_length = 79
-profile = "black"
-skip = [".conda"]
+[tool.ruff]
+preview = true
+src = ["src", "tests"]
+include = ["*.py", "*.pyi", "**/pyproject.toml"]
+exclude = [
+    ".git",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".venv",
+    "venv",
+    "build",
+    "dist",
+    "docs"
+]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["I", "E", "F", "W", "ANN", "W505", "D", "DOC"]
+
+[tool.ruff.lint.pycodestyle]
+max-doc-length = 100
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.format]
+docstring-code-format = true
 
 [tool.interrogate]
-exclude = ["setup.py", "docs", "build", ".conda"]
+ignore-init-methods = true
+ignore-init-module = true
+exclude = ["docs", "build", ".conda", ".venv", "env"]
 fail-under = 100
