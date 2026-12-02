@@ -50,6 +50,14 @@ _THREAD_VARS = (
     "OPENBLAS_NUM_THREADS",
 )
 
+BLAS_IDLE = ("OPENBLAS_THREAD_TIMEOUT", "4")
+"""OpenBLAS's threads go to sleep after 2**4 cycles without work instead of
+its default 2**28 (about 0.1 s of spinning on every core it uses, after
+every call). The plan's workers make many small BLAS calls with 64 threads
+each: on set M the plan took 536 s of CPU time with the default and 34 s
+with this, in the same wall time; the calls' results do not depend on
+it."""
+
 
 def stage_hash(record: dict) -> str:
     """Settings hash of a stage's unit."""
@@ -139,7 +147,9 @@ def _warm(_):
     return os.getpid()
 
 
-def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
+def make_pool(
+    workers: int, threads: int, blas_idle: bool = False
+) -> cf.ProcessPoolExecutor:
     """A process pool whose workers use ``threads`` threads each.
 
     The thread variables are set while the workers start, so that the
@@ -147,10 +157,15 @@ def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
     on every platform: a forked worker (Linux's default) inherits the
     parent's numerical libraries already loaded with the parent's thread
     count (OpenBLAS: all cores), which the variables can no longer change.
+    With ``blas_idle`` OpenBLAS's idle threads sleep at once
+    (:data:`BLAS_IDLE`) rather than spin.
     """
-    saved = {k: os.environ.get(k) for k in _THREAD_VARS}
+    names = _THREAD_VARS + ((BLAS_IDLE[0],) if blas_idle else ())
+    saved = {k: os.environ.get(k) for k in names}
     for k in _THREAD_VARS:
         os.environ[k] = str(threads)
+    if blas_idle:
+        os.environ[BLAS_IDLE[0]] = BLAS_IDLE[1]
     try:
         pool = cf.ProcessPoolExecutor(
             max_workers=workers,
@@ -168,13 +183,16 @@ def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
     return pool
 
 
-def run_jobs(func, jobs: list, workers: int, threads: int) -> list:
-    """Run tasks in a process pool (or here, for one worker)."""
+def run_jobs(
+    func, jobs: list, workers: int, threads: int, blas_idle: bool = False
+) -> list:
+    """Run tasks in a process pool (or here, for one worker; ``blas_idle``:
+    see :func:`make_pool`)."""
     if not jobs:
         return []
     if workers <= 1 or len(jobs) == 1:
         return [func(j) for j in jobs]
-    with make_pool(min(workers, len(jobs)), threads) as pool:
+    with make_pool(min(workers, len(jobs)), threads, blas_idle) as pool:
         return list(pool.map(func, jobs))
 
 

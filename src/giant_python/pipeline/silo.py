@@ -788,7 +788,12 @@ def plan(
         for d in paths
     ]
     threads = max(1, (os.cpu_count() or 1) // max(1, len(jobs)))
-    return run_jobs(_plan_job, jobs, min(ex.workers, len(jobs)), threads)
+    # idle BLAS threads sleep: the plan's many small calls left 64 threads
+    # per path spinning (the thread count is kept: it can change the seeds'
+    # last bits)
+    return run_jobs(
+        _plan_job, jobs, min(ex.workers, len(jobs)), threads, blas_idle=True
+    )
 
 
 # ---------------------------------------------------------------- prepare
@@ -1719,7 +1724,9 @@ def _ready_paths(  # noqa: C901
         )
         pools.append(loc_pool)
     plan_pool = make_pool(
-        max(1, len(paths)), max(1, cpus // max(1, len(paths)))
+        max(1, len(paths)),
+        max(1, cpus // max(1, len(paths))),
+        blas_idle=True,
     )
     pools.append(plan_pool)
     pending = {d: 0 for d in paths}

@@ -752,3 +752,18 @@ def test_pool_workers_are_spawned_with_their_thread_counts():
             "OPENBLAS_NUM_THREADS",
         ):
             assert pool.submit(os.getenv, name).result() == "2"
+
+
+def test_plan_pool_workers_let_idle_blas_threads_sleep():
+    """A pool made with blas_idle sets OpenBLAS's thread timeout in its
+    workers (not in this process, nor in other pools)."""
+    import os
+
+    from giant_python.pipeline.silo_session import BLAS_IDLE, make_pool
+
+    before = os.environ.get(BLAS_IDLE[0])
+    with make_pool(1, 2, blas_idle=True) as pool:
+        assert pool.submit(os.getenv, BLAS_IDLE[0]).result() == BLAS_IDLE[1]
+    assert os.environ.get(BLAS_IDLE[0]) == before
+    with make_pool(1, 2) as pool:
+        assert pool.submit(os.getenv, BLAS_IDLE[0]).result() == before
