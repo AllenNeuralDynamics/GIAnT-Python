@@ -932,6 +932,34 @@ def test_failed_pool_start_leaves_no_process(monkeypatch, failure):
     assert name not in os.environ
 
 
+def _first_only_init(lock):
+    """A worker initializer that only the first worker passes; the others
+    fail once the first has had time to reach the start barrier."""
+    import time
+
+    if not lock.acquire(block=False):
+        time.sleep(1.5)
+        raise RuntimeError("this worker's initializer fails")
+
+
+def test_failed_start_with_a_worker_at_the_barrier_ends():
+    """One worker waits at the start barrier while another's initializer
+    fails: the start raises (it does not wait for the worker at the
+    barrier, which the pool has ended) and no process is left (starts 2
+    processes)."""
+    import multiprocessing as mp
+    import os
+
+    from giant_python import parallel
+
+    name = "GIANT_TEST_POOL_VAR"
+    lock = mp.get_context("spawn").Lock()
+    with pytest.raises(Exception):
+        parallel.spawn_pool(2, {name: "x"}, _first_only_init, (lock,))
+    assert _all_ended(mp.active_children())
+    assert name not in os.environ
+
+
 def test_pool_starts_without_a_blas_report(monkeypatch):
     """A worker whose BLAS thread counts cannot be read reports None and
     the start goes on; a count threadpoolctl gives as None is "cannot be

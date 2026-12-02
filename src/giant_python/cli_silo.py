@@ -277,9 +277,10 @@ def _add_execution(
         default=d.workers,
         help=f"Trials localized at once (default {d.workers}). 1 also "
         "keeps the plan stage in this process, without child processes; "
-        "with more, each path is planned in a process of its own (by "
-        "silo-plan with one path: in this one), whose patchwise alignment "
-        "refits the path's trials in up to 8 more.",
+        "with more, giant silo plans each path in a process of its own "
+        "and silo-plan plans the paths in up to this many processes (one "
+        "path: in this one), and each path's patchwise alignment refits "
+        "its trials in up to 8 more.",
     )
     if solver:
         g.add_argument(

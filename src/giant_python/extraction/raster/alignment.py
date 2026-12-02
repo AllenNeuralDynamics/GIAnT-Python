@@ -1710,8 +1710,9 @@ class _TrialRefiner:
     threads). That number is read from the loaded libraries
     (:func:`~giant_python.parallel.blas_threads`), and each worker's is
     checked once it has started; when this process's cannot be read, its
-    libraries use different numbers, or a worker's differs, the workers
-    are stopped and the trials are refit here. Each refit runs under this
+    libraries use different numbers, a worker's differs, or the workers
+    cannot be started (then with a warning), the workers are stopped and
+    the trials are refit here. Each refit runs under this
     process's numpy error handling (``np.geterr()``; here, and without
     starting workers, when that calls a function or writes to a log
     object), and the warnings it gives are issued here, before the
@@ -1750,18 +1751,34 @@ class _TrialRefiner:
             self.pool = None
 
     def _start(self) -> None:
-        """Start the workers if they can compute as this process."""
+        """Start the workers if they can compute as this process; if
+        they cannot be started (a caller whose main module the workers
+        cannot import, such as a script read from standard input, or no
+        more processes), warn, and the trials are refit here."""
         self._tried = True
-        here = blas_threads()
+        try:
+            here = blas_threads()
+        except Exception:  # noqa: BLE001  (cannot be told)
+            here = None
         counts = set(here.values()) if here else set()
         if len(counts) != 1:
             return
         n = counts.pop()
         env = dict.fromkeys(THREAD_VARS, str(n))
         env[BLAS_IDLE[0]] = BLAS_IDLE[1]
-        pool, started = spawn_pool(
-            self.workers, env, _refiner_init, (self.lay,)
-        )
+        try:
+            pool, started = spawn_pool(
+                self.workers, env, _refiner_init, (self.lay,)
+            )
+        except (OSError, RuntimeError) as exc:
+            warnings.warn(
+                "the patchwise alignment's worker processes could not be "
+                f"started ({type(exc).__name__}: {exc}); the trials are "
+                "refit in this process",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return
         if all(w["blas"] and set(w["blas"].values()) == {n} for w in started):
             self.pool, self.started = pool, started
         else:

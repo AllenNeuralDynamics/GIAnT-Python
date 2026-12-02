@@ -244,34 +244,30 @@ def pool_workers(workers: int) -> int:
     return workers
 
 
-def stop_pool(pool, barrier=None, end_workers: bool = False) -> None:
+def stop_pool(pool, end_workers: bool = False) -> None:
     """Stop a process pool without waiting for it.
 
     Its waiting tasks are cancelled; its workers end by themselves once the
     tasks they hold have ended (those they are running and the few already
     handed to them, at most one more than there are workers). They are not
     killed: a worker killed while it hands over a large result can leave
-    the pool waiting for the rest of it. Workers still waiting at a start
-    barrier are released at once when the barrier is given.
+    the pool waiting for the rest of it.
 
-    With ``end_workers`` the worker processes are ended (terminated) as
-    well. That is for a pool whose start failed (:func:`spawn_pool`), whose
-    workers hand over nothing but their short start reports: a worker
-    still in its initializer, or one of a pool that could not start its own
-    bookkeeping, would otherwise stay.
+    With ``end_workers`` the worker processes are killed as well. That is
+    for a pool whose start failed (:func:`spawn_pool`), whose workers hand
+    over nothing but their short start reports: a worker still in its
+    initializer or at the start barrier, or one of a pool that could not
+    start its own bookkeeping, would otherwise stay. (The barrier itself
+    is left alone: breaking it waits for an answer from every worker at
+    it, which one the pool has already ended never gives.)
     """
-    if barrier is not None:
-        try:
-            barrier.abort()
-        except Exception:  # noqa: BLE001  (stopping must not fail)
-            pass
     # the pool forgets its processes when it is shut down
     procs = getattr(pool, "_processes", None) if end_workers else None
     procs = list(procs.values()) if procs else []
     pool.shutdown(wait=False, cancel_futures=True)
     for proc in procs:
         try:
-            proc.terminate()
+            proc.kill()
         except Exception:  # noqa: BLE001  (already ended or closed)
             pass
 
@@ -292,11 +288,12 @@ def spawn_pool(
     first task waits until all ``workers`` have started (a barrier): all
     of them exist before the environment is restored. The environment is
     changed under a lock shared by every pool started here. If the start
-    fails, is interrupted or takes more than twice :data:`START_TIMEOUT`
-    (counted from before the first worker is launched, and checked once
-    they are all launched), the pool is stopped and its workers are ended
-    (:func:`stop_pool`) and the error is raised. On Windows the pool has
-    at most
+    fails or is interrupted, or if a worker has not reported twice
+    :data:`START_TIMEOUT` after the start began (counted from before the
+    first worker is launched, and checked once they are all launched; a
+    start whose workers have all reported by then is complete), the pool
+    is stopped and its workers are killed (:func:`stop_pool`) and the
+    error is raised. On Windows the pool has at most
     :data:`WINDOWS_MAX_WORKERS` workers.
 
     Parameters
@@ -353,7 +350,7 @@ def spawn_pool(
         except BaseException:
             if pool is not None:
                 try:
-                    stop_pool(pool, barrier, end_workers=True)
+                    stop_pool(pool, end_workers=True)
                 except Exception:  # noqa: BLE001  (keep the first error)
                     pass
             raise

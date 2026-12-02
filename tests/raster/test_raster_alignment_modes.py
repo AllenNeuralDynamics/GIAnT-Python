@@ -488,6 +488,30 @@ def test_refit_workers_give_their_warnings_before_their_exception():
     assert _no_children()
 
 
+@pytest.mark.parametrize("where", ["probe", "start"])
+def test_refits_stay_here_when_workers_cannot_start(monkeypatch, where):
+    """When this process's BLAS threads cannot be read (the probe fails)
+    or the workers cannot be started (a broken pool, as from a script read
+    from standard input), the trials are refit here; a failed start
+    warns."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    def failing(*args, **kw):
+        """A probe or a start that fails."""
+        raise OSError("no") if where == "probe" else BrokenProcessPool("no")
+
+    name = "blas_threads" if where == "probe" else "spawn_pool"
+    monkeypatch.setattr(alignment_mod, name, failing)
+    s = np.arange(24.0).reshape(3, 2, 4) + 1
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        out, r = _refit(2, s)
+    told = [w for w in got if "could not be started" in str(w.message)]
+    assert len(told) == (where == "start")
+    assert r.pool is None and r.in_workers == 0
+    assert out.tobytes() == _refit(1, s)[0].tobytes()
+
+
 def test_refits_stay_here_when_numpy_calls_a_function(monkeypatch):
     """Under ``np.errstate(invalid='call')`` no worker starts and the
     function is called here."""
