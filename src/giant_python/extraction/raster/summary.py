@@ -158,18 +158,7 @@ class PathResult:
         if hasattr(entry, "sizes"):
             return entry.sizes()
         out = self.outcome(t)
-        if out is None:
-            return None
-        act = out.activity
-        return TrialShape(
-            n_frames=out.record.n_frames,
-            n_global=int(np.shape(out.record.global_f)[0]),
-            trace_shape=(
-                None
-                if act is None
-                else (int(act.ls.shape[0]), int(act.ls.shape[-1]))
-            ),
-        )
+        return None if out is None else TrialShape.of(out)
 
     def activity_ls(self, t: int):
         """Trial ``t``'s activity-channel least-squares traces and SNR,
@@ -319,10 +308,12 @@ def _profile_blocks(
     ``images(c0, c1)`` returns the block's array in MATLAB orientation,
     ``(lead..., rows, c1 - c0)``, or with ``reversed_order`` already in the
     file's (h5py's) orientation, ``(c1 - c0, rows, ...lead reversed)``,
-    which saves transposing a large block.
+    which saves transposing a large block. A block that
+    :func:`_deflated_by_column` allows is written by
+    :func:`_write_deflated` (the same stored bytes, deflated in threads),
+    any other through h5py.
     """
     n_cols = ds.shape[0]
-    direct = _deflated_by_column(ds)
     for c0 in range(0, n_cols, cols_per_block):
         c1 = min(n_cols, c0 + cols_per_block)
         block = images(c0, c1)
@@ -331,80 +322,137 @@ def _profile_blocks(
             if reversed_order
             else np.ascontiguousarray(block.T)
         )
-        if direct:
-            _write_deflated(ds, c0, block)
+        level = _deflated_by_column(ds, block, c1 - c0)
+        if level is not None:
+            _write_deflated(ds, c0, block, level)
         else:
             ds[c0:c1] = block
 
 
 _DEFLATE_THREADS = 8
-"""Threads that deflate a block's chunks at once (zlib releases the GIL)."""
+"""Most threads that deflate a block's chunks at once (zlib releases the
+GIL)."""
+
+_DEFLATE_MEMORY = 4 * 2**30
+"""Bound of the buffers :func:`_write_deflated` holds at once, bytes (for
+chunks up to the 1 GiB that :meth:`_Writer.create` makes)."""
 
 
-def _deflated_by_column(ds) -> bool:
-    """Whether a dataset is stored as :meth:`_Writer.create` stores a
-    compressed one: chunks of one index of the first axis, whole along the
-    middle axes, shuffled and deflated (and nothing else), so that
-    :func:`_write_deflated` can write its chunks."""
+def _deflated_by_column(ds, block: np.ndarray, n_cols: int):
+    """The deflate level when ``block`` (``n_cols`` indices of the first
+    axis, the file's orientation, contiguous) can be written into ``ds``
+    by :func:`_write_deflated` with the bytes that writing it through
+    HDF5 stores; None otherwise (it is then written through h5py).
+
+    That needs the dataset as :meth:`_Writer.create` makes a compressed
+    one: chunks of one index of the first axis, whole along the middle
+    axes; the filters shuffle then deflate, and no other; the block of
+    the dataset's type and of its shape there (no conversion, no
+    broadcasting). Where the chunks overhang the last axis, HDF5 completes
+    the last one with the fill value, as :func:`_write_deflated` with
+    zeros: the fill value must be zero and written (fill time not
+    'never'), which also makes an extended dataset read zeros there as it
+    would.
+    """
     chunks = ds.chunks
-    return (
-        chunks is not None
-        and chunks[0] == 1
-        and tuple(chunks[1:-1]) == tuple(ds.shape[1:-1])
-        and ds.compression == "gzip"
-        and ds.shuffle
-        and not ds.fletcher32
-        and ds.scaleoffset is None
-        and ds.id.get_create_plist().get_nfilters() == 2
-    )
+    if (
+        chunks is None
+        or chunks[0] != 1
+        or tuple(chunks[1:-1]) != tuple(ds.shape[1:-1])
+        or block.dtype != ds.dtype
+        or block.shape != (n_cols,) + tuple(ds.shape[1:])
+        or not block.flags.c_contiguous
+    ):
+        return None
+    plist = ds.id.get_create_plist()
+    filters = [plist.get_filter(i) for i in range(plist.get_nfilters())]
+    if [f[0] for f in filters] != [
+        h5py.h5z.FILTER_SHUFFLE,
+        h5py.h5z.FILTER_DEFLATE,
+    ]:
+        return None
+    if ds.shape[-1] % chunks[-1]:
+        zero_fill = (
+            plist.fill_value_defined() != h5py.h5d.FILL_VALUE_UNDEFINED
+            and plist.get_fill_time() != h5py.h5d.FILL_TIME_NEVER
+            and not np.asarray(ds.fillvalue, ds.dtype).tobytes().strip(b"\0")
+        )
+        if not zero_fill:
+            return None
+    return int(filters[1][2][0])
 
 
-def _deflate_chunk(data: np.ndarray, level: int) -> bytes:
-    """One chunk through HDF5's shuffle and deflate filters: the bytes of
-    every element's first byte, then of every second byte, ..., deflated
-    by zlib at ``level`` (what HDF5 stores for the chunk)."""
+def _shuffled(data: np.ndarray, chunks: tuple) -> np.ndarray:
+    """One chunk as HDF5's shuffle filter passes it on: the first byte of
+    every element, then the second, ...; ``data`` is the chunk's part of
+    the block (a view, all of the chunk but the end of the last axis
+    where the chunk overhangs it, completed here with zeros)."""
+    size = data.dtype.itemsize
+    out = np.empty((size,) + tuple(chunks), np.uint8)
+    n = data.shape[-1]
+    # the elements' bytes, (..., n, bytes): a view (the last axis of
+    # the block is contiguous)
+    as_bytes = data.view(np.uint8).reshape(data.shape + (size,))
+    out[..., :n] = np.moveaxis(as_bytes, -1, 0)
+    out[..., n:] = 0
+    return out
+
+
+def _deflate_threads(chunk_bytes: int) -> int:
+    """Threads for :func:`_write_deflated`: as many as keep its buffers
+    (about 4 chunks per thread, see there) within ``_DEFLATE_MEMORY``,
+    1 to ``_DEFLATE_THREADS``."""
+    fit = _DEFLATE_MEMORY // (4 * max(int(chunk_bytes), 1))
+    return int(max(1, min(_DEFLATE_THREADS, fit)))
+
+
+def _write_deflated(ds, c0: int, block: np.ndarray, level: int) -> None:
+    """Write ``block`` at index ``c0`` of the first axis of a dataset that
+    :func:`_deflated_by_column` allows, its chunks shuffled and deflated
+    at ``level`` in threads and written as they are stored
+    (``write_direct_chunk``), in order: the file holds the bytes that
+    writing the block through HDF5's filters stores (zlib's ``compress``
+    at the same level is HDF5's deflate filter), but one core's deflating
+    no longer sets the time. A chunk that overhangs the last axis is
+    completed with zeros, as HDF5 completes it with the zero fill value.
+
+    Memory: at most ``2 x threads`` chunks are given to the threads and
+    not yet written. A chunk being deflated holds its shuffled copy and
+    zlib's output (at most about twice the chunk while zlib builds it,
+    for data that do not compress); a deflated one waiting to be written,
+    its compressed bytes (at most about the chunk). That is at most about
+    ``4 x threads x chunk bytes``, and :func:`_deflate_threads` keeps it
+    within ``_DEFLATE_MEMORY`` (4 GiB; 4 chunks with one thread for
+    chunks over 1 GiB), besides the block itself.
+    """
     import zlib
-
-    raw = np.ascontiguousarray(data)
-    size = raw.dtype.itemsize
-    shuffled = raw.view(np.uint8).reshape(-1, size).T.tobytes()
-    return zlib.compress(shuffled, level)
-
-
-def _write_deflated(ds, c0: int, block: np.ndarray) -> None:
-    """Write ``block`` (the file's orientation, contiguous) at index
-    ``c0`` of the first axis of a dataset :func:`_deflated_by_column`,
-    its chunks deflated in threads and written as they are stored: the
-    file holds what writing the block through HDF5's filters gives (the
-    same filters and chunks), one core's deflating at a time no longer
-    sets the time. A chunk past the end of the last axis is completed
-    with zeros, as HDF5 completes it."""
+    from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
     chunks = ds.chunks
-    level = int(ds.compression_opts)
     depth = chunks[-1]
-    n_last = block.shape[-1]
-    parts = [
-        (i, t0)
-        for i in range(block.shape[0])
-        for t0 in range(0, n_last, depth)
-    ]
-
-    def deflate(part):
-        """The stored bytes of one chunk."""
-        i, t0 = part
-        data = block[i : i + 1, ..., t0 : t0 + depth]
-        if data.shape[-1] < depth:
-            full = np.zeros(chunks, block.dtype)
-            full[..., : data.shape[-1]] = data
-            data = full
-        return _deflate_chunk(data, level)
-
+    threads = _deflate_threads(int(np.prod(chunks)) * block.dtype.itemsize)
     zero = (0,) * (block.ndim - 2)
-    with ThreadPoolExecutor(_DEFLATE_THREADS) as pool:
-        for (i, t0), stored in zip(parts, pool.map(deflate, parts)):
-            ds.id.write_direct_chunk((c0 + i,) + zero + (t0,), stored)
+
+    def deflate(i, t0):
+        """The stored bytes of one chunk."""
+        data = block[i : i + 1, ..., t0 : t0 + depth]
+        return zlib.compress(_shuffled(data, chunks), level)
+
+    def store(item):
+        """Write one deflated chunk."""
+        i, t0, future = item
+        ds.id.write_direct_chunk((c0 + i,) + zero + (t0,), future.result())
+
+    pending: deque = deque()
+    with ThreadPoolExecutor(threads) as pool:
+        for i in range(block.shape[0]):
+            for t0 in range(0, block.shape[-1], depth):
+                if len(pending) >= 2 * threads:
+                    store(pending.popleft())
+                pending.append((i, t0, pool.submit(deflate, i, t0)))
+        while pending:
+            store(pending.popleft())
 
 
 def _footprint_images(

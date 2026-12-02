@@ -183,3 +183,7 @@ def test_plateaus_are_the_loop():
             got = _plateaus(y)
             assert got == loop(y)
             assert all(type(v) is int for run in got for v in run)
+    # one row only: what islocalmax passes; anything else is an error
+    for y in (np.ones((2, 2)), np.ones((1, 5)), np.float64(1.0)):
+        with pytest.raises(ValueError, match="one row"):
+            _plateaus(y)

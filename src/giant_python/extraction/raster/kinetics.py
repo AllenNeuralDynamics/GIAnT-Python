@@ -64,7 +64,12 @@ def _plateaus(y: np.ndarray) -> list:
     The first and last samples are never maxima. Returns ``(first, last,
     mark)`` of each maximum's run, where ``mark`` is its centre (the left
     one of the two centres of a run of even length).
+
+    ``y`` must be one row (:func:`islocalmax` passes each row); anything
+    else is a ValueError.
     """
+    if np.ndim(y) != 1:
+        raise ValueError(f"one row is needed; got shape {np.shape(y)}")
     n = y.size
     if n < 3:
         return []

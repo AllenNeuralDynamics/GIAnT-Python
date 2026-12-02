@@ -51,6 +51,9 @@ from .solver import (
     SubproblemResult,
     TrialActivity,
     assemble_results,
+    check_discard,
+    check_f0_image,
+    check_result,
     process_result,
 )
 from .solver_setup import SolverParams, Subproblem
@@ -221,6 +224,18 @@ def _attr(value):
     return value
 
 
+def _check_format(path, f) -> None:
+    """Raise ValueError unless the open file ``f`` is a results file of a
+    version this code reads."""
+    if _attr(f.attrs.get("format")) != FORMAT:
+        raise ValueError(f"{path} is not a SILo results file")
+    if int(f.attrs["format_version"]) > FORMAT_VERSION:
+        raise ValueError(
+            f"{path} has results format {int(f.attrs['format_version'])}"
+            f"; this code reads up to {FORMAT_VERSION}"
+        )
+
+
 def read_results(path, data: bool = True) -> ResultsFile:
     """Read a results file.
 
@@ -243,13 +258,7 @@ def read_results(path, data: bool = True) -> ResultsFile:
         If the file is not a results file of a version this code reads.
     """
     with h5py.File(path, "r") as f:
-        if _attr(f.attrs.get("format")) != FORMAT:
-            raise ValueError(f"{path} is not a SILo results file")
-        if int(f.attrs["format_version"]) > FORMAT_VERSION:
-            raise ValueError(
-                f"{path} has results format {int(f.attrs['format_version'])}"
-                f"; this code reads up to {FORMAT_VERSION}"
-            )
+        _check_format(path, f)
         attrs = {k: _attr(v) for k, v in f.attrs.items()}
         t = f["trial"]
         record = TrialRecord(
@@ -340,39 +349,51 @@ def trial_outcome(
 
 def _merge(files: Sequence[ResultsFile]) -> dict:
     """The subproblems of one container's results files, checked."""
-    first = files[0].attrs
-    for f in files[1:]:
-        for key in ("container", "container_hash", "n_subproblems"):
-            if f.attrs.get(key) != first.get(key):
-                raise ValueError(
-                    f"results of different containers ({key}): "
-                    f"{first.get(key)} and {f.attrs.get(key)}"
-                )
-        if _solve_settings(f.attrs) != _solve_settings(first):
-            raise ValueError(
-                f"results of {first.get('container')} were solved with "
-                "different settings"
-            )
+    _check_one_container([f.attrs for f in files])
     merged: dict = {}
     for f in files:
         for k, item in f.results.items():
             if k in merged and not _same(merged[k], item):
                 raise ValueError(f"subproblem {k} has two different results")
             merged[k] = item
+    _check_complete(files[0].attrs, merged)
+    return merged
+
+
+def _check_one_container(attrs: Sequence[dict]) -> None:
+    """Raise ValueError unless results files (their attributes ``attrs``)
+    are of one container and were solved with the same settings."""
+    first = attrs[0]
+    for a in attrs[1:]:
+        for key in ("container", "container_hash", "n_subproblems"):
+            if a.get(key) != first.get(key):
+                raise ValueError(
+                    f"results of different containers ({key}): "
+                    f"{first.get(key)} and {a.get(key)}"
+                )
+        if _solve_settings(a) != _solve_settings(first):
+            raise ValueError(
+                f"results of {first.get('container')} were solved with "
+                "different settings"
+            )
+
+
+def _check_complete(first: dict, present) -> None:
+    """Raise ValueError if a subproblem of an extracted container (its
+    first file's attributes ``first``) is not among ``present``."""
     n_sub = int(first["n_subproblems"])
-    missing = sorted(set(range(n_sub)) - set(merged))
+    missing = sorted(set(range(n_sub)) - set(present))
     if missing and int(first.get("extracted", 1)):
         raise ValueError(
             f"{len(missing)} of {n_sub} subproblems of "
             f"{first.get('container')} have no results (first: {missing[0]})"
         )
-    return merged
 
 
 @dataclass
 class TrialShape:
-    """What a trial's results files say of its size without reading the
-    traces (:func:`trial_shape`).
+    """A trial's sizes, as the summaries need them before they write any
+    trial (:func:`trial_shape`, :meth:`of`).
 
     Attributes
     ----------
@@ -390,63 +411,292 @@ class TrialShape:
     n_global: int
     trace_shape: Optional[tuple] = None
 
+    @classmethod
+    def of(cls, outcome: TrialOutcome) -> "TrialShape":
+        """The sizes of an assembled trial."""
+        act = outcome.activity
+        return cls(
+            n_frames=outcome.record.n_frames,
+            n_global=int(np.shape(outcome.record.global_f)[0]),
+            trace_shape=(
+                None
+                if act is None
+                else (int(act.ls.shape[0]), int(act.ls.shape[-1]))
+            ),
+        )
 
-def trial_shape(paths: Sequence) -> TrialShape:
-    """A trial's sizes from its results files (the record and a dataset's
-    shape; no traces are read)."""
-    first = read_results(paths[0], data=False)
-    rec, attrs = first.record, first.attrs
-    shape = None
-    if int(attrs.get("extracted", 1)) and int(attrs["n_subproblems"]):
-        with h5py.File(paths[0], "r") as f:
-            k = int(f["subproblems/index"][0])
-            ls = f[f"subproblems/{k}/ls"].shape
-        shape = (int(ls[0]), int(ls[-1]))
-    return TrialShape(
-        n_frames=rec.n_frames,
-        n_global=int(np.shape(rec.global_f)[0]),
-        trace_shape=shape,
+
+_RECORD = ("frame_lines", "discard", "global_f", "roi_f", "roi_fsvd")
+"""The record's datasets (``/trial``) that :func:`read_results` reads."""
+_RESULT = ("footprints", "events", "ls", "f0", "snr")
+"""A subproblem's datasets that :func:`read_results` reads, besides its
+placement and its optional ``f0_image``."""
+
+
+@dataclass
+class _Layout:
+    """A trial's results files as far as :func:`trial_shape` and
+    :func:`trial_ls` need them, checked (:func:`_layout`).
+
+    Attributes
+    ----------
+    attrs : dict
+        The first file's attributes.
+    record : dict
+        The shapes of the first file's record datasets (``_RECORD``).
+    files : list
+        ``(path, indices)``: the subproblems ``0 .. n_subproblems - 1``
+        that each file holds (each in one file).
+    sources : dict
+        Subproblem index to its sources.
+    channels_frames : tuple or None
+        ``(channels, frames)`` of the trial's traces; None when the trial
+        has no activity.
+    """
+
+    attrs: dict
+    record: dict
+    files: list
+    sources: dict
+    channels_frames: Optional[tuple] = None
+
+
+def _scan_file(f) -> Optional[tuple]:
+    """``(attrs, record shapes, {index: (pixels, sources, shapes)})`` of
+    an open results file: what :func:`read_results` reads, but of the
+    datasets other than the placement only the shapes. None when a
+    dataset or attribute that :func:`read_results` reads is missing or
+    its ``info`` is not JSON."""
+    try:
+        attrs = {k: _attr(v) for k, v in f.attrs.items()}
+        t = f["trial"]
+        record = {n: t[n].shape for n in _RECORD}
+        subs = {}
+        for k in f["subproblems/index"][()]:
+            g = f[f"subproblems/{int(k)}"]
+            shapes = {n: g[n].shape for n in _RESULT}
+            shapes["f0_image"] = (
+                g["f0_image"].shape if "f0_image" in g else None
+            )
+            json.loads(g.attrs["info"])
+            subs[int(k)] = (g["pixels"][()], g["sources"][()], shapes)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return attrs, record, subs
+
+
+def _integers(index) -> bool:
+    """Whether placement indices are integers (as written)."""
+    return np.issubdtype(np.asarray(index).dtype, np.integer)
+
+
+def _layout(paths: Sequence) -> Optional[_Layout]:
+    """A trial's results files checked as :func:`trial_outcome` checks
+    them, in the same order and with the same errors, without reading
+    their traces: format and version, one container and one setting,
+    every subproblem present, each subproblem's placement and the shapes
+    of its datasets, the discard mask's length.
+
+    Returns
+    -------
+    _Layout or None
+        None where the files cannot be judged without their data: a
+        subproblem in more than one file (:func:`trial_outcome` compares
+        the results), a dataset or attribute missing, an ``info`` that is
+        not JSON, placement indices that are not integers. The caller then
+        assembles the trial, which raises what it raises.
+
+    Raises
+    ------
+    ValueError
+        Where :func:`trial_outcome` raises it (and KeyError for a missing
+        attribute, as it).
+    """
+    if not len(paths):
+        raise ValueError("no results files for the trial")
+    scanned = [None] * len(paths)
+    for i, path in enumerate(paths):
+        with h5py.File(path, "r") as f:
+            _check_format(path, f)
+            scanned[i] = _scan_file(f)
+        if scanned[i] is None:
+            return None
+    attrs = [a for a, _, _ in scanned]
+    held = [subs for _, _, subs in scanned]
+    _check_one_container(attrs)
+    where = _owners(held)
+    if where is None:
+        return None
+    first = attrs[0]
+    _check_complete(first, where)
+    out = _Layout(attrs=first, record=scanned[0][1], files=[], sources={})
+    if not int(first.get("extracted", 1)):
+        return out
+    n_sub = int(first["n_subproblems"])
+    if n_sub == 0:
+        return out
+    entries = [held[where[k]][k] for k in range(n_sub)]
+    out.channels_frames = _check_entries(first, entries, out.record)
+    if out.channels_frames is None:
+        return None
+    for i, path in enumerate(paths):
+        out.files.append((path, [k for k in range(n_sub) if where[k] == i]))
+    out.sources = {k: entries[k][1] for k in range(n_sub)}
+    return out
+
+
+def _owners(held: list) -> Optional[dict]:
+    """Each subproblem's file (its index in ``held``, the files'
+    subproblems); None when one is in several files (:func:`trial_outcome`
+    compares their results)."""
+    where: dict = {}
+    for i, subs in enumerate(held):
+        for k in subs:
+            if k in where:
+                return None
+            where[k] = i
+    return where
+
+
+def _check_entries(first: dict, entries: list, record: dict):
+    """``(channels, frames)`` of a trial whose subproblems ``entries``
+    (``(pixels, sources, shapes)`` of each, in order) and record (its
+    datasets' shapes) pass the checks of :func:`assemble_results` and
+    :func:`process_result`, which raise what they raise; None for
+    placement indices that are not integers (left to them)."""
+    # in trial_outcome's order: its arguments, then subproblem by
+    # subproblem, then the discard mask
+    n_pixels, n_sources = int(first["n_pixels"]), int(first["n_sources"])
+    float(first["photon_scale"])  # an error here comes before the checks
+    n_ch, _, n_t = entries[0][2]["events"]
+    with_image = all(e[2]["f0_image"] is not None for e in entries)
+    for pixels, sources, shapes in entries:
+        if not (_integers(pixels) and _integers(sources)):
+            return None
+        check_result(pixels, sources, shapes, n_pixels, n_sources, (n_ch, n_t))
+        if with_image:
+            check_f0_image(shapes["f0_image"], n_ch, shapes["footprints"][0])
+    check_discard(int(np.prod(record["discard"])), n_t)
+    return int(n_ch), int(n_t)
+
+
+def _assembled(paths: Sequence, params: Optional[SolverParams]):
+    """The trial assembled from its results files (:func:`trial_outcome`;
+    default solver parameters, which only the denoised traces depend
+    on)."""
+    return trial_outcome(
+        [read_results(p) for p in paths],
+        params if params is not None else SolverParams(),
     )
 
 
-def trial_ls(paths: Sequence, channel: int = 0):
-    """A trial's least-squares traces of one channel and its SNR, without
-    the rest of its outcome: ``(ls, snr)`` with ``ls`` of shape (sources,
-    frames), float64, NaN at the discarded frames, and ``snr`` of shape
-    (sources,), the values of :func:`trial_outcome`'s
-    ``activity.ls[channel]`` and ``activity.snr``; None when the trial has
-    no activity.
+def trial_shape(
+    paths: Sequence, params: Optional[SolverParams] = None
+) -> TrialShape:
+    """A trial's sizes from its results files, without assembling it: the
+    :class:`TrialShape` of :func:`trial_outcome`'s result, or its error.
 
-    Only the ``ls`` and ``snr`` datasets are read; the placement checks of
-    :func:`trial_outcome` are left to it.
+    Read are the files' attributes, the subproblems' indices, pixels,
+    sources and ``info``, and the other datasets' shapes; no traces, no
+    footprints and none of the record's data. The files are checked as
+    :func:`trial_outcome` checks them and raise what it raises. Where that
+    needs the data (a subproblem in several files, whose results must be
+    equal, or a file with a dataset missing), the trial is assembled.
+
+    Parameters
+    ----------
+    paths : sequence of str or Path
+        All results files of one container.
+    params : SolverParams, optional
+        For the assembly when it is needed (default: the defaults; the
+        sizes do not depend on them).
+
+    Returns
+    -------
+    TrialShape
+
+    Raises
+    ------
+    ValueError
+        Where :func:`trial_outcome` raises it.
     """
-    with h5py.File(paths[0], "r") as f:
-        attrs = {k: _attr(v) for k, v in f.attrs.items()}
-        discard = f["trial/discard"][()].astype(bool)
-    n_sub = int(attrs["n_subproblems"])
-    if not int(attrs.get("extracted", 1)) or n_sub == 0:
+    layout = _layout(paths)
+    if layout is None:
+        return TrialShape.of(_assembled(paths, params))
+    rec = layout.record
+    return TrialShape(
+        n_frames=int(np.prod(rec["frame_lines"])),
+        n_global=int(rec["global_f"][0]),
+        trace_shape=layout.channels_frames,
+    )
+
+
+def trial_ls(
+    paths: Sequence, channel: int = 0, params: Optional[SolverParams] = None
+):
+    """A trial's least-squares traces of one channel and its SNR, without
+    assembling the rest of it.
+
+    The values are, bit for bit, :func:`trial_outcome`'s
+    ``activity.ls[channel]`` (placed, in movie units, NaN at the discarded
+    frames) and ``activity.snr``. Read are what :func:`trial_shape` reads,
+    the first file's discard mask, and of each subproblem its ``ls`` of
+    ``channel`` and its ``snr``. The files are checked as
+    :func:`trial_outcome` checks them and raise what it raises; where that
+    needs the data (a subproblem in several files, or a dataset missing),
+    the trial is assembled and the traces are taken from it.
+
+    Parameters
+    ----------
+    paths : sequence of str or Path
+        All results files of one container.
+    channel : int
+        The channel (analysis order; 0 is the activity channel).
+    params : SolverParams, optional
+        For the assembly when it is needed (default: the defaults; these
+        traces do not depend on them).
+
+    Returns
+    -------
+    tuple or None
+        ``(ls, snr)``: ``ls`` of shape (sources, frames), float64, and
+        ``snr`` of shape (sources,); None when the trial has no activity.
+
+    Raises
+    ------
+    ValueError
+        Where :func:`trial_outcome` raises it.
+    """
+    layout = _layout(paths)
+    if layout is None:
+        out = _assembled(paths, params)
+        if out.activity is None:
+            return None
+        return out.activity.ls[channel], out.activity.snr
+    if layout.channels_frames is None:
         return None
+    n_ch, n_t = layout.channels_frames
+    channel = range(n_ch)[channel]  # numpy's indexing of the channels
+    attrs = layout.attrs
+    with h5py.File(paths[0], "r") as f:
+        discard = np.asarray(f["trial/discard"][()], dtype=bool).ravel()
     parts: dict = {}
-    for path in paths:
+    for path, ks in layout.files:
         with h5py.File(path, "r") as f:
-            for k in f["subproblems/index"][()]:
-                g = f[f"subproblems/{int(k)}"]
-                parts[int(k)] = (
-                    g["sources"][()],
-                    g["ls"][channel],
-                    g["snr"][()],
-                )
-    n_t = int(next(iter(parts.values()))[1].shape[-1])
+            for k in ks:
+                g = f[f"subproblems/{k}"]
+                parts[k] = (g["ls"][channel], g["snr"][()])
+    # as assemble_results and process_result: placed in the subproblems'
+    # order, scaled, blanked
     n_src = int(attrs["n_sources"])
-    # as assemble_results and process_result: placed, scaled, blanked
     ls = np.full((n_src, n_t), np.nan)
     snr = np.full(n_src, np.nan)
-    for k in range(n_sub):
-        sources, part, s = parts[k]
-        ls[sources] = part
-        snr[sources] = s
+    for k in sorted(parts):
+        sources = layout.sources[k]
+        ls[sources] = parts[k][0]
+        snr[sources] = parts[k][1]
     ls = ls * float(attrs["photon_scale"])
-    ls[:, np.asarray(discard, dtype=bool).ravel()] = np.nan
+    ls[:, discard] = np.nan
     return ls, snr
 
 

@@ -128,14 +128,14 @@ class _OutcomeLoader:
         results.trial_shape`)."""
         from ..extraction.raster.results import trial_shape
 
-        return trial_shape(self.files)
+        return trial_shape(self.files, self.solver_params)
 
     def activity_ls(self):
         """The trial's activity-channel least-squares traces and SNR
         (:func:`~giant_python.extraction.raster.results.trial_ls`)."""
         from ..extraction.raster.results import trial_ls
 
-        return trial_ls(self.files, 0)
+        return trial_ls(self.files, 0, self.solver_params)
 
 
 def _outcome_loader(files: list, solver_params):

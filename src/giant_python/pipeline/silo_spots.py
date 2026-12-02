@@ -96,22 +96,37 @@ def _read_pixels(
             n_c, n_r = ds.shape[1], ds.shape[2]
             _check_pages(path, ds.shape[0], pages_per_frame, page0, n)
             out = np.empty((n, rows.size), np.float32)
-            if pages_per_frame == 1:
+            if pages_per_frame > 1 and _page_chunks(ds):
+                # a frame's other pages (the other channels) are not read:
+                # each page is its own storage chunk (a registered movie's
+                # layout), and decompressing the pages costs most of the
+                # event test
+                blk = np.empty((_BLOCK,) + tuple(ds.shape[1:]), ds.dtype)
                 for k0 in range(0, n, _BLOCK):
-                    blk = np.asarray(ds[k0 : min(k0 + _BLOCK, n)])
-                    out[k0 : k0 + blk.shape[0]] = take(blk, n_r, n_c)
+                    m = min(_BLOCK, n - k0)
+                    for i in range(m):
+                        p = page0 + (k0 + i) * pages_per_frame
+                        ds.read_direct(blk, np.s_[p : p + 1], np.s_[i : i + 1])
+                    out[k0 : k0 + m] = take(blk[:m], n_r, n_c)
                 return out
-            # a frame's other pages (the other channels) are not read: a
-            # page is one storage chunk of a registered movie, and
-            # decompressing the pages costs most of the event test
-            blk = np.empty((_BLOCK,) + tuple(ds.shape[1:]), ds.dtype)
-            for k0 in range(0, n, _BLOCK):
-                m = min(_BLOCK, n - k0)
-                for i in range(m):
-                    p = page0 + (k0 + i) * pages_per_frame
-                    ds.read_direct(blk, np.s_[p : p + 1], np.s_[i : i + 1])
-                out[k0 : k0 + m] = take(blk[:m], n_r, n_c)
+            # contiguous, or chunks of several pages: in blocks of pages
+            step = _BLOCK * pages_per_frame
+            for a in range(0, n * pages_per_frame, step):
+                blk = np.asarray(ds[a : min(a + step, n * pages_per_frame)])[
+                    page0::pages_per_frame
+                ]
+                k0 = a // pages_per_frame
+                out[k0 : k0 + blk.shape[0]] = take(blk, n_r, n_c)
             return out
+
+
+def _page_chunks(ds) -> bool:
+    """Whether each page of a dataset ``(pages, ...)`` is stored in chunks
+    of its own (a registered movie written deflated), so that reading one
+    page decompresses no other: then reading only the pages needed is
+    faster than reading blocks of pages; with chunks of several pages, or
+    none (contiguous), it is slower."""
+    return ds.chunks is not None and ds.chunks[0] == 1
 
 
 def _check_pages(path, n_pages, pages_per_frame, page0, n) -> None:
