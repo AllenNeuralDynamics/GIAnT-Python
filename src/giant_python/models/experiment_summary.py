@@ -148,7 +148,9 @@ class FrameInfo:
     only when the registration estimated axial motion, and only raster SILo
     writes ``trial_alignment_affine`` ``(trials, 2, 3)`` and, with
     patchwise alignment, ``trial_alignment_displacement`` ``(trials, 2,
-    rows, cols)``.
+    rows, cols)``. Raster SILo writes ``trial_frame_offset`` ``(trials, 2)``
+    (rows, columns) only when the trials' registered images start at
+    different raster positions (the ROIs changed between acquisitions).
     """
 
     trial_num_frames: Optional[np.ndarray] = None
@@ -162,6 +164,7 @@ class FrameInfo:
     onlineZshifts: Optional[np.ndarray] = None
     trial_alignment_affine: Optional[np.ndarray] = None
     trial_alignment_displacement: Optional[np.ndarray] = None
+    trial_frame_offset: Optional[np.ndarray] = None
 
     def to_dict(self) -> dict:
         """Return all frame fields without copying or changing their arrays."""
