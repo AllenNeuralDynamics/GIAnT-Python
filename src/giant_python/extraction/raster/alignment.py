@@ -1733,7 +1733,8 @@ class _TrialRefiner:
         return self
 
     def __exit__(self, exc_type, *_) -> None:
-        """Stop the workers (at once after an exception)."""
+        """Stop the workers (without waiting for them after an
+        exception: the refits they are at end by themselves)."""
         if self.pool is not None:
             if exc_type is None:
                 self.pool.shutdown()

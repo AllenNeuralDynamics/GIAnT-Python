@@ -487,7 +487,20 @@ def test_refit_workers_keep_numpy_errors_and_warnings():
         _refit(1, s, "raise")
     with pytest.raises(FloatingPointError):
         _refit(2, s, "raise")
-    assert multiprocessing.active_children() == []
+    assert _no_children()
+
+
+def _no_children(seconds: float = 30.0) -> bool:
+    """Whether this process's children end within ``seconds`` (a stopped
+    pool's workers end by themselves once their refits have)."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not multiprocessing.active_children():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def test_refit_workers_have_this_process_blas_threads(monkeypatch):
@@ -529,4 +542,4 @@ def test_refits_stay_here_when_workers_cannot_match(monkeypatch, counts):
     out, r = _refit(2, s)
     assert r.pool is None and r.started is None and r.in_workers == 0
     assert out.tobytes() == _refit(1, s)[0].tobytes()
-    assert multiprocessing.active_children() == []
+    assert _no_children()

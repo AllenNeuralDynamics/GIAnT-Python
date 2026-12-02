@@ -100,13 +100,15 @@ WINDOWS_MAX_WORKERS = 61
 """Most processes a ProcessPoolExecutor takes on Windows."""
 
 START_TIMEOUT = 120.0
-"""Seconds a pool's workers wait for each other to start."""
+"""Seconds a pool's workers wait for each other to start; the process that
+starts the pool gives the whole start twice as long."""
 
 _START_LOCK = threading.Lock()
 # held while the environment is changed for a pool's start, so that pools
 # started from two threads at once do not restore each other's values
 
-_START_BARRIER = None  # a pool worker's start barrier (spawn_pool)
+_START_BARRIER = None
+# a pool worker's start barrier and how long it waits there (spawn_pool)
 
 _OPENBLAS_GETTERS = tuple(
     f"{prefix}openblas_get_num_threads{suffix}"
@@ -194,10 +196,11 @@ def _openblas_threads(path: str) -> Optional[int]:
     return None
 
 
-def _pool_init(barrier, initializer, initargs) -> None:
-    """A pool worker's start: keep the barrier, run the initializer."""
+def _pool_init(barrier, timeout, initializer, initargs) -> None:
+    """A pool worker's start: keep the barrier and how long to wait at it,
+    run the initializer."""
     global _START_BARRIER
-    _START_BARRIER = barrier
+    _START_BARRIER = (barrier, timeout)
     if initializer is not None:
         initializer(*initargs)
 
@@ -206,12 +209,13 @@ def _pool_started(names) -> dict:
     """A pool worker's first task: wait until every worker has started,
     then report its process id, the variables ``names`` and its BLAS
     thread counts (:func:`blas_threads`)."""
+    barrier, timeout = _START_BARRIER
     try:
-        _START_BARRIER.wait(START_TIMEOUT)
+        barrier.wait(timeout)
     except threading.BrokenBarrierError:
         raise RuntimeError(
             "the pool's worker processes did not all start within "
-            f"{START_TIMEOUT:g} s"
+            f"{timeout:g} s"
         ) from None
     return {
         "pid": os.getpid(),
@@ -227,19 +231,21 @@ def pool_workers(workers: int) -> int:
     return workers
 
 
-def stop_pool(pool) -> None:
-    """Stop a process pool at once: cancel its waiting tasks and end its
-    processes (and wait for the pool's thread that collects them)."""
-    procs = list((getattr(pool, "_processes", None) or {}).values())
-    manager = getattr(pool, "_executor_manager_thread", None)
+def stop_pool(pool, barrier=None) -> None:
+    """Stop a process pool without waiting for it.
+
+    Its waiting tasks are cancelled; its workers end by themselves once the
+    tasks they are running have ended (they are not killed: a worker killed
+    while it hands over a result can leave the pool waiting for the rest of
+    it). Workers still waiting at a start barrier are released at once
+    when the barrier is given.
+    """
+    if barrier is not None:
+        try:
+            barrier.abort()
+        except Exception:  # noqa: BLE001  (stopping must not fail)
+            pass
     pool.shutdown(wait=False, cancel_futures=True)
-    for p in procs:
-        if p.is_alive():
-            p.terminate()
-    if manager is not None:
-        manager.join(START_TIMEOUT)
-    for p in procs:
-        p.join(START_TIMEOUT)
 
 
 def spawn_pool(
@@ -258,8 +264,10 @@ def spawn_pool(
     first task waits until all ``workers`` have started (a barrier): all
     of them exist before the environment is restored. The environment is
     changed under a lock shared by every pool started here. If the start
-    fails or is interrupted, the started workers are ended. On Windows
-    the pool has at most :data:`WINDOWS_MAX_WORKERS` workers.
+    fails, is interrupted or takes more than twice :data:`START_TIMEOUT`,
+    the pool is stopped (:func:`stop_pool`; its workers leave the barrier
+    and end) and the error is raised. On Windows the pool has at most
+    :data:`WINDOWS_MAX_WORKERS` workers.
 
     Parameters
     ----------
@@ -282,6 +290,7 @@ def spawn_pool(
 
     workers = pool_workers(max(1, int(workers)))
     ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(workers)
     with _START_LOCK:
         saved = {k: os.environ.get(k) for k in env}
         pool = None
@@ -291,12 +300,28 @@ def spawn_pool(
                 max_workers=workers,
                 mp_context=ctx,
                 initializer=_pool_init,
-                initargs=(ctx.Barrier(workers), initializer, initargs),
+                initargs=(barrier, START_TIMEOUT, initializer, initargs),
             )
-            started = list(pool.map(_pool_started, [tuple(env)] * workers))
+            # a worker waiting at the barrier is not idle, so each of
+            # these tasks starts a worker
+            first = [
+                pool.submit(_pool_started, tuple(env)) for _ in range(workers)
+            ]
+            # the workers' own wait starts when they reach the barrier;
+            # this one also covers their launch and their initializer
+            late = cf.wait(first, timeout=2 * START_TIMEOUT).not_done
+            if late:
+                raise RuntimeError(
+                    f"{len(late)} of the pool's {workers} worker processes "
+                    f"had not started after {2 * START_TIMEOUT:g} s"
+                )
+            started = [f.result() for f in first]
         except BaseException:
             if pool is not None:
-                stop_pool(pool)
+                try:
+                    stop_pool(pool, barrier)
+                except Exception:  # noqa: BLE001  (keep the first error)
+                    pass
             raise
         finally:
             for k, v in saved.items():

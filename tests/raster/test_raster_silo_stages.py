@@ -849,37 +849,69 @@ def test_pools_started_at_once_restore_the_environment():
     assert name not in os.environ
 
 
-@pytest.mark.parametrize("failure", ["initializer", "interrupt"])
+def _all_ended(procs, seconds: float = 30.0) -> bool:
+    """Whether the processes end within ``seconds`` (a stopped pool's
+    workers end by themselves)."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not any(p.is_alive() for p in procs):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _slow_init():
+    """A worker initializer that takes longer than the pool is given."""
+    import time
+
+    time.sleep(3.0)
+
+
+@pytest.mark.parametrize("failure", ["initializer", "interrupt", "late"])
 def test_failed_pool_start_leaves_no_process(monkeypatch, failure):
-    """A pool whose start fails (a worker's initializer raises) or is
-    interrupted leaves no worker process behind and the environment as it
-    was (starts 3 processes)."""
+    """A pool whose start fails (a worker's initializer raises), is
+    interrupted, or takes longer than it is given leaves no worker process
+    behind, raises the first error and leaves the environment as it was
+    (starts 3 processes)."""
     import concurrent.futures as cf
     import os
 
-    from giant_python.parallel import spawn_pool
+    from giant_python import parallel
 
     name = "GIANT_TEST_POOL_VAR"
     procs = []
-    real_map = cf.ProcessPoolExecutor.map
+    real_wait = cf.wait
 
-    def map_(self, *args, **kw):
-        """map, its workers kept (and interrupted)."""
-        out = real_map(self, *args, **kw)
-        procs.extend(self._processes.values())
+    def wait(futures, *args, **kw):
+        """wait; the pool's workers kept (and the start interrupted)."""
+        if failure == "interrupt":
+            real_wait(futures, timeout=60)
+        procs.extend(mp.active_children())
         if failure == "interrupt":
             raise KeyboardInterrupt
-        return out
+        return real_wait(futures, *args, **kw)
 
-    monkeypatch.setattr(cf.ProcessPoolExecutor, "map", map_)
-    init = _failing_init if failure == "initializer" else None
-    with pytest.raises(BaseException) as err:
-        spawn_pool(3, {name: "x"}, init)
-    assert err.type is not AssertionError
-    assert len(procs) == 3
-    assert not any(p.is_alive() for p in procs), [
-        (p.pid, p.exitcode) for p in procs
-    ]
+    import multiprocessing as mp
+
+    monkeypatch.setattr(cf, "wait", wait)
+    init = {"initializer": _failing_init, "late": _slow_init}.get(failure)
+    if failure == "late":
+        monkeypatch.setattr(parallel, "START_TIMEOUT", 0.2)
+    want = {
+        "initializer": Exception,
+        "interrupt": KeyboardInterrupt,
+        "late": RuntimeError,
+    }[failure]
+    with pytest.raises(want) as err:
+        parallel.spawn_pool(3, {name: "x"}, init)
+    if failure == "late":
+        assert "had not started" in str(err.value) or "did not all" in str(
+            err.value
+        )
+    assert procs or failure == "initializer"
+    assert _all_ended(procs + mp.active_children())
     assert name not in os.environ
 
 
