@@ -535,3 +535,95 @@ def test_tiled_score_equals_the_whole_frame_score(surround):
     finally:
         loc.score_tiles = real
     np.testing.assert_array_equal(got, ref)
+
+
+@pytest.mark.parametrize("size", [3, 5])
+def test_nanmedfilt2_is_the_median_of_every_window(size):
+    """Sorting only the windows that hold a value gives, bit for bit, the
+    NaN-median of every window (the form it replaces): on mostly-NaN
+    images with imaged islands, values at the border, infinite values
+    (also +inf next to -inf, whose median is NaN), NaN of other bit
+    patterns, an image without values and one without NaN, and images
+    smaller than the window. Neither form warns."""
+    import struct
+    import warnings
+
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    from giant_python.extraction.raster.localization import nanmedfilt2
+
+    def every_window(a):
+        """The NaN-median of each pixel's window, all of them."""
+        m = (size - 1) // 2
+        padded = np.pad(np.asarray(a, np.float64), m, constant_values=np.nan)
+        win = sliding_window_view(padded, (size, size)).reshape(
+            a.shape + (size * size,)
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanmedian(win, axis=-1)
+
+    rng = np.random.default_rng(7)
+    islands = np.full((61, 83), np.nan)
+    islands[5:20, 10:40] = rng.normal(size=(15, 30))
+    islands[0:3, 70:83] = rng.normal(size=(3, 13))  # at the border
+    islands[40, 41] = 2.0  # a lone pixel
+    islands[50:58, 3:9] = rng.normal(size=(8, 6))
+    islands[52, 5] = np.nan  # a hole
+    with_inf = islands.copy()
+    with_inf[8, 15], with_inf[53, 4] = np.inf, -np.inf
+    other_nan = islands.copy()  # NaN as 0/0 gives it, and one with a payload
+    other_nan[30, 60] = struct.unpack("d", struct.pack("Q", 0xFFF8 << 48))[0]
+    other_nan[6, 12] = struct.unpack(
+        "d", struct.pack("Q", (0x7FF8 << 48) + 1)
+    )[0]
+    other_nan[45:48, 70:75] = other_nan[30, 60]
+    cases = [
+        islands,
+        with_inf,
+        other_nan,
+        np.array([[np.inf, -np.inf]]),
+        np.array([[np.inf, -np.inf, 1.0], [np.nan, -np.inf, np.inf]]),
+        np.full((9, 11), np.nan),
+        rng.normal(size=(12, 7)),
+        rng.normal(size=(2, 2)),
+        np.array([[np.nan, 1.0]]),
+        islands.astype(np.float32),
+    ]
+    for a in cases:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # the new form warns of nothing
+            got = nanmedfilt2(a, size)
+        want = every_window(a)
+        assert got.dtype == want.dtype and got.shape == want.shape
+        assert got.tobytes() == want.tobytes()
+
+
+@pytest.mark.parametrize(
+    "size",
+    [0, 2, 4, -3, 5.0, True, np.True_, "5", None, np.timedelta64(5, "D")],
+)
+def test_nanmedfilt2_wants_an_odd_window(size):
+    """A window that has no centre pixel is refused whatever the image
+    holds (the form it replaces raised ValueError for even sizes too)."""
+    from giant_python.extraction.raster.localization import nanmedfilt2
+
+    for a in (np.full((3, 3), np.nan), np.eye(3)):
+        with pytest.raises(ValueError, match="odd"):
+            nanmedfilt2(a, size)
+
+
+def test_nanmedfilt2_checks_its_arguments_before_the_image():
+    """A window side given as a numpy integer of any width or as a 0-d
+    integer array is used as a Python int (13 * 13 does not fit an int8),
+    and an array that is not an image is refused whether or not it holds
+    a value."""
+    from giant_python.extraction.raster.localization import nanmedfilt2
+
+    a = np.arange(6.0).reshape(2, 3)
+    np.testing.assert_array_equal(nanmedfilt2(a, np.int8(13)), 2.5)
+    for size in (np.int8(13), np.uint8(13), np.array(13), np.int64(13)):
+        assert nanmedfilt2(a, size).tobytes() == nanmedfilt2(a, 13).tobytes()
+    for bad in (np.full((2, 3, 3), np.nan), np.ones((2, 3, 3)), np.ones(5)):
+        with pytest.raises(ValueError, match="2-D"):
+            nanmedfilt2(bad)

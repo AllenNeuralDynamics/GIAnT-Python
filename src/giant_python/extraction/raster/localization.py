@@ -41,6 +41,7 @@ frame axis first. Rows and columns are those of the registered TIFF.
 from __future__ import annotations
 
 import math
+import operator
 import warnings
 from dataclasses import dataclass, field
 
@@ -283,15 +284,55 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
     """GIAnT's ``nanmedfilt2``: the median of each window's non-NaN values.
 
     NaN padding at the border; NaN where the window has no value.
+
+    Only the windows that hold a value are sorted: a SLAP2 frame is imaged
+    at a few percent of its pixels, and the windows away from them (most of
+    the frame) are NaN whatever is done with them. Such a window gives the
+    plain ``np.nan``. Taking ``np.nanmedian`` along the last axis of all
+    windows at once, as this function did before, gives the same bits for
+    windows of fewer than 600 elements (sides up to 23); for larger ones
+    that call can hand on the bits of a NaN of the window.
+
+    Parameters
+    ----------
+    a : ndarray of shape (rows, cols)
+    size : int
+        Side of the window, odd.
+
+    Raises
+    ------
+    ValueError
+        If ``size`` is not a positive odd whole number, or ``a`` is not a
+        two-dimensional image.
     """
+    try:
+        if isinstance(size, (bool, np.bool_)):
+            raise TypeError("a boolean")
+        # any integer (a Python int, a numpy integer of any width, a 0-d
+        # integer array) as a Python int: no overflow in size * size
+        side = operator.index(size)
+    except TypeError:
+        side = 0
+    if side < 1 or side % 2 == 0:
+        raise ValueError(f"size must be a positive odd integer, not {size!r}")
+    size = side
     m = (size - 1) // 2
-    padded = np.pad(np.asarray(a, np.float64), m, constant_values=np.nan)
-    win = sliding_window_view(padded, (size, size)).reshape(
-        a.shape + (size * size,)
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanmedian(win, axis=-1)
+    a = np.asarray(a, np.float64)
+    if a.ndim != 2:
+        raise ValueError(f"a must be an image (2-D), not {a.ndim}-D")
+    padded = np.pad(a, m, constant_values=np.nan)
+    # the pixels within the window's reach of a value, by rows then columns
+    has = ~np.isnan(padded)
+    has = sliding_window_view(has, size, axis=0).any(axis=-1)
+    has = sliding_window_view(has, size, axis=1).any(axis=-1)
+    out = np.full(a.shape, np.nan)
+    if has.any():
+        win = sliding_window_view(padded, (size, size))[has]
+        with warnings.catch_warnings():
+            # a window whose two middle values are +inf and -inf
+            warnings.simplefilter("ignore", RuntimeWarning)
+            out[has] = np.nanmedian(win.reshape(-1, size * size), axis=-1)
+    return out
 
 
 def temporal_filter(imf: np.ndarray, tau: float) -> np.ndarray:
