@@ -92,6 +92,12 @@ def _check_started(reports: list, n: int) -> None:
         )
 
 
+def _load_numpy() -> None:
+    """A worker's initializer: load numpy, and with it its BLAS, so that
+    the worker's start report can read the BLAS thread count."""
+    import numpy  # noqa: F401
+
+
 def make_pool(workers) -> ProcessPoolExecutor | None:
     """Worker processes for the readout, or None for one worker.
 
@@ -120,7 +126,7 @@ def make_pool(workers) -> ProcessPoolExecutor | None:
     n = n_workers(workers)
     if n <= 1:
         return None
-    pool, started = spawn_pool(n, dict.fromkeys(THREAD_VARS, "1"))
+    pool, started = spawn_pool(n, dict.fromkeys(THREAD_VARS, "1"), _load_numpy)
     try:
         _check_started(started, n)
     except BaseException:
@@ -154,7 +160,11 @@ def ordered_map(pool, func, tasks, ahead: int | None = None):
     iterator (``contextlib.closing``) to stop at once when the caller
     raises. Results are taken in the order of the tasks, so a task's error
     is raised when its turn comes, after the results before it (as when
-    the tasks run one after the other).
+    the tasks run one after the other); so is an error of the iterable
+    while it makes a task (an interrupt there is raised at once).
+    Cancelling reaches the tasks the executor has not handed on yet: the
+    ones the workers are at, and up to one more than there are workers
+    that the executor has already queued for them, still run.
 
     Parameters
     ----------
@@ -190,15 +200,33 @@ def _ordered(pool, func, tasks, ahead):
     if first is _NO_TASK:
         return
     tasks = itertools.chain((first,), tasks)
+    if isinstance(pool, LazyPool):
+        pool.start()  # there is work: now it is known where it runs
     if pool is None or _pool_workers(pool) <= 1:
         for task in tasks:
             yield func(task)
         return
     if ahead is None:
         ahead = 2 * _pool_workers(pool)
+    yield from _ordered_ahead(pool, func, tasks, ahead)
+
+
+def _ordered_ahead(pool, func, tasks, ahead: int):
+    """:func:`ordered_map` with worker processes: the results in order,
+    at most ``ahead`` tasks submitted and not yet taken."""
     pending: deque = deque()
+    failed = None
     try:
-        for task in tasks:
+        while True:
+            try:
+                task = next(tasks)
+            except StopIteration:
+                break
+            except Exception as exc:  # noqa: BLE001
+                # making a task failed: raised when its turn comes, after
+                # the results (or the error) of the tasks before it
+                failed = exc
+                break
             pending.append(pool.submit(func, task))
             if len(pending) >= ahead:
                 # still in pending while it is waited for, so that an
@@ -210,6 +238,8 @@ def _ordered(pool, func, tasks, ahead):
             result = pending[0].result()
             pending.popleft()
             yield result
+        if failed is not None:
+            raise failed
     finally:
         for fut in pending:
             fut.cancel()
@@ -265,13 +295,19 @@ class LazyPool:
             )
             return None
 
-    def submit(self, func, *args) -> Future:
-        """Submit ``func(*args)``; returns a future (already done when the
-        task ran here)."""
+    def start(self) -> bool:
+        """Start the workers now, if there are to be any and they are not
+        started yet (as the first :meth:`submit` does); whether tasks go
+        to workers."""
         if self.max_workers > 1 and self._pool is None:
             self._pool = self._start()
             self._here = self._pool is None
-        if self._pool is None:
+        return self._pool is not None
+
+    def submit(self, func, *args) -> Future:
+        """Submit ``func(*args)``; returns a future (already done when the
+        task ran here)."""
+        if not self.start():
             fut: Future = Future()
             try:
                 fut.set_result(func(*args))
@@ -284,9 +320,11 @@ class LazyPool:
         """Stop the workers (if any were started): after their tasks, or
         with ``cancel`` without waiting for them
         (:func:`~giant_python.parallel.stop_pool`: the workers end once
-        the tasks they hold have; they are not killed, since a worker
-        killed while it hands over an image can leave the pool waiting for
-        the rest of it). Tasks still waiting are cancelled by whoever
+        the tasks they hold have, those they are at and the few the
+        executor has already queued for them; they are not killed, since
+        a worker killed while it hands over an image can leave the pool
+        waiting for the rest of it; the Python process itself ends only
+        once they have). Tasks still waiting are cancelled by whoever
         submitted them, as :func:`ordered_map` does when it is closed."""
         pool, self._pool = self._pool, None
         if pool is None:

@@ -264,6 +264,52 @@ def test_lazy_pool_runs_here_when_workers_cannot_start(monkeypatch, why):
     pool.shutdown()
 
 
+@pytest.mark.parametrize("error", [ValueError, KeyboardInterrupt])
+def test_fallback_stops_at_the_first_failing_task(monkeypatch, error):
+    """When the workers cannot be started (here: a daemonic process), the
+    tasks run here one after the other with nothing ahead, so the task
+    after one that fails or is interrupted is not run."""
+    monkeypatch.setattr(multiprocessing.current_process(), "daemon", True)
+    ran = []
+
+    def task(x):
+        """Record the task; the first one fails."""
+        ran.append(x)
+        if x == 0:
+            raise error("stop")
+        return x
+
+    made: list = []
+    with pytest.raises(error):
+        list(ordered_map(LazyPool(3), task, _made(6, made)))
+    assert ran == [0] and made == [0]
+
+
+def test_ordered_map_raises_a_task_makers_error_in_its_turn():
+    """An error of the iterable while it makes a later task does not come
+    before the error of an earlier task, nor before earlier results."""
+
+    def tasks(n_good):
+        """``n_good`` tasks, then the maker fails."""
+        yield from range(n_good)
+        raise RuntimeError("maker")
+
+    def task(x):
+        """Fail for task 1."""
+        if x == 1:
+            raise ValueError("task 1")
+        return x
+
+    with ThreadPoolExecutor(2) as pool:
+        with pytest.raises(ValueError, match="task 1"):
+            list(ordered_map(pool, task, tasks(2), ahead=4))
+        got = []
+        with pytest.raises(RuntimeError, match="maker"):
+            for r in ordered_map(pool, task, tasks(1), ahead=4):
+                got.append(r)
+        assert got == [0]
+
+
 def test_lazy_pool_start_error_is_raised_while_importing_main(monkeypatch):
     """In a spawned process that is still importing its main module (the
     worker of an unguarded script), the start's error is raised as it is:
@@ -357,9 +403,11 @@ def _assert_one_thread(started, n):
     """``n`` distinct workers, each with the thread variables at 1 and,
     where they can be read, one BLAS thread."""
     assert len({r["pid"] for r in started}) == n
+    readable = shared.blas_threads() is not None  # numpy is loaded here
     for r in started:
         assert set(r["env"].values()) == {"1"}, r
         assert all(c == 1 for c in (r["blas"] or {}).values()), r
+        assert bool(r["blas"]) == readable, r
 
 
 def _thread_env():

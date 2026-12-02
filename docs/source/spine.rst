@@ -215,9 +215,11 @@ there is work for them: a readout that reuses its cached images and runs
 no permutations (``--n-perm 0``) starts none. The F0 progress line of a
 trial is printed when the trial is handed to the workers, so with several
 workers it runs a few trials ahead of the images that are done. When a
-readout fails or is interrupted, the tasks still waiting are cancelled and
-the readout does not wait for the workers; they end once the task each is
-at has ended.
+readout fails or is interrupted, the tasks not yet handed to the workers
+are cancelled and the readout does not wait for the workers; they end
+once the tasks they hold have ended (the one each is at, and up to one
+more than there are workers that were already queued for them), and the
+command exits when they have.
 
 The workers are spawned processes. From Python,
 :func:`~giant_python.spine.pipeline.make_spine_summary` starts them only

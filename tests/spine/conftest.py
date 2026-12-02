@@ -11,6 +11,19 @@ def _one_worker_by_default(monkeypatch, request):
     machine may take them). Tests marked ``default_workers`` see the real
     default number of workers."""
     if request.node.get_closest_marker("processes") is not None:
+        # these tests are about worker processes: doing the work here
+        # because the workers could not be started fails them
+        from giant_python.spine.parallel import LazyPool
+
+        real = LazyPool._start
+
+        def start(self):
+            """The workers' pool, which must have started."""
+            pool = real(self)
+            assert pool is not None, "the workers could not be started"
+            return pool
+
+        monkeypatch.setattr(LazyPool, "_start", start)
         return
     if request.node.get_closest_marker("default_workers") is not None:
         return
