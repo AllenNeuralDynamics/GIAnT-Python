@@ -51,7 +51,8 @@ docs = [
 [tool.uv.dependency-groups]
 docs = { requires-python = ">=3.12" }
 
-
+[tool.hatch.build.targets.wheel]
+packages = ["src/giant_python"]
 
 [tool.pytest.ini_options]
 addopts = [
