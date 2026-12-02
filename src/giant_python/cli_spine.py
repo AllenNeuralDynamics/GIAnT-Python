@@ -101,6 +101,17 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--quiet", action="store_true", help="No progress lines.")
 
 
+def _workers(asked):
+    """The workers a spine command asks the readout for: the number
+    given, else the default (up to 8, one per CPU;
+    :func:`~giant_python.spine.parallel.n_workers`)."""
+    if asked is not None:
+        return asked
+    from .spine.parallel import n_workers
+
+    return n_workers(None)
+
+
 def add_spine_commands(subparsers) -> None:
     """Add ``giant spine`` and its subcommands."""
     spine = subparsers.add_parser(
@@ -253,7 +264,7 @@ def run_spine_command(args: argparse.Namespace) -> int:
         max_brief=getattr(args, "max_brief", 3),
         min_change=getattr(args, "min_change", 0.1),
         seed=getattr(args, "seed", 1),
-        workers=getattr(args, "workers", None),
+        workers=_workers(getattr(args, "workers", None)),
         progress=say,
     )
     print(json.dumps(report, indent=1, default=str))

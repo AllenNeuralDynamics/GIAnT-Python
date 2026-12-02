@@ -825,6 +825,30 @@ def test_cached_images_and_no_permutations_start_no_workers(
         )
 
 
+@pytest.mark.default_workers
+def test_no_workers_unless_asked_for(session, tmp_path, monkeypatch):
+    """Called without ``workers``, the readout does everything in the
+    calling process, permutations and fresh F0 images included."""
+    from giant_python.spine import parallel
+
+    def no_pool(workers):
+        """Fail: no pool may start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(parallel, "make_pool", no_pool)
+    rep = make_spine_summary(
+        session["run"],
+        session["table"],
+        tmp_path / "o",
+        baseline_dir=session["baselines"],
+        moco_dir=session["moco"],
+        cache_dir=tmp_path / "cache",
+        trim_s=0.1,
+        n_perm=50,
+    )
+    assert not any(p["f0_reused"] for p in rep["paths"].values())
+
+
 @pytest.mark.parametrize("error", [None, RuntimeError, KeyboardInterrupt])
 def test_the_workers_stop_at_once_on_an_error(
     session, tmp_path, monkeypatch, error
@@ -887,3 +911,11 @@ def test_cli_images_takes_workers(session, tmp_path, monkeypatch, capsys):
         assert main(["spine", cmd] + common) == 0
         assert got["workers"] == 3
         assert got["images_only"] == (cmd == "images")
+    # without the option the commands ask for the default number
+    from giant_python.spine import parallel
+
+    monkeypatch.setattr(parallel, "DEFAULT_WORKERS", 2)
+    monkeypatch.setattr(parallel.os, "cpu_count", lambda: 16)
+    got.clear()
+    assert main(["spine", "readout"] + common[:-2]) == 0
+    assert got["workers"] == 2

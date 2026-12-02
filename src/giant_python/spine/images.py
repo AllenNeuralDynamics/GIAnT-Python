@@ -280,8 +280,10 @@ def network_f0_stack(
         Called with ``(trial, n_trials, stem)`` as each trial is started, in
         trial order (also for the trials left out): without a pool (or with
         one worker) just before the trial's files are looked at and read;
-        with a pool when the trial is handed to the workers, up to twice
-        the pool's workers trials before its image is done.
+        with a pool when the trial is handed to the workers, which hold
+        up to twice their number of trials whose images are not done yet
+        (trials left out are not handed over and do not count: a run of
+        them is reported at once).
     pool : concurrent.futures.Executor, optional
         Workers that average the trials' baselines (one trial per task;
         :func:`~giant_python.spine.parallel.make_pool`); the images do not

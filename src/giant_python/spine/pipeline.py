@@ -699,14 +699,17 @@ def make_spine_summary(  # noqa: C901
         (:func:`~giant_python.spine.trends.trend_tests`).
     workers : int, optional
         Worker processes for the network's per-trial F0 images and the
-        permutations (default: up to 8, one per CPU; at most 61 on Windows;
-        the results do not depend on it, :mod:`~giant_python.spine.parallel`).
-        They are spawned when there is work for them, so a script that
-        calls this with more than one worker must do so under ``if __name__
-        == "__main__":``. ``workers=1`` runs everything in the calling
-        process (use it inside a daemonic process, such as a
-        ``multiprocessing.Pool`` worker, which cannot start processes). The
-        value is checked only when the workers have work.
+        permutations (at most 61 on Windows; the results do not depend on
+        it, :mod:`~giant_python.spine.parallel`). None (the default) and 1
+        run everything in the calling process and start none; the
+        ``giant spine`` commands ask for up to 8, one per CPU. They are
+        spawned when there is work for them, so a script that calls this
+        with more than one worker must do so under ``if __name__ ==
+        "__main__":``. In a daemonic process (such as a
+        ``multiprocessing.Pool`` worker, which cannot start processes), and
+        with a warning where the workers cannot be started, everything
+        runs in the calling process too. The value is checked only when
+        the workers have work.
     progress : callable, optional
         Called with a message string.
     min_change : float
@@ -726,7 +729,7 @@ def make_spine_summary(  # noqa: C901
     """
     from .parallel import LazyPool
 
-    pool = LazyPool(workers)
+    pool = LazyPool(1 if workers is None else workers)
     try:
         report = _spine_summary(
             run_dir,

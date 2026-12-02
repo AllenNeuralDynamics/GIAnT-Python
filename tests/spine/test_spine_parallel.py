@@ -7,18 +7,20 @@ import os
 import sys
 import threading
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
 
+from giant_python import parallel as shared
+from giant_python.parallel import THREAD_VARS
 from giant_python.spine import parallel
 from giant_python.spine.parallel import (
     LazyPool,
     make_pool,
     n_workers,
     ordered_map,
-    stop_pool,
 )
 
 
@@ -52,6 +54,7 @@ def test_n_workers_takes_numbers_and_checks_them(monkeypatch):
     """A number is taken as by ``int`` (at least 1, as the readout's
     threads did); anything else is refused with a clear error; Windows
     takes at most 61."""
+    monkeypatch.setattr(sys, "platform", "linux")
     assert n_workers(3) == 3 and n_workers(0) == 1 and n_workers(-2) == 1
     assert n_workers(2.7) == 2 and n_workers(64) == 64
     for bad in (float("nan"), float("inf"), "x", [2]):
@@ -225,84 +228,177 @@ def test_lazy_pool_with_one_worker_runs_here():
     pool.shutdown()
 
 
+@pytest.mark.parametrize("why", ["daemon", "start", "check"])
+def test_lazy_pool_runs_here_when_workers_cannot_start(monkeypatch, why):
+    """In a daemonic process no start is tried; when the start fails (a
+    broken pool, as from a script read from standard input, or workers
+    refused by the start-up check) a warning is given once; in both cases
+    the tasks run here, in order."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    starts = []
+
+    def failing(workers):
+        """A start that fails."""
+        starts.append(workers)
+        raise (BrokenProcessPool if why == "start" else RuntimeError)("no")
+
+    monkeypatch.setattr(parallel, "make_pool", failing)
+    if why == "daemon":
+        monkeypatch.setattr(multiprocessing.current_process(), "daemon", True)
+    pool = LazyPool(3)
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        assert list(ordered_map(pool, _square, range(6))) == [
+            0,
+            1,
+            4,
+            9,
+            16,
+            25,
+        ]
+        assert pool.submit(_square, 3).result() == 9
+    told = [w for w in got if "could not be started" in str(w.message)]
+    assert len(starts) == len(told) == (why != "daemon")
+    assert pool._pool is None and pool.max_workers == 1
+    pool.shutdown()
+
+
+def test_lazy_pool_start_error_is_raised_while_importing_main(monkeypatch):
+    """In a spawned process that is still importing its main module (the
+    worker of an unguarded script), the start's error is raised as it is:
+    the worker ends instead of doing the script's work again."""
+
+    def failing(workers):
+        """The standard library's refusal."""
+        raise RuntimeError("bootstrapping phase")
+
+    monkeypatch.setattr(parallel, "make_pool", failing)
+    monkeypatch.setattr(
+        multiprocessing.current_process(), "_inheriting", True, raising=False
+    )
+    with pytest.raises(RuntimeError, match="bootstrapping"):
+        LazyPool(2).submit(_square, 2)
+
+
 def test_check_started_refuses_missing_or_threaded_workers():
-    """The start-up check wants every worker, each with one thread."""
-    one = {k: "1" for k in parallel._THREAD_VARS}
-    ok = [{"pid": p, "env": one, "blas": [1]} for p in (1, 2)]
+    """The start-up check wants every worker, each with one thread (a
+    worker whose BLAS counts could not be read is judged by its
+    variables)."""
+    one = {k: "1" for k in THREAD_VARS}
+    ok = [{"pid": p, "env": one, "blas": {"lib": 1}} for p in (1, 2)]
     parallel._check_started(ok, 2)
+    parallel._check_started([ok[0], dict(ok[1], blas=None)], 2)
     with pytest.raises(RuntimeError, match="1 of the 2"):
         parallel._check_started([ok[0], ok[0]], 2)
     env = dict(one, OPENBLAS_NUM_THREADS="3")
     with pytest.raises(RuntimeError, match="one BLAS"):
         parallel._check_started([ok[0], dict(ok[1], env=env)], 2)
     with pytest.raises(RuntimeError, match="one BLAS"):
-        parallel._check_started([ok[0], dict(ok[1], blas=[64])], 2)
+        parallel._check_started([ok[0], dict(ok[1], blas={"lib": 64})], 2)
+
+
+def test_ordered_map_keeps_the_awaited_task_cancellable():
+    """A wait that is interrupted cancels the task waited for too, if it
+    has not started (it is still among the pending ones)."""
+    from concurrent.futures import Future
+
+    class Pool:
+        """An executor of two workers whose first future's wait is
+        interrupted."""
+
+        _max_workers = 2
+
+        def __init__(self):
+            """No futures yet."""
+            self.futures = []
+
+        def submit(self, func, task):
+            """A future that never runs."""
+            fut = Future()
+            if not self.futures:
+
+                def interrupted(timeout=None):
+                    """An interrupted wait."""
+                    raise KeyboardInterrupt
+
+                fut.result = interrupted
+            self.futures.append(fut)
+            return fut
+
+    pool = Pool()
+    with pytest.raises(KeyboardInterrupt):
+        list(ordered_map(pool, _square, range(5), ahead=2))
+    assert len(pool.futures) == 2
+    assert all(f.cancelled() for f in pool.futures)
 
 
 # ------------------------------------------------ with worker processes
 
 
-def _every_worker(pool, n):
-    """The start-up report (:func:`parallel._started`) of each of the
-    pool's ``n`` workers: the start barrier is passed only when ``n``
-    distinct workers wait at it."""
-    reports = [
-        f.result(120)
-        for f in [pool.submit(parallel._started, i) for i in range(n)]
-    ]
-    assert len({r["pid"] for r in reports}) == n
-    return reports
+@pytest.fixture
+def reports(monkeypatch):
+    """The start reports of the pools that are started, one list per
+    pool."""
+    kept = []
+    real = parallel.spawn_pool
+
+    def spawn(*args, **kwargs):
+        """spawn_pool, its workers' reports kept."""
+        pool, started = real(*args, **kwargs)
+        kept.append(started)
+        return pool, started
+
+    monkeypatch.setattr(parallel, "spawn_pool", spawn)
+    return kept
 
 
-def _assert_one_thread(reports):
-    """Every worker has the thread variables at 1 and, where they can be
-    read, one BLAS thread."""
-    for r in reports:
+def _assert_one_thread(started, n):
+    """``n`` distinct workers, each with the thread variables at 1 and,
+    where they can be read, one BLAS thread."""
+    assert len({r["pid"] for r in started}) == n
+    for r in started:
         assert set(r["env"].values()) == {"1"}, r
-        assert all(c == 1 for c in r["blas"]), r
-    if sys.platform.startswith("linux"):
-        assert any(r["blas"] for r in reports)  # numpy's OpenBLAS was read
+        assert all(c == 1 for c in (r["blas"] or {}).values()), r
 
 
 def _thread_env():
     """The parent's thread variables."""
-    return {k: os.environ.get(k) for k in parallel._THREAD_VARS}
+    return {k: os.environ.get(k) for k in THREAD_VARS}
+
+
+def _none_left(before, seconds: float = 30.0) -> bool:
+    """Whether the child processes started since ``before`` end within
+    ``seconds``."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not set(multiprocessing.active_children()) - before:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 @pytest.mark.processes
-def test_every_worker_starts_with_one_thread(monkeypatch):
-    """Every worker of a pool has one thread per numerical library, also
-    when the submissions are slow (the first worker would otherwise be
-    idle and reused, and later workers start with the parent's
-    variables); the parent's variables are as before, an unset one
-    unset."""
+def test_every_worker_starts_with_one_thread(monkeypatch, reports):
+    """Every worker of a pool has one thread per numerical library,
+    whatever the parent's variables say; the parent's variables are as
+    before, an unset one unset."""
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "3")
     monkeypatch.setenv("MKL_NUM_THREADS", "2")
     before = _thread_env()
-
-    class Slow(parallel.ProcessPoolExecutor):
-        """A process pool that submits slowly."""
-
-        def submit(self, *args, **kwargs):
-            """Wait, then submit."""
-            time.sleep(0.3)
-            return super().submit(*args, **kwargs)
-
-    monkeypatch.setattr(parallel, "ProcessPoolExecutor", Slow)
     pool = make_pool(3)
     try:
         assert _thread_env() == before
         assert "OMP_NUM_THREADS" not in os.environ
-        assert len(pool._processes) == 3
-        _assert_one_thread(_every_worker(pool, 3))
+        _assert_one_thread(reports[-1], 3)
     finally:
-        stop_pool(pool)
+        pool.shutdown()
 
 
 @pytest.mark.processes
 def test_pools_started_from_two_threads_restore_the_environment(
-    monkeypatch,
+    monkeypatch, reports
 ):
     """Two pools started at once from two threads leave the parent's
     variables as they were, and both have one thread per worker."""
@@ -324,25 +420,26 @@ def test_pools_started_from_two_threads_restore_the_environment(
         t.join(120)
     try:
         assert _thread_env() == before
-        for pool in pools:
-            _assert_one_thread(_every_worker(pool, 2))
+        assert len(reports) == 2
+        for started in reports:
+            _assert_one_thread(started, 2)
     finally:
         for pool in pools:
             if pool is not None:
-                stop_pool(pool)
+                pool.shutdown()
 
 
 @pytest.mark.processes
 @pytest.mark.parametrize("how", ["timeout", "check", "interrupt"])
 def test_a_failed_start_leaves_no_worker(monkeypatch, how):
     """A start that fails (workers that do not all start in time, a failed
-    check) or is interrupted terminates the started workers and restores
-    the parent's variables."""
+    check) or is interrupted ends the started workers and restores the
+    parent's variables."""
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "5")
     before = _thread_env()
     children = set(multiprocessing.active_children())
     if how == "timeout":
-        monkeypatch.setattr(parallel, "START_TIMEOUT_S", 0.001)
+        monkeypatch.setattr(shared, "START_TIMEOUT", 0.001)
         error = RuntimeError
     else:
         error = RuntimeError if how == "check" else KeyboardInterrupt
@@ -355,18 +452,19 @@ def test_a_failed_start_leaves_no_worker(monkeypatch, how):
         monkeypatch.setattr(parallel, "_check_started", fail)
     with pytest.raises(error):
         make_pool(3)
-    assert set(multiprocessing.active_children()) == children
+    assert _none_left(children)
     assert _thread_env() == before
 
 
 @pytest.mark.processes
-def test_lazy_pool_stops_its_workers_at_once_when_cancelled():
-    """``shutdown(cancel=True)`` does not wait for running tasks."""
+def test_lazy_pool_does_not_wait_for_its_workers_when_cancelled():
+    """``shutdown(cancel=True)`` does not wait for running tasks, and the
+    workers end by themselves once the tasks they hold have ended."""
     pool = LazyPool(2)
     children = set(multiprocessing.active_children())
-    slow = pool.submit(time.sleep, 60)
+    held = [pool.submit(time.sleep, 2) for _ in range(3)]
     t0 = time.monotonic()
     pool.shutdown(cancel=True)
-    assert time.monotonic() - t0 < 30
-    assert slow.done()
-    assert not set(multiprocessing.active_children()) - children
+    assert time.monotonic() - t0 < 1.5
+    assert not all(f.done() for f in held)
+    assert _none_left(children)

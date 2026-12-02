@@ -207,20 +207,27 @@ Workers
 The network's per-trial F0 images (``readout`` and ``images``) and the
 trend tests' permutations (``readout``) are done in ``--workers`` worker
 processes (default: up to 8, one per CPU; at most 61 on Windows), one
-trial or one source per task with one BLAS/OpenMP thread each. The results
-do not depend on the number of workers. The workers are started only when
+trial or one source per task, started with the BLAS/OpenMP thread
+variables at 1 (checked in every worker, with its OpenBLAS thread count
+where that can be read). The results do not depend on the number of
+workers. The workers are started only when
 there is work for them: a readout that reuses its cached images and runs
 no permutations (``--n-perm 0``) starts none. The F0 progress line of a
 trial is printed when the trial is handed to the workers, so with several
-workers it runs a few trials ahead of the images that are done.
+workers it runs a few trials ahead of the images that are done. When a
+readout fails or is interrupted, the tasks still waiting are cancelled and
+the readout does not wait for the workers; they end once the task each is
+at has ended.
 
-The workers are spawned processes. A script that calls
-:func:`~giant_python.spine.pipeline.make_spine_summary` with more than one
-worker must call it under ``if __name__ == "__main__":``, as each worker
-imports the script's module. ``workers=1`` (``--workers 1``) runs
-everything in the calling process and starts nothing; use it inside a
-daemonic process, such as a ``multiprocessing.Pool`` worker, which cannot
-start processes.
+The workers are spawned processes. From Python,
+:func:`~giant_python.spine.pipeline.make_spine_summary` starts them only
+when ``workers`` is given and more than 1 (the commands ask for the
+default number); a script that calls it so must do it under ``if __name__
+== "__main__":``, as each worker imports the script's module.
+``workers=1`` (``--workers 1``) runs everything in the calling process and
+starts nothing. So does any number of workers in a daemonic process, such
+as a ``multiprocessing.Pool`` worker, which cannot start processes, and,
+after a warning, where the workers cannot be started.
 
 The output
 ----------
