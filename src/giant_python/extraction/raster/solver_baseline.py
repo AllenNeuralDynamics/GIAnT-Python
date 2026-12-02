@@ -11,6 +11,7 @@ float64.
 from __future__ import annotations
 
 import math
+import os
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -220,15 +221,17 @@ _BLOCK_POOLS: dict = {}
 
 def _block_pool():
     """Threads for independent blocks of numpy work: as many as the
-    solver's (torch's) thread count, or None for one."""
+    solver's (torch's) thread count, or None for one. Kept per process (a
+    forked child gets its own: the parent's threads do not exist there)."""
     import torch
 
     n = torch.get_num_threads()
     if n <= 1:
         return None
-    if n not in _BLOCK_POOLS:
-        _BLOCK_POOLS[n] = ThreadPoolExecutor(n, "giant-wls")
-    return _BLOCK_POOLS[n]
+    key = (os.getpid(), n)
+    if key not in _BLOCK_POOLS:
+        _BLOCK_POOLS[key] = ThreadPoolExecutor(n, "giant-wls")
+    return _BLOCK_POOLS[key]
 
 
 def _per_frame_wls_traces(
