@@ -561,3 +561,40 @@ def test_frame_offset_is_written_and_added_to_the_offline_shifts(tmp_path):
     assert "trial_frame_offset" in info.to_dict()
     none = ExperimentSummary.from_h5(plain).paths[0].frame_info
     assert none.trial_frame_offset is None
+
+
+@pytest.mark.parametrize("depth", [None, 3])
+def test_deflated_columns_written_in_threads_read_back(tmp_path, depth):
+    """A shuffled and deflated dataset written chunk by chunk (deflated in
+    threads) reads back as the block written through h5py, with the same
+    chunks and filters, also when its chunks split the last axis."""
+    from giant_python.extraction.raster.summary import (
+        _deflated_by_column,
+        _profile_blocks,
+    )
+
+    rng = np.random.default_rng(5)
+    shape = (10, 6, 1, 4, 7)  # (cols, rows, 1, sources, trials)
+    data = rng.random(shape).astype(np.float32)
+    data[data < 0.6] = 0
+    data[..., 2] = np.nan
+    chunks = (1, 6, 1, 4, depth or 7)
+    opts = dict(
+        chunks=chunks, compression="gzip", compression_opts=1, shuffle=True
+    )
+    with h5py.File(tmp_path / "a.h5", "w") as f:
+        ref = f.create_dataset("ref", data=data, **opts)
+        ds = f.create_dataset("x", shape=shape, dtype=np.float32, **opts)
+        plain = f.create_dataset("plain", data=data)
+        assert _deflated_by_column(ds) and not _deflated_by_column(plain)
+        _profile_blocks(
+            ds,
+            lambda c0, c1: data[c0:c1],
+            cols_per_block=4,
+            reversed_order=True,
+        )
+    with h5py.File(tmp_path / "a.h5", "r") as f:
+        x, ref = f["x"], f["ref"]
+        assert x.chunks == ref.chunks and x.compression == "gzip"
+        assert x.compression_opts == 1 and x.shuffle
+        assert x[()].tobytes() == data.tobytes() == ref[()].tobytes()

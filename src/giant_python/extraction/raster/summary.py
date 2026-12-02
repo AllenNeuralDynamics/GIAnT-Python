@@ -38,7 +38,7 @@ from .kinetics import (
     weak_sources,
 )
 from .plan import ExtractionPlan
-from .results import TrialOutcome
+from .results import TrialOutcome, TrialShape
 from .seeding import seed_heights
 from .trial_data import upsample_motion
 
@@ -150,6 +150,40 @@ class PathResult:
         entry = self.trials[t] if t < len(self.trials) else None
         return entry() if callable(entry) else entry
 
+    def sizes(self, t: int) -> Optional[TrialShape]:
+        """Trial ``t``'s sizes (None without an outcome): from its loader's
+        ``sizes()`` when it has one (reading no traces), else from its
+        outcome."""
+        entry = self.trials[t] if t < len(self.trials) else None
+        if hasattr(entry, "sizes"):
+            return entry.sizes()
+        out = self.outcome(t)
+        if out is None:
+            return None
+        act = out.activity
+        return TrialShape(
+            n_frames=out.record.n_frames,
+            n_global=int(np.shape(out.record.global_f)[0]),
+            trace_shape=(
+                None
+                if act is None
+                else (int(act.ls.shape[0]), int(act.ls.shape[-1]))
+            ),
+        )
+
+    def activity_ls(self, t: int):
+        """Trial ``t``'s activity-channel least-squares traces and SNR,
+        ``(ls[0], snr)`` of its outcome (None without activity): from its
+        loader's ``activity_ls()`` when it has one (reading only those),
+        else from its outcome."""
+        entry = self.trials[t] if t < len(self.trials) else None
+        if hasattr(entry, "activity_ls"):
+            return entry.activity_ls()
+        out = self.outcome(t)
+        if out is None or out.activity is None:
+            return None
+        return out.activity.ls[0], out.activity.snr
+
 
 def kinetics_test(
     result: PathResult,
@@ -178,10 +212,10 @@ def kinetics_test(
     """
     traces, snrs = [], []
     for t in range(len(result.trials)):
-        out = result.outcome(t)
-        if out is not None and out.activity is not None:
-            traces.append(np.asarray(out.activity.ls[0], dtype=np.float64))
-            snrs.append(out.activity.snr)
+        got = result.activity_ls(t)
+        if got is not None:
+            traces.append(np.asarray(got[0], dtype=np.float64))
+            snrs.append(got[1])
     n = result.plan.n_sources
     kin = reject_fast_sources(traces, n, tau_s, analyze_hz, min_score)
     if min_snr > 0 or min_event_rate > 0:
@@ -276,18 +310,101 @@ class _Writer:
         return grp.create_dataset(name, shape=shape, dtype=dtype, **options)
 
 
-def _profile_blocks(ds, images, cols_per_block: int = 64) -> None:
+def _profile_blocks(
+    ds, images, cols_per_block: int = 64, reversed_order: bool = False
+) -> None:
     """Write images ``(..., rows, cols)`` as MATLAB's ``(..., rows, cols)``
     array (h5py: reversed) in blocks of columns.
 
     ``images(c0, c1)`` returns the block's array in MATLAB orientation,
-    ``(lead..., rows, c1 - c0)``.
+    ``(lead..., rows, c1 - c0)``, or with ``reversed_order`` already in the
+    file's (h5py's) orientation, ``(c1 - c0, rows, ...lead reversed)``,
+    which saves transposing a large block.
     """
     n_cols = ds.shape[0]
+    direct = _deflated_by_column(ds)
     for c0 in range(0, n_cols, cols_per_block):
         c1 = min(n_cols, c0 + cols_per_block)
         block = images(c0, c1)
-        ds[c0:c1] = np.ascontiguousarray(block.T)
+        block = (
+            np.ascontiguousarray(block)
+            if reversed_order
+            else np.ascontiguousarray(block.T)
+        )
+        if direct:
+            _write_deflated(ds, c0, block)
+        else:
+            ds[c0:c1] = block
+
+
+_DEFLATE_THREADS = 8
+"""Threads that deflate a block's chunks at once (zlib releases the GIL)."""
+
+
+def _deflated_by_column(ds) -> bool:
+    """Whether a dataset is stored as :meth:`_Writer.create` stores a
+    compressed one: chunks of one index of the first axis, whole along the
+    middle axes, shuffled and deflated (and nothing else), so that
+    :func:`_write_deflated` can write its chunks."""
+    chunks = ds.chunks
+    return (
+        chunks is not None
+        and chunks[0] == 1
+        and tuple(chunks[1:-1]) == tuple(ds.shape[1:-1])
+        and ds.compression == "gzip"
+        and ds.shuffle
+        and not ds.fletcher32
+        and ds.scaleoffset is None
+        and ds.id.get_create_plist().get_nfilters() == 2
+    )
+
+
+def _deflate_chunk(data: np.ndarray, level: int) -> bytes:
+    """One chunk through HDF5's shuffle and deflate filters: the bytes of
+    every element's first byte, then of every second byte, ..., deflated
+    by zlib at ``level`` (what HDF5 stores for the chunk)."""
+    import zlib
+
+    raw = np.ascontiguousarray(data)
+    size = raw.dtype.itemsize
+    shuffled = raw.view(np.uint8).reshape(-1, size).T.tobytes()
+    return zlib.compress(shuffled, level)
+
+
+def _write_deflated(ds, c0: int, block: np.ndarray) -> None:
+    """Write ``block`` (the file's orientation, contiguous) at index
+    ``c0`` of the first axis of a dataset :func:`_deflated_by_column`,
+    its chunks deflated in threads and written as they are stored: the
+    file holds what writing the block through HDF5's filters gives (the
+    same filters and chunks), one core's deflating at a time no longer
+    sets the time. A chunk past the end of the last axis is completed
+    with zeros, as HDF5 completes it."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    chunks = ds.chunks
+    level = int(ds.compression_opts)
+    depth = chunks[-1]
+    n_last = block.shape[-1]
+    parts = [
+        (i, t0)
+        for i in range(block.shape[0])
+        for t0 in range(0, n_last, depth)
+    ]
+
+    def deflate(part):
+        """The stored bytes of one chunk."""
+        i, t0 = part
+        data = block[i : i + 1, ..., t0 : t0 + depth]
+        if data.shape[-1] < depth:
+            full = np.zeros(chunks, block.dtype)
+            full[..., : data.shape[-1]] = data
+            data = full
+        return _deflate_chunk(data, level)
+
+    zero = (0,) * (block.ndim - 2)
+    with ThreadPoolExecutor(_DEFLATE_THREADS) as pool:
+        for (i, t0), stored in zip(parts, pool.map(deflate, parts)):
+            ds.id.write_direct_chunk((c0 + i,) + zero + (t0,), stored)
 
 
 def _footprint_images(
@@ -337,16 +454,16 @@ def _write_path(  # noqa: C901
     n_analyzed = 0
     n_global = 0
     for t in range(n_trials):
-        out = result.outcome(t)
-        if out is None:
+        size = result.sizes(t)
+        if size is None:
             continue
-        counts[t] = out.record.n_frames
-        n_global = n_global or out.record.global_f.shape[0]
-        if out.activity is not None:
-            if out.activity.ls.shape[-1] != counts[t]:
+        counts[t] = size.n_frames
+        n_global = n_global or size.n_global
+        if size.trace_shape is not None:
+            if size.trace_shape[-1] != counts[t]:
                 raise ValueError(f"trial {t}: traces and frames differ")
             has_sources[t] = True
-            n_analyzed = n_analyzed or out.activity.ls.shape[0]
+            n_analyzed = n_analyzed or size.trace_shape[0]
     total = int(counts.sum())
     n_kept = kept.size
     write_sources = bool(has_sources.any()) and n_kept > 0
@@ -791,6 +908,21 @@ def _write_per_trial(
     coords[:, :, 0] = 0
     for t, fp in per_trial_fp.items():
         coords[t] = _centroids(fp, rows, cols, zero_if_empty=False)
+    _write_trial_profiles(
+        pw, name, per_trial_fp, rows, cols, (h, w), n_trials, n_kept
+    )
+    pw.put(f"{name}/sources/spatial/per_trial_coords", coords)
+    pw.put(f"{name}/sources/temporal/per_trial_SNR", snr.T.copy())
+
+
+def _write_trial_profiles(
+    pw: _Writer, name, per_trial_fp, rows, cols, shape, n_trials, n_kept
+) -> None:
+    """The per-trial summary's ``per_trial_profiles``: each trial's
+    footprints ``per_trial_fp`` (pixels x kept sources, at the selected
+    pixels ``rows``, ``cols``; their NaN are set to 0 here, in place) as
+    images of ``shape``, NaN for trials without."""
+    h, w = shape
     # every trial's footprints as images: almost all zeros, and trials x
     # sources x rows x cols values (100 GB per path for 200 trials of a
     # 0.6 megapixel field if stored as they are), so they are deflated
@@ -801,17 +933,30 @@ def _write_per_trial(
         compressed=True,
     )
 
+    # NaN (outside a subproblem) as 0, once per trial and in place (the
+    # centroids above are taken; a session's footprints take GBs)
+    fp32 = {}
+    for t, fp in per_trial_fp.items():
+        fp = np.asarray(fp, dtype=np.float32)
+        fp[np.isnan(fp)] = 0
+        fp32[t] = fp
+    fill = np.full(n_trials, np.nan, np.float32)
+    fill[list(fp32)] = 0
+
     def block(c0, c1):
-        """Columns ``c0:c1`` of every trial's profiles."""
-        out = np.full((n_trials, n_kept, 1, h, c1 - c0), np.nan, np.float32)
-        for t, fp in per_trial_fp.items():
-            fp32 = np.where(np.isnan(fp), 0, fp).astype(np.float32)
-            out[t, :, 0] = _footprint_images(fp32, rows, cols, (h, w), c0, c1)
+        """Columns ``c0:c1`` of every trial's profiles, in the file's
+        orientation ``(cols, rows, 1, sources, trials)``: MATLAB's ``(trials,
+        sources, 1, rows, cols)`` reversed, built in place rather than
+        transposed (a block of a long session is GBs)."""
+        out = np.empty((c1 - c0, h, 1, n_kept, n_trials), np.float32)
+        out[...] = fill  # 0 in the trials with profiles, NaN in the others
+        sel = (cols >= c0) & (cols < c1)
+        r, c = rows[sel], cols[sel] - c0
+        for t, fp in fp32.items():
+            out[c, r, 0, :, t] = fp[sel]
         return out
 
-    _profile_blocks(ds, block)
-    pw.put(f"{name}/sources/spatial/per_trial_coords", coords)
-    pw.put(f"{name}/sources/temporal/per_trial_SNR", snr.T.copy())
+    _profile_blocks(ds, block, reversed_order=True)
 
 
 def write_summaries(

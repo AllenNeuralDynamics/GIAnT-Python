@@ -71,13 +71,11 @@ def _plateaus(y: np.ndarray) -> list:
     change = np.flatnonzero(np.diff(y) != 0) + 1
     starts = np.concatenate([[0], change])
     ends = np.concatenate([change, [n]]) - 1
-    out = []
-    for s, e in zip(starts, ends):
-        if s == 0 or e == n - 1:
-            continue
-        if y[s - 1] < y[s] and y[e + 1] < y[e]:
-            out.append((int(s), int(e), int((s + e) // 2)))
-    return out
+    inner = (starts > 0) & (ends < n - 1)
+    s, e = starts[inner], ends[inner]
+    peak = (y[s - 1] < y[s]) & (y[e + 1] < y[e])
+    s, e = s[peak], e[peak]
+    return list(zip(s.tolist(), e.tolist(), ((s + e) // 2).tolist()))
 
 
 def islocalmax(y: np.ndarray, min_separation: float = 0) -> np.ndarray:

@@ -273,6 +273,31 @@ def test_tiff_and_hdf5_pixels_agree(tmp_path):
     assert _read_pixels(tif, 2, 1, rows, cols, n_frames=2).shape == (2, 5)
 
 
+def test_hdf5_pixels_over_several_blocks(tmp_path, monkeypatch):
+    """Frames read over several blocks, from one page per frame or from
+    the activity channel's page of several (a chunk per page, as the
+    registered movies), are the frames' pixels."""
+    from giant_python.pipeline import silo_spots
+
+    monkeypatch.setattr(silo_spots, "_BLOCK", 4)
+    rng = np.random.default_rng(7)
+    pages = rng.random((3 * 11, 5, 7)).astype(np.float32)
+    h5 = tmp_path / "m.h5"
+    with h5py.File(h5, "w") as f:
+        f.create_dataset("data", data=pages, chunks=(1, 5, 7))
+    rows = np.array([0, 3, 6, 7, -1])
+    cols = np.array([0, 4, 2, 1, 1])
+    inside = np.array([True, True, True, False, False])
+    for ppf, page0, n in ((3, 2, None), (3, 0, 9), (1, 0, 30)):
+        got = silo_spots._read_pixels(h5, ppf, page0, rows, cols, n)
+        frames = pages[page0::ppf][: (n or pages.shape[0] // ppf)]
+        assert got.shape == (frames.shape[0], 5)
+        np.testing.assert_array_equal(
+            got[:, inside], frames[:, cols[inside], rows[inside]]
+        )
+        assert np.isnan(got[:, ~inside]).all()
+
+
 def test_missing_movies_warn():
     """Trials to test without a movie are named in a warning."""
     from giant_python.pipeline.silo_spots import _spot_events

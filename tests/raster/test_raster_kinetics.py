@@ -153,3 +153,33 @@ def test_weak_sources_and_mean_snr():
         weak_sources(snr, rates, min_event_rate=-1.0)
     with pytest.raises(ValueError):
         weak_sources(snr, rates, min_snr=-1.0)
+
+
+def test_plateaus_are_the_loop():
+    """The maxima's runs (vectorized) are those of the loop over runs, on
+    rows with many runs of equal values."""
+    from giant_python.extraction.raster.kinetics import _plateaus
+
+    def loop(y):
+        """The loop over runs of equal values."""
+        n = y.size
+        if n < 3:
+            return []
+        change = np.flatnonzero(np.diff(y) != 0) + 1
+        starts = np.concatenate([[0], change])
+        ends = np.concatenate([change, [n]]) - 1
+        out = []
+        for s, e in zip(starts, ends):
+            if s == 0 or e == n - 1:
+                continue
+            if y[s - 1] < y[s] and y[e + 1] < y[e]:
+                out.append((int(s), int(e), int((s + e) // 2)))
+        return out
+
+    rng = np.random.default_rng(3)
+    for n in (0, 1, 2, 3, 4, 7, 50, 400):
+        for _ in range(20):
+            y = rng.integers(0, 4, n).astype(float)
+            got = _plateaus(y)
+            assert got == loop(y)
+            assert all(type(v) is int for run in got for v in run)

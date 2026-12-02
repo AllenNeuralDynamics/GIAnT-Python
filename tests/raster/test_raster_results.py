@@ -216,3 +216,31 @@ def test_subproblem_results():
     assert sorted(subproblem_results([Sub(0)], ["a"])) == [0]
     with pytest.raises(ValueError):
         subproblem_results([Sub(0)], ["a", "b"])
+
+
+def test_sizes_and_activity_traces_without_the_outcome(tmp_path):
+    """trial_shape and trial_ls give, bit for bit, what the assembled
+    outcome gives (one file or one per subproblem), and None where it has
+    no activity."""
+    from giant_python.extraction.raster.results import trial_ls, trial_shape
+
+    rec, res = record(), solved()
+    write_results(tmp_path / "all.h5", rec, res, attrs())
+    parts = []
+    for k in res:
+        f = tmp_path / f"s{k}.h5"
+        write_results(f, rec, {k: res[k]}, attrs())
+        parts.append(f)
+    ref = trial_outcome([read_results(tmp_path / "all.h5")], SolverParams())
+    for files in ([tmp_path / "all.h5"], parts[::-1]):
+        size = trial_shape(files)
+        assert size.n_frames == N_T and size.n_global == 2
+        assert size.trace_shape == (2, N_T)
+        ls, snr = trial_ls(files, 0)
+        assert ls.dtype == ref.activity.ls.dtype
+        assert ls.tobytes() == ref.activity.ls[0].tobytes()
+        assert snr.tobytes() == ref.activity.snr.tobytes()
+    write_results(tmp_path / "n.h5", rec, {}, attrs(extracted=0))
+    assert trial_ls([tmp_path / "n.h5"]) is None
+    size = trial_shape([tmp_path / "n.h5"])
+    assert size.trace_shape is None and size.n_frames == N_T

@@ -370,6 +370,87 @@ def _merge(files: Sequence[ResultsFile]) -> dict:
 
 
 @dataclass
+class TrialShape:
+    """What a trial's results files say of its size without reading the
+    traces (:func:`trial_shape`).
+
+    Attributes
+    ----------
+    n_frames : int
+        Frames of the trial's record.
+    n_global : int
+        Rows of its global traces (``global_f``).
+    trace_shape : tuple or None
+        ``(channels, frames)`` of its sources' traces; None when the trial
+        has no activity (not extracted, or no subproblems), as
+        :func:`trial_outcome`'s ``activity``.
+    """
+
+    n_frames: int
+    n_global: int
+    trace_shape: Optional[tuple] = None
+
+
+def trial_shape(paths: Sequence) -> TrialShape:
+    """A trial's sizes from its results files (the record and a dataset's
+    shape; no traces are read)."""
+    first = read_results(paths[0], data=False)
+    rec, attrs = first.record, first.attrs
+    shape = None
+    if int(attrs.get("extracted", 1)) and int(attrs["n_subproblems"]):
+        with h5py.File(paths[0], "r") as f:
+            k = int(f["subproblems/index"][0])
+            ls = f[f"subproblems/{k}/ls"].shape
+        shape = (int(ls[0]), int(ls[-1]))
+    return TrialShape(
+        n_frames=rec.n_frames,
+        n_global=int(np.shape(rec.global_f)[0]),
+        trace_shape=shape,
+    )
+
+
+def trial_ls(paths: Sequence, channel: int = 0):
+    """A trial's least-squares traces of one channel and its SNR, without
+    the rest of its outcome: ``(ls, snr)`` with ``ls`` of shape (sources,
+    frames), float64, NaN at the discarded frames, and ``snr`` of shape
+    (sources,), the values of :func:`trial_outcome`'s
+    ``activity.ls[channel]`` and ``activity.snr``; None when the trial has
+    no activity.
+
+    Only the ``ls`` and ``snr`` datasets are read; the placement checks of
+    :func:`trial_outcome` are left to it.
+    """
+    with h5py.File(paths[0], "r") as f:
+        attrs = {k: _attr(v) for k, v in f.attrs.items()}
+        discard = f["trial/discard"][()].astype(bool)
+    n_sub = int(attrs["n_subproblems"])
+    if not int(attrs.get("extracted", 1)) or n_sub == 0:
+        return None
+    parts: dict = {}
+    for path in paths:
+        with h5py.File(path, "r") as f:
+            for k in f["subproblems/index"][()]:
+                g = f[f"subproblems/{int(k)}"]
+                parts[int(k)] = (
+                    g["sources"][()],
+                    g["ls"][channel],
+                    g["snr"][()],
+                )
+    n_t = int(next(iter(parts.values()))[1].shape[-1])
+    n_src = int(attrs["n_sources"])
+    # as assemble_results and process_result: placed, scaled, blanked
+    ls = np.full((n_src, n_t), np.nan)
+    snr = np.full(n_src, np.nan)
+    for k in range(n_sub):
+        sources, part, s = parts[k]
+        ls[sources] = part
+        snr[sources] = s
+    ls = ls * float(attrs["photon_scale"])
+    ls[:, np.asarray(discard, dtype=bool).ravel()] = np.nan
+    return ls, snr
+
+
+@dataclass
 class _Placement:
     """Where a subproblem's results go (what ``assemble_results`` reads of
     a :class:`Subproblem`)."""
