@@ -452,6 +452,9 @@ def score_tiles(
         return []
 
     def cost(tiles):
+        """Sum over the tiles of each tile's area with its margin, cut to
+        the frame (pixels in two tiles count twice), plus the fixed cost of
+        each tile."""
         area = 0
         for r0, r1, c0, c1 in tiles:
             h = min(rows, r1 + margin) - max(0, r0 - margin)
