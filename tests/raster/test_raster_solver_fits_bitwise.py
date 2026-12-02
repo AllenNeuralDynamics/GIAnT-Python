@@ -250,3 +250,27 @@ def test_autograd_still_follows_the_loss():
     (grad,) = torch.autograd.grad(problem.value(x).sum(), x)
     _, g = problem.value_grad(x.detach())
     assert torch.allclose(grad, g, rtol=1e-9, atol=1e-10)
+
+
+def test_wls_blocks_in_threads_unchanged(monkeypatch):
+    """The noise estimate's per-frame WLS blocks, run in threads, give the
+    very arrays that one block after another gives."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from giant_python.extraction.raster import solver_baseline as sbl
+
+    rng = np.random.default_rng(10)
+    n_px, n_src, n_f = 40, 3, 1100
+    h = rng.random((n_px, n_src)) ** 3
+    yb = rng.standard_normal((n_px, n_f)) * 2 + 1
+    yb[3, 50:70] = np.nan
+    finv = 0.5 + rng.random((n_px, n_f))
+    finv[5, ::7] = 80.0
+    resid_var = 0.5 + rng.random(n_px)
+    monkeypatch.setattr(sbl, "_block_pool", lambda: None)
+    one = sbl._per_frame_wls_traces(yb, finv, h, resid_var)
+    with ThreadPoolExecutor(3) as pool:
+        monkeypatch.setattr(sbl, "_block_pool", lambda: pool)
+        threaded = sbl._per_frame_wls_traces(yb, finv, h, resid_var)
+    for a, b in zip(one, threaded):
+        assert a.dtype == b.dtype and a.tobytes() == b.tobytes()

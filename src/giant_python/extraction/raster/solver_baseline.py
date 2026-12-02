@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from scipy import linalg, ndimage, optimize, sparse
@@ -214,6 +215,22 @@ def _solve_wls_block(
         return z_b, c_b, obs_out
 
 
+_BLOCK_POOLS: dict = {}
+
+
+def _block_pool():
+    """Threads for independent blocks of numpy work: as many as the
+    solver's (torch's) thread count, or None for one."""
+    import torch
+
+    n = torch.get_num_threads()
+    if n <= 1:
+        return None
+    if n not in _BLOCK_POOLS:
+        _BLOCK_POOLS[n] = ThreadPoolExecutor(n, "giant-wls")
+    return _BLOCK_POOLS[n]
+
+
 def _per_frame_wls_traces(
     yb: np.ndarray,
     finv_a: np.ndarray,
@@ -246,7 +263,9 @@ def _per_frame_wls_traces(
     z_all = np.zeros((n_src, n_f), dtype=np.float64)
     cov_t = np.ones((n_src, n_f), dtype=np.float64)
     obs_src = np.zeros((n_src, n_f), dtype=bool)
-    for t0 in range(0, n_f, block_frames):
+
+    def block(t0):
+        """One block of frames: its traces, variances and coverage."""
         t1 = min(t0 + block_frames, n_f)
         obs_b = obs_pf[:, t0:t1]
         den_b = np.where(obs_b, rv_scale[:, None] * finv_a[:, t0:t1], 1.0)
@@ -257,7 +276,15 @@ def _per_frame_wls_traces(
         # Spatial footprint coverage only (never drop high-finv scan phases)
         cov_b = np.einsum("pk,pt,pk->tk", h, obs_b * inv_rv[:, None], h)
         ok_b = cov_b >= 0.5 * info_ref[None, :]
-        z_b, c_b, ok_b = _solve_wls_block(nt_b, rhs_b, ok_b)
+        return _solve_wls_block(nt_b, rhs_b, ok_b)
+
+    # the blocks are independent and einsum releases the GIL: they run in
+    # the solver's threads, each computed exactly as one after another
+    starts = range(0, n_f, block_frames)
+    pool = _block_pool()
+    parts = map(block, starts) if pool is None else pool.map(block, starts)
+    for t0, (z_b, c_b, ok_b) in zip(starts, parts):
+        t1 = min(t0 + block_frames, n_f)
         z_all[:, t0:t1] = z_b.T
         cov_t[:, t0:t1] = c_b.T
         obs_src[:, t0:t1] = ok_b.T
