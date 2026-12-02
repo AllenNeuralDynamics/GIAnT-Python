@@ -500,7 +500,8 @@ class FootprintProblem:
         f, g, c = self._loss(hs, 2)
         # curvature summed over frames: pixels x source pairs; with s0 it
         # does not change during the fit (c is then the same tensor)
-        self.p = c @ self.xx
+        if self.p is None or self.s0 is None or not self._plain:
+            self.p = c @ self.xx
         return f, self.gt @ (g @ self.xt)
 
     def hess_mult(self, v: torch.Tensor) -> torch.Tensor:
