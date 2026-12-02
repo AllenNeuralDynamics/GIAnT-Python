@@ -41,6 +41,7 @@ frame axis first. Rows and columns are those of the registered TIFF.
 from __future__ import annotations
 
 import math
+import operator
 import warnings
 from dataclasses import dataclass, field
 
@@ -303,14 +304,17 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
         If ``size`` is not a positive odd whole number, or ``a`` is not a
         two-dimensional image.
     """
-    if (
-        isinstance(size, bool)
-        or not isinstance(size, (int, np.integer))
-        or size < 1
-        or size % 2 == 0
-    ):
+    try:
+        if isinstance(size, (bool, np.bool_)):
+            raise TypeError("a boolean")
+        # any integer (a Python int, a numpy integer of any width, a 0-d
+        # integer array) as a Python int: no overflow in size * size
+        side = operator.index(size)
+    except TypeError:
+        side = 0
+    if side < 1 or side % 2 == 0:
         raise ValueError(f"size must be a positive odd integer, not {size!r}")
-    size = int(size)  # a small numpy integer would overflow in size * size
+    size = side
     m = (size - 1) // 2
     a = np.asarray(a, np.float64)
     if a.ndim != 2:

@@ -599,7 +599,10 @@ def test_nanmedfilt2_is_the_median_of_every_window(size):
         assert got.tobytes() == want.tobytes()
 
 
-@pytest.mark.parametrize("size", [0, 2, 4, -3, 5.0, True])
+@pytest.mark.parametrize(
+    "size",
+    [0, 2, 4, -3, 5.0, True, np.True_, "5", None, np.timedelta64(5, "D")],
+)
 def test_nanmedfilt2_wants_an_odd_window(size):
     """A window that has no centre pixel is refused whatever the image
     holds (the form it replaces raised ValueError for even sizes too)."""
@@ -611,16 +614,16 @@ def test_nanmedfilt2_wants_an_odd_window(size):
 
 
 def test_nanmedfilt2_checks_its_arguments_before_the_image():
-    """A window side given as a small numpy integer is used as a Python
-    int (13 * 13 does not fit an int8), and an array that is not an image
-    is refused whether or not it holds a value."""
+    """A window side given as a numpy integer of any width or as a 0-d
+    integer array is used as a Python int (13 * 13 does not fit an int8),
+    and an array that is not an image is refused whether or not it holds
+    a value."""
     from giant_python.extraction.raster.localization import nanmedfilt2
 
     a = np.arange(6.0).reshape(2, 3)
     np.testing.assert_array_equal(nanmedfilt2(a, np.int8(13)), 2.5)
-    assert (
-        nanmedfilt2(a, np.int8(13)).tobytes() == nanmedfilt2(a, 13).tobytes()
-    )
+    for size in (np.int8(13), np.uint8(13), np.array(13), np.int64(13)):
+        assert nanmedfilt2(a, size).tobytes() == nanmedfilt2(a, 13).tobytes()
     for bad in (np.full((2, 3, 3), np.nan), np.ones((2, 3, 3)), np.ones(5)):
         with pytest.raises(ValueError, match="2-D"):
             nanmedfilt2(bad)
