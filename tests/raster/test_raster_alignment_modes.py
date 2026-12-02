@@ -448,13 +448,65 @@ class _SqrtLayout:
         return d + np.sqrt(s_t).sum() + (s_t @ s_t.T).sum() * template.sum()
 
 
-def _refit(workers, s, errors="warn"):
-    """Refits of three trials of :class:`_SqrtLayout` and the refiner."""
+def _refit(workers, s, errors="warn", layout=None):
+    """Refits of the trials ``s`` with :class:`_SqrtLayout` (or
+    ``layout``) and the refiner."""
     disp = np.zeros((s.shape[0], 2, 3))
+    lay = _SqrtLayout() if layout is None else layout
     with np.errstate(invalid=errors):
-        with alignment_mod._TrialRefiner(_SqrtLayout(), workers) as r:
+        with alignment_mod._TrialRefiner(lay, workers) as r:
             out = r.refine(s, np.ones(2), disp, np.arange(s.shape[0]))
     return out, r
+
+
+class _WarnThenRaiseLayout:
+    """A layout whose refit warns and then fails."""
+
+    def refine(self, s_t, template, d):
+        """A refit that fails."""
+        warnings.warn("first", RuntimeWarning)
+        raise FloatingPointError("later")
+
+
+def test_refit_workers_give_their_warnings_before_their_exception():
+    """A refit that warns and then raises gives the warning and then the
+    exception, in a worker as here: with warnings as errors the warning is
+    what is raised (starts 2 processes, twice)."""
+    _blas_count()
+    s = np.ones((3, 2, 4))
+    lay = _WarnThenRaiseLayout()
+    for workers in (1, 2):
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter("always")
+            with pytest.raises(FloatingPointError, match="later"):
+                _refit(workers, s, layout=lay)
+        assert [str(w.message) for w in got] == ["first"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(RuntimeWarning, match="first"):
+                _refit(workers, s, layout=lay)
+    assert _no_children()
+
+
+def test_refits_stay_here_when_numpy_calls_a_function(monkeypatch):
+    """Under ``np.errstate(invalid='call')`` no worker starts and the
+    function is called here."""
+
+    def no_pool(*args, **kw):
+        """A pool must not start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(alignment_mod, "spawn_pool", no_pool)
+    s = np.arange(24.0).reshape(3, 2, 4)
+    s[1, 0, 0] = -1.0
+    calls = []
+    old = np.seterrcall(lambda kind, flag: calls.append(kind))
+    try:
+        out, r = _refit(2, s, "call")
+    finally:
+        np.seterrcall(old)
+    assert calls and r.pool is None and r.in_workers == 0
+    assert out.tobytes() == _refit(1, s)[0].tobytes()
 
 
 def test_refit_workers_keep_numpy_errors_and_warnings():

@@ -1654,13 +1654,18 @@ def _refiner_init(lay) -> None:
 def _refine_task(args) -> tuple:
     """One trial's refit in a worker, ``(image, template, d, errors)``,
     under the caller's numpy error handling ``errors`` (``np.geterr()``):
-    the refit displacements and the warnings it gave."""
+    the refit displacements, the warnings it gave, and the exception it
+    ended with (None: none), which the caller raises after the warnings."""
     s_t, template, d, errors = args
+    out = error = None
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        with np.errstate(**errors):
-            out = _REFINE_LAYOUT.refine(s_t, template, d)
-    return out, [(w.message, w.filename, w.lineno) for w in caught]
+        try:
+            with np.errstate(**errors):
+                out = _REFINE_LAYOUT.refine(s_t, template, d)
+        except Exception as exc:  # noqa: BLE001  (raised by the caller)
+            error = exc
+    return out, [(w.message, w.filename, w.lineno) for w in caught], error
 
 
 def _reissue(caught) -> None:
@@ -1707,8 +1712,10 @@ class _TrialRefiner:
     checked once it has started; when this process's cannot be read, its
     libraries use different numbers, or a worker's differs, the workers
     are stopped and the trials are refit here. Each refit runs under this
-    process's numpy error handling (``np.geterr()``; here when that calls
-    a function), and the warnings it gives are issued here. The workers'
+    process's numpy error handling (``np.geterr()``; here, and without
+    starting workers, when that calls a function or writes to a log
+    object), and the warnings it gives are issued here, before the
+    exception it ends with, if any. The workers'
     idle BLAS threads sleep at once
     (:data:`~giant_python.parallel.BLAS_IDLE`), which changes no result.
 
@@ -1763,16 +1770,20 @@ class _TrialRefiner:
     def refine(self, s, template, disp, trials) -> np.ndarray:
         """The refit displacements ``(len(trials), 2, K)`` of ``trials``,
         from their images ``s[t]`` and displacements ``disp[t]``."""
-        if not self._tried:
-            self._start()
         errors = np.geterr()
-        if self.pool is None or {"call", "log"} & set(errors.values()):
+        # a function or log object numpy calls on an error stays here
+        here = bool({"call", "log"} & set(errors.values()))
+        if not (here or self._tried):
+            self._start()
+        if here or self.pool is None:
             out = [self.lay.refine(s[t], template, disp[t]) for t in trials]
         else:
             out = []
             tasks = ((s[t], template, disp[t], errors) for t in trials)
-            for d, caught in self.pool.map(_refine_task, tasks):
+            for d, caught, error in self.pool.map(_refine_task, tasks):
                 _reissue(caught)
+                if error is not None:
+                    raise error
                 out.append(d)
             self.in_workers += len(trials)
         return np.array(out).reshape((len(trials),) + disp.shape[1:])

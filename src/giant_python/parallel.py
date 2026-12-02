@@ -157,12 +157,7 @@ def blas_threads() -> Optional[dict]:
     except ImportError:
         pass
     else:
-        found = {
-            i["filepath"]: int(i["num_threads"])
-            for i in threadpool_info()
-            if i.get("user_api") == "blas"
-        }
-        return found or None
+        return _threadpoolctl_blas(threadpool_info())
     try:
         with open("/proc/self/maps", encoding="utf-8") as f:
             paths = {line.split()[-1] for line in f if "/" in line}
@@ -177,6 +172,20 @@ def blas_threads() -> Optional[dict]:
             found[path] = _openblas_threads(path)
             if found[path] is None:
                 return None
+    return found or None
+
+
+def _threadpoolctl_blas(info) -> Optional[dict]:
+    """The BLAS thread counts in ``threadpoolctl``'s report ``info``
+    (None: no BLAS in it, or a count it could not read)."""
+    try:
+        found = {
+            i["filepath"]: int(i["num_threads"])
+            for i in info
+            if i.get("user_api") == "blas"
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
     return found or None
 
 
@@ -217,10 +226,14 @@ def _pool_started(names) -> dict:
             "the pool's worker processes did not all start within "
             f"{timeout:g} s"
         ) from None
+    try:
+        blas = blas_threads()
+    except Exception:  # noqa: BLE001  (a pool starts without this report)
+        blas = None
     return {
         "pid": os.getpid(),
         "env": {k: os.environ.get(k) for k in names},
-        "blas": blas_threads(),
+        "blas": blas,
     }
 
 
@@ -231,21 +244,36 @@ def pool_workers(workers: int) -> int:
     return workers
 
 
-def stop_pool(pool, barrier=None) -> None:
+def stop_pool(pool, barrier=None, end_workers: bool = False) -> None:
     """Stop a process pool without waiting for it.
 
     Its waiting tasks are cancelled; its workers end by themselves once the
-    tasks they are running have ended (they are not killed: a worker killed
-    while it hands over a result can leave the pool waiting for the rest of
-    it). Workers still waiting at a start barrier are released at once
-    when the barrier is given.
+    tasks they hold have ended (those they are running and the few already
+    handed to them, at most one more than there are workers). They are not
+    killed: a worker killed while it hands over a large result can leave
+    the pool waiting for the rest of it. Workers still waiting at a start
+    barrier are released at once when the barrier is given.
+
+    With ``end_workers`` the worker processes are ended (terminated) as
+    well. That is for a pool whose start failed (:func:`spawn_pool`), whose
+    workers hand over nothing but their short start reports: a worker
+    still in its initializer, or one of a pool that could not start its own
+    bookkeeping, would otherwise stay.
     """
     if barrier is not None:
         try:
             barrier.abort()
         except Exception:  # noqa: BLE001  (stopping must not fail)
             pass
+    # the pool forgets its processes when it is shut down
+    procs = getattr(pool, "_processes", None) if end_workers else None
+    procs = list(procs.values()) if procs else []
     pool.shutdown(wait=False, cancel_futures=True)
+    for proc in procs:
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001  (already ended or closed)
+            pass
 
 
 def spawn_pool(
@@ -264,9 +292,11 @@ def spawn_pool(
     first task waits until all ``workers`` have started (a barrier): all
     of them exist before the environment is restored. The environment is
     changed under a lock shared by every pool started here. If the start
-    fails, is interrupted or takes more than twice :data:`START_TIMEOUT`,
-    the pool is stopped (:func:`stop_pool`; its workers leave the barrier
-    and end) and the error is raised. On Windows the pool has at most
+    fails, is interrupted or takes more than twice :data:`START_TIMEOUT`
+    (counted from before the first worker is launched, and checked once
+    they are all launched), the pool is stopped and its workers are ended
+    (:func:`stop_pool`) and the error is raised. On Windows the pool has
+    at most
     :data:`WINDOWS_MAX_WORKERS` workers.
 
     Parameters
@@ -287,6 +317,7 @@ def spawn_pool(
     """
     import concurrent.futures as cf
     import multiprocessing
+    import time
 
     workers = pool_workers(max(1, int(workers)))
     ctx = multiprocessing.get_context("spawn")
@@ -294,6 +325,7 @@ def spawn_pool(
     with _START_LOCK:
         saved = {k: os.environ.get(k) for k in env}
         pool = None
+        deadline = time.monotonic() + 2 * START_TIMEOUT
         try:
             os.environ.update({k: str(v) for k, v in env.items()})
             pool = cf.ProcessPoolExecutor(
@@ -308,8 +340,10 @@ def spawn_pool(
                 pool.submit(_pool_started, tuple(env)) for _ in range(workers)
             ]
             # the workers' own wait starts when they reach the barrier;
-            # this one also covers their launch and their initializer
-            late = cf.wait(first, timeout=2 * START_TIMEOUT).not_done
+            # this one also covers their launch (which sends them the
+            # initializer's arguments) and their initializer
+            left = max(0.0, deadline - time.monotonic())
+            late = cf.wait(first, timeout=left).not_done
             if late:
                 raise RuntimeError(
                     f"{len(late)} of the pool's {workers} worker processes "
@@ -319,7 +353,7 @@ def spawn_pool(
         except BaseException:
             if pool is not None:
                 try:
-                    stop_pool(pool, barrier)
+                    stop_pool(pool, barrier, end_workers=True)
                 except Exception:  # noqa: BLE001  (keep the first error)
                     pass
             raise
