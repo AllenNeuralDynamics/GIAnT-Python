@@ -67,6 +67,72 @@ def variance_loss(z, t, w, s0=None, order: int = 2):
     return f, g, (2 * ws if order == 2 else None)
 
 
+class _LossWork:
+    """:func:`variance_loss` for the repeated evaluations of one fit.
+
+    The same operations in the same order on the same values, so the same
+    results to the last bit, but the factors that do not change during the
+    fit (``-w``, ``2 w``; with ``s0``: ``w / s0``, ``-2 w / s0``,
+    ``2 w / s0``) are formed once, and the arrays of the data's shape are
+    written into buffers kept for the next evaluation instead of new
+    tensors each time. The derivatives returned are those buffers (or, for
+    the curvature with ``s0``, a tensor kept for the whole fit): use them
+    before the next evaluation and do not change them.
+    """
+
+    def __init__(self, w: torch.Tensor, s0=None) -> None:
+        """The fit's constant factors."""
+        self.w, self.s0 = w, s0
+        self._buf = {}
+        if s0 is None:
+            self.neg_w = -w
+            self.two_w = 2 * w
+        else:
+            self.ws = w / s0
+            self.neg_2ws = -2 * self.ws
+            self.two_ws = 2 * self.ws
+
+    def buffer(self, name: str, like: torch.Tensor) -> torch.Tensor:
+        """A scratch tensor laid out as ``torch.empty_like(like)``."""
+        b = self._buf.get(name)
+        if b is None or b.shape != like.shape or b.stride() != like.stride():
+            b = self._buf[name] = torch.empty_like(like)
+        return b
+
+    def loss(self, z, t, order: int):
+        """``variance_loss(z, t, w, s0, order)``; ``t`` is overwritten."""
+        e = torch.sub(z, t, out=self.buffer("e", t))
+        if self.s0 is None:
+            s = t.add_(1)
+            r = torch.div(e, s, out=self.buffer("r", t))
+            f = e.mul_(self.w).mul_(r).sum((-2, -1), dtype=torch.float64)
+            if order == 0:
+                return f, None, None
+            g = torch.mul(self.neg_w, r, out=self.buffer("g", t))
+            g.mul_(torch.add(r, 2, out=e))
+            if order == 1:
+                return f, g, None
+            c = torch.add(r, 1, out=self.buffer("c", t))
+            return f, g, c.pow_(2).mul_(self.two_w).div_(s)
+        f = torch.mul(self.ws, e, out=t).mul_(e)
+        f = f.sum((-2, -1), dtype=torch.float64)
+        if order == 0:
+            return f, None, None
+        g = torch.mul(self.neg_2ws, e, out=self.buffer("g", t))
+        return f, g, (self.two_ws if order == 2 else None)
+
+
+def _plain(z, b, w, s0) -> bool:
+    """Whether a fit's arrays suit :class:`_LossWork`: no autograd, and z,
+    b, w (and s0) contiguous, of one shape, as the solver makes them (the
+    buffers then have the layout that the operations would give)."""
+    arrays = [a for a in (z, b, w, s0) if a is not None]
+    return all(
+        not a.requires_grad and a.is_contiguous() and a.shape == z.shape
+        for a in arrays
+    )
+
+
 def _geometric_sum(
     x: torch.Tensor, a: float, taps: int, back: bool, buffers=None
 ):
@@ -261,22 +327,32 @@ class ActivityProblem:
         self.hht = hh.transpose(1, 2).contiguous()
         self.q = None
         self._tail = None
+        self._work = _LossWork(w, s0)
+        self._plain = _plain(z, b, w, s0) and not h.requires_grad
 
     def model(self, s: torch.Tensor) -> torch.Tensor:
         """T = H (S * k) + B."""
         return self.h @ self.kernel.conv(s) + self.b
 
+    def _loss(self, s: torch.Tensor, order: int):
+        """``variance_loss`` at T(S): through :class:`_LossWork` (its
+        buffers) unless autograd follows the arrays."""
+        if not self._plain or s.requires_grad:
+            return variance_loss(self.z, self.model(s), self.w, self.s0, order)
+        x = self.kernel.conv(s)
+        t = self._work.buffer("t", self.z)
+        torch.matmul(self.h, x, out=t).add_(self.b)
+        return self._work.loss(self.z, t, order)
+
     def value(self, s: torch.Tensor) -> torch.Tensor:
         """The loss at S, per batch member."""
-        f, _, _ = variance_loss(self.z, self.model(s), self.w, self.s0, 0)
+        f, _, _ = self._loss(s, 0)
         return f + self.lam * s.sum((-2, -1), dtype=torch.float64)
 
     def value_grad(self, s: torch.Tensor):
         """Loss and gradient at S; keeps the curvature for the products."""
         fixed_q = self.s0 is not None and self.q is not None
-        f, g, c = variance_loss(
-            self.z, self.model(s), self.w, self.s0, 1 if fixed_q else 2
-        )
+        f, g, c = self._loss(s, 1 if fixed_q else 2)
         if not fixed_q:
             # curvature summed over pixels: source pairs x frames
             self.q = self.hht @ c
@@ -396,21 +472,34 @@ class FootprintProblem:
         self.xx = (x[:, self.pairs.jj] * x[:, self.pairs.ll]).transpose(1, 2)
         self.g2t = (g * g).transpose(1, 2).contiguous()
         self.p = None
+        self._work = _LossWork(w, s0)
+        self._plain = _plain(z, b, w, s0) and not (
+            x.requires_grad or g.requires_grad
+        )
 
     def footprints(self, hs: torch.Tensor) -> torch.Tensor:
         """H = G Hs."""
         return self.g @ hs
 
+    def _loss(self, hs: torch.Tensor, order: int):
+        """``variance_loss`` at T(Hs): through :class:`_LossWork` (its
+        buffers) unless autograd follows the arrays."""
+        if not self._plain or hs.requires_grad:
+            t = (self.g @ hs) @ self.x + self.b
+            return variance_loss(self.z, t, self.w, self.s0, order)
+        t = self._work.buffer("t", self.z)
+        torch.matmul(self.g @ hs, self.x, out=t).add_(self.b)
+        return self._work.loss(self.z, t, order)
+
     def value(self, hs: torch.Tensor) -> torch.Tensor:
         """The loss at Hs, per batch member."""
-        t = (self.g @ hs) @ self.x + self.b
-        return variance_loss(self.z, t, self.w, self.s0, 0)[0]
+        return self._loss(hs, 0)[0]
 
     def value_grad(self, hs: torch.Tensor):
         """Loss and gradient at Hs; keeps the curvature for the products."""
-        t = (self.g @ hs) @ self.x + self.b
-        f, g, c = variance_loss(self.z, t, self.w, self.s0, 2)
-        # curvature summed over frames: pixels x source pairs
+        f, g, c = self._loss(hs, 2)
+        # curvature summed over frames: pixels x source pairs; with s0 it
+        # does not change during the fit (c is then the same tensor)
         self.p = c @ self.xx
         return f, self.gt @ (g @ self.xt)
 
