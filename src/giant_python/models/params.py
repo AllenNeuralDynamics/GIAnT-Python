@@ -1563,9 +1563,29 @@ class SiloExecution:
         many GB (from the bytes per line of the extracted trials loaded so
         far; until one has been, and always when none waits, one trial
         loads at a time). None: no limit.
+    prepare_workers : int
+        Processes that prepare trials at once, each loading one trial at
+        a time with a few threads (:func:`~giant_python.pipeline.silo.
+        prepare_threads`). 0 (the default): the prepare stage loads its
+        trials one after another in the calling process. Each process
+        holds one trial while it loads it (several GB; the peak grows
+        with the selected pixels).
+    trial_workers : int
+        Processes that solve trials at once, each solving one trial's
+        subproblems one after another with ``solver_threads`` threads. 0
+        (the default): one trial at a time, its subproblems spread over
+        ``solver_workers`` processes. Each process holds one trial's
+        container.
 
-    The loader options come last, so that positional arguments keep
-    their earlier meaning.
+    ``giant silo`` runs the stages on this machine instead of streaming
+    when ``prepare_workers`` or ``trial_workers`` is above 0 (the one left
+    at 0 takes the other's value): trials are prepared ahead in
+    ``prepare_workers`` processes and solved in ``trial_workers``
+    processes as their containers arrive
+    (:func:`~giant_python.pipeline.silo.stream_local`).
+
+    The loader options and those after them come last, so that positional
+    arguments keep their earlier meaning.
     """
 
     workers: int = 6
@@ -1579,6 +1599,8 @@ class SiloExecution:
     verbose: bool = False
     load_workers: int = 4
     load_memory_gb: Optional[float] = None
+    prepare_workers: int = 0
+    trial_workers: int = 0
 
     def __post_init__(self) -> None:
         """Validate the options."""
@@ -1589,6 +1611,14 @@ class SiloExecution:
             "load_workers",
         ):
             _positive(name, getattr(self, name), integer=True)
+        for name in ("prepare_workers", "trial_workers"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Integral)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer")
         if self.load_memory_gb is not None:
             _positive("load_memory_gb", self.load_memory_gb)
         for name in ("device", "loader_device"):
@@ -1611,6 +1641,22 @@ class SiloExecution:
 
         return SolverOptions(
             device=self.device, dtype=self.dtype, batch_bytes=self.batch_bytes
+        )
+
+    @property
+    def local_stages(self) -> bool:
+        """Whether ``giant silo`` prepares and solves whole trials in
+        processes of this machine instead of streaming (``prepare_workers``
+        or ``trial_workers`` above 0)."""
+        return self.prepare_workers > 0 or self.trial_workers > 0
+
+    @property
+    def local_workers(self) -> tuple:
+        """``(prepare processes, solver processes)`` of the local staged
+        run: an option left at 0 takes the other's value."""
+        return (
+            self.prepare_workers or self.trial_workers,
+            self.trial_workers or self.prepare_workers,
         )
 
 

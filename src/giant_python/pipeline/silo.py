@@ -23,9 +23,12 @@ collect    session     plans, results, localization ``experiment_summary.h5``,
 
 :func:`run_silo` runs them on one machine the way MATLAB does: per path,
 trials are loaded one ahead of the solver and their subproblems solved in a
-local process pool; no containers are written unless asked for. Every way of
-running gives the same results files, and :func:`collect` makes the
-summaries from them.
+local process pool; no containers are written unless asked for. With
+``SiloExecution.prepare_workers`` or ``trial_workers`` it instead prepares
+the trials in several processes and solves each whole in one of several
+solver processes (:func:`stream_local`), which uses a many-core workstation
+far better. Every way of running gives the same results files, and
+:func:`collect` makes the summaries from them.
 
 With ``SiloParams.baseline_source='network'`` the F0 network's baselines
 (``--baseline-dir``, or predicted with ``--f0-ckpt``) are used to localize
@@ -1033,6 +1036,145 @@ def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
     ]
 
 
+def _path_plan(session: SiloSession, params: SiloParams, plans: dict, d):
+    """Path ``d``'s plan, user-ROI masks and settings hash, read and
+    checked against the settings once (kept in ``plans``)."""
+    from ..extraction.raster.plan import read_plan
+
+    if d not in plans:
+        f = session.plan_file(d)
+        check_plan_localizations(session, d)
+        _check_same(
+            f"the plan {f.name}",
+            _recorded(f, "baseline_source"),
+            params.baseline_source,
+            "baseline_source",
+        )
+        plans[d] = (
+            read_plan(f),
+            read_user_rois(f)[1],
+            _attr(f, "settings_hash"),
+        )
+        check_plan_support(f"the plan {f.name}", plans[d][0], params)
+        check_plan_alignment(f"the plan {f.name}", plans[d][0], params)
+    return plans[d]
+
+
+def _prepare_unit(
+    session: SiloSession,
+    params: SiloParams,
+    ex: SiloExecution,
+    plans: dict,
+    d: int,
+    t: int,
+    baseline_dir=None,
+) -> Optional[dict]:
+    """Prepare trial-path ``(d, t)``: its container, or its skip marker.
+
+    Returns
+    -------
+    dict or None
+        ``unit``, ``file`` and ``seconds`` of a container written; None
+        for a unit that is up to date or without data (marked skipped).
+    """
+    from ..extraction.raster.container import write_container
+
+    p, rois, ph = _path_plan(session, params, plans, d)
+    base = _extraction_baseline(session, params, d, t, baseline_dir)
+    h = _prepare_hash(session, params, ph, d, t, base)
+    out = session.container_file(d, t)
+    skip = session.skip_file(d, t)
+    if not ex.overwrite and (
+        _attr(out, "settings_hash") == h or skip_hash(skip) == h
+    ):
+        return None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    try:
+        trial = load_trial_for(
+            session, params, p, d, t, rois, ex.loader_device
+        )
+    except ValueError as exc:
+        if NO_DATA not in str(exc):
+            raise
+        _mark_skipped(session, d, t, str(exc), h, ph)
+        return None
+    if skip.exists():
+        skip.unlink()
+    tb = (
+        None
+        if base is None
+        else load_trial_baseline(session, params, trial, base, d, t)
+    )
+    write_container(
+        out,
+        trial,
+        np.column_stack([p.source_rows, p.source_cols]),
+        [g.pixels for g in p.groups],
+        [g.sources for g in p.groups],
+        p.shape,
+        params=_container_params(params, ph, d, t, tb),
+        source={
+            "raw": session.raw(d, t).name,
+            "path": d + 1,
+            "trial": t + 1,
+        },
+        baseline=tb,
+    )
+    # the hash of the settings (not of the params JSON, see settings_hash)
+    with h5py.File(out, "a") as f:
+        f.attrs["settings_hash"] = h
+    return {"unit": (d, t), "file": out, "seconds": time.perf_counter() - t0}
+
+
+_WORKER_PLANS: dict = {}
+"""Plans a prepare worker process has read (:func:`_prepare_job`), by plan
+file and its identity: a worker reads each path's plan once."""
+
+
+def _prepare_job(job: dict) -> Optional[dict]:
+    """Prepare one trial-path in a pool worker (:func:`prepare` with
+    ``prepare_workers``): :func:`_prepare_unit` with the worker's plans."""
+    session, d, t = job["session"], *job["unit"]
+    f = session.plan_file(d)
+    key = json.dumps([str(f), _file_id(f)], sort_keys=True)
+    plans = _WORKER_PLANS.setdefault(key, {})
+    return _prepare_unit(
+        session,
+        job["params"],
+        job["execution"],
+        plans,
+        d,
+        t,
+        job["baseline_dir"],
+    )
+
+
+def prepare_threads(workers: int) -> int:
+    """Threads of each of ``workers`` prepare processes: the cores shared
+    out, at most 4 (a loading trial uses few threads well) and at least
+    1."""
+    return max(1, min(4, (os.cpu_count() or 1) // max(1, workers)))
+
+
+def _prepare_pending(session, params, ex, units, baseline_dir) -> list:
+    """The valid trial-paths of ``units`` whose container or skip marker
+    is not up to date (all of them with ``ex.overwrite``), from the plans'
+    and files' recorded hashes alone."""
+    todo, hashes = [], {}
+    for d, t in _valid_units(session, units):
+        if d not in hashes:
+            hashes[d] = _attr(session.plan_file(d), "settings_hash")
+        base = _extraction_baseline(session, params, d, t, baseline_dir)
+        h = _prepare_hash(session, params, hashes[d], d, t, base)
+        if ex.overwrite or not (
+            _attr(session.container_file(d, t), "settings_hash") == h
+            or skip_hash(session.skip_file(d, t)) == h
+        ):
+            todo.append((d, t))
+    return todo
+
+
 def prepare(
     session: SiloSession,
     params: SiloParams,
@@ -1048,6 +1190,11 @@ def prepare(
     the network's baseline at those pixels. A trial in which no selected
     pixel has data gets a ``*.skip.json`` marker instead.
 
+    With ``execution.prepare_workers`` above 1 the trials are prepared in
+    that many processes at once (each reads the path's plan and the
+    recording's layout once, then loads one trial at a time with
+    :func:`prepare_threads` threads); the containers are the same.
+
     Parameters
     ----------
     units : iterable of (int, int), optional
@@ -1061,78 +1208,49 @@ def prepare(
     list of dict
         Per unit: ``unit``, ``file`` and ``seconds``.
     """
-    from ..extraction.raster.container import write_container
-    from ..extraction.raster.plan import read_plan
-
     ex = execution or SiloExecution()
+    if ex.prepare_workers > 1:
+        todo = _prepare_pending(session, params, ex, units, baseline_dir)
+        if len(todo) > 1:
+            return _prepare_parallel(session, params, ex, todo, baseline_dir)
     done = []
-    plans = {}
+    plans: dict = {}
     for d, t in _valid_units(session, units):
-        if d not in plans:
-            f = session.plan_file(d)
-            check_plan_localizations(session, d)
-            _check_same(
-                f"the plan {f.name}",
-                _recorded(f, "baseline_source"),
-                params.baseline_source,
-                "baseline_source",
-            )
-            plans[d] = (
-                read_plan(f),
-                read_user_rois(f)[1],
-                _attr(f, "settings_hash"),
-            )
-            check_plan_support(f"the plan {f.name}", plans[d][0], params)
-            check_plan_alignment(f"the plan {f.name}", plans[d][0], params)
-        p, rois, ph = plans[d]
-        base = _extraction_baseline(session, params, d, t, baseline_dir)
-        h = _prepare_hash(session, params, ph, d, t, base)
-        out = session.container_file(d, t)
-        skip = session.skip_file(d, t)
-        if not ex.overwrite and (
-            _attr(out, "settings_hash") == h or skip_hash(skip) == h
-        ):
-            continue
-        out.parent.mkdir(parents=True, exist_ok=True)
-        t0 = time.perf_counter()
-        try:
-            trial = load_trial_for(
-                session, params, p, d, t, rois, ex.loader_device
-            )
-        except ValueError as exc:
-            if NO_DATA not in str(exc):
-                raise
-            _mark_skipped(session, d, t, str(exc), h, ph)
-            continue
-        if skip.exists():
-            skip.unlink()
-        tb = (
-            None
-            if base is None
-            else load_trial_baseline(session, params, trial, base, d, t)
-        )
-        write_container(
-            out,
-            trial,
-            np.column_stack([p.source_rows, p.source_cols]),
-            [g.pixels for g in p.groups],
-            [g.sources for g in p.groups],
-            p.shape,
-            params=_container_params(params, ph, d, t, tb),
-            source={
-                "raw": session.raw(d, t).name,
-                "path": d + 1,
-                "trial": t + 1,
-            },
-            baseline=tb,
-        )
-        # the hash of the settings (not of the params JSON, see settings_hash)
-        with h5py.File(out, "a") as f:
-            f.attrs["settings_hash"] = h
-        done.append(
-            {"unit": (d, t), "file": out, "seconds": time.perf_counter() - t0}
-        )
+        made = _prepare_unit(session, params, ex, plans, d, t, baseline_dir)
+        if made is not None:
+            done.append(made)
     return done
+
+
+def _prepare_parallel(session, params, ex, todo: list, baseline_dir) -> list:
+    """:func:`prepare` of the trial-paths ``todo`` in
+    ``ex.prepare_workers`` processes; the first failure is raised once the
+    pool has stopped."""
+    from .silo_session import pool_result
+
+    workers = min(ex.prepare_workers, len(todo))
+    pool = make_pool(workers, prepare_threads(workers))
+    try:
+        futures = [
+            pool.submit(
+                _prepare_job,
+                {
+                    "session": session,
+                    "params": params,
+                    "execution": ex,
+                    "unit": (d, t),
+                    "baseline_dir": baseline_dir,
+                },
+            )
+            for d, t in todo
+        ]
+        made = [
+            pool_result(f, f"preparing path {d + 1}, trial {t + 1}")
+            for f, (d, t) in zip(futures, todo)
+        ]
+    finally:
+        pool.shutdown(cancel_futures=True)
+    return [m for m in made if m is not None]
 
 
 def _mark_skipped(session, d, t, reason, prepare_hash, plan_hash) -> None:
@@ -1716,6 +1834,205 @@ def stream(  # noqa: C901
     return report
 
 
+def plan_subproblems(path) -> int:
+    """The number of subproblems (source groups) of a plan file, read
+    without the plan."""
+    with h5py.File(path, "r") as f:
+        return int(f["groups/origin"].shape[0])
+
+
+def _local_units(session, params, execution, paths, baseline_dir, report):
+    """The trial-paths the local staged run still has to extract, as
+    ``(d, t, container hash)`` in path and trial order; those up to date
+    are added to ``report`` as skipped (as :func:`stream` does)."""
+    from .silo_solve import solve_hash
+
+    options = execution.solver_options()
+    units = []
+    for d in paths:
+        pf = session.plan_file(d)
+        if not pf.exists():
+            continue
+        check_plan_localizations(session, d)
+        _check_same(
+            f"the plan {pf.name}",
+            _recorded(pf, "baseline_source"),
+            params.baseline_source,
+            "baseline_source",
+        )
+        ph = _attr(pf, "settings_hash")
+        n_sub = plan_subproblems(pf)
+        for _, t in _valid_units(
+            session, [(d, t) for t in range(session.n_trials)]
+        ):
+            base = _extraction_baseline(session, params, d, t, baseline_dir)
+            chash = _prepare_hash(session, params, ph, d, t, base)
+            rhash = solve_hash(params, options, chash, (0, n_sub))
+            if not execution.overwrite and (
+                _attr(session.results_file(d, t), "settings_hash") == rhash
+                or skip_hash(session.skip_file(d, t)) == chash
+            ):
+                report.append({"unit": (d, t), "skipped": "up to date"})
+                continue
+            units.append((d, t, chash))
+    return units
+
+
+def stream_local(  # noqa: C901
+    session: SiloSession,
+    params: SiloParams,
+    execution: SiloExecution,
+    paths: Optional[Iterable[int]] = None,
+    save_subproblems: Optional[Path] = None,
+    clock0: Optional[float] = None,
+    baseline_dir=None,
+) -> list:
+    """Prepare and solve the paths' valid trials in processes of this
+    machine: the staged run's prepare and solve, started and fed here.
+
+    ``execution.local_workers`` gives the two pools. The prepare
+    processes each load one trial at a time and write its container
+    (:func:`prepare`'s work, :func:`prepare_threads` threads each); as a
+    container arrives, a solver process reads it, solves its subproblems
+    one after another with ``solver_threads`` threads and writes the
+    trial's results file
+    (:func:`~giant_python.pipeline.silo_solve.solve_trials`' work).
+    Loading and solving therefore overlap, and neither waits on one
+    process that handles every trial, as the streamed run's loader does.
+    The results files are the staged run's, with the same settings hashes,
+    so :func:`~.silo_collect.collect` makes the same summaries.
+
+    A container is removed once its results are written (or moved to
+    ``save_subproblems``, if given). At most ``prepare + 2 x solver``
+    processes' worth of trial-paths are between the start of their
+    preparation and their results, so the containers waiting on disk and
+    the prepare processes' lead over the solver stay bounded.
+
+    Parameters
+    ----------
+    paths : iterable of int, optional
+        Zero-based paths, in the order to extract them (default: every
+        planned path). A generator is drained first: the run starts when
+        every path is planned.
+    save_subproblems : str or Path, optional
+        Keep the containers in this folder.
+    clock0 : float, optional
+        ``time.perf_counter()`` that ``submitted`` and ``solved`` count
+        from (default: when this starts).
+    baseline_dir : str or Path, optional
+        Folder of the network baseline files.
+
+    Returns
+    -------
+    list of dict
+        Per trial: ``unit``; ``prepare`` and ``solve`` (seconds of its
+        prepare and solve tasks, None for a task that found its file up
+        to date), ``submitted`` and ``solved`` (seconds since ``clock0``
+        when its container went to the solver and when its results were
+        written); or ``skipped``.
+    """
+    import queue
+
+    from .silo_session import pool_result
+    from .silo_solve import _solve_container_job, trial_pool
+
+    clock0 = time.perf_counter() if clock0 is None else clock0
+    options = execution.solver_options()
+    report: list = []
+    if paths is None:
+        paths = range(session.n_paths)
+    todo = _local_units(
+        session, params, execution, list(paths), baseline_dir, report
+    )
+    if not todo:
+        return report
+    n_prep, n_solve = (min(n, len(todo)) for n in execution.local_workers)
+    window = n_prep + 2 * n_solve
+    then = "remove" if save_subproblems is None else str(save_subproblems)
+    events: queue.Queue = queue.Queue()
+    entries = {}
+    waiting = list(reversed(todo))  # popped in path and trial order
+    in_flight = preparing = solving = 0
+    prep_pool = make_pool(n_prep, prepare_threads(n_prep))
+    solve_pool = None
+    try:
+        solve_pool = trial_pool(
+            replace(execution, trial_workers=n_solve), n_solve
+        )
+
+        def feed():
+            """Start preparing trials while the window has room."""
+            nonlocal in_flight, preparing
+            while waiting and in_flight < window:
+                d, t, chash = waiting.pop()
+                job = {
+                    "session": session,
+                    "params": params,
+                    "execution": execution,
+                    "unit": (d, t),
+                    "baseline_dir": baseline_dir,
+                }
+                fut = prep_pool.submit(_prepare_job, job)
+                fut.add_done_callback(
+                    lambda f, u=(d, t, chash): events.put(("prepared", u, f))
+                )
+                in_flight += 1
+                preparing += 1
+
+        feed()
+        while preparing or solving:
+            kind, (d, t, chash), fut = events.get()
+            name = f"path {d + 1}, trial {t + 1}"
+            if kind == "prepared":
+                preparing -= 1
+                made = pool_result(fut, "preparing " + name)
+                if skip_hash(session.skip_file(d, t)) == chash:
+                    in_flight -= 1
+                    report.append({"unit": (d, t), "skipped": NO_DATA})
+                    feed()
+                    continue
+                entries[(d, t)] = {
+                    "unit": (d, t),
+                    "prepare": None if made is None else made["seconds"],
+                    "submitted": time.perf_counter() - clock0,
+                }
+                job = {
+                    "container": session.container_file(d, t),
+                    "results": session.results_file(d, t),
+                    "params": params,
+                    "options": options,
+                    "span": None,
+                    "overwrite": execution.overwrite,
+                    "then": then,
+                }
+                sfut = solve_pool.submit(_solve_container_job, job)
+                sfut.add_done_callback(
+                    lambda f, u=(d, t, chash): events.put(("solved", u, f))
+                )
+                solving += 1
+                continue
+            solving -= 1
+            in_flight -= 1
+            done = pool_result(fut, "solving " + name)
+            entry = entries.pop((d, t))
+            entry["solve"] = None if done is None else done["seconds"]
+            entry["solved"] = time.perf_counter() - clock0
+            report.append(entry)
+            if execution.verbose:
+                print(
+                    f"SILo {name}: prepared in "
+                    f"{entry['prepare'] or 0.0:.1f} s, solved in "
+                    f"{entry['solve'] or 0.0:.1f} s",
+                    flush=True,
+                )
+            feed()
+    finally:
+        for pool in (prep_pool, solve_pool):
+            if pool is not None:
+                pool.shutdown(cancel_futures=True)
+    return report
+
+
 def _solve_span(p: _Pending, clock0: float) -> tuple:
     """When a finished trial went to the solver and when its last
     subproblem was solved, in seconds since ``clock0``."""
@@ -1857,7 +2174,11 @@ def run_silo(
     3. Per path, in the order the plans finish, load each valid trial at
        the plan's selected pixels while the previous trial's subproblems
        are solved (``solver_workers`` processes of ``solver_threads``
-       threads); write each trial's results file.
+       threads); write each trial's results file. With
+       ``execution.prepare_workers`` or ``trial_workers`` above 0, once
+       every path is planned: prepare the trials in several processes and
+       solve each whole in one of several solver processes
+       (:func:`stream_local`); the results files are the same.
     4. Collect: kinetics test, ``experiment_summary.h5``,
        ``per_trial_summary.h5``, the trial table's fields.
 
@@ -1962,21 +2283,26 @@ def run_silo(
         t0 = time.perf_counter()
         from .silo_solve import _pool
 
-        pool = _pool(ex, ex.solver_options())
-        try:
-            timer["trials"] = stream(
-                session,
-                params,
-                ex,
-                paths,
-                pool,
-                save_subproblems,
-                t_all,
-                bdir,
+        if ex.local_stages:
+            timer["trials"] = stream_local(
+                session, params, ex, paths, save_subproblems, t_all, bdir
             )
-        finally:
-            if pool is not None:
-                pool.shutdown()
+        else:
+            pool = _pool(ex, ex.solver_options())
+            try:
+                timer["trials"] = stream(
+                    session,
+                    params,
+                    ex,
+                    paths,
+                    pool,
+                    save_subproblems,
+                    t_all,
+                    bdir,
+                )
+            finally:
+                if pool is not None:
+                    pool.shutdown()
         timer["extract"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()

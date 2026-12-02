@@ -11,6 +11,16 @@ so the results do not depend on how the subproblems were split into jobs
 or ranges, or on how many processes solved them (given the same threads
 per process, precision and device).
 
+Two ways to use a machine's cores, with the same results:
+
+* ``solver_workers`` processes share one trial's subproblems (the
+  default): the calling process reads each container, hands its
+  subproblems to the pool and writes the results, one trial after another;
+* ``trial_workers`` processes each solve a whole trial
+  (:func:`solve_trials`): reading, solving and writing all run in
+  parallel, which is several times faster on a workstation once the
+  containers exist. Each process holds one trial's container.
+
 Job file (JSON)::
 
     {"format": "giant-silo-job", "format_version": 1,
@@ -30,7 +40,7 @@ are relative to the containers' and results' folders given at run time.
 from __future__ import annotations
 
 import json
-import os
+import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -43,6 +53,8 @@ from .silo_session import (
     SiloSession,
     attr,
     make_pool,
+    pool_result,
+    set_threads,
     skip_hash,
     stage_hash,
 )
@@ -333,6 +345,113 @@ def solve_container(
     return {"seconds": time.perf_counter() - t0, "solved": len(subs)}
 
 
+def _dispose(container: Path, then) -> None:
+    """What happens to a solved container: kept (``then`` None), removed
+    (``'remove'``) or moved into the folder ``then``."""
+    if then is None:
+        return
+    if then == "remove":
+        container.unlink(missing_ok=True)
+        return
+    folder = Path(then)
+    folder.mkdir(parents=True, exist_ok=True)
+    if folder.resolve() != container.parent.resolve():
+        shutil.move(str(container), str(folder / container.name))
+
+
+def _solve_container_job(job: dict) -> Optional[dict]:
+    """Solve one container's subproblems in this process (a task of
+    :func:`solve_trials`' pool, whose workers have the solver's threads).
+
+    ``job``: ``container``, ``results``, ``params`` (SiloParams),
+    ``options`` (SolverOptions), ``span``, ``overwrite``, and ``then``
+    (:func:`_dispose`, applied once the results file is written or found
+    up to date).
+    """
+    container = Path(job["container"])
+    done = solve_container(
+        container,
+        job["results"],
+        job["params"],
+        job["options"],
+        job["span"],
+        None,
+        job["overwrite"],
+    )
+    _dispose(container, job.get("then"))
+    return done
+
+
+def trial_pool(execution: SiloExecution, tasks: int):
+    """A pool of ``execution.trial_workers`` processes (at most
+    ``tasks``) of ``solver_threads`` threads each, for
+    :func:`_solve_container_job`."""
+    return make_pool(
+        max(1, min(execution.trial_workers, tasks)), execution.solver_threads
+    )
+
+
+def solve_trials(
+    tasks: list,
+    params: SiloParams,
+    options,
+    execution: SiloExecution,
+    then=None,
+) -> list:
+    """Solve containers ``execution.trial_workers`` at a time, each whole
+    in its own process.
+
+    Every process reads its container, solves its subproblems one after
+    another with ``execution.solver_threads`` threads and writes the
+    results file: the same solves as a pool of ``solver_workers``
+    processes sharing one trial's subproblems, without the calling process
+    reading and writing every trial in turn.
+
+    Parameters
+    ----------
+    tasks : list of (Path, Path, span)
+        Per task: the container, the results file, and the subproblem
+        range ``(first, stop)`` or None for all.
+    params : SiloParams
+    options : SolverOptions
+    execution : SiloExecution
+        ``trial_workers`` processes of ``solver_threads`` threads;
+        ``overwrite``.
+    then : None, 'remove' or path, optional
+        What to do with each container once solved (:func:`_dispose`).
+
+    Returns
+    -------
+    list
+        Per task, in order: :func:`solve_container`'s return value.
+    """
+    if not tasks:
+        return []
+    pool = trial_pool(execution, len(tasks))
+    try:
+        futures = [
+            pool.submit(
+                _solve_container_job,
+                {
+                    "container": container,
+                    "results": results,
+                    "params": params,
+                    "options": options,
+                    "span": span,
+                    "overwrite": execution.overwrite,
+                    "then": then,
+                },
+            )
+            for container, results, span in tasks
+        ]
+        return [
+            pool_result(f, f"solving {Path(task[0]).name}")
+            for f, task in zip(futures, tasks)
+        ]
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 def _containers(session: SiloSession) -> list:
     """Containers of the session's planned, valid trial-paths."""
     from .silo import _valid_units
@@ -516,7 +635,9 @@ def solve_job(
         folder's siblings ``containers`` and ``results``).
     execution : SiloExecution, optional
         Processes and threads to solve with (the job's device, precision
-        and batch size are used).
+        and batch size are used): ``solver_workers`` processes sharing
+        each item's subproblems, or, with ``trial_workers`` above 0, that
+        many processes solving one item each (:func:`solve_trials`).
 
     Returns
     -------
@@ -538,16 +659,20 @@ def solve_job(
     options = SolverOptions(**job["solver"])
     t0 = time.perf_counter()
     done = {}
+    if ex.trial_workers > 0:
+        tasks = []
+        for it in job["items"]:
+            f = containers_dir / it["container"]
+            _check_job_container(f, it)
+            tasks.append((f, results_dir / it["results"], it["span"]))
+        solved = solve_trials(tasks, params, options, ex)
+        done = {it["results"]: r for it, r in zip(job["items"], solved)}
+        return {"items": done, "seconds": time.perf_counter() - t0}
     pool = _pool(ex, options)
     try:
         for it in job["items"]:
             f = containers_dir / it["container"]
-            h = attr(f, "settings_hash")
-            if h != it["container_hash"]:
-                raise ValueError(
-                    f"{f} is not the container the job was made for "
-                    "(settings hash differs)"
-                )
+            _check_job_container(f, it)
             done[it["results"]] = solve_container(
                 f,
                 results_dir / it["results"],
@@ -563,15 +688,34 @@ def solve_job(
     return {"items": done, "seconds": time.perf_counter() - t0}
 
 
+def _check_job_container(f: Path, item: dict) -> None:
+    """Refuse a container that is not the one the job's item names."""
+    if attr(f, "settings_hash") != item["container_hash"]:
+        raise ValueError(
+            f"{f} is not the container the job was made for "
+            "(settings hash differs)"
+        )
+
+
 def solve_containers(
     session: SiloSession,
     params: SiloParams,
     execution: Optional[SiloExecution] = None,
 ) -> dict:
-    """Solve every container of a session here, one results file each."""
+    """Solve every container of a session here, one results file each
+    (``execution.trial_workers`` trials at a time when it is above 0)."""
     ex = execution or SiloExecution()
     options = ex.solver_options()
     done = {}
+    if ex.trial_workers > 0:
+        found = _containers(session)
+        solved = solve_trials(
+            [(f, session.results_file(d, t), None) for (d, t), f in found],
+            params,
+            options,
+            ex,
+        )
+        return {f.name: r for (_, f), r in zip(found, solved)}
     pool = _pool(ex, options)
     try:
         for (d, t), f in _containers(session):
@@ -601,9 +745,13 @@ def _pool(ex: SiloExecution, options):
 
 
 def thread_env(threads: int) -> None:
-    """Set this process's thread counts (before the solver runs)."""
-    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
-        os.environ[name] = str(threads)
-    import torch
+    """Set this process's thread counts (before the solver runs).
 
-    torch.set_num_threads(threads)
+    The thread variables alone would come too late: numpy and scipy are
+    loaded by now, with one BLAS thread per core, and a solver process
+    asked for 4 threads would run about 130 (twenty such processes
+    oversubscribe a 64-core machine several times over).
+    :func:`~giant_python.pipeline.silo_session.set_threads` also limits
+    the libraries already loaded.
+    """
+    set_threads(threads)
