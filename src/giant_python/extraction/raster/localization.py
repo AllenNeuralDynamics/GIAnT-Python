@@ -300,7 +300,8 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
     Raises
     ------
     ValueError
-        If ``size`` is not a positive odd whole number.
+        If ``size`` is not a positive odd whole number, or ``a`` is not a
+        two-dimensional image.
     """
     if (
         isinstance(size, bool)
@@ -309,8 +310,11 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
         or size % 2 == 0
     ):
         raise ValueError(f"size must be a positive odd integer, not {size!r}")
+    size = int(size)  # a small numpy integer would overflow in size * size
     m = (size - 1) // 2
     a = np.asarray(a, np.float64)
+    if a.ndim != 2:
+        raise ValueError(f"a must be an image (2-D), not {a.ndim}-D")
     padded = np.pad(a, m, constant_values=np.nan)
     # the pixels within the window's reach of a value, by rows then columns
     has = ~np.isnan(padded)
