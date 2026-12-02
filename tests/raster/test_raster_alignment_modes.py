@@ -514,7 +514,7 @@ def test_refits_stay_here_when_workers_cannot_start(monkeypatch, where):
 
 def test_refits_stay_here_when_numpy_calls_a_function(monkeypatch):
     """Under ``np.errstate(invalid='call')`` no worker starts and the
-    function is called here."""
+    function is called here; nor does one start under ``'print'``."""
 
     def no_pool(*args, **kw):
         """A pool must not start."""
@@ -531,6 +531,8 @@ def test_refits_stay_here_when_numpy_calls_a_function(monkeypatch):
         np.seterrcall(old)
     assert calls and r.pool is None and r.in_workers == 0
     assert out.tobytes() == _refit(1, s)[0].tobytes()
+    out, r = _refit(2, s, "print")
+    assert r.pool is None and r.in_workers == 0
 
 
 def test_refit_workers_keep_numpy_errors_and_warnings():

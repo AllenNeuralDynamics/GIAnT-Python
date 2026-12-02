@@ -784,13 +784,14 @@ def plan(
     paths: Optional[Iterable[int]] = None,
     seeds: Optional[list] = None,
 ) -> list:
-    """Stage ``plan`` for several paths (in parallel, one process each).
+    """Stage ``plan`` for several paths (in parallel processes).
 
     With ``execution.workers`` 1 the paths are planned here, one after
-    another, without child processes. With more, each path is planned in a
-    process of its own (here when there is one path), whose patchwise
-    alignment refits its trials in up to :data:`REFINE_WORKERS` more
-    (:func:`refine_workers`).
+    another, without child processes. With more, the paths are planned in
+    a pool of up to ``execution.workers`` processes (a process plans more
+    than one path when there are fewer; one path is planned here), and
+    each path's patchwise alignment refits its trials in up to
+    :data:`REFINE_WORKERS` more (:func:`refine_workers`).
 
     Parameters
     ----------

@@ -1714,8 +1714,8 @@ class _TrialRefiner:
     cannot be started (then with a warning), the workers are stopped and
     the trials are refit here. Each refit runs under this
     process's numpy error handling (``np.geterr()``; here, and without
-    starting workers, when that calls a function or writes to a log
-    object), and the warnings it gives are issued here, before the
+    starting workers, when that calls a function, writes to a log
+    object or prints), and the warnings it gives are issued here, before the
     exception it ends with, if any. The workers'
     idle BLAS threads sleep at once
     (:data:`~giant_python.parallel.BLAS_IDLE`), which changes no result.
@@ -1788,8 +1788,9 @@ class _TrialRefiner:
         """The refit displacements ``(len(trials), 2, K)`` of ``trials``,
         from their images ``s[t]`` and displacements ``disp[t]``."""
         errors = np.geterr()
-        # a function or log object numpy calls on an error stays here
-        here = bool({"call", "log"} & set(errors.values()))
+        # what numpy calls or prints on an error is called and printed
+        # here, in the order of the trials
+        here = bool({"call", "log", "print"} & set(errors.values()))
         if not (here or self._tried):
             self._start()
         if here or self.pool is None:

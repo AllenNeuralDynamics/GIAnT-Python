@@ -259,17 +259,18 @@ def stop_pool(pool, end_workers: bool = False) -> None:
     initializer or at the start barrier, or one of a pool that could not
     start its own bookkeeping, would otherwise stay. (The barrier itself
     is left alone: breaking it waits for an answer from every worker at
-    it, which one the pool has already ended never gives.)
+    it, which one the pool has already ended never gives.) They are
+    killed before the pool is shut down: a pool that has found a worker
+    dead waits for its other workers to end, and the shutdown waits for
+    that.
     """
-    # the pool forgets its processes when it is shut down
     procs = getattr(pool, "_processes", None) if end_workers else None
-    procs = list(procs.values()) if procs else []
-    pool.shutdown(wait=False, cancel_futures=True)
-    for proc in procs:
+    for proc in list(procs.values()) if procs else []:
         try:
             proc.kill()
         except Exception:  # noqa: BLE001  (already ended or closed)
             pass
+    pool.shutdown(wait=False, cancel_futures=True)
 
 
 def spawn_pool(
@@ -293,7 +294,9 @@ def spawn_pool(
     first worker is launched, and checked once they are all launched; a
     start whose workers have all reported by then is complete), the pool
     is stopped and its workers are killed (:func:`stop_pool`) and the
-    error is raised. On Windows the pool has at most
+    error is raised. The launch of a worker itself (the standard
+    library's, which sends it ``initargs``) is not interrupted. On
+    Windows the pool has at most
     :data:`WINDOWS_MAX_WORKERS` workers.
 
     Parameters

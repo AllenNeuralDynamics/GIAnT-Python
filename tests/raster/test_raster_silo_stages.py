@@ -932,30 +932,47 @@ def test_failed_pool_start_leaves_no_process(monkeypatch, failure):
     assert name not in os.environ
 
 
-def _first_only_init(lock):
-    """A worker initializer that only the first worker passes; the others
-    fail once the first has had time to reach the start barrier."""
+def _first_only_init(lock, how):
+    """A worker initializer that only the first worker passes (``wait``)
+    or stays in, deaf to SIGTERM (``deaf``); the others fail once the
+    first has had time to get there: they raise (``wait``) or end
+    abruptly (``deaf``)."""
+    import os
+    import signal
     import time
 
-    if not lock.acquire(block=False):
-        time.sleep(1.5)
-        raise RuntimeError("this worker's initializer fails")
+    if lock.acquire(block=False):
+        if how == "deaf":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(600.0)
+        return
+    time.sleep(1.5)
+    if how == "deaf":
+        os._exit(1)
+    raise RuntimeError("this worker's initializer fails")
 
 
-def test_failed_start_with_a_worker_at_the_barrier_ends():
+@pytest.mark.parametrize("how", ["wait", "deaf"])
+def test_failed_start_with_a_worker_still_there_ends(monkeypatch, how):
     """One worker waits at the start barrier while another's initializer
-    fails: the start raises (it does not wait for the worker at the
-    barrier, which the pool has ended) and no process is left (starts 2
-    processes)."""
+    fails, or stays in its initializer, ignoring SIGTERM, while another
+    ends abruptly: the start raises within its time (it waits neither for
+    the worker at the barrier, which the pool has ended, nor for the pool
+    to end the deaf one) and no process is left (starts 3 processes:
+    with a third worker the pool notices the one that ended)."""
     import multiprocessing as mp
     import os
+    import time
 
     from giant_python import parallel
 
     name = "GIANT_TEST_POOL_VAR"
+    monkeypatch.setattr(parallel, "START_TIMEOUT", 6.0)
     lock = mp.get_context("spawn").Lock()
-    with pytest.raises(Exception):
-        parallel.spawn_pool(2, {name: "x"}, _first_only_init, (lock,))
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError):  # a broken pool, or the deadline
+        parallel.spawn_pool(3, {name: "x"}, _first_only_init, (lock, how))
+    assert time.monotonic() - t0 < 30
     assert _all_ended(mp.active_children())
     assert name not in os.environ
 
