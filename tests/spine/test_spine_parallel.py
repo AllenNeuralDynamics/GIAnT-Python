@@ -4,6 +4,7 @@ The tests marked ``processes`` start a few worker processes."""
 
 import multiprocessing
 import os
+import signal
 import sys
 import threading
 import time
@@ -440,6 +441,10 @@ def test_every_worker_starts_with_one_thread(monkeypatch, reports):
         assert _thread_env() == before
         assert "OMP_NUM_THREADS" not in os.environ
         _assert_one_thread(reports[-1], 3)
+        # the workers leave a keyboard interrupt to the calling process
+        handler = pool.submit(signal.getsignal, signal.SIGINT).result(60)
+        assert handler == signal.SIG_IGN
+        assert signal.getsignal(signal.SIGINT) != signal.SIG_IGN
     finally:
         pool.shutdown()
 

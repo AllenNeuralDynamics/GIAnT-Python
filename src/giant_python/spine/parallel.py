@@ -92,9 +92,16 @@ def _check_started(reports: list, n: int) -> None:
         )
 
 
-def _load_numpy() -> None:
-    """A worker's initializer: load numpy, and with it its BLAS, so that
-    the worker's start report can read the BLAS thread count."""
+def _worker_init() -> None:
+    """A worker's initializer. It ignores the keyboard interrupt, which a
+    terminal sends to the workers as well: the calling process handles it
+    and stops them, and a worker interrupted while it hands over a result
+    could leave the pool, and with it the command, waiting for the rest.
+    And it loads numpy, and with it its BLAS, so that the worker's start
+    report can read the BLAS thread count."""
+    import signal
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     import numpy  # noqa: F401
 
 
@@ -126,7 +133,8 @@ def make_pool(workers) -> ProcessPoolExecutor | None:
     n = n_workers(workers)
     if n <= 1:
         return None
-    pool, started = spawn_pool(n, dict.fromkeys(THREAD_VARS, "1"), _load_numpy)
+    env = dict.fromkeys(THREAD_VARS, "1")
+    pool, started = spawn_pool(n, env, _worker_init)
     try:
         _check_started(started, n)
     except BaseException:
