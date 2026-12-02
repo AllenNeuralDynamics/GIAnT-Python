@@ -1249,3 +1249,35 @@ def test_leading_svd_gives_the_full_svds_leading_components():
     finally:
         td.leading_svd = full
     np.testing.assert_allclose(fast, slow, rtol=1e-7, atol=1e-9)
+
+
+def test_leading_svd_uses_the_full_svd_at_tied_singular_values():
+    """Where two of the leading singular values are equal, the data do not
+    determine how their components split, and an eigensolver may split them
+    otherwise than the SVD: the full SVD's components are returned, exactly,
+    for a tie at the last component asked for and for one among them."""
+    from giant_python.extraction.raster import trial_data as td
+
+    rng = np.random.default_rng(3)
+    q_u, _ = np.linalg.qr(rng.standard_normal((120, 120)))
+    q_v, _ = np.linalg.qr(rng.standard_normal((90, 90)))
+    for values in (
+        [5, 4, 2, 2, 1],
+        [5, 5, 3, 2, 1],
+        [5, 4, 3, 3 * (1 + 1e-9), 1],
+    ):
+        s_true = np.r_[values, 0.5 * rng.random(85)]
+        x = (q_u[:, :90] * s_true) @ q_v.T
+        u, s, vt = td.leading_svd(x, 3)
+        u0, s0, vt0 = np.linalg.svd(x, full_matrices=False)
+        np.testing.assert_array_equal(u, u0[:, :3])
+        np.testing.assert_array_equal(s, s0[:3])
+        np.testing.assert_array_equal(vt, vt0[:3])
+    # clearly separated values still take the fast path (not numpy's bits)
+    x = (q_u[:, :90] * np.r_[5, 4, 3, 2, 1, 0.5 * rng.random(85)]) @ q_v.T
+    u, s, vt = td.leading_svd(x, 3)
+    u0, s0, vt0 = np.linalg.svd(x, full_matrices=False)
+    np.testing.assert_allclose(s, s0[:3], rtol=1e-12)
+    np.testing.assert_allclose(
+        (u * s) @ vt, (u0[:, :3] * s0[:3]) @ vt0[:3], atol=1e-12
+    )

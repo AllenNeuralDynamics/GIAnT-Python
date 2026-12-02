@@ -1265,7 +1265,11 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     and :func:`nansvd` calls it up to ten times per ROI and channel while
     using three components. Here the leading eigenvectors of the smaller
     Gram matrix give the same components (to rounding, and up to their
-    signs, which the callers do not depend on).
+    signs, which the callers do not depend on). Where two of the ``k + 1``
+    leading singular values agree to 1e-7 of the largest, the data do not
+    determine how the components split between them, and an eigensolver may
+    split them otherwise than the SVD does; the full SVD is used then, as
+    for a component at the rounding level of the Gram matrix.
 
     Parameters
     ----------
@@ -1289,16 +1293,19 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
 
     small = x.T if m > n else x  # rows: the smaller side
     r = small.shape[0]
-    w, vec = eigh(small @ small.T, subset_by_index=[r - k, r - 1])
-    w, vec = w[::-1], vec[:, ::-1]
-    s = np.sqrt(np.maximum(w, 0.0))
-    with np.errstate(invalid="ignore", divide="ignore"):
-        other = (vec.T @ small) / s[:, None]
-    if not np.all(s > s[0] * 1e-7):
-        # a component at the rounding level of the Gram matrix: the
-        # eigenvectors do not resolve it
+    # one component more than asked for, to see a tie at the last one
+    w, vec = eigh(small @ small.T, subset_by_index=[r - k - 1, r - 1])
+    s_more = np.sqrt(np.maximum(w[::-1], 0.0))
+    s, vec = s_more[:k], vec[:, ::-1][:, :k]
+    if not np.all(s > s[0] * 1e-7) or np.any(
+        s_more[:-1] - s_more[1:] <= s[0] * 1e-7
+    ):
+        # a component at the rounding level of the Gram matrix, which the
+        # eigenvectors do not resolve; or two (nearly) equal singular
+        # values, whose components the eigenvectors may split otherwise
         u, s, vt = np.linalg.svd(x, full_matrices=False)
         return u[:, :k], s[:k], vt[:k]
+    other = (vec.T @ small) / s[:, None]
     return (other.T, s, vec.T) if m > n else (vec, s, other)
 
 
