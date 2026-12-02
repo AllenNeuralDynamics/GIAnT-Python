@@ -107,6 +107,17 @@ _START_LOCK = threading.Lock()
 # held while the environment is changed for a pool's start, so that pools
 # started from two threads at once do not restore each other's values
 
+
+def _new_start_lock() -> None:
+    """A new start lock, for a forked child: the one it inherits may be
+    held by a thread that does not exist in the child."""
+    global _START_LOCK
+    _START_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_new_start_lock)
+
 _START_BARRIER = None
 # a pool worker's start barrier and how long it waits there (spawn_pool)
 

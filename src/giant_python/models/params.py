@@ -1518,7 +1518,7 @@ class SiloExecution:
         Processes that localize trials at once (each holds one registered
         trial in memory: a few GB for a 30-s SLAP2 trial). 1 also keeps
         the plan stage in this process, without child processes; with
-        more, ``silo.run`` plans each path in a process of its own and
+        more, ``silo.run_silo`` plans each path in a process of its own and
         ``silo.plan`` plans the paths in up to this many processes (one
         path: in this one), and each path's patchwise alignment refits
         its trials in up to 8 more (``silo.refine_workers``).

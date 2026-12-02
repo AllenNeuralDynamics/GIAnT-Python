@@ -7,6 +7,7 @@ settings hashes, skipping, shards, assembly, summaries) is tested with the
 real plan stage, solver, kinetics test and writers.
 """
 
+import os
 from pathlib import Path
 
 import h5py
@@ -977,6 +978,21 @@ def test_failed_start_with_a_worker_still_there_ends(monkeypatch, how):
     assert time.monotonic() - t0 < 10
     assert _all_ended(mp.active_children())
     assert name not in os.environ
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_forked_child_gets_a_free_start_lock():
+    """A child forked while a pool is starting (the start lock held by
+    another thread) has a start lock of its own, not held."""
+    from giant_python import parallel
+
+    with parallel._START_LOCK:
+        pid = os.fork()
+        if pid == 0:  # the child: 0 if its lock is free
+            free = parallel._START_LOCK.acquire(timeout=5)
+            os._exit(0 if free else 1)
+        _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
 
 
 def test_pool_starts_without_a_blas_report(monkeypatch):

@@ -518,6 +518,38 @@ def test_refits_stay_here_when_workers_cannot_start(monkeypatch, where):
     assert out.tobytes() == _refit(1, s)[0].tobytes()
 
 
+def test_a_failed_refit_cancels_those_still_waiting():
+    """When a refit fails in a worker, the refiner closes the iterator of
+    the round's refits (which cancels those still waiting) before the
+    error is raised."""
+
+    class Pool:
+        """A pool whose first refit fails; whether its iterator was
+        closed, and how many results were taken."""
+
+        closed, taken = False, 0
+
+        def map(self, func, tasks):
+            """The first result with an error, then results for ever."""
+            try:
+                yield None, [], FloatingPointError("first")
+                while True:
+                    Pool.taken += 1
+                    yield None, [], None
+            finally:
+                Pool.closed = True
+
+        def shutdown(self, *args, **kw):
+            """Nothing to stop."""
+
+    r = alignment_mod._TrialRefiner(_SqrtLayout(), 2)
+    r._tried, r.pool = True, Pool()
+    s = np.ones((5, 2, 4))
+    with pytest.raises(FloatingPointError, match="first"):
+        r.refine(s, np.ones(2), np.zeros((5, 2, 3)), np.arange(5))
+    assert Pool.closed and Pool.taken == 0
+
+
 def test_refits_stay_here_when_numpy_calls_a_function(monkeypatch):
     """Under ``np.errstate(invalid='call')`` no worker starts and the
     function is called here; nor does one start under ``'print'``."""
