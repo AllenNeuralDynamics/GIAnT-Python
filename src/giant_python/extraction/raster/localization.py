@@ -288,9 +288,10 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
     Only the windows that hold a value are sorted: a SLAP2 frame is imaged
     at a few percent of its pixels, and the windows away from them (most of
     the frame) are NaN whatever is done with them. Such a window gives the
-    plain ``np.nan``, as ``np.nanmedian`` does for windows of fewer than 600
-    elements (for larger ones numpy may hand on the bits of a NaN of the
-    window).
+    plain ``np.nan``. Taking ``np.nanmedian`` along the last axis of all
+    windows at once, as this function did before, gives the same bits for
+    windows of fewer than 600 elements (sides up to 23); for larger ones
+    that call can hand on the bits of a NaN of the window.
 
     Parameters
     ----------
