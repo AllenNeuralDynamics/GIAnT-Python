@@ -104,16 +104,44 @@ def _current(
     return keep
 
 
-def _outcome_loader(files: list, solver_params):
-    """A function that assembles a trial from its results files."""
+class _OutcomeLoader:
+    """Assembles a trial from its results files when called; its sizes
+    (``sizes``) and its activity-channel traces (``activity_ls``) can be
+    read without assembling it (the summaries need those of every trial
+    before they write any)."""
 
-    def load():
+    def __init__(self, files: list, solver_params) -> None:
+        """The trial's results files and the solver's parameters."""
+        self.files = files
+        self.solver_params = solver_params
+
+    def __call__(self):
         """Read the files and assemble the trial."""
         from ..extraction.raster.results import read_results, trial_outcome
 
-        return trial_outcome([read_results(f) for f in files], solver_params)
+        return trial_outcome(
+            [read_results(f) for f in self.files], self.solver_params
+        )
 
-    return load
+    def sizes(self):
+        """The trial's sizes (:func:`~giant_python.extraction.raster.
+        results.trial_shape`)."""
+        from ..extraction.raster.results import trial_shape
+
+        return trial_shape(self.files, self.solver_params)
+
+    def activity_ls(self):
+        """The trial's activity-channel least-squares traces and SNR
+        (:func:`~giant_python.extraction.raster.results.trial_ls`)."""
+        from ..extraction.raster.results import trial_ls
+
+        return trial_ls(self.files, 0, self.solver_params)
+
+
+def _outcome_loader(files: list, solver_params):
+    """A function that assembles a trial from its results files
+    (:class:`_OutcomeLoader`)."""
+    return _OutcomeLoader(files, solver_params)
 
 
 def path_result(

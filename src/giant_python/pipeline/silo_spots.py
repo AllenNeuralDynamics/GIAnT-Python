@@ -96,6 +96,20 @@ def _read_pixels(
             n_c, n_r = ds.shape[1], ds.shape[2]
             _check_pages(path, ds.shape[0], pages_per_frame, page0, n)
             out = np.empty((n, rows.size), np.float32)
+            if pages_per_frame > 1 and _page_chunks(ds):
+                # a frame's other pages (the other channels) are not read:
+                # each page is its own storage chunk (a registered movie's
+                # layout), and decompressing the pages costs most of the
+                # event test
+                blk = np.empty((_BLOCK,) + tuple(ds.shape[1:]), ds.dtype)
+                for k0 in range(0, n, _BLOCK):
+                    m = min(_BLOCK, n - k0)
+                    for i in range(m):
+                        p = page0 + (k0 + i) * pages_per_frame
+                        ds.read_direct(blk, np.s_[p : p + 1], np.s_[i : i + 1])
+                    out[k0 : k0 + m] = take(blk[:m], n_r, n_c)
+                return out
+            # contiguous, or chunks of several pages: in blocks of pages
             step = _BLOCK * pages_per_frame
             for a in range(0, n * pages_per_frame, step):
                 blk = np.asarray(ds[a : min(a + step, n * pages_per_frame)])[
@@ -104,6 +118,18 @@ def _read_pixels(
                 k0 = a // pages_per_frame
                 out[k0 : k0 + blk.shape[0]] = take(blk, n_r, n_c)
             return out
+
+
+def _page_chunks(ds) -> bool:
+    """Whether each page of a dataset ``(pages, ...)`` is stored in chunks
+    of its own (a registered movie written deflated): only then can the
+    pages of the other channels be skipped, reading one page decompressing
+    no other, so only then are the pages read one at a time. That saves
+    the other channels' decompression, which on the registered movies
+    outweighs the cost of one read per page; it need not on small pages.
+    With chunks of several pages, or none (contiguous), the other pages
+    would be read anyway, and blocks of pages are read."""
+    return ds.chunks is not None and ds.chunks[0] == 1
 
 
 def _check_pages(path, n_pages, pages_per_frame, page0, n) -> None:

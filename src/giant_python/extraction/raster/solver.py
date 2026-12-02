@@ -707,6 +707,67 @@ def _check_placement(index, count: int, size: int, what: str) -> None:
         raise ValueError(f"a subproblem's {what} indices repeat")
 
 
+def check_result(
+    pixels, sources, shapes: dict, n_pixels: int, n_sources: int, want_ct
+) -> None:
+    """Reject a subproblem's result that :func:`assemble_results` cannot
+    put in place.
+
+    Parameters
+    ----------
+    pixels, sources : ndarray or None
+        The subproblem's placement.
+    shapes : dict
+        The shapes of the result's ``footprints``, ``events``, ``ls``,
+        ``f0`` and ``snr`` (the shapes only, so that a results file can be
+        checked without reading its traces).
+    n_pixels, n_sources : int
+        The trial's pixels and sources.
+    want_ct : tuple
+        The trial's ``(channels, frames)``.
+
+    Raises
+    ------
+    ValueError
+        As :func:`assemble_results` does.
+    """
+    if pixels is None or sources is None:
+        raise ValueError(
+            "a subproblem needs its pixels and sources to be assembled"
+        )
+    _check_placement(pixels, shapes["footprints"][0], n_pixels, "pixels")
+    n_src = shapes["footprints"][1]
+    _check_placement(sources, n_src, n_sources, "sources")
+    want = (want_ct[0], n_src, want_ct[1])
+    for name in ("events", "ls", "f0"):
+        if shapes[name] != want:
+            raise ValueError(
+                f"a result's {name} are {shapes[name]}; the "
+                f"trial's channels and frames and its sources give {want}"
+            )
+    if shapes["snr"] != want[1:2]:
+        raise ValueError("a result needs one SNR per source")
+
+
+def check_f0_image(shape: tuple, n_ch: int, n_px: int) -> None:
+    """Reject a subproblem's F0 image of ``shape`` that is not its
+    channels by its pixels (as :func:`assemble_results` does)."""
+    if shape != (n_ch, n_px):
+        raise ValueError(
+            f"a result's f0_image is {shape}; its channels and "
+            f"pixels give {(n_ch, n_px)}"
+        )
+
+
+def check_discard(n_discard: int, n_frames: int) -> None:
+    """Reject a discard mask of ``n_discard`` frames for a trial of
+    ``n_frames`` (as :func:`process_result` does)."""
+    if n_discard != n_frames:
+        raise ValueError(
+            f"discard has {n_discard} frames; the trial has {n_frames}"
+        )
+
+
 def assemble_results(
     subs: list[Subproblem],
     results: list[SubproblemResult],
@@ -737,23 +798,14 @@ def assemble_results(
     img_sum = np.zeros((n_ch, n_pixels))
     img_n = np.zeros(n_pixels)
     for sb, r in zip(subs, results):
-        if sb.pixels is None or sb.sources is None:
-            raise ValueError(
-                "a subproblem needs its pixels and sources to be assembled"
-            )
-        _check_placement(sb.pixels, r.footprints.shape[0], n_pixels, "pixels")
-        _check_placement(
-            sb.sources, r.footprints.shape[1], n_sources, "sources"
+        shapes = {
+            name: getattr(r, name).shape
+            for name in ("footprints", "events", "ls", "f0")
+        }
+        shapes["snr"] = np.shape(r.snr)
+        check_result(
+            sb.pixels, sb.sources, shapes, n_pixels, n_sources, (n_ch, n_t)
         )
-        want = (n_ch, r.footprints.shape[1], n_t)
-        for name in ("events", "ls", "f0"):
-            if getattr(r, name).shape != want:
-                raise ValueError(
-                    f"a result's {name} are {getattr(r, name).shape}; the "
-                    f"trial's channels and frames and its sources give {want}"
-                )
-        if np.shape(r.snr) != want[1:2]:
-            raise ValueError("a result needs one SNR per source")
         h[np.ix_(sb.pixels, sb.sources)] = r.footprints
         ev[:, sb.sources] = r.events
         ls[:, sb.sources] = r.ls
@@ -761,11 +813,7 @@ def assemble_results(
         snr[sb.sources] = r.snr
         if with_image:
             img = np.asarray(r.f0_image, dtype=np.float64)
-            if img.shape != (n_ch, r.footprints.shape[0]):
-                raise ValueError(
-                    f"a result's f0_image is {img.shape}; its channels and "
-                    f"pixels give {(n_ch, r.footprints.shape[0])}"
-                )
+            check_f0_image(img.shape, n_ch, r.footprints.shape[0])
             img_sum[:, sb.pixels] += img
             img_n[sb.pixels] += 1
     image = None
@@ -828,11 +876,7 @@ def process_result(
     2's events keep their values here too, so that the outputs agree.
     """
     discard = np.asarray(discard, dtype=bool).ravel()
-    if discard.size != trial.events.shape[2]:
-        raise ValueError(
-            f"discard has {discard.size} frames; the trial has "
-            f"{trial.events.shape[2]}"
-        )
+    check_discard(discard.size, trial.events.shape[2])
     denoised = np.empty_like(trial.events)
     denoised[0] = conv_same(trial.events[0], params.k)
     for ch in range(1, trial.events.shape[0]):
