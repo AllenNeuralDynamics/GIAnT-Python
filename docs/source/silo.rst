@@ -608,6 +608,43 @@ per line of the trials loaded so far; a trial holds about
 ``(channels + 1) * pixels * frames * 4`` bytes, twice while its subproblems
 are cut out). The loads and the results are the same as with one worker.
 
+Prepare and solve in several processes of one machine
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The streamed run uses a many-core workstation poorly: one process loads
+every trial and reads, hands out and writes every trial's subproblems, so
+most cores wait for it. Two options run the two stages as pools of
+processes instead; the files they write are the same, value for value:
+
+* ``giant silo-prepare --prepare-workers N``
+  (``SiloExecution.prepare_workers``): N processes each load one trial at
+  a time and write its container. Each reads the path's plan (without its
+  per-trial image stacks) and the recording's layout once, and loads with
+  up to 4 threads.
+* ``giant silo-solve JOB --trial-workers M``
+  (``SiloExecution.trial_workers``): M processes each read one container,
+  solve its subproblems one after another with ``--solver-threads``
+  threads and write its results file. ``--solver-workers`` is not used
+  then. ``giant silo-dispatch --machines 1`` writes the one job file that
+  names every container.
+* ``giant silo --prepare-workers N --trial-workers M`` does both in one
+  call, after localization and planning: a container goes to a solver
+  process as soon as it is written and is removed once its results file
+  exists (``--save-subproblems DIR`` keeps the containers in ``DIR``). An
+  option left out takes the other's value. At most N + 2 M trial-paths are
+  between the start of their preparation and their results, so few
+  containers wait on disk. A run that stopped is taken up again like any
+  other: trial-paths with a current results file are neither prepared nor
+  solved again.
+
+The streamed run stays the default. The results do not depend on which
+way a session was run, as long as the solver processes have the same
+number of threads (``--solver-threads``, default 4): the solver's sums
+depend on its thread count in the last digits, and in a few percent of
+trials single events near the detection threshold then differ.
+
+@@MEASUREMENTS@@
+
 File contracts
 --------------
 
