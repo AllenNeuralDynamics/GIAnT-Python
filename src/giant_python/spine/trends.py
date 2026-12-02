@@ -502,6 +502,7 @@ def _permute(
     given, else in ``workers`` threads (numpy releases the GIL)."""
     import os
     from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
 
     from .parallel import ordered_map
 
@@ -522,7 +523,9 @@ def _permute(
                 progress(j + 1, idx.size)
 
     if pool is not None:
-        store(ordered_map(pool, _perm_job, (task(j) for j in range(idx.size))))
+        tasks = (task(j) for j in range(idx.size))
+        with closing(ordered_map(pool, _perm_job, tasks)) as results:
+            store(results)
         return
     if workers is None:
         workers = min(8, os.cpu_count() or 1)

@@ -699,8 +699,14 @@ def make_spine_summary(  # noqa: C901
         (:func:`~giant_python.spine.trends.trend_tests`).
     workers : int, optional
         Worker processes for the network's per-trial F0 images and the
-        permutations (default: up to 8, one per CPU; the results do not
-        depend on it, :mod:`~giant_python.spine.parallel`).
+        permutations (default: up to 8, one per CPU; at most 61 on Windows;
+        the results do not depend on it, :mod:`~giant_python.spine.parallel`).
+        They are spawned when there is work for them, so a script that
+        calls this with more than one worker must do so under ``if __name__
+        == "__main__":``. ``workers=1`` runs everything in the calling
+        process (use it inside a daemonic process, such as a
+        ``multiprocessing.Pool`` worker, which cannot start processes). The
+        value is checked only when the workers have work.
     progress : callable, optional
         Called with a message string.
     min_change : float
@@ -722,7 +728,7 @@ def make_spine_summary(  # noqa: C901
 
     pool = LazyPool(workers)
     try:
-        return _spine_summary(
+        report = _spine_summary(
             run_dir,
             table_path,
             out_dir,
@@ -751,8 +757,12 @@ def make_spine_summary(  # noqa: C901
             min_change,
             pool,
         )
-    finally:
-        pool.shutdown()
+    except BaseException:
+        # stop at once: the workers' tasks are only reads and computations
+        pool.shutdown(cancel=True)
+        raise
+    pool.shutdown()
+    return report
 
 
 def _spine_summary(  # noqa: C901
@@ -860,7 +870,8 @@ def _spine_summary(  # noqa: C901
             shape = run.shape(n)
 
             def prog(t, total, stem, n=n):
-                """Report a trial's start."""
+                """Report a trial's start (when it is handed to the
+                workers, with more than one)."""
                 say(f"Path{n}: network F0 image {t + 1}/{total} ({stem})")
 
             st, key, reused = cached_f0_stack(

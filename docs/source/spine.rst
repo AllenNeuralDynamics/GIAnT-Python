@@ -201,6 +201,27 @@ and the shared trend agree with ``spineTrends.m`` and
 Carlo error, except at splits within 3 trials of an end, where MATLAB's
 rounding decided whether a tie counted and its p could be far too small.
 
+Workers
+-------
+
+The network's per-trial F0 images (``readout`` and ``images``) and the
+trend tests' permutations (``readout``) are done in ``--workers`` worker
+processes (default: up to 8, one per CPU; at most 61 on Windows), one
+trial or one source per task with one BLAS/OpenMP thread each. The results
+do not depend on the number of workers. The workers are started only when
+there is work for them: a readout that reuses its cached images and runs
+no permutations (``--n-perm 0``) starts none. The F0 progress line of a
+trial is printed when the trial is handed to the workers, so with several
+workers it runs a few trials ahead of the images that are done.
+
+The workers are spawned processes. A script that calls
+:func:`~giant_python.spine.pipeline.make_spine_summary` with more than one
+worker must call it under ``if __name__ == "__main__":``, as each worker
+imports the script's module. ``workers=1`` (``--workers 1``) runs
+everything in the calling process and starts nothing; use it inside a
+daemonic process, such as a ``multiprocessing.Pool`` worker, which cannot
+start processes.
+
 The output
 ----------
 

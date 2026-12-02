@@ -90,6 +90,14 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         help="Work folder of a run with the 'gain' baseline mode (N1): adds "
         "the network's F0 rescaled by the solver's per-pixel gains.",
     )
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Worker processes for the network's per-trial F0 images and "
+        "(readout) the permutations (default: up to 8; at most 61 on "
+        "Windows; 1: all in this process; results do not depend on it).",
+    )
     p.add_argument("--quiet", action="store_true", help="No progress lines.")
 
 
@@ -171,16 +179,6 @@ def add_spine_commands(subparsers) -> None:
         type=int,
         default=1,
         help="Seed of the random trial orders (default 1).",
-    )
-    readout.add_argument(
-        "--workers",
-        type=int,
-        default=None,
-        help=(
-            "Worker processes for the network's per-trial F0 images and "
-            "the permutations (default: up to 8; results do not depend on "
-            "it)."
-        ),
     )
     images = sub.add_parser(
         "images",

@@ -735,12 +735,32 @@ def test_default_image_needs_finite_sizes(tmp_path):
     assert rep["paths"][1]["calls"]["image"] == "mean_ch1"
 
 
+def _datasets(path) -> dict:
+    """Every dataset of a file: its shape, dtype and values (object and
+    string datasets as lists of their values, the others as bytes)."""
+    import h5py
+
+    out = {}
+
+    def add(name, obj):
+        """Add one dataset."""
+        if not isinstance(obj, h5py.Dataset):
+            return
+        v = obj[()]
+        a = np.asarray(v)
+        values = a.tolist() if a.dtype.kind in "OSU" else a.tobytes()
+        out[name] = (obj.shape, obj.dtype.str, str(obj.dtype), values)
+
+    with h5py.File(path, "r") as f:
+        f.visititems(add)
+    return out
+
+
 @pytest.mark.processes
 def test_worker_processes_give_the_same_product(session, tmp_path):
     """Worker processes (F0 images and permutations) give the product of
-    one process, dataset by dataset and bit for bit."""
-    import h5py
-
+    one process: every dataset, string and object ones included, with the
+    same shape, dtype and values."""
     reps = {
         w: make_spine_summary(
             session["run"],
@@ -754,20 +774,116 @@ def test_worker_processes_give_the_same_product(session, tmp_path):
         )
         for w in (1, 2)
     }
-
-    def datasets(path):
-        """Every dataset of a file, as bytes."""
-        out = {}
-        with h5py.File(path, "r") as f:
-            f.visititems(
-                lambda n, o: (
-                    out.__setitem__(n, o[()].tobytes())
-                    if isinstance(o, h5py.Dataset) and o.dtype.kind != "O"
-                    else None
-                )
-            )
-        return out
-
-    a, b = (datasets(reps[w]["output"]) for w in (1, 2))
+    assert not reps[2]["paths"][1]["f0_reused"]
+    a, b = (_datasets(reps[w]["output"]) for w in (1, 2))
     assert a.keys() == b.keys() and len(a) > 50
+    assert any(v[1].startswith("|O") for v in a.values())  # labels etc.
     assert [k for k in a if a[k] != b[k]] == []
+
+
+def test_cached_images_and_no_permutations_start_no_workers(
+    session, tmp_path, monkeypatch
+):
+    """A readout that reuses its cached images and runs no permutations
+    starts no workers, whatever their number (even one the workers would
+    refuse, as when they were threads)."""
+    from giant_python.spine import parallel
+
+    kw = dict(
+        baseline_dir=session["baselines"],
+        moco_dir=session["moco"],
+        cache_dir=tmp_path / "cache",
+        trim_s=0.1,
+        n_perm=0,
+    )
+    first = make_spine_summary(
+        session["run"], session["table"], tmp_path / "o1", workers=1, **kw
+    )
+
+    def no_pool(workers):
+        """Fail: no pool may start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(parallel, "make_pool", no_pool)
+    for i, w in enumerate((2, float("nan"))):
+        rep = make_spine_summary(
+            session["run"],
+            session["table"],
+            tmp_path / f"o{i + 2}",
+            workers=w,
+            **kw,
+        )
+        assert all(p["f0_reused"] for p in rep["paths"].values())
+        assert _datasets(rep["output"]) == _datasets(first["output"])
+    with pytest.raises(AssertionError, match="a pool was started"):
+        make_spine_summary(
+            session["run"],
+            session["table"],
+            tmp_path / "o4",
+            workers=2,
+            **dict(kw, n_perm=50),
+        )
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError, KeyboardInterrupt])
+def test_the_workers_stop_at_once_on_an_error(
+    session, tmp_path, monkeypatch, error
+):
+    """The readout's workers are stopped when it ends: after their tasks
+    when it succeeds, at once (cancelled) when it raises or is
+    interrupted."""
+    from giant_python.spine import parallel, pipeline
+
+    calls = []
+    monkeypatch.setattr(
+        parallel.LazyPool,
+        "shutdown",
+        lambda self, cancel=False: calls.append(cancel),
+    )
+    if error is not None:
+
+        def fail(*args):
+            """Fail inside the readout."""
+            raise error("stop")
+
+        monkeypatch.setattr(pipeline, "_spine_summary", fail)
+        with pytest.raises(error):
+            make_spine_summary(session["run"], session["table"], tmp_path)
+        assert calls == [True]
+    else:
+        make_spine_summary(
+            session["run"], session["table"], tmp_path, n_perm=0
+        )
+        assert calls == [False]
+
+
+def test_cli_images_takes_workers(session, tmp_path, monkeypatch, capsys):
+    """``giant spine images`` takes ``--workers`` like ``readout``."""
+    from giant_python.spine import pipeline
+
+    got = {}
+
+    def fake(*args, **kwargs):
+        """Record the arguments."""
+        got.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(pipeline, "make_spine_summary", fake)
+    common = [
+        str(session["run"]),
+        "--table",
+        str(session["table"]),
+        "--baseline-dir",
+        str(session["baselines"]),
+        "--moco-dir",
+        str(session["moco"]),
+        "--out-dir",
+        str(tmp_path),
+        "--workers",
+        "3",
+    ]
+    for cmd in ("images", "readout"):
+        got.clear()
+        assert main(["spine", cmd] + common) == 0
+        assert got["workers"] == 3
+        assert got["images_only"] == (cmd == "images")
