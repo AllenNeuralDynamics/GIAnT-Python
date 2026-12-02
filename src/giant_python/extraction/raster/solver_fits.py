@@ -67,12 +67,19 @@ def variance_loss(z, t, w, s0=None, order: int = 2):
     return f, g, (2 * ws if order == 2 else None)
 
 
-def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool):
+def _geometric_sum(
+    x: torch.Tensor, a: float, taps: int, back: bool, buffers=None
+):
     """``sum_d a^d x[t - d]`` over d < taps (``x[t + d]`` if not back).
 
     By doubling: the sum over 2m taps is the sum over m plus a^m times
     itself shifted by m, so a kernel of n taps costs about 2 log2(n)
     shifted additions instead of n.
+
+    ``buffers``, if given, is a pair of tensors laid out as
+    ``torch.empty_like(x)`` would be; the additions alternate between them
+    instead of allocating a tensor each, and the result may be one of them
+    (or ``x`` itself), so the caller must copy it before the next call.
     """
 
     def shifted_add(y, z, m, c):
@@ -84,7 +91,12 @@ def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool):
             pad = (m, 0) if back else (0, m)
             cut = z[..., :-m] if back else z[..., m:]
             return y + c * tnf.pad(cut, pad)
-        out = torch.empty_like(y)
+        if buffers is None:
+            out = torch.empty_like(y)
+        else:
+            # never one of the tensors read (y and z: x or the last sum)
+            first = y is buffers[0] or z is buffers[0]
+            out = buffers[1] if first else buffers[0]
         if back:
             out[..., :m] = y[..., :m]
             torch.add(y[..., m:], z[..., :-m], alpha=c, out=out[..., m:])
@@ -115,6 +127,7 @@ class TimeKernel:
 
     def __init__(self, k: torch.Tensor) -> None:
         """Find the kernel's nonzero stretch and whether it is exponential."""
+        self._buffers = {}
         k = k.flatten()
         if k.numel() % 2 != 1:
             raise ValueError("the kernel must have an odd length")
@@ -137,10 +150,27 @@ class TimeKernel:
             if 0 < a < 1 and bool(((ratio - a).abs() <= 1e-6 * a).all()):
                 self.decay = a
 
+    def _pair(self, x: torch.Tensor):
+        """Two scratch tensors laid out as ``torch.empty_like(x)``, kept
+        for the next call with the same layout (None if x needs grad)."""
+        if x.requires_grad:
+            return None
+        key = (x.shape, x.stride(), x.dtype, x.device)
+        pair = self._buffers.get(key)
+        if pair is None:
+            pair = self._buffers[key] = (
+                torch.empty_like(x),
+                torch.empty_like(x),
+            )
+        return pair
+
     def conv(self, x: torch.Tensor) -> torch.Tensor:
         """``convn(x, k, 'same')`` along the last axis."""
         if self.decay is not None:
-            y = _geometric_sum(x, self.decay, self.lag + 1, True)
+            y = _geometric_sum(
+                x, self.decay, self.lag + 1, True, self._pair(x)
+            )
+            # a new tensor: the scratch ones are overwritten next call
             return self.gain * y
         y = tnf.conv1d(
             tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_fwd), self.fwd
@@ -150,7 +180,9 @@ class TimeKernel:
     def conv_adj(self, x: torch.Tensor) -> torch.Tensor:
         """``convn(x, flip(k), 'same')``: the adjoint of :meth:`conv`."""
         if self.decay is not None:
-            y = _geometric_sum(x, self.decay, self.lag + 1, False)
+            y = _geometric_sum(
+                x, self.decay, self.lag + 1, False, self._pair(x)
+            )
             return self.gain * y
         y = tnf.conv1d(
             tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_adj), self.adj
