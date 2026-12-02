@@ -133,19 +133,12 @@ def _plain(z, b, w, s0) -> bool:
     )
 
 
-def _geometric_sum(
-    x: torch.Tensor, a: float, taps: int, back: bool, buffers=None
-):
+def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool):
     """``sum_d a^d x[t - d]`` over d < taps (``x[t + d]`` if not back).
 
     By doubling: the sum over 2m taps is the sum over m plus a^m times
     itself shifted by m, so a kernel of n taps costs about 2 log2(n)
     shifted additions instead of n.
-
-    ``buffers``, if given, is a pair of tensors laid out as
-    ``torch.empty_like(x)`` would be; the additions alternate between them
-    instead of allocating a tensor each, and the result may be one of them
-    (or ``x`` itself), so the caller must copy it before the next call.
     """
 
     def shifted_add(y, z, m, c):
@@ -157,12 +150,7 @@ def _geometric_sum(
             pad = (m, 0) if back else (0, m)
             cut = z[..., :-m] if back else z[..., m:]
             return y + c * tnf.pad(cut, pad)
-        if buffers is None:
-            out = torch.empty_like(y)
-        else:
-            # never one of the tensors read (y and z: x or the last sum)
-            first = y is buffers[0] or z is buffers[0]
-            out = buffers[1] if first else buffers[0]
+        out = torch.empty_like(y)
         if back:
             out[..., :m] = y[..., :m]
             torch.add(y[..., m:], z[..., :-m], alpha=c, out=out[..., m:])
@@ -181,6 +169,76 @@ def _geometric_sum(
     return y
 
 
+class _KeptSum:
+    """:func:`_geometric_sum` for inputs of one layout, into kept tensors.
+
+    The same copies and additions on the same values in the same order,
+    so the same sums to the last bit, but the additions alternate between
+    two tensors made once (by ``torch.empty_like``, as before) instead of
+    a new tensor each, and the slices of those tensors are made once too:
+    a call makes only three slices, of its input. The result is one of
+    the kept tensors (or the input itself): use it before the next call.
+    """
+
+    def __init__(self, like: torch.Tensor, a: float, taps: int, back: bool):
+        """Lay out the doubling schedule of :func:`_geometric_sum`."""
+        n = like.shape[-1]
+        bufs = (torch.empty_like(like), torch.empty_like(like))
+        self.back = back
+        self.steps = []
+        inp = -1  # the input, as opposed to kept tensor 0 or 1
+
+        def shifted_add(y, z, m, c):
+            """Record y + c * (z shifted by m frames) into a kept tensor
+            that is neither y nor z; the input only ever comes with m=1."""
+            if m >= n:
+                return y
+            o = 1 if 0 in (y, z) else 0
+            out = bufs[o]
+            if back:
+                cut = (out[..., :m], out[..., m:])
+                ys = None if y == inp else (bufs[y][..., :m], bufs[y][..., m:])
+                zs = None if z == inp else bufs[z][..., :-m]
+            else:
+                cut = (out[..., -m:], out[..., :-m])
+                ys = (
+                    None
+                    if y == inp
+                    else (bufs[y][..., -m:], bufs[y][..., :-m])
+                )
+                zs = None if z == inp else bufs[z][..., m:]
+            self.steps.append((cut, ys, zs, c))
+            return o
+
+        y, m = inp, 1
+        for bit in bin(taps)[3:]:
+            y = shifted_add(y, y, m, a**m)
+            m *= 2
+            if bit == "1":
+                y = shifted_add(inp, y, 1, a)
+                m += 1
+        self.result = None if y == inp else bufs[y]
+
+    def __call__(self, x: torch.Tensor) -> torch.Tensor:
+        """The sum for x."""
+        if self.result is None:
+            return x
+        if self.back:
+            head, body, shifted = x[..., :1], x[..., 1:], x[..., :-1]
+        else:
+            head, body, shifted = x[..., -1:], x[..., :-1], x[..., 1:]
+        for (out_head, out_body), ys, zs, c in self.steps:
+            if ys is None:
+                out_head.copy_(head)
+                torch.add(
+                    body, shifted if zs is None else zs, alpha=c, out=out_body
+                )
+            else:
+                out_head.copy_(ys[0])
+                torch.add(ys[1], zs, alpha=c, out=out_body)
+        return self.result
+
+
 class TimeKernel:
     """MATLAB ``convn(x, k, 'same')`` along the last axis, and its adjoint.
 
@@ -193,7 +251,7 @@ class TimeKernel:
 
     def __init__(self, k: torch.Tensor) -> None:
         """Find the kernel's nonzero stretch and whether it is exponential."""
-        self._buffers = {}
+        self._sums = {}
         k = k.flatten()
         if k.numel() % 2 != 1:
             raise ValueError("the kernel must have an odd length")
@@ -216,28 +274,23 @@ class TimeKernel:
             if 0 < a < 1 and bool(((ratio - a).abs() <= 1e-6 * a).all()):
                 self.decay = a
 
-    def _pair(self, x: torch.Tensor):
-        """Two scratch tensors laid out as ``torch.empty_like(x)``, kept
-        for the next call with the same layout (None if x needs grad)."""
+    def _sum(self, x: torch.Tensor, back: bool) -> torch.Tensor:
+        """:func:`_geometric_sum` of x; into kept tensors (by
+        :class:`_KeptSum`, one per input layout) unless x needs grad."""
+        a, taps = self.decay, self.lag + 1
         if x.requires_grad:
-            return None
-        key = (x.shape, x.stride(), x.dtype, x.device)
-        pair = self._buffers.get(key)
-        if pair is None:
-            pair = self._buffers[key] = (
-                torch.empty_like(x),
-                torch.empty_like(x),
-            )
-        return pair
+            return _geometric_sum(x, a, taps, back)
+        key = (x.shape, x.stride(), x.dtype, x.device, back)
+        kept = self._sums.get(key)
+        if kept is None:
+            kept = self._sums[key] = _KeptSum(x, a, taps, back)
+        return kept(x)
 
     def conv(self, x: torch.Tensor) -> torch.Tensor:
         """``convn(x, k, 'same')`` along the last axis."""
         if self.decay is not None:
-            y = _geometric_sum(
-                x, self.decay, self.lag + 1, True, self._pair(x)
-            )
-            # a new tensor: the scratch ones are overwritten next call
-            return self.gain * y
+            # a new tensor: the kept ones are overwritten by the next call
+            return self.gain * self._sum(x, True)
         y = tnf.conv1d(
             tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_fwd), self.fwd
         )
@@ -246,10 +299,7 @@ class TimeKernel:
     def conv_adj(self, x: torch.Tensor) -> torch.Tensor:
         """``convn(x, flip(k), 'same')``: the adjoint of :meth:`conv`."""
         if self.decay is not None:
-            y = _geometric_sum(
-                x, self.decay, self.lag + 1, False, self._pair(x)
-            )
-            return self.gain * y
+            return self.gain * self._sum(x, False)
         y = tnf.conv1d(
             tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_adj), self.adj
         )

@@ -91,18 +91,19 @@ def _data(seed, batch=1, n_px=37, n_src=3, n_t=1001):
 @pytest.mark.parametrize("n_t", [1, 5, 64, 1003])
 @pytest.mark.parametrize("back", [True, False])
 def test_shifted_additions_into_kept_tensors(taps, n_t, back):
-    """Two kept tensors give the sums that a new tensor per addition gave,
+    """Two kept tensors give the sums that a new tensor per addition gave
+    (and _geometric_sum, still used with autograd, is unchanged),
     for kernels shorter and longer than the trial, and the second use of
     the same tensors does not depend on the first."""
     rng = np.random.default_rng(taps * 7 + n_t)
-    buffers = None
+    kept = None
     for _ in range(2):
         x = torch.as_tensor(rng.standard_normal((2, 3, n_t)), dtype=DT)
         x[0, 0, ::3] = -0.0
-        if buffers is None:
-            buffers = (torch.empty_like(x), torch.empty_like(x))
+        if kept is None:
+            kept = sf._KeptSum(x, 0.93, taps, back)
         ref = _reference_geometric_sum(x, 0.93, taps, back)
-        assert _same(sf._geometric_sum(x, 0.93, taps, back, buffers), ref)
+        assert _same(kept(x), ref)
         assert _same(sf._geometric_sum(x, 0.93, taps, back), ref)
 
 
