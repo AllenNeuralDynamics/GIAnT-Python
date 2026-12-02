@@ -200,6 +200,8 @@ class PixelReader:
     """
 
     def __init__(self, path, dataset: str, block: int = 256) -> None:
+        """Open ``dataset`` of the file for its shape; ``block`` frames
+        are read at a time."""
         self.path, self.dataset, self.block = Path(path), dataset, block
         with h5py.File(self.path, "r") as f:
             n, cols, rows = f[dataset].shape
@@ -274,6 +276,8 @@ class SparseMovie:
     """
 
     def __init__(self, shape, blocks, discard, seen, exclude=None) -> None:
+        """Keep the blocks; ``exclude`` (rows, cols; optional) marks pixels
+        read as NaN (:meth:`excluding`)."""
         self.shape = tuple(int(v) for v in shape)
         self.blocks, self.discard, self.seen = blocks, discard, seen
         self.exclude = exclude
@@ -329,6 +333,7 @@ class _HalfSums:
     block = 256  # frames at a time: a half's frames are not copied at once
 
     def __init__(self, shape: tuple) -> None:
+        """Empty sums and counts for images of ``shape``."""
         self.total = np.zeros((2,) + tuple(shape))
         self.count = np.zeros((2,) + tuple(shape))
 
