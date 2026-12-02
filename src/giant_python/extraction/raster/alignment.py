@@ -53,6 +53,15 @@ import scipy.ndimage as ndimage
 import scipy.sparse as sparse
 from scipy.spatial import cKDTree
 
+from ...parallel import (
+    BLAS_IDLE,
+    THREAD_VARS,
+    blas_threads,
+    check_workers,
+    spawn_pool,
+    stop_pool,
+)
+
 _EPS = float(np.finfo(np.float64).eps)
 
 
@@ -1543,9 +1552,11 @@ def align_trials_patchwise(
         ``(patch, nodes)`` to use instead of :func:`make_patches` (MATLAB's
         ``warp.patch`` and zero-based ``warp.nodes``, for parity tests).
     workers : int
-        Worker processes that refine the trials of a round (each trial's
+        Worker processes that refit the trials of a round (each trial's
         refit is independent of the others'; :class:`_TrialRefiner`), at
-        most one per 4 trials; 1: here. The fit does not depend on it.
+        most one per 4 trials; 1: here, without child processes. The fit
+        does not depend on it: the workers start only when they compute
+        as here (else the trials are refit here).
 
     Returns
     -------
@@ -1554,6 +1565,7 @@ def align_trials_patchwise(
         no centres, and ``affine`` the starting maps.
     info : AlignmentInfo
     """
+    workers = check_workers(workers)
     m = np.asarray(mean_sum, dtype=np.float64)
     n_trials, h, w = m.shape
     tforms = np.array(tforms, dtype=np.float64).reshape(n_trials, 2, 3)
@@ -1584,13 +1596,13 @@ def align_trials_patchwise(
     mean0 = disp[trials].mean(axis=0)
     # a worker for every 4 trials at most: starting one costs about as
     # much as refitting a few trials of a short session
-    workers = max(1, min(int(workers), trials.size // 4))
+    workers = max(1, min(workers, trials.size // 4))
     with _TrialRefiner(lay, workers) as refiner:
         for _ in range(n_rounds):
             template = lay.template(s, disp, trials)
             disp[trials] = refiner.refine(s, template, disp, trials)
             disp[trials] = disp[trials] - disp[trials].mean(axis=0) + mean0
-        bend, noise_var, weight = _bends(
+        bend, bend_var, noise_var, weight = _bends(
             lay, s, halves, disp, trials, mean0, refiner
         )
     for t in trials:
@@ -1601,16 +1613,17 @@ def align_trials_patchwise(
     fit.affine[trials] = _field_planes(lay, disp[trials])
     info.n_px = np.bincount(lay.pix, minlength=lay.k)
     info.noise_sd = np.sqrt(noise_var)
-    info.bend_sd = np.sqrt((bend[trials] ** 2).mean(axis=(0, 1)))
+    info.bend_sd = np.sqrt(bend_var)
     info.weight = weight
     _fit_quality(info, lay, s, disp, disp0, trials)
     return fit, info
 
 
 def _bends(lay, s, halves, disp, trials, mean0, refiner):
-    """Each trial's departures from the plane, their noise variance per
-    centre (from the halves; NaN without) and the weight that keeps them
-    (``align_trials_patchwise``'s reliability step)."""
+    """Each trial's departures from the plane, per centre their variance
+    across the trials and their noise variance (from the halves; NaN
+    without), and the weight that keeps them (``align_trials_patchwise``'s
+    reliability step)."""
     n_trials = disp.shape[0]
 
     # reliability: refit each half against the final template
@@ -1626,31 +1639,57 @@ def _bends(lay, s, halves, disp, trials, mean0, refiner):
         with np.errstate(invalid="ignore", divide="ignore"):
             weight = np.maximum(0.0, 1 - noise_var / bend_var)
         weight[~(bend_var > 0)] = 0.0
-    return bend, noise_var, weight
+    return bend, bend_var, noise_var, weight
 
 
-_REFINE_LAYOUT = None  # a refining worker's field layout (_TrialRefiner)
+_REFINE_LAYOUT = None  # a refitting worker's field layout (_TrialRefiner)
 
 
 def _refiner_init(lay) -> None:
-    """Give a refining worker the field layout."""
+    """Give a refitting worker the field layout."""
     global _REFINE_LAYOUT
     _REFINE_LAYOUT = lay
 
 
-def _refiner_started(_) -> int:
-    """A first task, so that every worker starts at once."""
-    import os
-    import time
+def _refine_task(args) -> tuple:
+    """One trial's refit in a worker, ``(image, template, d, errors)``,
+    under the caller's numpy error handling ``errors`` (``np.geterr()``):
+    the refit displacements and the warnings it gave."""
+    s_t, template, d, errors = args
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with np.errstate(**errors):
+            out = _REFINE_LAYOUT.refine(s_t, template, d)
+    return out, [(w.message, w.filename, w.lineno) for w in caught]
 
-    time.sleep(0.2)
-    return os.getpid()
 
+def _reissue(caught) -> None:
+    """Issue warnings given in a worker in this process, at the place they
+    were given, through this process's filters (shown once per place under
+    the default action, as when they are given here)."""
+    import sys
 
-def _refine_task(args) -> np.ndarray:
-    """One trial's refit in a worker: ``(image, template, d)``."""
-    s_t, template, d = args
-    return _REFINE_LAYOUT.refine(s_t, template, d)
+    for message, filename, lineno in caught:
+        module = next(
+            (
+                m
+                for m in list(sys.modules.values())
+                if getattr(m, "__file__", None) == filename
+            ),
+            None,
+        )
+        warnings.warn_explicit(
+            message,
+            type(message),
+            filename,
+            lineno,
+            module=None if module is None else module.__name__,
+            registry=(
+                None
+                if module is None
+                else vars(module).setdefault("__warningregistry__", {})
+            ),
+        )
 
 
 class _TrialRefiner:
@@ -1658,66 +1697,83 @@ class _TrialRefiner:
 
     Each trial's refit (:meth:`_FieldLayout.refine`) depends only on its
     image, the round's template, its own centre displacements and the
-    layout, so the trials can be refit at once. The workers are spawned
-    (not forked: a forked worker inherits this process's numerical
-    libraries and their threads) and get the layout once; a task carries
-    one trial's image, the template and its displacements. They inherit
-    this process's environment, so their BLAS uses the same number of
-    threads as here: a refit's last bits can depend on it (the split of a
-    product between threads), and the refits are then the same as here.
-    Their idle BLAS threads sleep at once (``OPENBLAS_THREAD_TIMEOUT``),
-    which changes no result. Used as a context manager (the workers stop at
-    its end).
+    layout, so the trials can be refit at once. The workers start at the
+    first refit (none when nothing is refit) and are spawned, not forked
+    (a forked worker inherits this process's numerical libraries and their
+    threads), all with the number of threads this process's BLAS uses now:
+    a refit's last bits can depend on it (the split of a product between
+    threads). That number is read from the loaded libraries
+    (:func:`~giant_python.parallel.blas_threads`), and each worker's is
+    checked once it has started; when this process's cannot be read, its
+    libraries use different numbers, or a worker's differs, the workers
+    are stopped and the trials are refit here. Each refit runs under this
+    process's numpy error handling (``np.geterr()``; here when that calls
+    a function), and the warnings it gives are issued here. The workers'
+    idle BLAS threads sleep at once
+    (:data:`~giant_python.parallel.BLAS_IDLE`), which changes no result.
+
+    Each worker holds the layout (its field matrix: fit pixels x centres,
+    8 bytes each, and the pixels' coordinates) and, while it refits a
+    trial, that trial's image, the template and a gradient matrix of twice
+    the field matrix's size. Used as a context manager: the workers stop
+    at its end, at once if it ends with an exception.
     """
 
     def __init__(self, lay, workers: int = 1) -> None:
         """The layout and the number of workers (1: no workers)."""
         self.lay = lay
-        self.workers = max(1, int(workers))
+        self.workers = workers
         self.pool = None
+        self.started = None  # the workers' start reports (spawn_pool)
+        self.in_workers = 0  # trials refit in the workers
+        self._tried = workers <= 1
 
     def __enter__(self):
-        """Start the workers (when there are to be any)."""
-        if self.workers > 1:
-            import multiprocessing
-            import os
-            from concurrent.futures import ProcessPoolExecutor
-
-            saved = os.environ.get("OPENBLAS_THREAD_TIMEOUT")
-            os.environ["OPENBLAS_THREAD_TIMEOUT"] = "4"
-            try:
-                self.pool = ProcessPoolExecutor(
-                    max_workers=self.workers,
-                    mp_context=multiprocessing.get_context("spawn"),
-                    initializer=_refiner_init,
-                    initargs=(self.lay,),
-                )
-                list(self.pool.map(_refiner_started, range(self.workers)))
-            finally:
-                if saved is None:
-                    os.environ.pop("OPENBLAS_THREAD_TIMEOUT", None)
-                else:
-                    os.environ["OPENBLAS_THREAD_TIMEOUT"] = saved
+        """The refiner (its workers start at the first refit)."""
         return self
 
-    def __exit__(self, *exc) -> None:
-        """Stop the workers."""
+    def __exit__(self, exc_type, *_) -> None:
+        """Stop the workers (at once after an exception)."""
         if self.pool is not None:
-            self.pool.shutdown()
+            if exc_type is None:
+                self.pool.shutdown()
+            else:
+                stop_pool(self.pool)
             self.pool = None
+
+    def _start(self) -> None:
+        """Start the workers if they can compute as this process."""
+        self._tried = True
+        here = blas_threads()
+        counts = set(here.values()) if here else set()
+        if len(counts) != 1:
+            return
+        n = counts.pop()
+        env = dict.fromkeys(THREAD_VARS, str(n))
+        env[BLAS_IDLE[0]] = BLAS_IDLE[1]
+        pool, started = spawn_pool(
+            self.workers, env, _refiner_init, (self.lay,)
+        )
+        if all(w["blas"] and set(w["blas"].values()) == {n} for w in started):
+            self.pool, self.started = pool, started
+        else:
+            pool.shutdown()
 
     def refine(self, s, template, disp, trials) -> np.ndarray:
         """The refit displacements ``(len(trials), 2, K)`` of ``trials``,
         from their images ``s[t]`` and displacements ``disp[t]``."""
-        if self.pool is None:
+        if not self._tried:
+            self._start()
+        errors = np.geterr()
+        if self.pool is None or {"call", "log"} & set(errors.values()):
             out = [self.lay.refine(s[t], template, disp[t]) for t in trials]
         else:
-            out = list(
-                self.pool.map(
-                    _refine_task,
-                    ((s[t], template, disp[t]) for t in trials),
-                )
-            )
+            out = []
+            tasks = ((s[t], template, disp[t], errors) for t in trials)
+            for d, caught in self.pool.map(_refine_task, tasks):
+                _reissue(caught)
+                out.append(d)
+            self.in_workers += len(trials)
         return np.array(out).reshape((len(trials),) + disp.shape[1:])
 
 

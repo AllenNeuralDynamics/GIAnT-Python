@@ -503,6 +503,19 @@ trials as GIAnT-MATLAB main does:
   between the two halves of each trial (``alignTrialsPatchwise``). The
   default.
 
+With ``--workers 1`` the plan stage runs in the calling process and starts
+no child processes. With more, ``giant silo`` plans each path in a process
+of its own, as ``silo-plan`` does when it plans several paths (one path:
+in the calling process), and the patchwise alignment refits each round's
+trials, and the halves', in up to 8 more processes per path (at most one
+per 4 trials), each holding a copy of the field matrix (fit pixels x
+patches). They start only when they compute with the number of BLAS
+threads the planning process uses (read from its loaded OpenBLAS; else the
+trials are refit in the planning process), so the plan is the same bit for
+bit. The planning processes and the refit processes let their idle
+OpenBLAS threads sleep (``OPENBLAS_THREAD_TIMEOUT=4``), which changes no
+result; for a plan in the calling process, set it in the environment.
+
 A registered image covers the bounding box of the imaged ROIs, so its
 start on the raster (``slap2/cropRow``, ``slap2/cropCol`` of the alignment
 file) moves when ROIs are added or deleted between the acquisitions of a

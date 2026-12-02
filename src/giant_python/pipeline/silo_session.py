@@ -22,9 +22,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import json
-import multiprocessing
 import os
-import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -32,6 +30,8 @@ from typing import Optional
 
 import h5py
 import numpy as np
+
+from ..parallel import BLAS_IDLE, THREAD_VARS, spawn_pool
 
 STAGE_VERSION = 3
 """Changes when a stage's outputs change for the same settings.
@@ -44,19 +44,7 @@ thread counts are the ones asked for (forked workers used all cores).
 NO_DATA = "none of the selected pixels has a sample"
 """The trial loader's error for a trial without data (the trial is skipped)."""
 
-_THREAD_VARS = (
-    "OMP_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-)
-
-BLAS_IDLE = ("OPENBLAS_THREAD_TIMEOUT", "4")
-"""OpenBLAS's threads go to sleep after 2**4 cycles without work instead of
-its default 2**28 (about 0.1 s of spinning on every core it uses, after
-every call). The plan's workers make many small BLAS calls with 64 threads
-each: on set M the plan took 536 s of CPU time with the default and 34 s
-with this, in the same wall time; the calls' results do not depend on
-it."""
+_THREAD_VARS = THREAD_VARS
 
 
 def stage_hash(record: dict) -> str:
@@ -141,12 +129,6 @@ def _worker_init(threads: int) -> None:
     torch.set_num_threads(threads)
 
 
-def _warm(_):
-    """A first task, so that the pool starts all its workers at once."""
-    time.sleep(0.5)
-    return os.getpid()
-
-
 def make_pool(
     workers: int, threads: int, blas_idle: bool = False
 ) -> cf.ProcessPoolExecutor:
@@ -158,29 +140,14 @@ def make_pool(
     parent's numerical libraries already loaded with the parent's thread
     count (OpenBLAS: all cores), which the variables can no longer change.
     With ``blas_idle`` OpenBLAS's idle threads sleep at once
-    (:data:`BLAS_IDLE`) rather than spin.
+    (:data:`~giant_python.parallel.BLAS_IDLE`) rather than spin. All the
+    workers start before this returns, and a start that fails ends those
+    started (:func:`~giant_python.parallel.spawn_pool`).
     """
-    names = _THREAD_VARS + ((BLAS_IDLE[0],) if blas_idle else ())
-    saved = {k: os.environ.get(k) for k in names}
-    for k in _THREAD_VARS:
-        os.environ[k] = str(threads)
+    env = dict.fromkeys(_THREAD_VARS, str(threads))
     if blas_idle:
-        os.environ[BLAS_IDLE[0]] = BLAS_IDLE[1]
-    try:
-        pool = cf.ProcessPoolExecutor(
-            max_workers=workers,
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=_worker_init,
-            initargs=(threads,),
-        )
-        list(pool.map(_warm, range(workers)))
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-    return pool
+        env[BLAS_IDLE[0]] = BLAS_IDLE[1]
+    return spawn_pool(workers, env, _worker_init, (threads,))[0]
 
 
 def run_jobs(

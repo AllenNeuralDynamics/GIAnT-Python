@@ -2,9 +2,15 @@
 
 Centralizes the choice of parallel backend (e.g. joblib /
 ``concurrent.futures``) so stages can map a pure per-trial function over
-trials without each stage reimplementing the plumbing.
+trials without each stage reimplementing the plumbing. Also starts process
+pools whose workers load their numerical libraries under given environment
+variables (:func:`spawn_pool`), and reads the thread counts of the BLAS
+libraries loaded into a process (:func:`blas_threads`).
 """
 
+import os
+import sys
+import threading
 from typing import Callable, Iterable, List, Optional, TypeVar, cast
 
 T = TypeVar("T")
@@ -70,3 +76,232 @@ def map_trials(
 
         results = tqdm(results, desc=desc, total=len(trials))
     return list(results)
+
+
+# ---------------------------------------------------------------- pools
+
+THREAD_VARS = (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+)
+"""The variables that set the thread counts of the numerical libraries
+(read when a library loads)."""
+
+BLAS_IDLE = ("OPENBLAS_THREAD_TIMEOUT", "4")
+"""OpenBLAS's threads go to sleep after 2**4 cycles without work instead of
+its default 2**28 (about 0.1 s of spinning on every core it uses, after
+every call). The plan's workers make many small BLAS calls with 64 threads
+each: on set M the plan took 536 s of CPU time with the default and 34 s
+with this, in the same wall time; the calls' results do not depend on
+it."""
+
+WINDOWS_MAX_WORKERS = 61
+"""Most processes a ProcessPoolExecutor takes on Windows."""
+
+START_TIMEOUT = 120.0
+"""Seconds a pool's workers wait for each other to start."""
+
+_START_LOCK = threading.Lock()
+# held while the environment is changed for a pool's start, so that pools
+# started from two threads at once do not restore each other's values
+
+_START_BARRIER = None  # a pool worker's start barrier (spawn_pool)
+
+_OPENBLAS_GETTERS = tuple(
+    f"{prefix}openblas_get_num_threads{suffix}"
+    for prefix in ("", "scipy_")
+    for suffix in ("", "64_", "_64")
+)
+# names OpenBLAS builds give their thread-count getter (plain, and the
+# prefixed and 64-bit-integer builds of numpy's and scipy's wheels)
+
+_OTHER_BLAS = ("libmkl", "libblis", "libflexiblas", "libblas.", "libcblas")
+# file names of BLAS libraries whose thread count is not read here
+
+
+def check_workers(workers) -> int:
+    """``workers`` if it is a positive integer, else ValueError."""
+    import numbers
+
+    if (
+        isinstance(workers, bool)
+        or not isinstance(workers, numbers.Integral)
+        or workers < 1
+    ):
+        raise ValueError(
+            f"workers must be a positive integer, not {workers!r}"
+        )
+    return int(workers)
+
+
+def blas_threads() -> Optional[dict]:
+    """The thread count of each BLAS library loaded into this process.
+
+    The counts the libraries use now (set by the thread variables when they
+    loaded, or changed since), read with ``threadpoolctl`` when it is
+    installed, else from the OpenBLAS libraries listed in
+    ``/proc/self/maps`` (Linux) through their own getter.
+
+    Returns
+    -------
+    dict or None
+        ``{library path: threads}``; None when they cannot be told (no
+        BLAS found, a BLAS whose count cannot be read, or neither
+        ``threadpoolctl`` nor ``/proc/self/maps``).
+    """
+    try:
+        from threadpoolctl import threadpool_info
+    except ImportError:
+        pass
+    else:
+        found = {
+            i["filepath"]: int(i["num_threads"])
+            for i in threadpool_info()
+            if i.get("user_api") == "blas"
+        }
+        return found or None
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as f:
+            paths = {line.split()[-1] for line in f if "/" in line}
+    except OSError:
+        return None
+    found = {}
+    for path in sorted(p for p in paths if p.startswith("/")):
+        name = os.path.basename(path).lower()
+        if name.startswith(_OTHER_BLAS):
+            return None
+        if "openblas" in name:
+            found[path] = _openblas_threads(path)
+            if found[path] is None:
+                return None
+    return found or None
+
+
+def _openblas_threads(path: str) -> Optional[int]:
+    """The thread count of the loaded OpenBLAS ``path`` (None: unread)."""
+    import ctypes
+
+    try:
+        lib = ctypes.CDLL(path)
+    except OSError:
+        return None
+    for name in _OPENBLAS_GETTERS:
+        getter = getattr(lib, name, None)
+        if getter is not None:
+            getter.restype = ctypes.c_int
+            return int(getter())
+    return None
+
+
+def _pool_init(barrier, initializer, initargs) -> None:
+    """A pool worker's start: keep the barrier, run the initializer."""
+    global _START_BARRIER
+    _START_BARRIER = barrier
+    if initializer is not None:
+        initializer(*initargs)
+
+
+def _pool_started(names) -> dict:
+    """A pool worker's first task: wait until every worker has started,
+    then report its process id, the variables ``names`` and its BLAS
+    thread counts (:func:`blas_threads`)."""
+    try:
+        _START_BARRIER.wait(START_TIMEOUT)
+    except threading.BrokenBarrierError:
+        raise RuntimeError(
+            "the pool's worker processes did not all start within "
+            f"{START_TIMEOUT:g} s"
+        ) from None
+    return {
+        "pid": os.getpid(),
+        "env": {k: os.environ.get(k) for k in names},
+        "blas": blas_threads(),
+    }
+
+
+def pool_workers(workers: int) -> int:
+    """``workers``, at most the platform's limit for a process pool."""
+    if sys.platform == "win32":
+        return min(workers, WINDOWS_MAX_WORKERS)
+    return workers
+
+
+def stop_pool(pool) -> None:
+    """Stop a process pool at once: cancel its waiting tasks and end its
+    processes (and wait for the pool's thread that collects them)."""
+    procs = list((getattr(pool, "_processes", None) or {}).values())
+    manager = getattr(pool, "_executor_manager_thread", None)
+    pool.shutdown(wait=False, cancel_futures=True)
+    for p in procs:
+        if p.is_alive():
+            p.terminate()
+    if manager is not None:
+        manager.join(START_TIMEOUT)
+    for p in procs:
+        p.join(START_TIMEOUT)
+
+
+def spawn_pool(
+    workers: int,
+    env: dict,
+    initializer: Optional[Callable] = None,
+    initargs: tuple = (),
+):
+    """A process pool whose every worker starts under ``env``.
+
+    The workers are spawned (a forked worker inherits this process's
+    numerical libraries, already loaded), with the variables ``env`` set in
+    this process's environment while they start, so that their libraries
+    see them when they load; the environment is then restored. A pool
+    starts its workers one per task while none is idle, so each worker's
+    first task waits until all ``workers`` have started (a barrier): all
+    of them exist before the environment is restored. The environment is
+    changed under a lock shared by every pool started here. If the start
+    fails or is interrupted, the started workers are ended. On Windows
+    the pool has at most :data:`WINDOWS_MAX_WORKERS` workers.
+
+    Parameters
+    ----------
+    workers : int
+        Worker processes.
+    env : dict
+        Variables (names and string values) the workers start with.
+    initializer, initargs
+        Run in each worker once it has started (as the pool's own).
+
+    Returns
+    -------
+    pool : concurrent.futures.ProcessPoolExecutor
+    started : list of dict
+        Per worker, its ``pid``, the values of the variables of ``env``
+        and its BLAS thread counts (:func:`blas_threads`).
+    """
+    import concurrent.futures as cf
+    import multiprocessing
+
+    workers = pool_workers(max(1, int(workers)))
+    ctx = multiprocessing.get_context("spawn")
+    with _START_LOCK:
+        saved = {k: os.environ.get(k) for k in env}
+        pool = None
+        try:
+            os.environ.update({k: str(v) for k, v in env.items()})
+            pool = cf.ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=ctx,
+                initializer=_pool_init,
+                initargs=(ctx.Barrier(workers), initializer, initargs),
+            )
+            started = list(pool.map(_pool_started, [tuple(env)] * workers))
+        except BaseException:
+            if pool is not None:
+                stop_pool(pool)
+            raise
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    return pool, started

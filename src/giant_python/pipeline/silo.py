@@ -633,7 +633,7 @@ def plan_one(
         Redo a plan made with the same settings.
     refine_workers : int
         Worker processes for the patchwise alignment's per-trial refits
-        (the plan does not depend on it).
+        (1: none; the plan does not depend on it).
 
     Returns
     -------
@@ -646,7 +646,9 @@ def plan_one(
         session_annotations,
     )
     from ..extraction.raster.plan import plan_path, write_plan
+    from ..parallel import check_workers
 
+    check_workers(refine_workers)
     if not session.keep[d].any():
         warnings.warn(f"path {d + 1}: no trial passed file verification")
         return None
@@ -750,9 +752,13 @@ REFINE_WORKERS = 8
 alignment (the plan's longest step on a long session)."""
 
 
-def refine_workers(threads: int) -> int:
+def refine_workers(threads: int, workers: int) -> int:
     """Worker processes for a path's per-trial refits, given the threads
-    its plan has: up to :data:`REFINE_WORKERS`."""
+    its plan has and the run's ``workers`` (``SiloExecution.workers``):
+    up to :data:`REFINE_WORKERS`; none (1) when the run has one worker,
+    which keeps the whole plan in one process."""
+    if workers <= 1:
+        return 1
     return max(1, min(REFINE_WORKERS, int(threads)))
 
 
@@ -780,6 +786,12 @@ def plan(
 ) -> list:
     """Stage ``plan`` for several paths (in parallel, one process each).
 
+    With ``execution.workers`` 1 the paths are planned here, one after
+    another, without child processes. With more, each path is planned in a
+    process of its own (here when there is one path), whose patchwise
+    alignment refits its trials in up to :data:`REFINE_WORKERS` more
+    (:func:`refine_workers`).
+
     Parameters
     ----------
     paths : iterable of int, optional
@@ -806,7 +818,7 @@ def plan(
     ]
     threads = max(1, (os.cpu_count() or 1) // max(1, len(jobs)))
     for job in jobs:
-        job["refine_workers"] = refine_workers(threads)
+        job["refine_workers"] = refine_workers(threads, ex.workers)
     # idle BLAS threads sleep: the plan's many small calls left 64 threads
     # per path spinning (the thread count is kept: it can change the seeds'
     # last bits)
@@ -1768,7 +1780,7 @@ def _ready_paths(  # noqa: C901
                     "seeds": seeds_of(d),
                     "overwrite": ex.overwrite,
                     "refine_workers": refine_workers(
-                        cpus // max(1, len(paths))
+                        cpus // max(1, len(paths)), ex.workers
                     ),
                 },
             )

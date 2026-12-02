@@ -41,6 +41,7 @@ import h5py
 import numpy as np
 import scipy.ndimage as ndimage
 
+from ...parallel import check_workers
 from .alignment import (
     TrialWarp,
     align_trials,
@@ -940,8 +941,8 @@ def refine_alignment(
     halves : ndarray of shape (trials, 2, rows, cols), optional
         The trials' half images summed over channels (patchwise only).
     workers : int
-        Worker processes for the patchwise trials' refits (the result does
-        not depend on it).
+        Worker processes for the patchwise trials' refits (1: none; the
+        result does not depend on it; see :func:`align_trials_patchwise`).
 
     Returns
     -------
@@ -953,6 +954,7 @@ def refine_alignment(
         records).
     info : AlignmentInfo
     """
+    check_workers(workers)
     n_trials = warp.n_trials
     start = np.full(warp.affine.shape, np.nan)
     start[valid] = warp.affine[valid]
@@ -1043,7 +1045,8 @@ def plan_path(  # noqa: C901
         leaves the mask where it is, with a warning.
     workers : int
         Worker processes for the patchwise alignment's per-trial refits
-        (:func:`refine_alignment`; the plan does not depend on it).
+        (:func:`refine_alignment`; 1: none; the plan does not depend on
+        it).
 
     Returns
     -------
@@ -1057,6 +1060,7 @@ def plan_path(  # noqa: C901
         For WMF seeding (not ported).
     """
     p = params or PlanParams()
+    workers = check_workers(workers)
     if seeds is None and p.peak_method != "getactimpeaks":
         raise NotImplementedError(
             "WMF seeding (findSourcesWMF) is not ported yet"
