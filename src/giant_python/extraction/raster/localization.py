@@ -283,15 +283,23 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
     """GIAnT's ``nanmedfilt2``: the median of each window's non-NaN values.
 
     NaN padding at the border; NaN where the window has no value.
+
+    Only the windows that hold a value are sorted: a SLAP2 frame is imaged
+    at a few percent of its pixels, and the windows away from them (most of
+    the frame) are NaN whatever is done with them.
     """
     m = (size - 1) // 2
-    padded = np.pad(np.asarray(a, np.float64), m, constant_values=np.nan)
-    win = sliding_window_view(padded, (size, size)).reshape(
-        a.shape + (size * size,)
-    )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanmedian(win, axis=-1)
+    a = np.asarray(a, np.float64)
+    padded = np.pad(a, m, constant_values=np.nan)
+    # the pixels within the window's reach of a value, by rows then columns
+    has = ~np.isnan(padded)
+    has = sliding_window_view(has, size, axis=0).any(axis=-1)
+    has = sliding_window_view(has, size, axis=1).any(axis=-1)
+    out = np.full(a.shape, np.nan)
+    if has.any():
+        win = sliding_window_view(padded, (size, size))[has]
+        out[has] = np.nanmedian(win.reshape(-1, size * size), axis=-1)
+    return out
 
 
 def temporal_filter(imf: np.ndarray, tau: float) -> np.ndarray:
