@@ -414,7 +414,11 @@ def _deblend(z, zh, seeds, values, k, flt, th, merge_px, mask, anchors):
     p, _, residual = _fit_seeds(z, seeds, initial, kg, hw, valid, max_shift)
     half_filters = [_half_norm(flt, half) for half in zh]
     rejected = mask.copy()
-    for _ in range(max(20, len(seeds))):
+    # An unmeasured half has a NaN filter median and cannot confirm a peak.
+    attempts = max(20, len(seeds))
+    if any(np.isnan(h.med) for h in half_filters):
+        attempts = 0
+    for _ in range(attempts):
         point, value = _residual_peak(
             _apply_filt(flt, residual), p, merge_px, min_sep, rejected
         )
@@ -498,6 +502,8 @@ def _fit_amplitudes(z, p, kg, hw, valid):
 
 def _ridge_ls(a, z):
     """Solve the ridge-regularized sparse normal equations."""
+    if not a.nnz:
+        return np.zeros(a.shape[1])
     gram = (a.T @ a).tocsc()
     ridge = 1e-6 * np.max(gram.diagonal())
     gram.setdiag(gram.diagonal() + ridge)

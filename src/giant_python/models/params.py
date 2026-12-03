@@ -903,6 +903,9 @@ class SiloParams:
             _nonnegative(name, getattr(self, name))
         if self.wmf_deblend_th != math.inf:
             _nonnegative("wmf_deblend_th", self.wmf_deblend_th)
+        object.__setattr__(self, "wmf_peak_th", float(self.wmf_peak_th))
+        object.__setattr__(self, "wmf_dip", float(self.wmf_dip))
+        object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
         if self.localization_peak_th is not None:
             _positive("localization_peak_th", self.localization_peak_th)
         if self.evidence_margin is not None:

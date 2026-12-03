@@ -1,5 +1,11 @@
 """Audit the public WMF call against every checkpoint in the full MATLAB H5.
 
+Generate the fixture with ``make_matlab_wmf.m`` and GIAnT-MATLAB e61873b.
+The generator includes ``close_pair`` and ``close_pair_no_deblend`` by
+default. For the two real-crop cases, copy the ``actT`` and ``excludeMask``
+datasets from ``real_crop/in`` in the checked-in fixture to the root of
+``fixtures/real_crop_input.h5`` beside the MATLAB script.
+
 Run from the repository root with the source tree on PYTHONPATH:
 python -m tests.raster.data.compare_matlab_wmf /path/to/matlab_wmf_full.h5
 """
@@ -111,6 +117,11 @@ def _compare(key, got, ref):
 def compare_case(group):
     """Compare every supplied field and return the errors and seed counts."""
     act, mask, params, out, dbg = load_case(group)
+    if "added" not in dbg:
+        raise ValueError(
+            f"{group.name} is missing the dbg/added checkpoint. "
+            "Run make_matlab_wmf.m to generate the full MATLAB fixture."
+        )
     dbg["dbg/added"] = dbg.pop("added")
     ref = dict(out, **dbg)
     got = _trace(act, mask, params)

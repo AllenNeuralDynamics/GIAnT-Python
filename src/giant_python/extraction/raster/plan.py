@@ -211,8 +211,10 @@ class PlanParams:
         for name in ("wmf_peak_th", "wmf_dip"):
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name} must be finite and nonnegative")
+            object.__setattr__(self, name, float(getattr(self, name)))
         if not self.wmf_deblend_th >= 0:
             raise ValueError("wmf_deblend_th must be nonnegative")
+        object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
         if self.seed_acceptance not in SEED_ACCEPTANCE:
             raise ValueError(
                 f"seed_acceptance must be one of {SEED_ACCEPTANCE}, "
@@ -528,8 +530,9 @@ class ExtractionPlan:
     mean_im : ndarray of shape (H, W, C)
         Mean of the valid trials' aligned mean images, NaN ignored.
     act_im : ndarray of shape (H, W)
-        The combined activity image the sources were seeded in: the valid
-        trials' mean, scaled, minus its 5 x 5 NaN-median.
+        The combined activity image (the scaled mean of the valid trials'
+        activity images, minus its 5 x 5 NaN-median). Gaussian seeding uses
+        this image, including on WMF fallback. WMF filters the aligned trials.
     soma_mask : ndarray of bool, shape (H, W)
         Pixels in which no source was seeded.
     px_always_valid : ndarray of bool, shape (H, W)
@@ -540,7 +543,9 @@ class ExtractionPlan:
     source_rows, source_cols : ndarray of int, shape (N,)
         The sources' pixels.
     source_values : ndarray of shape (N,)
-        The sources' seed amplitudes (``sources.V``).
+        The sources' seed values (``sources.V``). Gaussian seeding stores
+        fitted amplitudes, including on fallback. WMF stores matched-filter
+        scores of the peaks or deblending residual peaks.
     sel : ndarray of bool, shape (H, W)
         The selected pixels (the union over the sources).
     source_pixels : list of ndarray of int
@@ -1176,18 +1181,17 @@ def plan_path(  # noqa: C901
         # no valid trial: the combined image is empty, so are the seeds
         # (the image threshold's result, without a null to combine)
         seeds = np.zeros((0, 4))
+    null_im = None
+    if seeds is None and p.seed_acceptance != "image":
+        null_im = combined_null_image(
+            _aligned_nulls(trials, valid, warp, shape, refined, p.warp_interp),
+            act_valid,
+            p.nan_thresh,
+        )
+        if details is not None:
+            details["null_im"] = null_im
+    del act_valid
     if seeds is None:
-        null_im = None
-        if p.seed_acceptance != "image":
-            null_im = combined_null_image(
-                _aligned_nulls(
-                    trials, valid, warp, shape, refined, p.warp_interp
-                ),
-                act_valid,
-                p.nan_thresh,
-            )
-            if details is not None:
-                details["null_im"] = null_im
         seeds = seed_sources(
             act_im,
             p.peak_th,
@@ -1202,7 +1206,6 @@ def plan_path(  # noqa: C901
             info=seed_info,
             amplitude_rule=p.seed_amplitude_rule,
         )
-    del act_valid
     seeds = np.asarray(seeds, dtype=np.float64).reshape(-1, 4)
     rows, cols, values = sources_from_seeds(seeds, shape)
     with np.errstate(invalid="ignore"):
@@ -1342,7 +1345,12 @@ def write_plan(
         g = f if mode == "w" else f.create_group(group)
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
-        g.attrs["params"] = json.dumps(asdict(plan.params))
+        params = asdict(plan.params)
+        if plan.params.peak_method != "wmf":
+            del params["wmf_peak_th"]
+            del params["wmf_dip"]
+            del params["wmf_deblend_th"]
+        g.attrs["params"] = json.dumps(params)
         g.attrs["corr_thresh"] = plan.corr_thresh
         a = g.create_group("alignment")
         a["keep_trials"] = plan.keep_trials.astype(np.uint8)

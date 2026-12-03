@@ -1,5 +1,6 @@
 """Tests of SILo's one parameter set and the types shared by its stages."""
 
+from argparse import Namespace
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ import h5py
 import numpy as np
 import pytest
 
+from giant_python.cli_silo import params_from_args
 from giant_python.extraction.raster.alignment import TrialWarp
 from giant_python.extraction.raster.container import (
     read_container,
@@ -346,6 +348,17 @@ def test_collect_checks_wmf_settings_against_the_saved_plan():
     for name in ("wmf_peak_th", "wmf_dip", "wmf_deblend_th"):
         with pytest.raises(ValueError, match=name):
             check_plan_seeding("plan", plan, replace(p, **{name: 10.0}))
+
+
+def test_collect_suggests_parseable_infinite_wmf_threshold():
+    """The collection recovery setting parses when deblending was off."""
+    p = SiloParams(peak_method="wmf", wmf_deblend_th=np.inf)
+    plan = SimpleNamespace(params=p.plan_params())
+    with pytest.raises(ValueError, match="wmf_deblend_th") as exc:
+        check_plan_seeding("plan", plan, replace(p, wmf_deblend_th=8))
+    suggested = str(exc.value).rsplit("--set ", 1)[1]
+    recovered = params_from_args(Namespace(set=["peak_method=wmf", suggested]))
+    check_plan_seeding("plan", plan, recovered)
 
 
 def test_alignment_modes():

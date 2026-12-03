@@ -1,13 +1,16 @@
 """Tests of SiLo's path-level plan (alignment, sources, pixels, groups)."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
+from weakref import ref
 
 import h5py
 import numpy as np
 import pytest
 from scipy.special import erf
 
+from giant_python.extraction.raster import plan as raster_plan
 from giant_python.extraction.raster.plan import (
     ExtractionPlan,
     PlanParams,
@@ -22,6 +25,7 @@ from giant_python.extraction.raster.plan import (
 )
 from giant_python.extraction.raster.seeding import disk_strel
 from giant_python.extraction.raster.wmf import find_sources_wmf
+from giant_python.models.params import SiloParams
 
 FIXTURE = Path(__file__).parent / "data" / "matlab_plan.h5"
 NAN = np.nan
@@ -349,6 +353,28 @@ def test_wmf_seeds_without_complete_overlap_and_prunes_by_mean():
     np.testing.assert_array_equal(plan.source_cols, [32])
 
 
+@pytest.mark.parametrize(
+    "method,n_trials", [("getactimpeaks", 5), ("wmf", 5), ("wmf", 3)]
+)
+def test_plan_source_values_follow_seeding_method(method, n_trials):
+    """Retained sources carry WMF scores or Gaussian amplitudes on fallback."""
+    details = {}
+    plan = plan_path(
+        _synthetic_trials()[:n_trials],
+        params=PlanParams(peak_method=method, peak_th=12),
+        details=details,
+    )
+    assert plan.n_sources == len(SOURCES)
+    if method == "wmf" and n_trials >= 4:
+        np.testing.assert_array_equal(
+            plan.source_values, details["seed_info"]["value"]
+        )
+        assert np.isnan(plan.seeds[:, 3]).all()
+    else:
+        assert np.isfinite(plan.seeds[:, 3]).all()
+        np.testing.assert_array_equal(plan.source_values, plan.seeds[:, 0])
+
+
 @pytest.mark.parametrize("with_blank", [False, True])
 def test_wmf_falls_back_to_existing_gaussian_seeds(with_blank):
     """Three imaged trials give the original seeds even with a fourth blank."""
@@ -457,6 +483,27 @@ def test_plan_without_sources():
     assert plan.seeds.shape == (0, 4)
 
 
+def test_gaussian_fit_releases_valid_activity_copy(monkeypatch):
+    """Gaussian fitting begins after the valid-trial copy is released."""
+    act_valid = None
+    original_seeder = raster_plan.seed_sources
+
+    def capture_stack(stack, nan_thresh):
+        """Observe the combined image's input without retaining it."""
+        nonlocal act_valid
+        act_valid = ref(stack)
+        return combined_activity_image(stack, nan_thresh)
+
+    def check_stack_released(*args, **kwargs):
+        """Check the copy's lifetime at entry to the real seeder."""
+        assert act_valid is not None and act_valid() is None
+        return original_seeder(*args, **kwargs)
+
+    monkeypatch.setattr(raster_plan, "combined_activity_image", capture_stack)
+    monkeypatch.setattr(raster_plan, "seed_sources", check_stack_released)
+    assert plan_path(_synthetic_trials()).n_sources > 0
+
+
 def _assert_plans_equal(a: ExtractionPlan, b: ExtractionPlan) -> None:
     """Every field of two plans is equal (NaN equal to NaN)."""
     assert a.params == b.params
@@ -530,6 +577,42 @@ def test_write_and_read_plan(tmp_path, synthetic_plan):
         read_plan(fn, "DMD2")
     with pytest.raises(ValueError, match="does not hold"):
         read_plan(fn, "other")
+
+
+@pytest.mark.parametrize("method", ["getactimpeaks", "wmf"])
+def test_plan_saves_numpy_wmf_thresholds(tmp_path, method):
+    """Accepted NumPy thresholds become built-in floats before saving."""
+    thresholds = dict(
+        wmf_peak_th=np.float32(4),
+        wmf_dip=np.float32(2),
+        wmf_deblend_th=np.float32(np.inf),
+    )
+    p = SiloParams(peak_method=method, **thresholds)
+    plan = plan_path(
+        _synthetic_trials(), params=replace(p.plan_params(), **thresholds)
+    )
+    for name in thresholds:
+        assert type(getattr(p, name)) is float
+        assert type(getattr(plan.params, name)) is float
+    fn = tmp_path / "plan.h5"
+    write_plan(fn, plan)
+    saved = read_plan(fn)
+    assert saved.params.peak_method == method
+    if method == "wmf":
+        _assert_plans_equal(saved, plan)
+
+
+def test_gaussian_plan_omits_inactive_wmf_settings(tmp_path, synthetic_plan):
+    """Version-1 Gaussian payloads keep the original parameter fields."""
+    plan, _ = synthetic_plan
+    inactive = replace(plan.params, wmf_peak_th=4, wmf_dip=2, wmf_deblend_th=9)
+    fn = tmp_path / "plan.h5"
+    write_plan(fn, replace(plan, params=inactive))
+    with h5py.File(fn) as f:
+        assert f.attrs["version"] == 1
+        params = json.loads(f.attrs["params"])
+        assert not any(name.startswith("wmf_") for name in params)
+    _assert_plans_equal(read_plan(fn), plan)
 
 
 def _matlab_case(case):

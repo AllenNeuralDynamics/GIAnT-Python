@@ -203,10 +203,11 @@ def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
     for name in fields:
         used, given = getattr(plan.params, name), getattr(params, name)
         if used != given:
+            setting = "Infinity" if used == math.inf else used
             raise ValueError(
                 f"{what} was seeded with {name}={used!r}, these settings "
                 f"have {given!r}: run the stages again from the plan with "
-                f"these settings, or collect with --set {name}={used}"
+                f"these settings, or collect with --set {name}={setting}"
             )
 
 

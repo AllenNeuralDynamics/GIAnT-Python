@@ -5,17 +5,20 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
+from scipy.sparse import csc_matrix
 
 from giant_python.extraction.raster.alignment import matlab_round
 from giant_python.extraction.raster.wmf import (
     _candidates,
     _combine_trials,
     _keep_candidates,
+    _ridge_ls,
     _source_kernel,
     _trial_images,
     find_sources_wmf,
 )
 
+from .data.compare_matlab_wmf import compare_case
 from .wmf_reference import load_case
 
 _SHAPE = (96, 96)
@@ -135,6 +138,28 @@ def test_deblending_resolves_close_pair():
     assert _nearest(pair, seeds).max() < 1
     assert info["added"].sum() == 1
     assert _nearest(src, seeds).max() < 1
+
+
+@pytest.mark.filterwarnings("error::scipy.sparse.linalg.MatrixRankWarning")
+def test_deblending_with_unmeasured_half_keeps_fit_without_additions():
+    """An empty half vetoes residual seeds and has zero fit amplitudes."""
+    y, x = np.mgrid[:32, :32]
+    signal = 40 * (
+        np.exp(-((y - 16) ** 2 + (x - 15) ** 2) / 2)
+        + np.exp(-((y - 16) ** 2 + (x - 17) ** 2) / 2)
+    )
+    act = signal + np.random.default_rng(0).normal(size=(5, 32, 32))
+    for offset in range(3):
+        act[2 * offset, :, offset::3] = np.nan
+    initial, _ = find_sources_wmf(act, 3, 3, np.inf, 0.33)
+    seeds, info = find_sources_wmf(act, 3, 3, 8, 0.33)
+    assert np.isfinite(info["Z"]).all()
+    assert len(seeds) == len(initial) == 1
+    assert not np.allclose(seeds, initial)
+    np.testing.assert_array_equal(info["added"], [False])
+    np.testing.assert_array_equal(
+        _ridge_ls(csc_matrix((0, 1)), np.empty(0)), [0.0]
+    )
 
 
 def test_fallback_kernel_keeps_row_and_column_widths():
@@ -327,3 +352,10 @@ def test_matches_matlab_reference(case):
             np.testing.assert_allclose(
                 info[key], out[key], atol=1e-12, rtol=rtol, equal_nan=True
             )
+
+
+def test_checkpoint_comparator_explains_compact_fixture():
+    """The full audit tells callers how to obtain missing checkpoints."""
+    with h5py.File(_FIXTURE) as f:
+        with pytest.raises(ValueError, match="dbg/added.*make_matlab_wmf.m"):
+            compare_case(f["fallback_kernel"])
