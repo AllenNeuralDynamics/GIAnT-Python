@@ -261,9 +261,12 @@ the Code Ocean pairs also changed from rigid to patchwise alignment):
    * - close pairs (1-6 px), network
      - 0.98
      - 1.00
-   * - 780125 copy, network: 523 real sources / 64 injected
-     - 0.93 / 0.97
-     - 0.99 / 1.00
+   * - 780125 copy, real sources, network / median
+     - 0.93 / 0.93
+     - 0.99 / 1.01
+   * - the same, injected sources
+     - 0.97 / 0.95
+     - 1.00 / 1.00
    * - 878030, 885233, 780125 (Code Ocean), network
      - 0.95, 0.95, 0.94
      - 1.00, 1.00, 1.02
