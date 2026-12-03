@@ -1,15 +1,18 @@
 """``giant silo`` and its staged commands (raster SILo for SLAP2).
 
 ``giant silo TABLE`` runs SILo on one machine, streaming as GIAnT-MATLAB's
-``SILo.m``. The stages also run on their own, for any subset of their units,
-so that they can be scattered over machines:
+``SILo.m`` (or, with ``--prepare-workers`` / ``--trial-workers``, with the
+prepare and solve stages in several processes of the machine). The stages
+also run on their own, for any subset of their units, so that they can be
+scattered over machines:
 
 * ``giant silo-localize TABLE``: per-trial localization files;
 * ``giant silo-plan TABLE``: one extraction plan per path;
-* ``giant silo-prepare TABLE``: one container per trial-path;
+* ``giant silo-prepare TABLE``: one container per trial-path
+  (``--prepare-workers N``: N trials at once);
 * ``giant silo-dispatch TABLE --machines N``: solver job files;
 * ``giant silo-solve JOB``: one job's results files (needs only the job file
-  and the containers it names);
+  and the containers it names; ``--trial-workers M``: M trials at once);
 * ``giant silo-collect TABLE``: the kinetics test, ``experiment_summary.h5``,
   ``per_trial_summary.h5`` and the trial table's fields, and the spot
   annotation (:mod:`~giant_python.pipeline.silo_spots`);
@@ -265,12 +268,47 @@ def _add_baseline_files(parser: argparse.ArgumentParser, predict: bool):
 
 
 def _add_execution(
-    parser: argparse.ArgumentParser, solver: bool, fits: bool = True
+    parser: argparse.ArgumentParser,
+    solver: bool,
+    fits: bool = True,
+    prepare: bool = False,
+    trials: bool = False,
 ) -> None:
     """How to run (SiloExecution); ``fits``: the solver's device,
-    precision and batches (a job file brings its own)."""
+    precision and batches (a job file brings its own); ``prepare`` and
+    ``trials``: the processes that prepare and that solve whole trials."""
     d = SiloExecution
     g = parser.add_argument_group("execution (results do not depend on it)")
+    staged = prepare and trials  # giant silo: either option stages the run
+    if prepare:
+        g.add_argument(
+            "--prepare-workers",
+            type=int,
+            default=d.prepare_workers,
+            help="Prepare this many trials at once, one process each "
+            "(default 0: one after another in this process). Each process "
+            "holds the trial it loads: several GB."
+            + (
+                " With this or --trial-workers, giant silo runs the "
+                "prepare and solve stages in processes of this machine "
+                "instead of streaming (the option left out takes the "
+                "other's value); the results are the same."
+                if staged
+                else ""
+            ),
+        )
+    if trials:
+        g.add_argument(
+            "--trial-workers",
+            type=int,
+            default=d.trial_workers,
+            help="Solve this many trials at once, each whole in its own "
+            "process of --solver-threads threads (default 0: one trial at "
+            "a time, its subproblems spread over --solver-workers "
+            "processes). Much faster on a many-core machine; each process "
+            "holds one trial's container."
+            + (" See --prepare-workers." if staged else ""),
+        )
     g.add_argument(
         "--workers",
         type=int,
@@ -351,7 +389,7 @@ def add_silo_commands(subparsers) -> None:
     )
     _add_session(run)
     _add_science(run)
-    _add_execution(run, solver=True)
+    _add_execution(run, solver=True, prepare=True, trials=True)
     run.add_argument(
         "--seeds",
         default=None,
@@ -362,7 +400,9 @@ def add_silo_commands(subparsers) -> None:
         "--save-subproblems",
         default=None,
         metavar="DIR",
-        help="Also write each trial-path's container to DIR.",
+        help="Also write each trial-path's container to DIR (with "
+        "--prepare-workers or --trial-workers: keep the containers there "
+        "instead of removing each once it is solved).",
     )
     run.add_argument(
         "--peak-workers",
@@ -403,7 +443,7 @@ def add_silo_commands(subparsers) -> None:
     )
     _add_session(prep)
     _add_science(prep)
-    _add_execution(prep, solver=False)
+    _add_execution(prep, solver=False, prepare=True)
     _add_units(prep)
     _add_baseline_files(prep, predict=False)
 
@@ -436,7 +476,7 @@ def add_silo_commands(subparsers) -> None:
         default=None,
         help="Folder of the results files (default: ../results of the job).",
     )
-    _add_execution(solve, solver=True, fits=False)
+    _add_execution(solve, solver=True, fits=False, trials=True)
 
     col = subparsers.add_parser(
         "silo-collect",
@@ -545,7 +585,12 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
     values = {"workers": args.workers, "overwrite": args.overwrite}
     values["verbose"] = args.verbose
     values["loader_device"] = args.loader_device
-    for name in ("load_workers", "load_memory_gb"):
+    for name in (
+        "load_workers",
+        "load_memory_gb",
+        "prepare_workers",
+        "trial_workers",
+    ):
         if hasattr(args, name):
             values[name] = getattr(args, name)
     for name in (

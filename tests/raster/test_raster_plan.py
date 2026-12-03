@@ -1,12 +1,16 @@
 """Tests of SiLo's path-level plan (alignment, sources, pixels, groups)."""
 
+import json
+from dataclasses import replace
 from pathlib import Path
+from weakref import ref
 
 import h5py
 import numpy as np
 import pytest
 from scipy.special import erf
 
+from giant_python.extraction.raster import plan as raster_plan
 from giant_python.extraction.raster.plan import (
     ExtractionPlan,
     PlanParams,
@@ -20,6 +24,8 @@ from giant_python.extraction.raster.plan import (
     write_plan,
 )
 from giant_python.extraction.raster.seeding import disk_strel
+from giant_python.extraction.raster.wmf import find_sources_wmf
+from giant_python.models.params import SiloParams
 
 FIXTURE = Path(__file__).parent / "data" / "matlab_plan.h5"
 NAN = np.nan
@@ -266,8 +272,7 @@ def test_plan_leaves_out_bad_and_missing_trials():
 
 def test_plan_soma_mask_and_given_seeds():
     """No source is seeded in the soma mask (smaller masks sit top left);
-    given seeds replace the seeding; modes that are not ported are
-    refused."""
+    given seeds replace the seeding."""
     trials = _synthetic_trials()
     soma = np.zeros((40, 45), bool)
     soma[:25, :30] = True  # covers the source at (14, 16)
@@ -301,8 +306,128 @@ def test_plan_soma_mask_and_given_seeds():
     np.testing.assert_array_equal(loose.soma_mask, drawn)
     with pytest.raises(ValueError, match="soma_mask"):
         plan_path(trials, np.zeros((100, 100), bool))
-    with pytest.raises(NotImplementedError, match="WMF"):
-        plan_path(trials, params=PlanParams(peak_method="wmf"))
+
+
+def test_wmf_seeds_without_complete_overlap_and_prunes_by_mean():
+    """WMF seeds partially covered pixels; mean-image coverage prunes them."""
+    rng = np.random.default_rng(21)
+    y, x = np.mgrid[:40, :48]
+    signal = 8 * (
+        np.exp(-((y - 25) ** 2 + (x - 32) ** 2) / 2)
+        + np.exp(-((y - 10) ** 2 + (x - 12) ** 2) / 2)
+    )
+    mean = rng.uniform(10, 60, signal.shape)
+    mean[8:13, 10:15] = np.nan  # second seed has no measured centre
+    trials = []
+    for t in range(5):
+        act = signal + rng.normal(size=signal.shape)
+        act[:, t::5] = np.nan  # every pixel is missing in one valid trial
+        trials.append(TrialImages(mean[..., None], act))
+    p = PlanParams(
+        inter_trial_alignment="rigid",
+        max_shift=0,
+        peak_method="wmf",
+        wmf_peak_th=5.0,
+        wmf_deblend_th=np.inf,
+    )
+    details = {}
+    plan = plan_path(trials, params=p, details=details)
+    assert plan.valid_trials.size == 5 and np.isnan(plan.act_im).all()
+    rc, info = find_sources_wmf(
+        plan.act_aligned[plan.valid_trials],
+        p.wmf_peak_th,
+        p.wmf_dip,
+        p.wmf_deblend_th,
+        p.nan_thresh,
+        plan.soma_mask,
+    )
+    np.testing.assert_array_equal(plan.seeds[:, 1:3], rc)
+    np.testing.assert_array_equal(plan.seeds[:, 0], info["value"])
+    assert plan.seeds.shape == (2, 4) and np.isnan(plan.seeds[:, 3]).all()
+    diagnostic = details["seed_info"]
+    assert not diagnostic["wmf_fallback"]
+    for key in info:
+        np.testing.assert_array_equal(diagnostic[key], info[key])
+    np.testing.assert_array_equal(details["keep_sources"], [True, False])
+    np.testing.assert_array_equal(plan.source_rows, [25])
+    np.testing.assert_array_equal(plan.source_cols, [32])
+
+
+@pytest.mark.parametrize(
+    "method,n_trials", [("getactimpeaks", 5), ("wmf", 5), ("wmf", 3)]
+)
+def test_plan_source_values_follow_seeding_method(method, n_trials):
+    """Retained sources carry WMF scores or Gaussian amplitudes on fallback."""
+    details = {}
+    plan = plan_path(
+        _synthetic_trials()[:n_trials],
+        params=PlanParams(peak_method=method, peak_th=12),
+        details=details,
+    )
+    assert plan.n_sources == len(SOURCES)
+    if method == "wmf" and n_trials >= 4:
+        np.testing.assert_array_equal(
+            plan.source_values, details["seed_info"]["value"]
+        )
+        assert np.isnan(plan.seeds[:, 3]).all()
+    else:
+        assert np.isfinite(plan.seeds[:, 3]).all()
+        np.testing.assert_array_equal(plan.source_values, plan.seeds[:, 0])
+
+
+@pytest.mark.parametrize("with_blank", [False, True])
+def test_wmf_falls_back_to_existing_gaussian_seeds(with_blank):
+    """Three imaged trials give the original seeds even with a fourth blank."""
+    trials = _synthetic_trials()[:3]
+    if with_blank:
+        trials.append(
+            TrialImages(trials[0].mean_im, np.full_like(trials[0].act_im, NAN))
+        )
+    p = PlanParams(peak_th=12.0, inter_trial_alignment="rigid")
+    default = plan_path(trials, params=p)
+    details = {}
+    plan = plan_path(
+        trials,
+        params=replace(p, peak_method="wmf", wmf_peak_th=1e5),
+        details=details,
+    )
+    assert plan.valid_trials.size == 3
+    assert details["seed_info"]["wmf_fallback"]
+    np.testing.assert_array_equal(plan.seeds, default.seeds)
+    np.testing.assert_array_equal(plan.sel, default.sel)
+    # Ordered source pixels from the default seeding at 98faf75.
+    np.testing.assert_array_equal(
+        default.source_rows, [15, 41, 31, 31, 15, 53]
+    )
+    np.testing.assert_array_equal(
+        default.source_cols, [15, 29, 49, 53, 59, 69]
+    )
+
+
+def test_wmf_plan_rechecks_rounded_fitted_positions_in_soma(monkeypatch):
+    """The plan passes the soma mask and rechecks rounded fitted positions."""
+    trials = _synthetic_trials()
+    soma = np.zeros(trials[0].act_im.shape, bool)
+    soma[13, 16] = True
+
+    def fitted(*args, exclude_mask):
+        """Return a half-pixel boundary point and a second, unmasked seed."""
+        np.testing.assert_array_equal(exclude_mask, soma)
+        return np.array([[12.5, 15.5], [20.0, 22.0]]), {
+            "value": np.array([9.0, 7.0]),
+            "n_trials": np.array([3, 4]),
+            "added": np.array([True, False]),
+        }
+
+    monkeypatch.setattr(
+        "giant_python.extraction.raster.plan.find_sources_wmf", fitted
+    )
+    details = {}
+    p = PlanParams(peak_method="wmf", inter_trial_alignment="rigid")
+    plan = plan_path(trials, soma, p, details=details)
+    np.testing.assert_array_equal(plan.seeds, [[7, 20, 22, np.nan]])
+    np.testing.assert_array_equal(details["seed_info"]["n_trials"], [4])
+    np.testing.assert_array_equal(details["seed_info"]["added"], [False])
 
 
 def test_plan_of_trials_of_different_sizes(synthetic_plan):
@@ -356,6 +481,27 @@ def test_plan_without_sources():
     plan = plan_path(trials, params=PlanParams(peak_th=1e6))
     assert plan.n_sources == 0 and plan.n_pixels == 0 and plan.groups == []
     assert plan.seeds.shape == (0, 4)
+
+
+def test_gaussian_fit_releases_valid_activity_copy(monkeypatch):
+    """Gaussian fitting begins after the valid-trial copy is released."""
+    act_valid = None
+    original_seeder = raster_plan.seed_sources
+
+    def capture_stack(stack, nan_thresh):
+        """Observe the combined image's input without retaining it."""
+        nonlocal act_valid
+        act_valid = ref(stack)
+        return combined_activity_image(stack, nan_thresh)
+
+    def check_stack_released(*args, **kwargs):
+        """Check the copy's lifetime at entry to the real seeder."""
+        assert act_valid is not None and act_valid() is None
+        return original_seeder(*args, **kwargs)
+
+    monkeypatch.setattr(raster_plan, "combined_activity_image", capture_stack)
+    monkeypatch.setattr(raster_plan, "seed_sources", check_stack_released)
+    assert plan_path(_synthetic_trials()).n_sources > 0
 
 
 def _assert_plans_equal(a: ExtractionPlan, b: ExtractionPlan) -> None:
@@ -431,6 +577,42 @@ def test_write_and_read_plan(tmp_path, synthetic_plan):
         read_plan(fn, "DMD2")
     with pytest.raises(ValueError, match="does not hold"):
         read_plan(fn, "other")
+
+
+@pytest.mark.parametrize("method", ["getactimpeaks", "wmf"])
+def test_plan_saves_numpy_wmf_thresholds(tmp_path, method):
+    """Accepted NumPy thresholds become built-in floats before saving."""
+    thresholds = dict(
+        wmf_peak_th=np.float32(4),
+        wmf_dip=np.float32(2),
+        wmf_deblend_th=np.float32(np.inf),
+    )
+    p = SiloParams(peak_method=method, **thresholds)
+    plan = plan_path(
+        _synthetic_trials(), params=replace(p.plan_params(), **thresholds)
+    )
+    for name in thresholds:
+        assert type(getattr(p, name)) is float
+        assert type(getattr(plan.params, name)) is float
+    fn = tmp_path / "plan.h5"
+    write_plan(fn, plan)
+    saved = read_plan(fn)
+    assert saved.params.peak_method == method
+    if method == "wmf":
+        _assert_plans_equal(saved, plan)
+
+
+def test_gaussian_plan_omits_inactive_wmf_settings(tmp_path, synthetic_plan):
+    """Version-1 Gaussian payloads keep the original parameter fields."""
+    plan, _ = synthetic_plan
+    inactive = replace(plan.params, wmf_peak_th=4, wmf_dip=2, wmf_deblend_th=9)
+    fn = tmp_path / "plan.h5"
+    write_plan(fn, replace(plan, params=inactive))
+    with h5py.File(fn) as f:
+        assert f.attrs["version"] == 1
+        params = json.loads(f.attrs["params"])
+        assert not any(name.startswith("wmf_") for name in params)
+    _assert_plans_equal(read_plan(fn), plan)
 
 
 def _matlab_case(case):

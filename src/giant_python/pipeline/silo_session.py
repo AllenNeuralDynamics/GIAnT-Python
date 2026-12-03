@@ -31,7 +31,7 @@ from typing import Optional
 import h5py
 import numpy as np
 
-from ..parallel import BLAS_IDLE, THREAD_VARS, spawn_pool
+from ..parallel import BLAS_IDLE, THREAD_VARS, _mapped_paths, spawn_pool
 
 STAGE_VERSION = 3
 """Changes when a stage's outputs change for the same settings.
@@ -120,6 +120,73 @@ def attr(path: Path, name: str):
 # ---------------------------------------------------------------- pools
 
 
+_BLAS_SETTERS = tuple(
+    f"{prefix}openblas_set_num_threads{suffix}"
+    for prefix in ("", "scipy_")
+    for suffix in ("", "64_", "_64")
+)
+"""Names OpenBLAS builds give their thread-count setter (plain, and the
+prefixed and 64-bit-integer builds that numpy's and scipy's wheels ship)."""
+
+
+def _loaded_openblas() -> list:
+    """Paths of the OpenBLAS libraries loaded into this process (Linux:
+    from ``/proc/self/maps``; elsewhere none)."""
+    return [path for path in _mapped_paths() if "openblas" in path]
+
+
+def limit_blas_threads(threads: int) -> int:
+    """Limit the BLAS thread pools already loaded into this process.
+
+    ``OMP_NUM_THREADS`` and its relatives are read when a numerical
+    library loads, so setting them afterwards changes nothing: numpy's and
+    scipy's OpenBLAS keep one thread per core (up to 64 each). This sets
+    the count of the loaded libraries themselves: with ``threadpoolctl``
+    when it is installed (every BLAS and OpenMP runtime it knows), else
+    through the OpenBLAS libraries' own setter (Linux).
+
+    Returns
+    -------
+    int
+        The number of libraries limited (0: none found; the caller's
+        thread variables and torch's own count still apply).
+    """
+    try:
+        from threadpoolctl import threadpool_info, threadpool_limits
+    except ImportError:
+        pass
+    else:
+        threadpool_limits(limits=int(threads))
+        return len(threadpool_info())
+    import ctypes
+
+    done = 0
+    for path in _loaded_openblas():
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError:
+            continue
+        for name in _BLAS_SETTERS:
+            setter = getattr(lib, name, None)
+            if setter is not None:
+                setter(ctypes.c_int(int(threads)))
+                done += 1
+                break
+    return done
+
+
+def set_threads(threads: int) -> None:
+    """Give this process ``threads`` numerical threads: the thread
+    variables (for libraries not loaded yet and for child processes), the
+    BLAS libraries already loaded (:func:`limit_blas_threads`) and torch."""
+    for name in _THREAD_VARS:
+        os.environ[name] = str(threads)
+    limit_blas_threads(threads)
+    import torch
+
+    torch.set_num_threads(threads)
+
+
 def _worker_init(threads: int) -> None:
     """Set a pool worker's thread counts."""
     for name in _THREAD_VARS:
@@ -161,6 +228,15 @@ def run_jobs(
         return [func(j) for j in jobs]
     with make_pool(min(workers, len(jobs)), threads, blas_idle) as pool:
         return list(pool.map(func, jobs))
+
+
+def pool_failure(affected: str) -> RuntimeError:
+    """Explain a broken pool without guessing which worker's task died."""
+    return RuntimeError(
+        f"a worker process ended without a result ({affected}): it was "
+        "probably killed for lack of memory; every worker holds one "
+        "trial, so run fewer of them"
+    )
 
 
 def _decode(value) -> str:

@@ -169,13 +169,8 @@ def blas_threads() -> Optional[dict]:
         pass
     else:
         return _threadpoolctl_blas(threadpool_info())
-    try:
-        with open("/proc/self/maps", encoding="utf-8") as f:
-            paths = {line.split()[-1] for line in f if "/" in line}
-    except OSError:
-        return None
     found = {}
-    for path in sorted(p for p in paths if p.startswith("/")):
+    for path in _mapped_paths():
         name = os.path.basename(path).lower()
         if name.startswith(_OTHER_BLAS):
             return None
@@ -184,6 +179,20 @@ def blas_threads() -> Optional[dict]:
             if found[path] is None:
                 return None
     return found or None
+
+
+def _mapped_paths() -> list[str]:
+    """Absolute file paths mapped into this process, on Linux."""
+    paths = set()
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as f:
+            for line in f:
+                fields = line.rstrip("\n").split(maxsplit=5)
+                if len(fields) == 6 and fields[5].startswith("/"):
+                    paths.add(fields[5])
+    except OSError:
+        return []
+    return sorted(paths)
 
 
 def _threadpoolctl_blas(info) -> Optional[dict]:
