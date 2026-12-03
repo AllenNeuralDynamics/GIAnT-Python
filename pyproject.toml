@@ -1,9 +1,10 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
 name = "giant-python"
+version = "0.1.14"
 description = "Python translation of the GIAnT-MATLAB analysis package."
 license = "MIT"
 requires-python = ">=3.10"
@@ -14,7 +15,6 @@ classifiers = [
     "Programming Language :: Python :: 3"
 ]
 readme = "README.md"
-dynamic = ["version"]
 
 # NOTE: The SLAP2 band-scan (BandSILo) source-extraction backend requires
 # ``slap2_utils`` (raw SLAP2 data-file reader). It is not published on PyPI, so
@@ -50,10 +50,6 @@ docs = [
 
 [tool.uv.dependency-groups]
 docs = { requires-python = ">=3.12" }
-
-[tool.hatch.version]
-source = "vcs"
-fallback-version = "0.0.0"
 
 [tool.hatch.metadata]
 allow-direct-references = true

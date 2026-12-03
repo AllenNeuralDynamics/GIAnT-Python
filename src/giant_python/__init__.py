@@ -10,6 +10,8 @@ toolkits. Summary arrays are currently eager, not disk-backed.
 """
 
 from importlib import import_module
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _installed_version
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -33,7 +35,11 @@ if TYPE_CHECKING:
         register_multiroi,
     )
 
-__version__ = "0.1.14"
+try:
+    # The version is set once, in pyproject.toml; saved results record this same value.
+    __version__ = _installed_version("giant-python")
+except PackageNotFoundError:  # a source tree that was never installed
+    __version__ = "0+unknown"
 
 _MODEL_EXPORTS = {
     "AnnotationOptions",

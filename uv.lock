@@ -1523,6 +1523,7 @@ wheels = [
 
 [[package]]
 name = "giant-python"
+version = "0.1.14"
 source = { editable = "." }
 dependencies = [
     { name = "bottleneck", version = "1.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
