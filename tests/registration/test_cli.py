@@ -17,9 +17,12 @@ from giant_python import cli
 )
 def test_register_reports_failed_trials(
     monkeypatch, capsys, failed, names, recorded, code
-):
-    """Flagged trials are listed; a trial that raised makes the exit code
-    nonzero; a cell without a recording is listed as skipped."""
+) -> None:
+    """Flagged trials are listed.
+
+    A trial that raised makes the exit code nonzero; a cell without a
+    recording is listed as skipped.
+    """
     from types import SimpleNamespace
 
     from giant_python.io import trial_table
@@ -48,7 +51,7 @@ def test_register_reports_failed_trials(
 @pytest.mark.parametrize(
     "flags,save_tif", [([], False), (["--h5"], False), (["--tif"], True)]
 )
-def test_register_movie_format(monkeypatch, flags, save_tif):
+def test_register_movie_format(monkeypatch, flags, save_tif) -> None:
     """Registered movies are HDF5 unless ``--tif`` asks for TIFF."""
     from types import SimpleNamespace
 
@@ -58,7 +61,7 @@ def test_register_movie_format(monkeypatch, flags, save_tif):
     seen = {}
 
     def fake(table, params, **kwargs):
-        """A registration that records its parameters and writes nothing."""
+        """Fake a registration that records its parameters and writes nothing."""
         seen["params"] = params
         return {
             "registration_failed": np.array([[False]]),
@@ -74,7 +77,7 @@ def test_register_movie_format(monkeypatch, flags, save_tif):
     assert seen["params"].save_tif is save_tif
 
 
-def test_register_movie_formats_exclusive():
+def test_register_movie_formats_exclusive() -> None:
     """``--tif`` and ``--h5`` cannot be combined."""
     with pytest.raises(SystemExit):
         cli.main(["register", "trial_table.h5", "--tif", "--h5"])

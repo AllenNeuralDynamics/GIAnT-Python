@@ -1,5 +1,8 @@
-"""Tests of results files: solved subproblems of a trial-path, written by
-the solve stage and assembled by the collect stage."""
+"""Tests of results files.
+
+Solved subproblems of a trial-path, written by the solve stage and assembled
+by the collect stage.
+"""
 
 import numpy as np
 import pytest
@@ -22,7 +25,7 @@ N_PX, N_SRC, N_T = 9, 4, 50
 
 
 def record(seed=0):
-    """A trial's record."""
+    """Build a trial's record."""
     rng = np.random.default_rng(seed)
     return TrialRecord(
         frame_lines=np.arange(1, N_T + 1) * 40,
@@ -60,7 +63,7 @@ def solved(seed=1):
 
 
 def attrs(**kw):
-    """A results file's attributes."""
+    """Build a results file's attributes."""
     a = dict(
         settings_hash="h",
         container="path1_trial0001.h5",
@@ -77,7 +80,7 @@ def attrs(**kw):
     return a
 
 
-def test_round_trip(tmp_path):
+def test_round_trip(tmp_path) -> None:
     """The record, every result and the attributes come back."""
     rec, res = record(), solved()
     write_results(tmp_path / "r.h5", rec, res, attrs())
@@ -101,9 +104,11 @@ def test_round_trip(tmp_path):
     assert not list(tmp_path.glob("*.partial"))
 
 
-def test_assembly_does_not_depend_on_the_split(tmp_path):
-    """One file or one per subproblem: the same trial, equal to
-    assembleResults and processResult of the results."""
+def test_assembly_does_not_depend_on_the_split(tmp_path) -> None:
+    """One file or one per subproblem: the same trial.
+
+    Equal to assembleResults and processResult of the results.
+    """
     rec, res = record(), solved()
     p = SolverParams()
     write_results(tmp_path / "all.h5", rec, res, attrs())
@@ -118,7 +123,7 @@ def test_assembly_does_not_depend_on_the_split(tmp_path):
     class Place:
         """What assemble_results reads of a subproblem."""
 
-        def __init__(self, pix, src):
+        def __init__(self, pix, src) -> None:
             """Placement only."""
             self.pixels, self.sources = pix, src
 
@@ -141,9 +146,12 @@ def test_assembly_does_not_depend_on_the_split(tmp_path):
         np.testing.assert_array_equal(got.record.global_f, rec.global_f)
 
 
-def test_incomplete_or_conflicting_results_raise(tmp_path):
-    """A missing subproblem, two different results of one, and files of
-    two containers are errors."""
+def test_incomplete_or_conflicting_results_raise(tmp_path) -> None:
+    """Incomplete or conflicting results are errors.
+
+    A missing subproblem, two different results of one, and files of two
+    containers are errors.
+    """
     rec, res = record(), solved()
     p = SolverParams()
     write_results(tmp_path / "a.h5", rec, {0: res[0], 1: res[1]}, attrs())
@@ -192,7 +200,7 @@ def test_incomplete_or_conflicting_results_raise(tmp_path):
         )
 
 
-def test_trial_not_extracted(tmp_path):
+def test_trial_not_extracted(tmp_path) -> None:
     """A trial too short to extract has its record and no sources."""
     rec = record()
     write_results(tmp_path / "s.h5", rec, {}, attrs(extracted=0))
@@ -201,13 +209,13 @@ def test_trial_not_extracted(tmp_path):
     assert out.record.n_frames == N_T
 
 
-def test_subproblem_results():
+def test_subproblem_results() -> None:
     """Placements of solved subproblems, with their container indices."""
 
     class Sub:
         """A subproblem's placement."""
 
-        def __init__(self, k):
+        def __init__(self, k) -> None:
             """Pixels and sources of subproblem ``k``."""
             self.pixels, self.sources = np.array([k]), np.array([k])
 

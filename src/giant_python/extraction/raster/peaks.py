@@ -107,8 +107,10 @@ class _IntegratedGaussians:
 
     @staticmethod
     def _axis(lo, hi, mu, s, derivs=True):
-        """Integral over [lo, hi] and (with ``derivs``) its derivatives in mu
-        and sigma."""
+        """Integral over [lo, hi] and (with ``derivs``) its derivatives.
+
+        The derivatives are in mu and sigma.
+        """
         u_hi = (hi[:, None] - mu[None, :]) / (_SQRT2 * s[None, :])
         u_lo = (lo[:, None] - mu[None, :]) / (_SQRT2 * s[None, :])
         val = _SQRT_PI_2 * s[None, :] * (erf(u_hi) - erf(u_lo))
@@ -120,8 +122,10 @@ class _IntegratedGaussians:
         return val, d_mu, d_s
 
     def parts(self, theta: np.ndarray, derivs: bool = True):
-        """Per-axis integrals (pixels x peaks), with their derivatives
-        unless ``derivs`` is False."""
+        """Per-axis integrals (pixels x peaks).
+
+        With their derivatives unless ``derivs`` is False.
+        """
         n = theta.size // 4
         a, my, mx = theta[:n], theta[n : 2 * n], theta[2 * n : 3 * n]
         s = np.maximum(theta[3 * n :], np.finfo(float).eps)
@@ -182,7 +186,7 @@ def _fit(theta0, y, x, data, lb, ub):
 
 
 def _bounds(locs: np.ndarray, shape) -> tuple[np.ndarray, np.ndarray]:
-    """getActImPeaks' bounds: positions within 1.5 px of the start."""
+    """GetActImPeaks' bounds: positions within 1.5 px of the start."""
     n = locs.shape[0]
     ub = np.column_stack(
         [
@@ -223,7 +227,7 @@ def _rounded_index(theta: np.ndarray, shape) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _explore(res_im, buffer_mask, exclusion, reject, fit_support, sel, th):
-    """getActImPeaks' search image for the next residual peak and its peak."""
+    """GetActImPeaks' search image for the next residual peak and its peak."""
     explored = res_im * ~buffer_mask * ~exclusion * ~reject * fit_support * sel
     if fit_support.any() and np.isfinite(explored).any():
         top = np.nanmax(explored)
@@ -451,11 +455,13 @@ def _next_to_another(theta, idx, merge_px):
 
 
 def _pixel_bounds(finite: np.ndarray):
-    """1-based ``(lo, hi)`` edges of every row and of every column, as the
-    local fit integrates them: from the rows and columns that hold data
+    """1-based ``(lo, hi)`` edges of every row and of every column.
+
+    As the local fit integrates them: from the rows and columns that hold data
     (:func:`_edges`, so a pixel beside a gap is wider), unit pixels
     elsewhere. (MATLAB's fit takes the edges of the pixels it fits, a
-    subset; they differ only beside gaps of that subset.)"""
+    subset; they differ only beside gaps of that subset.)
+    """
     out = []
     for axis in (1, 0):  # rows (any column finite), then columns
         n = finite.shape[1 - axis]
@@ -472,14 +478,17 @@ def _pixel_bounds(finite: np.ndarray):
 def _finish(
     theta, peak_thresh, excl, masked, rule="matlab", mu_bg=0.0, bounds=None
 ):
-    """Drop peaks too small for the threshold and (if ``masked``) peaks
-    whose centre ended in the exclusion mask; 0-based ``N x 4``.
+    """Drop peaks too small for the threshold and (if ``masked``) masked peaks.
+
+    Masked peaks are those whose centre ended in the exclusion mask; 0-based
+    ``N x 4``.
 
     ``rule`` 'matlab': getActImPeaks' test; 'pixel': the peak's own value
     (above ``mu_bg``, the level it was fitted above) on the pixel its centre
     falls in, integrated over that pixel's edges in the fits (``bounds``
     from :func:`_pixel_bounds`; unit pixels when None; see
-    :func:`get_act_im_peaks`)."""
+    :func:`get_act_im_peaks`).
+    """
     s = np.maximum(theta[:, 3], np.finfo(float).eps)
     if rule == "pixel":
         iy, ix = _rounded_index(theta, excl.shape)
@@ -509,8 +518,10 @@ def _finish(
 
 
 def _integral(lo, hi, mu, s, derivs=False):
-    """Integral of a unit Gaussian over [lo, hi], elementwise, and (with
-    ``derivs``) its derivatives in ``mu`` and ``s``."""
+    """Integral of a unit Gaussian over [lo, hi], elementwise.
+
+    With ``derivs``, also its derivatives in ``mu`` and ``s``.
+    """
     u_hi = (hi - mu) / (_SQRT2 * s)
     u_lo = (lo - mu) / (_SQRT2 * s)
     val = _SQRT_PI_2 * s * (erf(u_hi) - erf(u_lo))
@@ -532,7 +543,7 @@ class _WindowedGaussians:
     offsets, column offsets and widths.
     """
 
-    def __init__(self, idx_im, edges, starts, window, rows):
+    def __init__(self, idx_im, edges, starts, window, rows) -> None:
         """Pair each peak with the data pixels in its window.
 
         ``idx_im`` maps a pixel to its index in the data (-1 elsewhere),
@@ -620,7 +631,7 @@ def _to_offsets(theta, starts):
 
 
 def _from_offsets(x, starts):
-    """The local fit's x as ``N x 4`` [A, mu_y, mu_x, sigma] (1-based)."""
+    """Convert the local fit's x to ``N x 4`` [A, mu_y, mu_x, sigma] (1-based)."""
     n = starts.shape[0]
     return np.column_stack(
         [
@@ -633,8 +644,10 @@ def _from_offsets(x, starts):
 
 
 def _offset_bounds(starts, shape):
-    """getActImPeaks' bounds as offsets: within 1.5 px of the start pixel
-    and inside the image; widths in [0, 5]."""
+    """GetActImPeaks' bounds as offsets.
+
+    Within 1.5 px of the start pixel and inside the image; widths in [0, 5].
+    """
     n = starts.shape[0]
     y0, x0 = starts[:, 0] + 1.0, starts[:, 1] + 1.0
     lb = np.concatenate(
@@ -656,9 +669,11 @@ def _offset_bounds(starts, shape):
     return lb, ub
 
 
-def _cover(cover, pix, sign):
-    """Add ``sign`` to the 9 x 9 squares around pixels (``cover`` is padded
-    by 4 on every side)."""
+def _cover(cover, pix, sign) -> None:
+    """Add ``sign`` to the 9 x 9 squares around pixels.
+
+    ``cover`` is padded by 4 on every side.
+    """
     for r, c in pix:
         cover[r : r + 9, c : c + 9] += sign
 
@@ -670,7 +685,7 @@ class _LocalFit:
     1-based ``theta`` rows with their 0-based start pixels.
     """
 
-    def __init__(self, act, background, peak_th, excl, buffer_se):
+    def __init__(self, act, background, peak_th, excl, buffer_se) -> None:
         """Index the image's finite pixels and their pixel edges."""
         self.act, self.shape = act, act.shape
         self.mu_bg, self.sigma_bg = background
@@ -746,7 +761,7 @@ class _LocalFit:
         return model.value(_to_offsets(theta[near], starts[near]))
 
     def explore(self, fit_im, pix, cover, reject):
-        """The next residual peak (mask) and the fitted peaks' region."""
+        """Find the next residual peak (mask) and the fitted peaks' region."""
         sel = (cover[4:-4, 4:-4] > 0) & self.finite
         p_im = np.zeros(self.shape, bool)
         p_im[pix[:, 0], pix[:, 1]] = True

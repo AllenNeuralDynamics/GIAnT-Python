@@ -121,7 +121,7 @@ calibration stretch are placed anew before the injection gives up."""
 
 
 def _rng(seed: int, *key: int) -> np.random.Generator:
-    """An independent generator for one purpose (``key``) of a seed."""
+    """Make an independent generator for one purpose (``key``) of a seed."""
     ss = np.random.SeedSequence(
         int(seed), spawn_key=tuple(int(k) for k in key)
     )
@@ -328,7 +328,7 @@ def peak_delay_s(tau_s: float, rise_s: float = 0.0) -> float:
 
 
 def time_course(t_s, tau_s: float, rise_s: float = 0.0) -> np.ndarray:
-    """The indicator's response to an event at time 0, with a peak of 1.
+    """Compute the indicator's response to an event at time 0, with a peak of 1.
 
     Parameters
     ----------
@@ -414,11 +414,11 @@ class Events:
         )
 
     def __len__(self) -> int:
-        """Number of events."""
+        """Return the number of events."""
         return int(self.source.size)
 
     def select(self, mask) -> "Events":
-        """The events where ``mask`` is true."""
+        """Select the events where ``mask`` is true."""
         return Events(
             self.source[mask],
             self.trial[mask],
@@ -593,7 +593,7 @@ class GaussianFootprint:
         sigma_px: float = 1.33,
         radius_sigmas: float = 4.0,
         sigma_c_px: Optional[float] = None,
-    ):
+    ) -> None:
         """Store the widths and the support radius."""
         sc = sigma_px if sigma_c_px is None else sigma_c_px
         self.sigma = (float(sigma_px), float(sc))
@@ -630,7 +630,7 @@ class ImageFootprint:
 
     kind = "image"
 
-    def __init__(self, image, center: Optional[Sequence[float]] = None):
+    def __init__(self, image, center: Optional[Sequence[float]] = None) -> None:
         """Normalize the image and find its support radius."""
         img = np.asarray(image, dtype=np.float64)
         if img.ndim != 2 or np.nanmin(img) < 0 or np.nanmax(img) <= 0:
@@ -686,7 +686,7 @@ def peak_pixels(positions: np.ndarray, footprints: Sequence) -> np.ndarray:
 
 
 def footprint_patch(footprint, position, half: int) -> Tuple[np.ndarray, list]:
-    """A footprint on the integer pixels around a position.
+    """Sample a footprint on the integer pixels around a position.
 
     Returns
     -------
@@ -909,8 +909,10 @@ def place_sources(
 
 
 def _highpass(x: np.ndarray, sigma: float) -> Tuple[np.ndarray, np.ndarray]:
-    """An image minus its Gaussian background (0 without data), and its
-    data mask."""
+    """Subtract an image's Gaussian background (0 without data).
+
+    Also returns its data mask.
+    """
     x = np.asarray(x, dtype=np.float64)
     ok = np.isfinite(x)
     fill = np.where(ok, x, np.nanmean(x) if ok.any() else 0.0)
@@ -918,8 +920,10 @@ def _highpass(x: np.ndarray, sigma: float) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _ncc(a, va, b, vb, dr: int, dc: int) -> float:
-    """Normalized correlation of ``a(p)`` and ``b(p + (dr, dc))`` where both
-    have data (-inf if they share fewer than 100 pixels)."""
+    """Compute the normalized correlation of ``a(p)`` and ``b(p + (dr, dc))``.
+
+    Only where both have data (-inf if they share fewer than 100 pixels).
+    """
     h, w = a.shape
     ra = slice(max(0, -dr), min(h, h - dr))
     ca = slice(max(0, -dc), min(w, w - dc))
@@ -943,8 +947,10 @@ def _vertex(c_m: float, c_0: float, c_p: float) -> float:
 
 
 def fit_shape(image: np.ndarray, shape) -> np.ndarray:
-    """An image cropped or NaN-padded at its bottom and right to ``shape``
-    (registered grids share their top-left corner, as in SILo)."""
+    """Crop or NaN-pad an image at its bottom and right to ``shape``.
+
+    Registered grids share their top-left corner, as in SILo.
+    """
     out = np.full(shape, np.nan)
     h, w = min(shape[0], image.shape[0]), min(shape[1], image.shape[1])
     out[:h, :w] = image[:h, :w]
@@ -1059,7 +1065,7 @@ def read_alignment(path: Union[str, Path]) -> Alignment:
     """
 
     def vec(ds):
-        """A dataset as a flat float vector."""
+        """Read a dataset as a flat float vector."""
         return np.asarray(ds[()], dtype=np.float64).ravel()
 
     with h5py.File(path, "r") as f:
@@ -1246,7 +1252,7 @@ class SampleModel:
         footprints: Sequence,
         traces: np.ndarray,
         photon_scale: float = PHOTON_SCALE,
-    ):
+    ) -> None:
         """Find the (slot, source) pairs within reach."""
         self.layout = layout
         self.geometry = geometry
@@ -1292,7 +1298,7 @@ class SampleModel:
         return cycles[:, None] * p + self.layout.slot_line[self.slots][None, :]
 
     def expected(self, cycles) -> np.ndarray:
-        """Expected extra raw counts of the reachable slots.
+        """Compute the expected extra raw counts of the reachable slots.
 
         Parameters
         ----------
@@ -1477,7 +1483,7 @@ def inject_samples(
 
 
 def meta_path(dat: Union[str, Path]) -> Path:
-    """The ``.meta`` file of a ``.dat`` file (as GIAnT's ``loadMetadata``)."""
+    """Return the ``.meta`` file of a ``.dat`` file (as GIAnT's ``loadMetadata``)."""
     dat = Path(dat)
     m = re.search(r"DMD\d", dat.stem)
     if m is None:
@@ -1546,7 +1552,7 @@ def _recording_files(names, keep, paths, data_dir: Path) -> dict:
 
 
 def _relocated(layout: RasterLayout, dest: Path) -> RasterLayout:
-    """The same layout with its files in ``dest``."""
+    """Return the same layout with its files in ``dest``."""
     files = tuple(str(dest / Path(p).name) for p in layout.files)
     return replace(layout, files=files)
 
@@ -1566,7 +1572,7 @@ def write_copy_table(
     save_dir: Path,
     paths: Optional[Sequence[int]] = None,
 ) -> Path:
-    """The trial table of the injected copy (``save_dir/trial_table.h5``).
+    """Write the trial table of the injected copy (``save_dir/trial_table.h5``).
 
     The original's table with only the trials ``keep`` (zero-based columns),
     ``datadr`` and ``savedr`` pointing to the copy (absolute), no
@@ -1601,7 +1607,7 @@ def write_copy_table(
 
 
 def _grid(value, n_paths: int, n: int) -> np.ndarray:
-    """A per-path, per-trial value as a ``(paths, trials)`` array."""
+    """Shape a per-path, per-trial value as a ``(paths, trials)`` array."""
     return np.asarray(value).reshape(n_paths, n)
 
 
@@ -2067,9 +2073,11 @@ def _path_gain(settings: InjectionSettings, layout: RasterLayout):
 
 
 def _neighbours(ctx: dict, cells: list):
-    """For trial ``t``: line ranges of the other injected trials of the
-    same recording (trials whose recordings share a data file, which may be
-    named by different files of a CYCLE-split recording)."""
+    """For trial ``t``: line ranges of the other injected trials of the same recording.
+
+    Those are trials whose recordings share a data file, which may be named by
+    different files of a CYCLE-split recording.
+    """
     files = {t: set(ctx["files"][t]) for t in cells}
 
     def ranges(t):
@@ -2402,7 +2410,7 @@ def inject_session(
 
 
 def _code_version() -> str:
-    """The package version."""
+    """Return the package version."""
     from .. import __version__
 
     return f"giant_python {__version__}"
@@ -2583,7 +2591,7 @@ def read_truth(path: Union[str, Path]) -> dict:
 
 
 def _grid_origin(alignment: Alignment) -> np.ndarray:
-    """What a registration adds to a sample's DMD position besides motion.
+    """Compute what a registration adds to a sample's DMD position besides motion.
 
     ``shift(l) = o(l) - (trim - 1) + maxshift - M(l)`` (see
     :func:`trial_geometry`); the constant part is ``maxshift - (trim - 1)``
@@ -2811,7 +2819,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _settings_from_args(args) -> Tuple[InjectionSettings, PlacementSettings]:
-    """Settings of ``inject``."""
+    """Build the settings of ``inject``."""
     settings = InjectionSettings(
         size_classes=tuple(args.sizes),
         class_weights=(

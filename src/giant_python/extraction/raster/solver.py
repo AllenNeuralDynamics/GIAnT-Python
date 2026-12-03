@@ -254,14 +254,14 @@ def _check_data(sub: Subproblem, mode: str = "fit") -> None:
 
 
 def _lstsq(h: np.ndarray, r: np.ndarray) -> np.ndarray:
-    """MATLAB ``h \\ r`` for a tall full-rank h."""
+    r"""MATLAB ``h \\ r`` for a tall full-rank h."""
     return np.linalg.lstsq(h, r, rcond=None)[0]
 
 
 class _Batch:
     """Subproblems padded to a common size, as torch tensors."""
 
-    def __init__(self, subs, params: SolverParams, opt: SolverOptions):
+    def __init__(self, subs, params: SolverParams, opt: SolverOptions) -> None:
         """Sizes, the sources' mask and the weights 1 / F."""
         self.subs, self.params, self.opt = subs, params, opt
         self.n = len(subs)
@@ -281,7 +281,7 @@ class _Batch:
         )
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
-        """An array on the fits' device, in their precision."""
+        """Put an array on the fits' device, in their precision."""
         return torch.as_tensor(a, dtype=self.dt, device=self.dev)
 
     def pixels_frames(self, arrays, fill: float) -> torch.Tensor:
@@ -324,7 +324,7 @@ class _Batch:
         return a.detach().to("cpu", torch.float64).numpy()
 
 
-def _note(info, name, fit, seconds):
+def _note(info, name, fit, seconds) -> None:
     """Record how a fit ended, per member."""
     for i, d in enumerate(info):
         d[name] = dict(
@@ -337,7 +337,7 @@ def _note(info, name, fit, seconds):
 
 
 def _debias(bt, z, h, b, k, s, info, name):
-    """The debias refit: the events found, refitted without their L1."""
+    """Run the debias refit: the events found, refitted without their L1."""
     p = bt.params
     free = s >= _EVENT_FLOOR
     s = torch.where(free, s, torch.zeros_like(s))
@@ -364,7 +364,7 @@ def _debias(bt, z, h, b, k, s, info, name):
 
 
 def _baseline_step(b, b_ext, data, sel, p, operators, info):
-    """The baseline after an activity fit, by ``p.baseline_mode``.
+    """Update the baseline after an activity fit, by ``p.baseline_mode``.
 
     ``data`` is ``(y, x_thr, h, finv)`` of one subproblem; ``b`` the
     current baseline, ``b_ext`` the external one (None in 'fit').
@@ -552,8 +552,10 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
 
 
 def _f0_image(base: list, frames) -> np.ndarray | None:
-    """Each channel's final baseline (pixels x frames) averaged over
-    ``frames`` (channels x pixels); None without frames."""
+    """Each channel's final baseline (pixels x frames) averaged over ``frames``.
+
+    The average is channels x pixels; None without frames.
+    """
     if frames is None:
         return None
     frames = np.asarray(frames, dtype=bool).ravel()
@@ -778,7 +780,7 @@ def conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
 def process_result(
     trial: TrialResult, params: SolverParams, discard: np.ndarray
 ) -> TrialActivity:
-    """A trial's activity traces (``processResult``).
+    """Compute a trial's activity traces (``processResult``).
 
     The denoised activity is the events convolved with the kernel (channel
     2 with its own); events, denoised activity and least squares are NaN

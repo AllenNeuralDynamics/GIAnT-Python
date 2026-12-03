@@ -287,7 +287,7 @@ class MultiRoiRegistrationParams:
                 raise ValueError(f"{name} must be an integer from 0 to 9")
 
     def to_matlab(self) -> dict:
-        """The parameters under GIAnT-MATLAB's ``align_params`` names."""
+        """Return the parameters under GIAnT-MATLAB's ``align_params`` names."""
         return {
             "alignHz": float(self.align_hz),
             "maxshift": float(self.maxshift),
@@ -899,7 +899,7 @@ class SiloParams:
         self.solver_params()
 
     def _check_spots(self) -> None:
-        """Checks of the spot annotation's settings."""
+        """Check the spot annotation's settings."""
         for name in ("spot_link_px", "spot_min_snr", "spot_compact_px"):
             _positive(name, getattr(self, name))
         _positive("spot_min_events", self.spot_min_events, integer=True)
@@ -985,7 +985,7 @@ class SiloParams:
         )
 
     def _check_localization(self) -> None:
-        """Checks of the localization options that their type cannot do."""
+        """Check the localization options in ways that their type cannot."""
         _choice(
             "localization_baseline",
             self.localization_baseline,
@@ -1012,16 +1012,20 @@ class SiloParams:
 
     @property
     def evidence_test(self) -> bool:
-        """Whether the evidence test runs (``min_source_snr`` or
-        ``min_source_event_rate`` above 0)."""
+        """Whether the evidence test runs.
+
+        It runs when ``min_source_snr`` or ``min_source_event_rate`` is above 0.
+        """
         return self.min_source_snr > 0 or self.min_source_event_rate > 0
 
     @property
     def evidence_judge_below(self) -> Optional[float]:
-        """Seed height below which the evidence test judges a source
-        (``peak_th + evidence_margin``); None judges every source: without
-        a margin, and with the null seed thresholds (their threshold and
-        scale are not the combined image's ``peak_th`` and robust SD)."""
+        """Seed height below which the evidence test judges a source.
+
+        That is ``peak_th + evidence_margin``; None judges every source: without
+        a margin, and with the null seed thresholds (their threshold and scale
+        are not the combined image's ``peak_th`` and robust SD).
+        """
         if self.evidence_margin is None or self.seed_acceptance != "image":
             return None
         return float(self.peak_th) + float(self.evidence_margin)
@@ -1032,8 +1036,10 @@ class SiloParams:
         return math.ceil(2 * self.d_xy)
 
     def plan_params(self):
-        """The plan stage's parameters
-        (:class:`~giant_python.extraction.raster.plan.PlanParams`)."""
+        """Build the plan stage's parameters.
+
+        A :class:`~giant_python.extraction.raster.plan.PlanParams`.
+        """
         from ..extraction.raster.plan import PlanParams
 
         return PlanParams(
@@ -1054,8 +1060,9 @@ class SiloParams:
         )
 
     def load_params(self):
-        """The trial loader's parameters
-        (:class:`~giant_python.extraction.raster.trial_data.TrialLoadParams`).
+        """Build the trial loader's parameters.
+
+        A :class:`~giant_python.extraction.raster.trial_data.TrialLoadParams`.
         """
         from ..extraction.raster.trial_data import TrialLoadParams
 
@@ -1068,8 +1075,9 @@ class SiloParams:
         )
 
     def solver_params(self):
-        """The subproblem solver's parameters
-        (:class:`~giant_python.extraction.raster.solver_setup.SolverParams`).
+        """Build the subproblem solver's parameters.
+
+        A :class:`~giant_python.extraction.raster.solver_setup.SolverParams`.
         """
         from ..extraction.raster.solver_setup import SolverParams
 
@@ -1096,16 +1104,19 @@ class SiloParams:
 
     @property
     def needs_network_baseline(self) -> bool:
-        """Whether a stage of the run reads the network's baselines
-        (localization, or the solver's baseline mode)."""
+        """Whether a stage of the run reads the network's baselines.
+
+        Localization, or the solver's baseline mode.
+        """
         return (
             self.localization_baseline == "network"
             or self.baseline_mode != "fit"
         )
 
     def localization_params(self, align_hz: float):
-        """The per-trial localization's parameters (a
-        :class:`~giant_python.extraction.raster.localization.RasterLocalizationParams`).
+        """Build the per-trial localization's parameters.
+
+        A :class:`~giant_python.extraction.raster.localization.RasterLocalizationParams`.
 
         Parameters
         ----------
@@ -1136,7 +1147,7 @@ class SiloParams:
         )
 
     def stage_settings(self, stage: str) -> dict:
-        """The settings one stage's outputs depend on.
+        """Collect the settings one stage's outputs depend on.
 
         Each stage records a hash of these (with its inputs' identities),
         so that a rerun keeps outputs made with the same settings.
@@ -1173,7 +1184,7 @@ class SiloParams:
         end_time: str = "",
         save_subproblems_dir: str = "",
     ) -> dict:
-        """The ``params`` struct that GIAnT-MATLAB's SILo saves.
+        """Build the ``params`` struct that GIAnT-MATLAB's SILo saves.
 
         Names, values and classes as in ``experiment_summary.h5``'s
         ``/params`` (and the trial table's
@@ -1524,8 +1535,10 @@ class SiloExecution:
                 raise ValueError(f"{name} must be a bool")
 
     def solver_options(self):
-        """The solver's options
-        (:class:`~giant_python.extraction.raster.solver.SolverOptions`)."""
+        """Build the solver's options.
+
+        A :class:`~giant_python.extraction.raster.solver.SolverOptions`.
+        """
         from ..extraction.raster.solver import SolverOptions
 
         return SolverOptions(

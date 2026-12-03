@@ -42,8 +42,10 @@ import numpy as np
 
 
 def selected_pixels(plan_path) -> tuple[np.ndarray, np.ndarray, tuple]:
-    """Rows and columns of a plan's selected-pixel list, and the frame
-    shape."""
+    """Read the rows and columns of a plan's selected-pixel list.
+
+    Also returns the frame shape.
+    """
     with h5py.File(plan_path, "r") as f:
         sel = f["sources/sel"][()].astype(bool)
     cols, rows = np.nonzero(sel.T)
@@ -51,7 +53,7 @@ def selected_pixels(plan_path) -> tuple[np.ndarray, np.ndarray, tuple]:
 
 
 def _attr(f: h5py.File, name: str):
-    """A file's attribute as a string (None if absent)."""
+    """Read a file's attribute as a string (None if absent)."""
     v = f.attrs.get(name)
     if v is None:
         return None
@@ -59,13 +61,15 @@ def _attr(f: h5py.File, name: str):
 
 
 def plan_file(work_dir, path: int) -> Path:
-    """The work folder's plan of a path."""
+    """Return the work folder's plan of a path."""
     return Path(work_dir) / "plan" / f"path{path}.h5"
 
 
 def plan_hash(plan_path) -> str:
-    """The plan's settings hash, which its results files record as
-    ``plan_hash``."""
+    """Read the plan's settings hash.
+
+    Its results files record it as ``plan_hash``.
+    """
     with h5py.File(plan_path, "r") as f:
         h = _attr(f, "settings_hash")
     if h is None:
@@ -74,8 +78,10 @@ def plan_hash(plan_path) -> str:
 
 
 def current_results(files, plan: str) -> list:
-    """The results files of one trial-path that belong to the plan with
-    settings hash ``plan``, as SILo's collect stage selects them.
+    """Select the results files of one trial-path that belong to the plan.
+
+    The plan is the one with settings hash ``plan``; files are selected as
+    SILo's collect stage selects them.
 
     Files of other plans are left out. The rest must come from one solve
     (one ``solve_science``, ``solve_settings`` and ``container_hash``, as
@@ -111,9 +117,11 @@ def current_results(files, plan: str) -> list:
 
 
 def _n_subproblems(path, f: h5py.File, n_sub):
-    """The trial's number of subproblems as the file records it (or
-    ``n_sub`` if it does not), checked against ``n_sub`` from its other
-    files."""
+    """Read the trial's number of subproblems as the file records it.
+
+    Or ``n_sub`` if it does not; checked against ``n_sub`` from its other
+    files.
+    """
     ns = f.attrs.get("n_subproblems")
     if ns is None:
         return n_sub
@@ -127,8 +135,11 @@ def _n_subproblems(path, f: h5py.File, n_sub):
 
 
 def _subproblem_gains(path, k: int, g: h5py.Group):
-    """A subproblem's pixels and gains (``baseline_step.gain`` of its
-    ``info`` record), checked as :func:`trial_gains` describes."""
+    """Read a subproblem's pixels and gains.
+
+    The gains are ``baseline_step.gain`` of its ``info`` record, checked as
+    :func:`trial_gains` describes.
+    """
     step = json.loads(g.attrs["info"]).get("baseline_step")
     if not step or "gain" not in step:
         raise ValueError(
@@ -218,10 +229,12 @@ def trial_gains(results_files) -> tuple[np.ndarray, np.ndarray]:
 
 
 def results_files(work_dir, path: int, trial: int) -> list:
-    """A trial-path's results files (``trial`` zero-based) of the work
-    folder's current plan: ``path<d>_trial<tttt>.h5`` and its ``_s...``
-    shards, selected as SILo's collect stage does
-    (:func:`current_results`)."""
+    """Find a trial-path's results files of the work folder's current plan.
+
+    ``trial`` is zero-based. The files are ``path<d>_trial<tttt>.h5`` and its
+    ``_s...`` shards, selected as SILo's collect stage does
+    (:func:`current_results`).
+    """
     d = Path(work_dir) / "results"
     stem = f"path{path}_trial{trial + 1:04d}"
     files = sorted(
@@ -239,9 +252,11 @@ _ID_KEYS = ("name", "size", "mtime_ns")
 
 
 def recorded_baseline(files):
-    """The baseline file a trial-path's results files record as fitted
-    against (``network_baseline``: its name, size and modification time),
-    or None. The files are of one solve, so they record the same file."""
+    """Return the baseline file a trial-path's results files record as fitted against.
+
+    That is ``network_baseline``: its name, size and modification time; or
+    None. The files are of one solve, so they record the same file.
+    """
     for path in files:
         with h5py.File(path, "r") as f:
             v = _attr(f, "network_baseline")
@@ -251,8 +266,9 @@ def recorded_baseline(files):
 
 
 def check_gain_baselines(work_dir, path: int, baselines) -> None:
-    """Check that every trial's gains were fitted against the baseline file
-    that its network F0 image is made from.
+    """Check that every trial's gains were fitted against the right baseline file.
+
+    That is, the baseline file that its network F0 image is made from.
 
     Parameters
     ----------

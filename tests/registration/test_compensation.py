@@ -15,8 +15,8 @@ from giant_python.registration.sources import make_source
 from .synthetic import make_layout, online_offsets, write_recording
 
 
-def test_dmd_y_leads_header_switches():
-    """y switches 2 lines early, 6 with x, never before the last switch."""
+def test_dmd_y_leads_header_switches() -> None:
+    """Y switches 2 lines early, 6 with x, never before the last switch."""
     x = np.array([0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2])
     y = np.array([0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 5, 5, 7, 7])
     sw = np.flatnonzero((np.diff(x) != 0) | (np.diff(y) != 0)) + 2
@@ -45,7 +45,7 @@ def online_recording(tmp_path_factory):
     return layout, online, truth
 
 
-def test_line_offsets_reproduce_dmd_timing(online_recording):
+def test_line_offsets_reproduce_dmd_timing(online_recording) -> None:
     """Headers decode, y_eff equals the generator's DMD y."""
     layout, (x, y, y_dmd), _ = online_recording
     off = line_offsets(layout, (1, layout.total_lines))
@@ -85,7 +85,7 @@ def frames_reference(layout, former_samples, offsets, times, dt, box):
     return num, den
 
 
-def test_compensated_frames_match_definition(online_recording):
+def test_compensated_frames_match_definition(online_recording) -> None:
     """Each sample moves by its line's offset minus the frame's."""
     from giant_python.io.slap2_raster import read_raster_samples
     from giant_python.registration.frames import FrameFormer
@@ -149,7 +149,7 @@ def total_motion_error(res, adata, truth, header):
 
 def test_compensated_registration_recovers_motion(
     online_recording, tmp_path, monkeypatch
-):
+) -> None:
     """Total motion follows the truth with compensation, not without."""
     from giant_python.io.hdf5 import load_struct_h5
 
@@ -178,7 +178,7 @@ def test_compensated_registration_recovers_motion(
     assert errors[True] < errors[False] / 3
 
 
-def test_compensation_on_cuda_matches_cpu(online_recording):
+def test_compensation_on_cuda_matches_cpu(online_recording) -> None:
     """Compensated frames agree on CUDA and CPU (skipped without a GPU)."""
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")

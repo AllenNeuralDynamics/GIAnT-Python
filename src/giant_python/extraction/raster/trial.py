@@ -34,8 +34,10 @@ from .localization import (
 
 
 def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
-    """MATLAB ``medfilt1(x, n)``: zero padding; for even n the median of
-    ``x(k - n/2 : k + n/2 - 1)``."""
+    """MATLAB ``medfilt1(x, n)``: zero padding.
+
+    For even n, the median of ``x(k - n/2 : k + n/2 - 1)``.
+    """
     lo = n // 2 if n % 2 == 0 else (n - 1) // 2
     hi = n - 1 - lo
     xp = np.concatenate([np.zeros(lo), x, np.zeros(hi)])
@@ -172,8 +174,10 @@ def half_mean_images(
 
 
 def _channel_means(stack: np.ndarray, nan_thresh: float) -> tuple:
-    """The mean image of each channel (NaN ignored) and the pixels missing
-    in more than ``nan_thresh`` of the frames, averaged over channels.
+    """Compute the mean image of each channel (NaN ignored) and the pixels missing.
+
+    The pixels missing are those missing in more than ``nan_thresh`` of the
+    frames, averaged over channels.
 
     ``np.nanmean(stack, axis=0)`` and ``np.isnan(stack).mean(axis=(0, 1))``
     one channel at a time: the same values (the frames are summed in the

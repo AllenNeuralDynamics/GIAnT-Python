@@ -1,5 +1,7 @@
-"""Tests of SILo's summaries in GIAnT-MATLAB's schema
-(saveExperimentSummaryH5, savePerTrialSummaryH5)."""
+"""Tests of SILo's summaries in GIAnT-MATLAB's schema.
+
+saveExperimentSummaryH5, savePerTrialSummaryH5.
+"""
 
 import h5py
 import numpy as np
@@ -31,7 +33,7 @@ SHIFTS = np.array([[np.nan, np.nan], [0.0, 0.0], [1.0, -2.0]])
 
 
 def make_plan():
-    """A plan of four sources on a 14 x 18 frame, three trials."""
+    """Build a plan of four sources on a 14 x 18 frame, three trials."""
     rng = np.random.default_rng(0)
     rows, cols = np.array([3, 4, 9, 10]), np.array([3, 5, 12, 15])
     sel = np.zeros((H, W), bool)
@@ -79,7 +81,7 @@ def make_plan():
 
 
 def outcome(t, n_px, extracted=True):
-    """A trial's outcome with distinct values per source and channel."""
+    """Build a trial's outcome with distinct values per source and channel."""
     n = FRAMES[t]
     rng = np.random.default_rng(t)
     rec = TrialRecord(
@@ -107,7 +109,7 @@ def outcome(t, n_px, extracted=True):
 
 
 def alignment(t):
-    """A registration record with 5 registered frames over the trial."""
+    """Build a registration record with 5 registered frames over the trial."""
     ds = np.linspace(100 * t + 1, 100 * t + 1 + FRAMES[t] * 8, 5)
     return AlignmentRecord(
         ds_frames=ds,
@@ -160,7 +162,7 @@ def sizes(path):
     out = {}
     with h5py.File(path, "r") as f:
 
-        def visit(name, obj):
+        def visit(name, obj) -> None:
             """Record a dataset."""
             if isinstance(obj, h5py.Dataset):
                 out[name] = (
@@ -173,7 +175,7 @@ def sizes(path):
     return out
 
 
-def test_experiment_summary_schema(written):
+def test_experiment_summary_schema(written) -> None:
     """Names, MATLAB sizes and classes of saveExperimentSummaryH5."""
     exp, _, _ = written
     s = sizes(exp)
@@ -216,9 +218,11 @@ def test_experiment_summary_schema(written):
     assert {k: v for k, v in s.items() if k not in params} == want
 
 
-def test_experiment_summary_values(written):
-    """Traces at their trials' frames in file channel order; kept sources
-    only; frame records; ROI traces reordered; profiles averaged."""
+def test_experiment_summary_values(written) -> None:
+    """Traces at their trials' frames in file channel order.
+
+    Kept sources only; frame records; ROI traces reordered; profiles averaged.
+    """
     exp, _, result = written
     e = load_struct_h5(exp)["Path1"]
     o1, o2 = result.trials[1], result.trials[2]()
@@ -285,7 +289,7 @@ def test_experiment_summary_values(written):
     )
 
 
-def test_per_trial_summary(written):
+def test_per_trial_summary(written) -> None:
     """Per-trial images, peaks in the consensus frame, footprints."""
     _, per, result = written
     s = sizes(per)
@@ -334,9 +338,11 @@ def test_per_trial_summary(written):
     assert (coords[:, :, 0] == 0).all() and np.isnan(coords[0, :, 1:]).all()
 
 
-def test_short_trial_and_no_peaks(tmp_path):
-    """A trial loaded but not extracted adds frames, no sources; without
-    per-trial peaks the peak fields are left out."""
+def test_short_trial_and_no_peaks(tmp_path) -> None:
+    """A trial loaded but not extracted adds frames, no sources.
+
+    Without per-trial peaks the peak fields are left out.
+    """
     plan = make_plan()
     result = PathResult(
         plan=plan,
@@ -361,9 +367,11 @@ def test_short_trial_and_no_peaks(tmp_path):
     assert "sources" not in p
 
 
-def test_trial_without_sources_is_nan(tmp_path):
-    """Frames of a trial loaded but not extracted are NaN in the sources'
-    traces when other trials have sources."""
+def test_trial_without_sources_is_nan(tmp_path) -> None:
+    """Frames of a trial loaded but not extracted are NaN in the sources' traces.
+
+    When other trials have sources.
+    """
     plan = make_plan()
     result = PathResult(
         plan=plan,
@@ -385,7 +393,7 @@ def test_trial_without_sources_is_nan(tmp_path):
     assert np.isnan(snr[1]).all()
 
 
-def test_nearest_interpolation():
+def test_nearest_interpolation() -> None:
     """MATLAB's interp1 'nearest' with 'extrap': ties go right."""
     ds = np.array([1.0, 5.0, 9.0])
     v = np.array([10.0, 20.0, 30.0])
@@ -395,10 +403,12 @@ def test_nearest_interpolation():
     np.testing.assert_array_equal(_nearest(ds[:1], v[:1], [0, 4]), [10, 10])
 
 
-def test_evidence_test_removes_weak_sources(tmp_path):
-    """With min_snr the sources whose SNR averaged over trials is below it
-    are removed with the kinetics test's, and marked in the summary; the
-    SNR of a source without one (NaN) does not judge it."""
+def test_evidence_test_removes_weak_sources(tmp_path) -> None:
+    """With min_snr the sources whose SNR averaged over trials is below it are removed.
+
+    They are removed with the kinetics test's, and marked in the summary; the
+    SNR of a source without one (NaN) does not judge it.
+    """
     plan = make_plan()
     result = PathResult(
         plan=plan,
@@ -419,10 +429,12 @@ def test_evidence_test_removes_weak_sources(tmp_path):
     assert off.weak is None and off.keep.all()
 
 
-def test_evidence_test_event_rate(tmp_path):
-    """min_event_rate compares each source's kinetics events per minute of
-    its frames with the rate, and the summary records the rejected
-    sources' rates."""
+def test_evidence_test_event_rate(tmp_path) -> None:
+    """min_event_rate compares each source's kinetics events per minute with the rate.
+
+    Events per minute of its frames; the summary records the rejected
+    sources' rates.
+    """
     plan = make_plan()
     result = PathResult(
         plan=plan,
@@ -442,9 +454,11 @@ def test_evidence_test_event_rate(tmp_path):
     np.testing.assert_array_equal(kin.weak, kin.n_events == 0)
 
 
-def test_evidence_test_judges_weak_seeds_only():
-    """With judge_below the evidence test judges only the sources whose
-    seed height in the plan's combined image is below it."""
+def test_evidence_test_judges_weak_seeds_only() -> None:
+    """With judge_below the evidence test judges only the sources seeded below it.
+
+    The sources whose seed height in the plan's combined image is below it.
+    """
     from giant_python.extraction.raster.seeding import seed_heights
 
     plan = make_plan()
@@ -466,9 +480,11 @@ def test_evidence_test_judges_weak_seeds_only():
     assert every.weak.all() and every.seed_height is None
 
 
-def test_evidence_events_skipped_without_counts():
-    """The event criterion judges nothing when the kinetics test cannot
-    count events (decay under 3 frames); the SNR criterion still does."""
+def test_evidence_events_skipped_without_counts() -> None:
+    """The event criterion judges nothing when the kinetics test cannot count events.
+
+    Decay under 3 frames; the SNR criterion still does.
+    """
     plan = make_plan()
     result = PathResult(
         plan=plan,

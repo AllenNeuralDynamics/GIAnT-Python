@@ -53,8 +53,10 @@ def _stack_bins(bins: list, n_idx: int) -> np.ndarray:
 
 
 def bin_members(idx, shape) -> np.ndarray:
-    """``(n_space, 4)`` compact positions of the four pixels of every
-    2 x 2 bin whose pixels are all in the index (bins in raster order).
+    """``(n_space, 4)`` compact positions of the four pixels of every 2 x 2 bin.
+
+    Only bins whose pixels are all in the index are included (bins in raster
+    order).
 
     Parameters
     ----------
@@ -73,14 +75,18 @@ def bin_members(idx, shape) -> np.ndarray:
 
 
 def _binned(full: np.ndarray, members: np.ndarray) -> np.ndarray:
-    """2 x 2 bin means ``(n_bins, n_space)`` of compact time bins
-    ``(n_bins, n_idx)`` (NaN unless all four pixels are present)."""
+    """2 x 2 bin means ``(n_bins, n_space)`` of compact time bins ``(n_bins, n_idx)``.
+
+    NaN unless all four pixels are present.
+    """
     return full[:, members].mean(-1)
 
 
 def _bin_sigma(bin_var: np.ndarray, members: np.ndarray):
-    """Photon-noise SD of each 2 x 2 bin's mean ``(n_space,)`` from its
-    pixels' shares (:func:`.maps.bin_var8`)."""
+    """Photon-noise SD of each 2 x 2 bin's mean ``(n_space,)``.
+
+    From its pixels' shares (:func:`.maps.bin_var8`).
+    """
     return np.sqrt(bin_var[members].sum(-1) / 16)
 
 
@@ -164,7 +170,7 @@ def regression_weights(y: np.ndarray, u: np.ndarray) -> np.ndarray:
 
 
 def _empty(c: int, nb: int, n_idx: int, k: int) -> dict:
-    """Outputs of a trial without enough data (NaN)."""
+    """Build the outputs of a trial without enough data (NaN)."""
     nan = np.full((c, k), np.nan)
     return {
         "time_courses": np.full((c, k, nb), np.nan),
@@ -205,7 +211,7 @@ def _channel(out, ch, full, idx, shape, sigma8, bin_var, k) -> None:
 
 
 def shared_modes(bins, idx, shape, sigma8, bin_var, k=N_COMPONENTS) -> dict:
-    """The trial's top shared modes per channel.
+    """Compute the trial's top shared modes per channel.
 
     Parameters
     ----------

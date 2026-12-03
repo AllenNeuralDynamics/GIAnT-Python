@@ -1,6 +1,6 @@
-"""``giant spine export-html``: one self-contained page of a
-``spine_summary`` file, for reading away from the data (a private web page,
-a file to send).
+"""``giant spine export-html``: one self-contained page of a ``spine_summary`` file.
+
+For reading away from the data (a private web page, a file to send).
 
 The page is the viewer's own (:mod:`.server`'s ``page.html``) with the data
 embedded, gzip-compressed and base64-encoded: per path the sources' sizes,
@@ -31,8 +31,7 @@ _PREFER = ("f0_gain", "f0_net", "f0_silo_ch1", "mean_ch1")
 
 
 def field_key(n: int, image: str, trial: int, view: str, vs: str) -> str:
-    """Key of a field image in the page's data (as the page's
-    ``fieldKey``)."""
+    """Key of a field image in the page's data (as the page's ``fieldKey``)."""
     if view == "activity":
         return f"{n}||-1|activity|"
     v = vs if view == "change" and trial >= 0 else ""
@@ -69,9 +68,11 @@ def _pack_layer(a: np.ndarray, lo=None, hi=None) -> dict:
 
 
 def pack(arr: np.ndarray, kind: str) -> dict:
-    """An array ``(layers, ...)`` for the page: ``kind`` 'image' (one
-    layer, percentile range), 'change' (relative change and brightness)
-    or 'activity' (z, -5 to 30)."""
+    """Pack an array ``(layers, ...)`` for the page.
+
+    ``kind`` 'image' (one layer, percentile range), 'change' (relative
+    change and brightness) or 'activity' (z, -5 to 30).
+    """
     arr = np.asarray(arr, np.float32)
     if kind == "change":
         layers = [_pack_layer(arr[0], -0.5, 0.5), _pack_layer(arr[1], 0, 1)]
@@ -83,9 +84,11 @@ def pack(arr: np.ndarray, kind: str) -> dict:
 
 
 def primary_image(names, recorded: str | None = None) -> str | None:
-    """The image the table leads with (the viewer's default): the
-    summary's own default (``recorded``, its ``primary_image``) when it has
-    sizes for it, else the first of the preferred images."""
+    """Choose the image the table leads with (the viewer's default).
+
+    The summary's own default (``recorded``, its ``primary_image``) when it
+    has sizes for it, else the first of the preferred images.
+    """
     if recorded and recorded in names:
         return recorded
     for nm in _PREFER:
@@ -95,17 +98,21 @@ def primary_image(names, recorded: str | None = None) -> str | None:
 
 
 def pick_sources(src: dict, image: str | None, top: int) -> list:
-    """Source indices for the crops: the marked ones and ``top`` more:
-    the calls of ``image`` first, then the smallest q over its step, brief
+    """Source indices for the crops: the marked ones and ``top`` more.
+
+    The calls of ``image`` first, then the smallest q over its step, brief
     and beyond-trend tests; ties (q at the floor of the permutations) go
-    to the larger statistic among the tests that give that q."""
+    to the larger statistic among the tests that give that q.
+    """
     picked = [int(k) for k in src.get("marks", {}).get("by_source", {})]
     tr = src.get("trends", {}).get(image) if image else None
     if tr and top > 0:
 
         def arr(key, missing):
-            """A per-source list as floats, None and NaN as ``missing``
-            (infinite statistics stay infinite)."""
+            """Return a per-source list as floats, None and NaN as ``missing``.
+
+            Infinite statistics stay infinite.
+            """
             v = np.array([np.nan if x is None else x for x in tr[key]], float)
             return np.where(np.isnan(v), missing, v)
 
@@ -133,7 +140,7 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
 
 
 def _select_paths(available: dict, paths, product) -> dict:
-    """The requested paths of a summary (ValueError for one it lacks)."""
+    """Select the requested paths of a summary (ValueError for one it lacks)."""
     unknown = [n for n in paths if n not in available]
     if unknown:
         raise ValueError(
@@ -145,16 +152,21 @@ def _select_paths(available: dict, paths, product) -> dict:
 
 
 def _crop_images(names: list, crop_images) -> list:
-    """The images a path's crops are made in: those asked for that the path
-    has (none of them: no crops), else its F0 images, else all."""
+    """Choose the images a path's crops are made in.
+
+    Those asked for that the path has (none of them: no crops), else its F0
+    images, else all.
+    """
     if crop_images:
         return [x for x in crop_images if x in names]
     return [x for x in names if x.startswith("f0")] or names
 
 
-def _check_choices(store, paths: dict, sources, crop_images, product):
-    """Refuse source numbers and crop images that none of the chosen paths
-    has (ValueError), rather than writing a page without them."""
+def _check_choices(store, paths: dict, sources, crop_images, product) -> None:
+    """Refuse source numbers and crop images that none of the chosen paths has.
+
+    Raises ValueError, rather than writing a page without them.
+    """
     name = Path(product).name
     if crop_images:
         have = {x["name"] for info in paths.values() for x in info["images"]}

@@ -55,7 +55,7 @@ class Slap2Reader(Protocol):
     lineSuperPixelIDs: Any
     lineFastZIdxs: Any
 
-    def getLineData(self, line_indices, cycle_indices, channels=None):
+    def getLineData(self, line_indices, cycle_indices, channels=None) -> None:
         """Read a batch using the vendor reader's unchanged contract."""
 
 
@@ -128,7 +128,7 @@ def _mcos_property_sets(blob: bytes, start: int, end: int) -> list:
 
 
 def _mcos_object_properties(h, object_id: int) -> dict:
-    """Saved properties of one MCOS object of an open v7.3 MAT file.
+    """Read the saved properties of one MCOS object of an open v7.3 MAT file.
 
     The ``FileWrapper__`` blob (first cell of ``#subsystem#/MCOS``) holds a
     string table and segments for classes, objects and property sets; each
@@ -183,7 +183,7 @@ def _wall_clock_ms(ms: float, tz: str):
 
 
 def _text(value) -> str:
-    """A MATLAB char array (uint16 codes) or string as ``str``."""
+    """Convert a MATLAB char array (uint16 codes) or string to ``str``."""
     if isinstance(value, np.ndarray):
         return "".join(map(chr, value.ravel())) if value.size else ""
     return str(value)
@@ -192,7 +192,7 @@ def _text(value) -> str:
 def read_mat_datetime_ms(
     path: Union[str, Path], name: str, offset_ms: float = 0.0
 ):
-    """A MATLAB ``datetime`` saved in a v7.3 MAT file, as wall-clock ms.
+    """Read a MATLAB ``datetime`` saved in a v7.3 MAT file, as wall-clock ms.
 
     MATLAB stores a ``datetime`` as an MCOS object whose ``data`` property is
     milliseconds since 1970-01-01 (a complex double: whole and fractional

@@ -418,7 +418,7 @@ def check_inputs(
 
 
 def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """The image SiLo seeds in: scaled, minus its 5x5 NaN-median."""
+    """Compute the image SiLo seeds in: scaled, minus its 5x5 NaN-median."""
     s = np.array(act_im, dtype=np.float64)
     top = np.nanmax(s) if np.isfinite(s).any() else np.nan
     if top > 0:
@@ -430,10 +430,12 @@ def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
 
 
 def _left_out(shape2d, find_peaks: bool, reason) -> RasterLocalization:
-    """The localization of a trial left out of seeding: no valid pixels, a
-    NaN activity image (as a trial without valid pixels; SILo's valid trials
-    then leave it out). Used when the bootstrap null cannot be measured, e.g.
-    for a trial of a single frame."""
+    """Build the localization of a trial left out of seeding.
+
+    No valid pixels, a NaN activity image (as a trial without valid pixels;
+    SILo's valid trials then leave it out). Used when the bootstrap null cannot
+    be measured, e.g. for a trial of a single frame.
+    """
     warnings.warn(f"Trial left out of localization: {reason}")
     empty = np.full(shape2d, np.nan)
     peaks = np.zeros((0, 4)) if find_peaks else None

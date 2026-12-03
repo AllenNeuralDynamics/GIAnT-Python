@@ -88,7 +88,7 @@ CHUNK_PIXELS = 16
 
 
 def _jsonable(value):
-    """A value as JSON types: NumPy to Python, dataclasses to dicts."""
+    """Convert a value to JSON types: NumPy to Python, dataclasses to dicts."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         value = dataclasses.asdict(value)
     if isinstance(value, dict):
@@ -476,7 +476,7 @@ def write_container(
     return path
 
 
-def _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts):
+def _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts) -> None:
     """Create the empty, resizable datasets of the network's baseline."""
     g = f.create_group("baseline")
     kwargs = {}
@@ -536,7 +536,7 @@ def _check_format(f) -> None:
 
 
 def _split(flat: np.ndarray, offsets: np.ndarray) -> list:
-    """The index lists of concatenated lists and their offsets."""
+    """Split concatenated lists into index lists by their offsets."""
     return [
         flat[a:b].astype(np.int64) for a, b in zip(offsets[:-1], offsets[1:])
     ]

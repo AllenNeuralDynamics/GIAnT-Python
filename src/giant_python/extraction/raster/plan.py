@@ -51,8 +51,6 @@ from .alignment import (
 )
 from .localization import nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
-from .solver_setup import Subproblem
-from .trial_data import RigidShift
 from .seeding import (
     SEED_ACCEPTANCE,
     SEEDING_METHODS,
@@ -61,6 +59,8 @@ from .seeding import (
     select_source_pixels,
     sources_from_seeds,
 )
+from .solver_setup import Subproblem
+from .trial_data import RigidShift
 
 ALIGNMENT_MODES = ("rigid", "affine", "patchwise")
 PLAN_FORMAT = "giant-python extraction plan"
@@ -241,9 +241,10 @@ class TrialImages:
 
     @classmethod
     def from_localization(cls, localization, trial) -> "TrialImages":
-        """From the two results of
-        :func:`~giant_python.extraction.raster.trial.localize_trial` (with
-        the bootstrap null's images, when the localization drew them)."""
+        """From the two results of :func:`~giant_python.extraction.raster.trial.localize_trial`.
+
+        With the bootstrap null's images, when the localization drew them.
+        """
         return cls(
             trial.mean_im,
             localization.act_im,
@@ -286,7 +287,7 @@ class SubproblemGroup:
         finv: np.ndarray,
         baseline: Optional[np.ndarray] = None,
     ) -> Subproblem:
-        """The group's subproblem in one trial.
+        """Build the group's subproblem in one trial.
 
         Parameters
         ----------
@@ -318,7 +319,7 @@ class SubproblemGroup:
 
 
 def loader_warp(warp: TrialWarp, trial: int):
-    """A trial's across-trial map in the form the trial loader takes.
+    """Return a trial's across-trial map in the form the trial loader takes.
 
     Parameters
     ----------
@@ -354,8 +355,10 @@ def loader_warp(warp: TrialWarp, trial: int):
 
 
 def _matlab_order_labels(zones: np.ndarray) -> tuple[np.ndarray, int]:
-    """4-connected components numbered as MATLAB's ``bwconncomp(z, 4)``: by
-    their first pixel in column-major order (labels from 1)."""
+    """4-connected components numbered as MATLAB's ``bwconncomp(z, 4)``.
+
+    By their first pixel in column-major order (labels from 1).
+    """
     labels, n = ndimage.label(zones.T)
     flat = labels.ravel()  # column-major order of zones
     _, first = np.unique(flat, return_index=True)
@@ -368,7 +371,7 @@ def _matlab_order_labels(zones: np.ndarray) -> tuple[np.ndarray, int]:
 def _group_pixels(
     rows: np.ndarray, cols: np.ndarray, sel: np.ndarray, nhood: np.ndarray
 ) -> tuple[np.ndarray, int, int]:
-    """A group's selected pixels (cropped) and the crop's origin.
+    """Find a group's selected pixels (cropped) and the crop's origin.
 
     The disks of ``nhood`` around the group's sources, within ``sel``.
     """
@@ -580,14 +583,18 @@ class ExtractionPlan:
         return np.flatnonzero(self.warp.aligned)
 
     def selected_pixels(self) -> tuple[np.ndarray, np.ndarray]:
-        """Rows and columns of the selected-pixel list (the order of
-        MATLAB's ``find(selPix)``: column by column)."""
+        """Rows and columns of the selected-pixel list.
+
+        In the order of MATLAB's ``find(selPix)``: column by column.
+        """
         cols, rows = np.nonzero(self.sel.T)
         return rows, cols
 
     def source_mask(self, source: int) -> np.ndarray:
-        """One source's selected pixels as a map (a slice of MATLAB's
-        ``selPix``)."""
+        """One source's selected pixels as a map.
+
+        A slice of MATLAB's ``selPix``.
+        """
         rows, cols = self.selected_pixels()
         mask = np.zeros(self.shape, bool)
         index = self.source_pixels[source]
@@ -596,8 +603,10 @@ class ExtractionPlan:
 
 
 def _canvas(trials: Sequence, keep: np.ndarray):
-    """The trials' mean and activity images on one canvas (top left),
-    NaN elsewhere and for trials that are not kept."""
+    """Place the trials' mean and activity images on one canvas (top left).
+
+    NaN elsewhere and for trials that are not kept.
+    """
     kept = [t for t, k in zip(trials, keep) if k]
     h = max(max(t.mean_im.shape[0], t.act_im.shape[0]) for t in kept)
     w = max(max(t.mean_im.shape[1], t.act_im.shape[1]) for t in kept)
@@ -637,7 +646,7 @@ def _valid_trials(corr, act_aligned, max_corr_thresh):
 def combined_activity_image(
     act_aligned: np.ndarray, nan_thresh: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The image sources are seeded in, from aligned activity images.
+    """Combine aligned activity images into the image sources are seeded in.
 
     The mean over the trials (NaN where any is NaN), scaled so that its
     maximum is between 10 and 100, minus its 5 x 5 NaN-median.
@@ -672,7 +681,7 @@ def combined_activity_image(
 def combined_null_image(
     null_aligned: np.ndarray, act_aligned: np.ndarray, nan_thresh: float
 ) -> np.ndarray:
-    """The combined activity image's null, combined as the image itself.
+    """Build the combined activity image's null, combined as the image itself.
 
     Each draw's null images of the trials (aligned like the activity
     images) are averaged, scaled by the factor that scaled the combined
@@ -707,9 +716,11 @@ def combined_null_image(
 
 
 def _aligned_nulls(trials, valid, warp, shape, refined) -> np.ndarray:
-    """The valid trials' null images in the consensus frame,
-    ``(trials, draws, rows, cols)``, placed and warped as the activity
-    images."""
+    """Place the valid trials' null images in the consensus frame.
+
+    Shape ``(trials, draws, rows, cols)``, placed and warped as the activity
+    images.
+    """
     nulls = []
     for t in valid:
         im = trials[t].null_im if trials[t] is not None else None
@@ -748,8 +759,10 @@ _PLAN_FIELDS_ADDED = {
 
 
 def _saved_params(text: str) -> dict:
-    """A plan file's saved PlanParams; fields it predates get the values
-    it was made with, not today's defaults."""
+    """Read a plan file's saved PlanParams.
+
+    Fields it predates get the values it was made with, not today's defaults.
+    """
     saved = json.loads(text)
     for name, before in _PLAN_FIELDS_ADDED.items():
         saved.setdefault(name, before)
@@ -757,7 +770,7 @@ def _saved_params(text: str) -> dict:
 
 
 def _soma_canvas(soma_mask, shape, warp=None, trial=None) -> np.ndarray:
-    """The soma mask on the consensus canvas (top left).
+    """Place the soma mask on the consensus canvas (top left).
 
     With ``trial``, the mask is in that trial's registered image and is
     moved into the consensus frame through the trial's map.
@@ -782,9 +795,11 @@ def _soma_canvas(soma_mask, shape, warp=None, trial=None) -> np.ndarray:
 
 
 def _canvas_halves(trials: Sequence, keep: np.ndarray, shape) -> np.ndarray:
-    """The kept trials' half images summed over channels, on the canvas
-    (MATLAB's ``Mhalves``: ``(trials, 2, rows, cols)``); NaN for trials
-    without them."""
+    """Sum the kept trials' half images over channels, on the canvas.
+
+    MATLAB's ``Mhalves``: ``(trials, 2, rows, cols)``; NaN for trials without
+    them.
+    """
     out = np.full((len(trials), 2) + tuple(shape), np.nan)
     for k, trial in enumerate(trials):
         if not keep[k] or trial is None or trial.half_ims is None:
@@ -804,10 +819,11 @@ def refine_alignment(
     params: PlanParams,
     halves: np.ndarray | None = None,
 ):
-    """Refine the rigid alignment of the valid trials (``SILo.m`` after the
-    rigid fit): affine maps or patchwise fields, groupwise. Trials that are
-    aligned but not valid keep their shift (as a field: the shift at every
-    centre).
+    """Refine the rigid alignment of the valid trials.
+
+    ``SILo.m`` after the rigid fit: affine maps or patchwise fields, groupwise.
+    Trials that are aligned but not valid keep their shift (as a field: the
+    shift at every centre).
 
     Parameters
     ----------
@@ -1091,7 +1107,7 @@ def _ragged(lists: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _unragged(flat: np.ndarray, ptr: np.ndarray) -> list:
-    """The lists of :func:`_ragged`."""
+    """Split the output of :func:`_ragged` back into its lists."""
     flat = np.asarray(flat, dtype=np.int64)
     return [flat[a:b] for a, b in zip(ptr[:-1], ptr[1:])]
 
@@ -1211,7 +1227,7 @@ def write_plan(
 
 
 def _read_groups(gr, rows, cols, src_rows, src_cols) -> list:
-    """The subproblem groups of a plan file."""
+    """Read the subproblem groups of a plan file."""
     sources = _unragged(gr["source_index"][()], gr["source_ptr"][()])
     pixels = _unragged(gr["pixel_index"][()], gr["pixel_ptr"][()])
     groups = []

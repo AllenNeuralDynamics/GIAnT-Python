@@ -96,7 +96,7 @@ def random_frame(rng, h=18, w=23, frac=0.4):
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_correlation_map_matches_matlab_loop(dtype):
+def test_correlation_map_matches_matlab_loop(dtype) -> None:
     """Weighted NCC equals the MATLAB loop at every shift."""
     rng = np.random.default_rng(0)
     frame, fresh, template = random_frame(rng)
@@ -117,7 +117,7 @@ def test_correlation_map_matches_matlab_loop(dtype):
     np.testing.assert_allclose(got, want, atol=tol)
 
 
-def test_match_recovers_shift_with_subpixel_sign():
+def test_match_recovers_shift_with_subpixel_sign() -> None:
     """A template shifted by (+1, -2) gives motion (-1, +2), MATLAB's sign."""
     rng = np.random.default_rng(1)
     frame, fresh, template = random_frame(rng, frac=0.0)
@@ -137,7 +137,7 @@ def test_match_recovers_shift_with_subpixel_sign():
     assert peak[0] > 0.9
 
 
-def test_frame_without_valid_samples_has_nan_motion():
+def test_frame_without_valid_samples_has_nan_motion() -> None:
     """An undefined correlation map gives NaN motion, not a search edge.
 
     The other frame of the batch is unaffected, and ``match`` raises.
@@ -168,9 +168,12 @@ def test_frame_without_valid_samples_has_nan_motion():
         match(frames, weights, *args)
 
 
-def test_motion_failed_needs_two_frames_with_motion():
-    """Missing frames are left out of the SD; a trial of several frames
-    with fewer than two with motion fails (SILo cannot interpolate it)."""
+def test_motion_failed_needs_two_frames_with_motion() -> None:
+    """Missing frames are left out of the SD.
+
+    A trial of several frames with fewer than two with motion fails (SILo
+    cannot interpolate it).
+    """
     from giant_python.registration.multiroi import motion_failed
 
     nan = np.nan
@@ -188,7 +191,7 @@ def test_motion_failed_needs_two_frames_with_motion():
 @pytest.mark.parametrize(
     "mr,mc", [(0.0, 0.0), (0.3, -0.7), (-1.25, 2.5), (3.0, -0.4), (30, 2)]
 )
-def test_interp_frame_matches_matlab(mr, mc):
+def test_interp_frame_matches_matlab(mr, mc) -> None:
     """Resampling equals interpFrame, including NaN and edge behaviour."""
     rng = np.random.default_rng(2)
     frame, fresh, _ = random_frame(rng)
@@ -207,7 +210,7 @@ def test_interp_frame_matches_matlab(mr, mc):
     np.testing.assert_allclose(v.numpy(), want_v, rtol=1e-5)
 
 
-def test_matlab_helpers():
+def test_matlab_helpers() -> None:
     """MATLAB rounding, colon and 2 x 2 downsampling semantics."""
     np.testing.assert_array_equal(
         matlab_round([-2.5, -0.5, 0.5, 1.5, 2.4]), [-3, -1, 1, 2, 2]
@@ -221,7 +224,7 @@ def test_matlab_helpers():
     assert y[1, 2] == x[2, 4] + x[2, 5] + x[3, 4] + x[3, 5]
 
 
-def test_rec_neg_err_matches_definition():
+def test_rec_neg_err_matches_definition() -> None:
     """Template excess over frames, with MATLAB's NaN handling."""
     rng = np.random.default_rng(3)
     movie = rng.random((30, 6, 7)).astype(np.float32) * 20
@@ -241,8 +244,8 @@ def test_rec_neg_err_matches_definition():
         np.testing.assert_allclose(err[k], np.sqrt(num / den), rtol=1e-5)
 
 
-def test_template_state_matches_matlab_rules():
-    """sqrt of the mean, NaN below min_samples, and the T0 average."""
+def test_template_state_matches_matlab_rules() -> None:
+    """Sqrt of the mean, NaN below min_samples, and the T0 average."""
     total = torch.tensor([[4.0, 9.0], [0.0, 1.0]], dtype=torch.float64)
     count = torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=torch.float64)
     t0 = torch.tensor([[1.0, float("nan")], [3.0, float("nan")]])

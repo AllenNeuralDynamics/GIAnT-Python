@@ -45,7 +45,7 @@ from scipy.ndimage import gaussian_filter, map_coordinates
 
 
 def kernel_dt(ds_lines: np.ndarray, lines200: np.ndarray, ratio: float):
-    """The kernel's time constant in lines (the exporter's ``dt``).
+    """Return the kernel's time constant in lines (the exporter's ``dt``).
 
     ``ceil(mean(diff(DSframes)))``; with one registered frame, the 200 Hz
     frame spacing times ``ratio`` (analysis rate over movie rate).
@@ -154,8 +154,10 @@ def interp_weights(lines200: np.ndarray, keep: np.ndarray, ds_lines):
 
 
 def frame_dt200(lines200: np.ndarray, default: float) -> float:
-    """The 200 Hz frames' own kernel ``dt`` in lines,
-    ``ceil(mean(diff(lines)))`` (``default`` with fewer than 2 frames)."""
+    """Return the 200 Hz frames' own kernel ``dt`` in lines.
+
+    ``ceil(mean(diff(lines)))`` (``default`` with fewer than 2 frames).
+    """
     lines200 = np.asarray(lines200, dtype=np.float64).ravel()
     if lines200.size < 2:
         return float(default)
@@ -170,8 +172,7 @@ def exact_weights(
     dt200: float,
     reach: float,
 ):
-    """Weights that turn 200 Hz frames into the movie's 80 Hz frames
-    without smoothing twice.
+    """Weights that turn 200 Hz frames into the movie's 80 Hz frames without smoothing twice.
 
     Both frame rates are weighted means of the same samples with
     ``exp(-|dline| / dt)``, whose spectrum is ``1 / (1 + dt**2 w**2)``.
@@ -227,8 +228,7 @@ def kernel_weights(
     dt80: float,
     lines_per_cycle: float = 0,
 ):
-    """A time kernel's weights from a trial's 200 Hz frames to its 80 Hz
-    frames.
+    """Compute a time kernel's weights from a trial's 200 Hz frames to its 80 Hz frames.
 
     Parameters
     ----------
@@ -299,7 +299,7 @@ class TrialMap:
     field : ndarray of shape (2, rows, cols), optional
     """
 
-    def __init__(self, affine: np.ndarray, field: np.ndarray | None = None):
+    def __init__(self, affine: np.ndarray, field: np.ndarray | None = None) -> None:
         """Store the map."""
         self.affine = np.asarray(affine, dtype=np.float64).reshape(2, 3)
         self.field = None if field is None else np.asarray(field, np.float64)
@@ -357,8 +357,10 @@ class TrialMap:
 
 
 def _patch(rows, cols, vals, margin: int):
-    """A footprint's dense canvas patch with a zero margin; returns the
-    patch and its origin ``(row, col)``."""
+    """Build a footprint's dense canvas patch with a zero margin.
+
+    Returns the patch and its origin ``(row, col)``.
+    """
     r0, c0 = int(rows.min()) - margin, int(cols.min()) - margin
     h = int(rows.max()) - r0 + margin + 1
     w = int(cols.max()) - c0 + margin + 1
@@ -412,7 +414,7 @@ def place_footprints(
     sigma: float = 0.0,
     interp_order: int = 1,
 ) -> sparse.csr_matrix:
-    """A trial's footprints moved into its registered frame.
+    """Move a trial's footprints into its registered frame.
 
     Parameters
     ----------

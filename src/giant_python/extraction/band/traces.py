@@ -231,7 +231,7 @@ def _backproject(x: torch.Tensor, data: torch.Tensor) -> torch.Tensor:
 
 def _validate_transient_settings(
     transient_options, simple_trace_extraction, analyze_hz
-):
+) -> None:
     """Validate mutually exclusive trace modes and the transient grid rate."""
     if transient_options is not None:
         if simple_trace_extraction:

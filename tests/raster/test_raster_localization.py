@@ -20,7 +20,7 @@ FIXTURE = Path(__file__).parent / "data" / "matlab_localization.h5"
 
 
 def _fixture():
-    """The synthetic trial and GIAnT-MATLAB's results on it.
+    """Read the synthetic trial and GIAnT-MATLAB's results on it.
 
     HDF5 holds MATLAB's (rows, cols, frames) arrays as (frames, cols, rows).
     """
@@ -53,7 +53,7 @@ def _seed_offsets(py, ml):
 
 
 @pytest.mark.parametrize("kind", ["movmedian", "external"])
-def test_matches_matlab(kind):
+def test_matches_matlab(kind) -> None:
     """Activity image, summary and seeds agree with GIAnT-MATLAB."""
     movie, vf, base, ref = _fixture()
     r = localize_sources(
@@ -79,7 +79,7 @@ def test_matches_matlab(kind):
     assert np.mean(_seed_offsets(py, ml) < 0.1) >= 0.9
 
 
-def test_peak_port_on_matlab_summary():
+def test_peak_port_on_matlab_summary() -> None:
     """Seeds from MATLAB's own summary image agree with MATLAB's seeds."""
     from giant_python.extraction.raster.peaks import get_act_im_peaks
 
@@ -92,8 +92,8 @@ def test_peak_port_on_matlab_summary():
             assert np.mean(_seed_offsets(py, ml) < 0.25) >= near
 
 
-def test_moving_windows_match_matlab():
-    """smoothdata movmean/movmedian with 'omitnan' and an even window."""
+def test_moving_windows_match_matlab() -> None:
+    """Smoothdata movmean/movmedian with 'omitnan' and an even window."""
     x = np.array([1, np.nan, 3, 4, np.nan, 6, 7, 8, 9, 10], np.float32)
     mean = movmean_nan(x[:, None], 4).ravel()
     med = movmedian_nan(x[:, None], 4).ravel()
@@ -106,7 +106,7 @@ def test_moving_windows_match_matlab():
     )
 
 
-def test_no_surround_is_the_gaussian_alone():
+def test_no_surround_is_the_gaussian_alone() -> None:
     """surround=False: the spatial filter is the Gaussian, without the DoG."""
     rng = np.random.default_rng(0)
     z = rng.standard_normal((40, 30, 32)).astype(np.float32)
@@ -132,7 +132,7 @@ def test_no_surround_is_the_gaussian_alone():
     np.testing.assert_allclose(sk, want, rtol=1e-5, atol=1e-9)
 
 
-def test_soft_threshold_ignores_noise_maxima():
+def test_soft_threshold_ignores_noise_maxima() -> None:
     """Maxima below soft_th add nothing; a strong event still scores."""
     rng = np.random.default_rng(1)
     z = rng.standard_normal((300, 24, 24)).astype(np.float32)
@@ -147,7 +147,7 @@ def test_soft_threshold_ignores_noise_maxima():
     assert np.unravel_index(np.argmax(sk_ev), sk_ev.shape) == (12, 12)
 
 
-def test_params_validation():
+def test_params_validation() -> None:
     """Unknown option values are rejected."""
     with pytest.raises(ValueError):
         RasterLocalizationParams(null="signflip")
@@ -163,41 +163,49 @@ def test_params_validation():
         RasterLocalizationParams(soft_th=-1)
 
 
-def test_external_baseline_shape_checked():
+def test_external_baseline_shape_checked() -> None:
     """An external baseline must have the movie's shape."""
     movie = np.ones((50, 10, 10), np.float32)
     with pytest.raises(ValueError):
         localize_sources(movie, None, baseline=np.ones((50, 10, 9)))
 
 
-def test_var_factor_shape_checked():
-    """The variance factor must have the movie's shape: a transposed one
-    of the same size, or a single frame, is rejected rather than reshaped."""
+def test_var_factor_shape_checked() -> None:
+    """The variance factor must have the movie's shape.
+
+    A transposed one of the same size, or a single frame, is rejected rather
+    than reshaped.
+    """
     movie = np.ones((50, 10, 12), np.float32)
     for vf in (np.ones((50, 12, 10)), np.ones((10, 12))):
         with pytest.raises(ValueError, match="var_factor"):
             localize_sources(movie, vf)
 
 
-def test_no_variance_floor_needs_an_external_baseline():
-    """Without the floor, the moving median's low bias at low counts would
-    blow up dim pixels' Z-scores, so an external baseline is required."""
+def test_no_variance_floor_needs_an_external_baseline() -> None:
+    """Without the floor, an external baseline is required.
+
+    The moving median's low bias at low counts would blow up dim pixels'
+    Z-scores.
+    """
     movie = np.ones((50, 10, 10), np.float32)
     p = RasterLocalizationParams(variance_floor=False)
     with pytest.raises(ValueError, match="external baseline"):
         localize_sources(movie, None, p)
 
 
-def test_moving_mean_keeps_precision_on_long_recordings():
+def test_moving_mean_keeps_precision_on_long_recordings() -> None:
     """Prefix sums in float64: no drift over a long float32 recording."""
     x = np.full((24000, 2), 1.1, np.float32)
     out = movmean_nan(x, 8)
     np.testing.assert_allclose(out[-50:], np.float32(1.1), rtol=1e-6)
 
 
-def test_no_floor_with_a_uniform_external_baseline():
-    """A spatially uniform baseline (no pixel above the 90th percentile of
-    brightness) still gives a finite activity image without the floor."""
+def test_no_floor_with_a_uniform_external_baseline() -> None:
+    """A spatially uniform baseline still gives a finite activity image without the floor.
+
+    Uniform here means no pixel above the 90th percentile of brightness.
+    """
     rng = np.random.default_rng(3)
     base = np.full((600, 20, 20), 9.0, np.float32)
     movie = (base + 3 * rng.standard_normal(base.shape)).astype(np.float32)
@@ -207,9 +215,11 @@ def test_no_floor_with_a_uniform_external_baseline():
     assert loc.info["Vk"] > 0
 
 
-def test_no_valid_pixels_keeps_find_peaks_false():
-    """The early return for a trial without valid pixels honours
-    ``find_peaks``: peaks are None when seeding was not requested."""
+def test_no_valid_pixels_keeps_find_peaks_false() -> None:
+    """The early return for a trial without valid pixels honours ``find_peaks``.
+
+    Peaks are None when seeding was not requested.
+    """
     movie = np.full((50, 10, 10), np.nan, np.float32)
     with pytest.warns(UserWarning):
         loc = localize_sources(movie, find_peaks=False)
@@ -218,9 +228,11 @@ def test_no_valid_pixels_keeps_find_peaks_false():
         assert localize_sources(movie).peaks.shape == (0, 4)
 
 
-def test_pixels_mostly_missing_leave_the_variance_model():
-    """As MATLAB (``varIM(nanFrac > 0.4) = nan``): valid pixels missing
-    more than 40% of frames do not change Vb."""
+def test_pixels_mostly_missing_leave_the_variance_model() -> None:
+    """Valid pixels missing more than 40% of frames do not change Vb.
+
+    As MATLAB (``varIM(nanFrac > 0.4) = nan``).
+    """
     rng = np.random.default_rng(5)
     t = 600
     movie = (20 + 3 * rng.standard_normal((t, 20, 20))).astype(np.float32)

@@ -109,13 +109,16 @@ class SpotSettings:
     n_sim: int = 20
 
     def to_dict(self) -> dict:
-        """The settings as a dict."""
+        """Return the settings as a dict."""
         return {k: getattr(self, k) for k in self.__dataclass_fields__}
 
 
 def link_groups(rc: np.ndarray, link_px: float) -> np.ndarray:
-    """Spot of each position (zero-based ids, single linkage within
-    ``link_px``; ids in order of the groups' first member)."""
+    """Spot of each position.
+
+    Zero-based ids, single linkage within ``link_px``; ids in order of the
+    groups' first member.
+    """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     from scipy.spatial import cKDTree
@@ -146,8 +149,11 @@ def link_groups(rc: np.ndarray, link_px: float) -> np.ndarray:
 
 
 def event_train_corr(events: np.ndarray) -> float:
-    """Mean pairwise correlation of event trains ``(sources, frames)``, each
-    smoothed over 3 frames (NaN as 0); NaN for fewer than two trains."""
+    """Mean pairwise correlation of event trains ``(sources, frames)``.
+
+    Each train is smoothed over 3 frames (NaN as 0); NaN for fewer than two
+    trains.
+    """
     ev = np.nan_to_num(np.asarray(events, dtype=np.float64))
     if ev.ndim != 2 or ev.shape[0] < 2:
         return float("nan")
@@ -170,8 +176,10 @@ def robust_sd(x, axis=None):
 
 
 def _fit_event(img, rr, cc, sd, r0, c0, sigma, radius):
-    """Weighted fit of ``A G(r, c; sigma) + b`` to one event image; returns
-    the position, its standard errors and the amplitude, or None."""
+    """Weighted fit of ``A G(r, c; sigma) + b`` to one event image.
+
+    Returns the position, its standard errors and the amplitude, or None.
+    """
     ok = np.isfinite(img) & np.isfinite(sd) & (sd > 0)
     if ok.sum() < 8:
         return None
@@ -304,8 +312,10 @@ def _logn(x, mu, T):
 
 
 def error_cov(se_r, se_c) -> np.ndarray:
-    """Each event's position error covariance ``(n, 2, 2)`` from the fit's
-    standard errors (:data:`ERROR_K`, :data:`ERROR_FLOOR_PX`)."""
+    """Each event's position error covariance ``(n, 2, 2)``.
+
+    From the fit's standard errors (:data:`ERROR_K`, :data:`ERROR_FLOOR_PX`).
+    """
     se = np.c_[np.asarray(se_r, float), np.asarray(se_c, float)]
     se = np.where(np.isfinite(se), se, 1.0)
     v = (ERROR_K * se) ** 2 + ERROR_FLOOR_PX**2
@@ -340,8 +350,10 @@ class MixtureFit:
 
 
 def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
-    """Best of ``n_init`` extreme-deconvolution EM runs with K components
-    and the fixed outlier component at ``center``."""
+    """Best of ``n_init`` extreme-deconvolution EM runs with K components.
+
+    Plus the fixed outlier component at ``center``.
+    """
     n = x.shape[0]
     lo_out, _ = _logn(
         x, np.asarray(center, float), OUTLIER_VAR * np.eye(2)[None] + S
@@ -392,9 +404,11 @@ def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
 def mixture_fit(
     x, S, center, kmax=3, n_init=6, iters=200, seed=0, bic_margin=0.0
 ):
-    """Fits with K = 1..kmax (at most one per 8 events); returns the chosen
-    fit and all fits: the one-component fit unless a fit with more
-    components has a BIC lower by at least ``bic_margin``, then the lowest.
+    """Fits with K = 1..kmax (at most one per 8 events).
+
+    Returns the chosen fit and all fits: the one-component fit unless a fit
+    with more components has a BIC lower by at least ``bic_margin``, then the
+    lowest.
 
     Parameters
     ----------
@@ -423,8 +437,10 @@ def mixture_fit(
 
 
 def bic_gain(fits) -> float:
-    """BIC of one component minus the lowest BIC with more (NaN without
-    such a fit): positive values favour separate clusters."""
+    """BIC of one component minus the lowest BIC with more.
+
+    NaN without such a fit; positive values favour separate clusters.
+    """
     if len(fits) < 2:
         return float("nan")
     return float(fits[0].bic - min(f.bic for f in fits[1:]))
@@ -433,9 +449,11 @@ def bic_gain(fits) -> float:
 def separation_power(
     points, S, outlier, center, n_sim=20, seed=0, bic_margin=0.0
 ):
-    """P(K >= 2, by BIC with ``bic_margin``) for events drawn equally from
-    point sources at ``points`` with the events' own errors ``S`` and
-    outlier share."""
+    """P(K >= 2, by BIC with ``bic_margin``) for events drawn from point sources.
+
+    Events are drawn equally from point sources at ``points`` with the events'
+    own errors ``S`` and outlier share.
+    """
     pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
     if pts.shape[0] < 2:
         return float("nan")
@@ -503,7 +521,7 @@ class SpotResult:
 def event_test(
     events: dict, source_rc: np.ndarray, settings: SpotSettings, seed: int = 0
 ) -> dict:
-    """The event test of one spot from its events' canvas positions.
+    """Run the event test of one spot from its events' canvas positions.
 
     ``events`` holds ``r, c, se_r, se_c`` (all trials); the events used are
     those within ``trim_px`` of the circle around the sources' mean that
@@ -554,7 +572,7 @@ def event_test(
 def spot_label(
     n_sources: int, event_corr: float, test: dict, settings: SpotSettings
 ) -> str:
-    """A spot's label (:data:`LABELS`) from its tests."""
+    """Assign a spot's label (:data:`LABELS`) from its tests."""
     if n_sources < 2:
         return "single"
     k = test.get("K", 0)

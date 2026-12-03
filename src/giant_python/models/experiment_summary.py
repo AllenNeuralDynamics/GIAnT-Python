@@ -236,16 +236,20 @@ class ExperimentSummary:
 
     @classmethod
     def from_h5(cls, path: Union[str, Path]) -> "ExperimentSummary":
-        """Read an experiment summary eagerly, from BandSILo (``row_major``
-        1) or raster SILo (``row_major`` 0); see
-        :func:`~giant_python.io.experiment_summary.read_summary`."""
+        """Read an experiment summary eagerly, from BandSILo or raster SILo.
+
+        BandSILo has ``row_major`` 1 and raster SILo ``row_major`` 0; see
+        :func:`~giant_python.io.experiment_summary.read_summary`.
+        """
         from ..io.experiment_summary import read_summary
 
         return read_summary(path)
 
     def to_h5(self, path: Union[str, Path]) -> None:
-        """Write band-schema output using the shared IO codec; return None
-        (see :func:`~giant_python.io.experiment_summary.write_summary`)."""
+        """Write band-schema output using the shared IO codec; return None.
+
+        See :func:`~giant_python.io.experiment_summary.write_summary`.
+        """
         from ..io.experiment_summary import write_summary
 
         write_summary(self, path)

@@ -1,6 +1,8 @@
-"""Tests of the trend tests (:mod:`giant_python.spine.trends`), against
-direct transcriptions of GIAnT-MATLAB's ``spineTrends.m`` and
-``spineTrendsResid.m``."""
+"""Tests of the trend tests (:mod:`giant_python.spine.trends`).
+
+They test against direct transcriptions of GIAnT-MATLAB's ``spineTrends.m`` and
+``spineTrendsResid.m``.
+"""
 
 import math
 
@@ -70,18 +72,22 @@ def _brief_loop(x, blk, max_w):
     return tb, sb, wb, db
 
 
-def test_trial_blocks_split_at_gaps():
-    """A new block starts where the acquisition number jumps by more than 1
-    (a repeat or a decrease does not start one, as in MATLAB)."""
+def test_trial_blocks_split_at_gaps() -> None:
+    """A new block starts where the acquisition number jumps by more than 1.
+
+    A repeat or a decrease does not start one, as in MATLAB.
+    """
     np.testing.assert_array_equal(
         trial_blocks([2, 3, 4, 7, 8, 8, 6, 10]), [0, 0, 0, 1, 1, 1, 1, 2]
     )
     assert trial_blocks([]).size == 0
 
 
-def test_trials_without_numbers_are_blocks_of_their_own():
-    """A trial without an acquisition number is neither in a brief run nor
-    a neighbour of one; with no numbers at all, trials are consecutive."""
+def test_trials_without_numbers_are_blocks_of_their_own() -> None:
+    """A trial without an acquisition number is neither in a brief run nor a neighbour of one.
+
+    With no numbers at all, trials are consecutive.
+    """
     np.testing.assert_array_equal(
         trial_blocks([10, 11, -1, -1, 14, 15]), [0, 0, 1, 2, 3, 3]
     )
@@ -98,10 +104,12 @@ def test_trials_without_numbers_are_blocks_of_their_own():
     assert start[0] == 3
 
 
-def test_image_blocks_keep_the_paths_boundaries():
-    """A subset of a path's trials keeps the path's block boundaries, also
-    with acquisition numbers out of order, and splits where it skips a
-    trial."""
+def test_image_blocks_keep_the_paths_boundaries() -> None:
+    """A subset of a path's trials keeps the path's block boundaries.
+
+    This holds also with acquisition numbers out of order, and the subset
+    splits where it skips a trial.
+    """
     from giant_python.spine.trends import image_blocks
 
     pb = trial_blocks([1, 5, 2, 3])  # 1 | 5, 2, 3 (a decrease joins)
@@ -137,13 +145,13 @@ def test_image_blocks_keep_the_paths_boundaries():
         (dict(min_change=float("nan")), "min_change"),
     ],
 )
-def test_trend_settings_are_checked(kw, match):
+def test_trend_settings_are_checked(kw, match) -> None:
     """Settings the tests cannot use are refused."""
     with pytest.raises(ValueError, match=match):
         trend_tests(np.zeros((5, 2)), np.ones(2, bool), np.arange(5), **kw)
 
 
-def test_step_stat_is_the_matlab_loop():
+def test_step_stat_is_the_matlab_loop() -> None:
     """Cumulative sums give MATLAB's statistic, split and size."""
     rng = np.random.default_rng(3)
     x = rng.normal(size=(200, 17)) * 0.1
@@ -158,10 +166,11 @@ def test_step_stat_is_the_matlab_loop():
     np.testing.assert_allclose(d, got[2], rtol=1e-10, atol=1e-15)
 
 
-def test_no_step_or_run_keeps_a_missing_position():
-    """A series without a non-zero statistic reports no split and no run
-    (not the first trial), and so does the summary through the pipeline's
-    mapping."""
+def test_no_step_or_run_keeps_a_missing_position() -> None:
+    """A series without a non-zero statistic reports no split and no run (not the first trial).
+
+    So does the summary through the pipeline's mapping.
+    """
     x = np.zeros((2, 8))
     x[1] = np.arange(8) * 0.01
     t, k, d = step_stat(x)
@@ -184,15 +193,17 @@ def test_no_step_or_run_keeps_a_missing_position():
     assert r["brief_start"][0] == -1 and r["brief_len"][0] == 0
 
 
-def test_step_at_out_of_range_is_nan():
+def test_step_at_out_of_range_is_nan() -> None:
     """A split outside 1..T-1 gives NaN."""
     t, d = step_at(np.zeros((2, 5)) + [[0, 1, 2, 3, 4]], [0, 2])
     assert np.isnan(t[0]) and np.isnan(d[0]) and d[1] == 2.5
 
 
-def test_median_without_matches_numpy():
-    """The median once some ranks are taken out equals np.median of what
-    is left, ties included."""
+def test_median_without_matches_numpy() -> None:
+    """The median once some ranks are taken out equals np.median of what is left.
+
+    Ties included.
+    """
     rng = np.random.default_rng(5)
     for m_all, k in ((9, 2), (10, 3), (12, 4), (5, 4)):
         vals = rng.integers(0, 4, size=(300, m_all)).astype(float)
@@ -211,7 +222,7 @@ def test_median_without_matches_numpy():
             np.testing.assert_array_equal(got, np.median(vals[:, keep], 1))
 
 
-def test_brief_stat_is_the_matlab_loop():
+def test_brief_stat_is_the_matlab_loop() -> None:
     """The brief statistic, run and size equal MATLAB's, with blocks."""
     rng = np.random.default_rng(4)
     T = 15
@@ -231,7 +242,7 @@ def test_brief_stat_is_the_matlab_loop():
     assert np.median(start) == 6 and np.median(length) == 2
 
 
-def test_brief_stat_keeps_runs_inside_blocks():
+def test_brief_stat_keeps_runs_inside_blocks() -> None:
     """No run (or its neighbours) crosses a block boundary."""
     x = np.zeros((1, 8))
     x[0, 3] = 1.0  # trial 3 starts block 1: no neighbours before it there
@@ -241,8 +252,8 @@ def test_brief_stat_keeps_runs_inside_blocks():
     assert start[0] != 3
 
 
-def test_bh_adjust_is_the_step_up_rule():
-    """q <= level exactly where the step-up rule rejects; NaN stays NaN."""
+def test_bh_adjust_is_the_step_up_rule() -> None:
+    """Q <= level exactly where the step-up rule rejects; NaN stays NaN."""
     rng = np.random.default_rng(6)
     p = np.concatenate([rng.uniform(size=80), rng.uniform(0, 0.002, 20)])
     p[5] = np.nan
@@ -261,9 +272,8 @@ def test_bh_adjust_is_the_step_up_rule():
     )
 
 
-def test_shared_mode_sign_and_share():
-    """A rank-one pattern is recovered with all the variance, signed
-    positive at the end."""
+def test_shared_mode_sign_and_share() -> None:
+    """A rank-one pattern is recovered with all the variance, signed positive at the end."""
     v0 = np.linspace(1, -1, 10)
     v0 /= np.linalg.norm(v0)
     x = np.outer([1.0, -2.0, 0.5], v0)
@@ -275,9 +285,11 @@ def test_shared_mode_sign_and_share():
 
 
 def _session(rng, n_src=40, T=20, step=0.25):
-    """Normalized-like sizes (trials, sources): noise, a shared drift (most
-    of the variance, as in real sessions) and one source with a step after
-    trial 9."""
+    """Normalized-like sizes (trials, sources) with a shared drift and one step.
+
+    Noise, a shared drift (most of the variance, as in real sessions) and
+    one source with a step after trial 9.
+    """
     drift = np.linspace(-0.2, 0.2, T)
     x = rng.normal(size=(T, n_src)) * 0.05 + drift[:, None] * rng.normal(
         size=n_src
@@ -286,9 +298,11 @@ def _session(rng, n_src=40, T=20, step=0.25):
     return x - x.mean(0)
 
 
-def test_trend_tests_find_a_planted_step():
-    """A planted step has small p and q; beyond the shared drift, the other
-    sources do not pile up at small p."""
+def test_trend_tests_find_a_planted_step() -> None:
+    """A planted step has small p and q.
+
+    Beyond the shared drift, the other sources do not pile up at small p.
+    """
     rng = np.random.default_rng(7)
     x = _session(rng)
     ok = np.ones(x.shape[1], bool)
@@ -317,11 +331,13 @@ def test_trend_tests_find_a_planted_step():
     assert r["shared_v"].shape == (20,) and 0 < r["var_share"] < 1
 
 
-def test_trend_tests_p_does_not_depend_on_the_others_or_threads():
-    """Each source has its own trial orders: the step and brief p are the
-    same whichever other sources are tested, and no p depends on the
-    threads; the beyond-trend test depends on the tested set through the
-    shared trend."""
+def test_trend_tests_p_does_not_depend_on_the_others_or_threads() -> None:
+    """Each source has its own trial orders.
+
+    The step and brief p are the same whichever other sources are tested,
+    and no p depends on the threads; the beyond-trend test depends on the
+    tested set through the shared trend.
+    """
     rng = np.random.default_rng(8)
     x = _session(rng, n_src=6, T=12)
     acq = np.arange(12)
@@ -337,9 +353,11 @@ def test_trend_tests_p_does_not_depend_on_the_others_or_threads():
     assert not np.allclose(c["shared_v"], a["shared_v"])
 
 
-def test_ties_at_the_edge_split_count():
-    """One outlying first trial: every order that puts it first or last
-    gives the same statistic, so p is about 2/T, not tiny."""
+def test_ties_at_the_edge_split_count() -> None:
+    """One outlying first trial gives p about 2/T, not tiny.
+
+    Every order that puts it first or last gives the same statistic.
+    """
     rng = np.random.default_rng(9)
     T = 20
     x = rng.normal(size=(T, 1)) * 0.01
@@ -349,10 +367,12 @@ def test_ties_at_the_edge_split_count():
     assert r["step_p"][0] == pytest.approx(2 / T, abs=0.02)
 
 
-def test_noise_free_edge_outlier_ties_with_its_mirror():
-    """A series without spread apart from one end trial has an infinite
-    step statistic, equal for the series and its mirror image, so every
-    order that puts the trial at either end ties (p about 2/T)."""
+def test_noise_free_edge_outlier_ties_with_its_mirror() -> None:
+    """A series without spread apart from one end trial has an infinite step statistic.
+
+    The statistic is equal for the series and its mirror image, so every
+    order that puts the trial at either end ties (p about 2/T).
+    """
     x = np.zeros((2, 10))
     x[0, -1] = 1.0
     x[1, 0] = 1.0
@@ -371,7 +391,7 @@ def test_noise_free_edge_outlier_ties_with_its_mirror():
     np.testing.assert_array_equal(step_at(x, [9, 1])[0], step_stat(x)[0])
 
 
-def test_trend_tests_without_permutations():
+def test_trend_tests_without_permutations() -> None:
     """n_perm 0 gives the statistics without p or q."""
     rng = np.random.default_rng(10)
     x = _session(rng, n_src=5, T=10)
@@ -381,15 +401,17 @@ def test_trend_tests_without_permutations():
     assert r["counts"]["step"]["fdr_up"] == 0
 
 
-def test_trend_tests_need_three_trials():
+def test_trend_tests_need_three_trials() -> None:
     """Fewer than three trials: nothing is tested."""
     r = trend_tests(np.zeros((2, 3)), np.ones(3, bool), [1, 2], n_perm=10)
     assert not r["tested"].any() and np.isnan(r["step_t"]).all()
 
 
-def test_permutations_in_chunks_give_the_same_p():
-    """The orders are drawn in chunks to bound memory; the p-values do not
-    depend on the chunk size."""
+def test_permutations_in_chunks_give_the_same_p() -> None:
+    """The orders are drawn in chunks to bound memory.
+
+    The p-values do not depend on the chunk size.
+    """
     from giant_python.spine.trends import _perm_p
 
     rng = np.random.default_rng(11)
@@ -406,7 +428,7 @@ def test_permutations_in_chunks_give_the_same_p():
         assert _perm_p(x, resid, t_obs, 1, 3, 200, blocks, 3, rows) == one
 
 
-def test_trial_orders_are_seeded_permutations():
+def test_trial_orders_are_seeded_permutations() -> None:
     """Each row is a permutation; the same seed and source repeat."""
     o = trial_orders(1, 7, 50, 9)
     assert (np.sort(o, axis=1) == np.arange(9)).all()
@@ -415,10 +437,13 @@ def test_trial_orders_are_seeded_permutations():
     assert trial_orders(1, 7, 0, 9).shape == (0, 9)
 
 
-def test_calls_need_q_and_the_minimum_change():
-    """A call is a change beyond the shared trend with q <= fdr_q and a
-    relative size of at least min_change, in either direction; a small
-    change that the test finds is not called, an untested source never."""
+def test_calls_need_q_and_the_minimum_change() -> None:
+    """A call is a change beyond the shared trend with q <= fdr_q and enough size.
+
+    The relative size must be at least min_change, in either direction; a
+    small change that the test finds is not called, an untested source
+    never.
+    """
     rng = np.random.default_rng(3)
     T, n_src = 20, 40
     # a shared drift orthogonal to the planted steps' shape, so that

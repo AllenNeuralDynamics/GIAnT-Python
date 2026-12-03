@@ -1,5 +1,6 @@
-"""Users' ROIs of a raster session: ``annotations.h5`` read, and moved into
-the consensus frame.
+"""Users' ROIs of a raster session.
+
+``annotations.h5`` is read, and its ROIs moved into the consensus frame.
 
 Port of the non-GUI path of GIAnT-MATLAB's ``loadOrCreateAnnotations.m``
 (main 5a0673b): an existing ``<savedr>/annotations/annotations.h5`` is read
@@ -91,7 +92,7 @@ class PathAnnotations:
 
 
 def _text(f: h5py.File, path: str, default: str = "") -> str:
-    """A string stored as MATLAB character codes (``uint16``)."""
+    """Read a string stored as MATLAB character codes (``uint16``)."""
     if path not in f:
         return default
     raw = np.asarray(f[path][()])
@@ -104,7 +105,7 @@ def _text(f: h5py.File, path: str, default: str = "") -> str:
 
 
 def _array(f: h5py.File, path: str) -> Optional[np.ndarray]:
-    """A numeric array in MATLAB's orientation, or None."""
+    """Read a numeric array in MATLAB's orientation, or None."""
     if path not in f:
         return None
     a = np.asarray(f[path][()])
@@ -126,7 +127,7 @@ def _scalar(a: Optional[np.ndarray]) -> Optional[float]:
 
 
 def _type(raw: str) -> str:
-    """The ROI type without MATLAB's ``images.roi.`` prefix."""
+    """Return the ROI type without MATLAB's ``images.roi.`` prefix."""
     t = raw.strip().lower()
     return t[len("images.roi.") :] if t.startswith("images.roi.") else t
 
@@ -193,7 +194,7 @@ def read_annotations(path) -> list:
 
 
 def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
-    """The zero-based trial an annotation was drawn on, if it is known.
+    """Find the zero-based trial an annotation was drawn on, if it is known.
 
     As ``roisToConsensusFrame.m``: ``fn`` is matched whole against the
     stems of the registered files, then without its extension.
@@ -224,9 +225,11 @@ def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
 
 
 def _geometry_to_consensus(xy: np.ndarray, warp: TrialWarp, trial: int):
-    """``images.roi`` points (``[x, y]``, one-based) of a trial's image in
-    the consensus frame, through the inverse of the trial's map (MATLAB's
-    ``trialWarpInverse`` in ``roisToConsensusFrame``)."""
+    """``images.roi`` points of a trial's image in the consensus frame.
+
+    The points (``[x, y]``, one-based) are moved through the inverse of the
+    trial's map (MATLAB's ``trialWarpInverse`` in ``roisToConsensusFrame``).
+    """
     pts = xy.reshape(-1, 2)
     rows, cols = warp.inverse(trial, pts[:, 1] - 1, pts[:, 0] - 1)
     moved = np.column_stack([cols + 1, rows + 1])

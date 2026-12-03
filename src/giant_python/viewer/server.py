@@ -71,7 +71,7 @@ def _json_safe(o):
 
 
 def _r(a, nd: int = 3) -> list:
-    """An array as nested lists rounded to ``nd`` decimals."""
+    """Round an array to ``nd`` decimals as nested lists."""
     return np.round(np.asarray(a, dtype=np.float64), nd).tolist()
 
 
@@ -100,7 +100,7 @@ class Store:
         cache_trials=2,
         blur=0.0,
         kernel="matched",
-    ):
+    ) -> None:
         """Check that the runs fit together."""
         if not runs:
             raise ValueError("give at least one run")
@@ -134,14 +134,14 @@ class Store:
         self.progress: dict = {}
 
     def run(self, name: str) -> SiloRun:
-        """The run called ``name``."""
+        """Return the run called ``name``."""
         for r in self.runs:
             if r.name == name:
                 return r
         raise KeyError(name)
 
     def meta(self) -> dict:
-        """What the page lists: runs, paths, trials."""
+        """List what the page shows: runs, paths, trials."""
         paths = []
         for d in self.paths:
             p = self.runs[0].path(d)
@@ -217,7 +217,7 @@ class Store:
         return {"shape": list(self.runs[0].path(d).shape), "runs": out}
 
     def image(self, d: int, run: str, kind: str, trial: int) -> np.ndarray:
-        """An image of the canvas as float32 ``(rows, cols)``."""
+        """Return an image of the canvas as float32 ``(rows, cols)``."""
         p = self.run(run).path(d)
         if kind == "act":
             img = p.act_im
@@ -263,7 +263,7 @@ class Store:
         }
 
     def source_traces(self, d: int, run: str, s: int) -> np.ndarray:
-        """A source's four traces ``(4, frames)`` float32."""
+        """Return a source's four traces ``(4, frames)`` float32."""
         tr = self.run(run).traces(d)
         n = self.run(run).path(d).lines.size
         out = np.full((len(TRACES), n), np.nan, np.float32)
@@ -321,7 +321,7 @@ class Store:
         return tr
 
     def trial_static(self, d: int, t: int) -> dict:
-        """What the page needs once per trial-path."""
+        """Return what the page needs once per trial-path."""
         tr = self.trial(d, t)
         runs = {}
         for r in tr.runs:
@@ -390,15 +390,17 @@ def _route(store: Store, path: str, q: dict):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """Serves the page and the API of ``store`` (set by
-    :func:`make_handler`)."""
+    """Serves the page and the API of ``store``.
+
+    The ``store`` is set by :func:`make_handler`.
+    """
 
     store: Store
 
-    def log_message(self, *a):
+    def log_message(self, *a) -> None:
         """Quiet."""
 
-    def _send(self, code: int, body: bytes, ctype: str, headers=None):
+    def _send(self, code: int, body: bytes, ctype: str, headers=None) -> None:
         """Send one response."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -409,12 +411,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code: int = 200, headers=None):
+    def _json(self, obj, code: int = 200, headers=None) -> None:
         """Send JSON (non-finite floats as null)."""
         body = json.dumps(_json_safe(obj), allow_nan=False).encode()
         self._send(code, body, "application/json", headers)
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         """Route a GET request."""
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -439,7 +441,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def make_handler(store: Store):
-    """The request handler class serving ``store``."""
+    """Build the request handler class serving ``store``."""
     return type("Handler", (_Handler,), {"store": store})
 
 
@@ -456,7 +458,7 @@ def _run_args(items) -> list:
 
 
 def _default_table(run_dir: Path) -> Optional[Path]:
-    """A trial table in or above a run folder."""
+    """Find a trial table in or above a run folder."""
     for d in (run_dir, run_dir.parent, run_dir.parent.parent):
         if (d / "trial_table.h5").exists():
             return d / "trial_table.h5"
@@ -464,7 +466,7 @@ def _default_table(run_dir: Path) -> Optional[Path]:
 
 
 def make_store(args) -> Store:
-    """The store for parsed ``giant view`` arguments."""
+    """Build the store for parsed ``giant view`` arguments."""
     runs = [SiloRun(d, name) for name, d in _run_args(args.runs)]
     table = args.table or _default_table(runs[0].run_dir)
     if table is None:
@@ -479,7 +481,7 @@ def make_store(args) -> Store:
 
 
 def make_server(store: Store, host="127.0.0.1", port=DEFAULT_PORT):
-    """An HTTP server for ``store`` (not started)."""
+    """Build an HTTP server for ``store`` (not started)."""
     return ThreadingHTTPServer((host, port), make_handler(store))
 
 

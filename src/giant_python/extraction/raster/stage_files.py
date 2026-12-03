@@ -81,8 +81,10 @@ class LocalizationRecord:
     null_im: Optional[np.ndarray] = None
 
     def trial_images(self):
-        """The plan stage's input
-        (:class:`~giant_python.extraction.raster.plan.TrialImages`)."""
+        """Return the plan stage's input.
+
+        A :class:`~giant_python.extraction.raster.plan.TrialImages`.
+        """
         from .plan import TrialImages
 
         return TrialImages(
@@ -96,7 +98,7 @@ class LocalizationRecord:
 
 
 def _value(v):
-    """An HDF5 attribute as a Python value."""
+    """Convert an HDF5 attribute to a Python value."""
     if isinstance(v, bytes):
         return v.decode()
     if isinstance(v, np.generic):
@@ -174,7 +176,7 @@ def write_localization(
 
 
 def peaks_file(path) -> Path:
-    """The sidecar of a localization file's peaks fitted later."""
+    """Return the sidecar of a localization file's peaks fitted later."""
     path = Path(path)
     return path.with_name(path.stem + ".peaks.h5")
 
@@ -189,7 +191,7 @@ def _sidecar_peaks(path) -> Optional[np.ndarray]:
 
 
 def localization_attrs(path) -> Optional[dict]:
-    """A localization file's attributes, or None if it cannot be read.
+    """Read a localization file's attributes, or None if it cannot be read.
 
     ``peaks_fitted`` is 1 when the peaks are in the file or its sidecar.
     """
@@ -256,8 +258,9 @@ def read_localization(
 
 
 def add_peaks(path, peaks: np.ndarray) -> Path:
-    """Store a trial's peaks fitted later, in the localization file's
-    sidecar (written whole, then moved into place).
+    """Store a trial's peaks fitted later, in the localization file's sidecar.
+
+    The sidecar is written whole, then moved into place.
 
     Parameters
     ----------

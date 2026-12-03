@@ -120,16 +120,18 @@ class GainCurve:
         return {k: np.where(bad, np.nan, v) for k, v in out.items()}
 
     def shared_zero_fraction(self) -> float:
-        """The pairs' rate of shared non-zero events relative to their own
-        rate, over the dimmer half of the pair groups (where zeros are
-        frequent; 0 without pairs)."""
+        """Compute the pairs' rate of shared non-zero events relative to their own rate.
+
+        Over the dimmer half of the pair groups (where zeros are frequent; 0
+        without pairs).
+        """
         z = self.zero_shared[np.isfinite(self.zero_shared)]
         if z.size == 0:
             return 0.0
         return float(np.median(z[: max(1, (z.size + 1) // 2)]))
 
     def describe(self) -> dict:
-        """The curve as arrays (for the statistics file)."""
+        """Return the curve as arrays (for the statistics file)."""
         return {
             k: getattr(self, k)
             for k in (
@@ -144,10 +146,13 @@ INT64_SAFE = 2**62
 
 
 def _sums(columns: list, bound: float, n: int) -> np.ndarray:
-    """Per-slot sums of ``columns`` ``(slots, n)`` each: exact int64 when
-    ``n`` terms of magnitude at most ``bound`` cannot overflow it, float64
-    otherwise (long trials of extreme samples; second differences reach
-    ``4 * 32767``, so cubes over more than about 2000 cycles could)."""
+    """Per-slot sums of ``columns`` ``(slots, n)`` each.
+
+    Exact int64 when ``n`` terms of magnitude at most ``bound`` cannot
+    overflow it, float64 otherwise (long trials of extreme samples; second
+    differences reach ``4 * 32767``, so cubes over more than about 2000
+    cycles could).
+    """
     if bound * max(n, 1) < INT64_SAFE:
         return torch.stack([c.sum(1) for c in columns], 1).cpu().numpy()
     return torch.stack([c.double().sum(1) for c in columns], 1).cpu().numpy()
@@ -180,8 +185,7 @@ def _slot_sums(x: torch.Tensor) -> np.ndarray:
 
 
 def slot_sums(samples: torch.Tensor, channel: int) -> np.ndarray:
-    """:func:`_slot_sums` of every slot, in passes of
-    :data:`SLOTS_PER_PASS`.
+    """:func:`_slot_sums` of every slot, in passes of :data:`SLOTS_PER_PASS`.
 
     Parameters
     ----------
@@ -202,8 +206,7 @@ def slot_sums(samples: torch.Tensor, channel: int) -> np.ndarray:
 
 
 def validity_mismatch(samples: torch.Tensor) -> list:
-    """Per channel, the samples whose validity differs from the first
-    channel's.
+    """Per channel, the samples whose validity differs from the first channel's.
 
     Frames are formed from each channel's own valid samples, but
     registration's freshness and ``varFacDS``, and so the photon-noise
@@ -231,7 +234,7 @@ def validity_mismatch(samples: torch.Tensor) -> list:
 
 
 def next_slots(slot_line: np.ndarray, slot_pos: np.ndarray) -> np.ndarray:
-    """The slot sampled right after each slot on its line (-1 for none)."""
+    """Find the slot sampled right after each slot on its line (-1 for none)."""
     order = np.lexsort((slot_pos, slot_line))
     nxt = np.full(slot_line.size, -1, dtype=np.int64)
     a, b = order[:-1], order[1:]
@@ -241,8 +244,7 @@ def next_slots(slot_line: np.ndarray, slot_pos: np.ndarray) -> np.ndarray:
 
 
 def _pair_sums(xa: torch.Tensor, xb: torch.Tensor) -> np.ndarray:
-    """Exact sums over cycles of consecutive-sample pairs ``(slots,
-    cycles)`` each.
+    """Exact sums over cycles of consecutive-sample pairs ``(slots, cycles)`` each.
 
     Returns
     -------
@@ -335,7 +337,7 @@ def pair_curve(sums: np.ndarray, n_bins: int = N_BINS) -> dict:
 
 
 def curve_from_sums(sums: np.ndarray, n_bins: int = N_BINS) -> GainCurve:
-    """The gain curve of per-slot sums (:func:`slot_sums`).
+    """Compute the gain curve of per-slot sums (:func:`slot_sums`).
 
     Slots with at least 3 triples and a positive mean are sorted by mean
     (ties by slot) and split into ``n_bins`` groups of equal size (sizes

@@ -1,5 +1,6 @@
-"""Trend tests of normalized spine sizes: ports of GIAnT-MATLAB's
-``spineTrends.m`` and ``spineTrendsResid.m``.
+"""Trend tests of normalized spine sizes.
+
+Ports of GIAnT-MATLAB's ``spineTrends.m`` and ``spineTrendsResid.m``.
 
 The input is a source's normalized size across the trials of a session
 (:func:`~giant_python.spine.readout.norm_log`). Two statistics look for a
@@ -72,8 +73,9 @@ _SS_RTOL = 1e-10
 
 
 def trial_blocks(acquisition, unknown_consecutive: bool = True) -> np.ndarray:
-    """Blocks of consecutive acquisition numbers, as ``spineTrends.m``:
-    a new block starts where the number jumps by more than 1.
+    """Blocks of consecutive acquisition numbers, as ``spineTrends.m``.
+
+    A new block starts where the number jumps by more than 1.
 
     A trial without a number (negative, as
     :func:`~giant_python.spine.pipeline.table_trials` reports it) is a
@@ -105,11 +107,12 @@ def trial_blocks(acquisition, unknown_consecutive: bool = True) -> np.ndarray:
 
 
 def image_blocks(path_blocks, rows) -> np.ndarray:
-    """Blocks of a subset of a path's trials (an image's trials with
-    values): a new block starts where the path's block changes or where
-    the subset skips a trial, so that no brief run or neighbour reaches
-    across a block boundary or a missing trial, whatever the order of the
-    acquisition numbers.
+    """Blocks of a subset of a path's trials (an image's trials with values).
+
+    A new block starts where the path's block changes or where the subset
+    skips a trial, so that no brief run or neighbour reaches across a block
+    boundary or a missing trial, whatever the order of the acquisition
+    numbers.
 
     Parameters
     ----------
@@ -135,11 +138,13 @@ def image_blocks(path_blocks, rows) -> np.ndarray:
 def check_trend_settings(
     n_perm, fdr_q, max_brief, seed, min_change=0.1
 ) -> None:
-    """Refuse settings the tests cannot use (ValueError): ``n_perm`` must
-    be at least 0, ``max_brief`` at least 1, ``fdr_q`` in (0, 1],
-    ``seed`` at least 0 (numpy's seed sequences take no negative
+    """Refuse settings the tests cannot use (ValueError).
+
+    ``n_perm`` must be at least 0, ``max_brief`` at least 1, ``fdr_q`` in
+    (0, 1], ``seed`` at least 0 (numpy's seed sequences take no negative
     numbers) and ``min_change`` in [0, 1) (a shrinking spine cannot change
-    by 100% or more)."""
+    by 100% or more).
+    """
     if not 0 <= min_change < 1:
         raise ValueError(f"min_change must be in [0, 1), not {min_change}")
     if int(n_perm) != n_perm or n_perm < 0:
@@ -155,7 +160,7 @@ def check_trend_settings(
 
 
 def step_stat(x: np.ndarray):
-    """The largest ``|t|`` of a step over all splits, per row.
+    """Find the largest ``|t|`` of a step over all splits, per row.
 
     Parameters
     ----------
@@ -205,7 +210,7 @@ def step_stat(x: np.ndarray):
 
 
 def step_at(x: np.ndarray, k):
-    """The step statistic at given splits (``spineTrends.m``'s ``stepAt``).
+    """Compute the step statistic at given splits (``spineTrends.m``'s ``stepAt``).
 
     Parameters
     ----------
@@ -240,8 +245,9 @@ def step_at(x: np.ndarray, k):
 
 
 def _kth_without(srt, removed, j: int) -> np.ndarray:
-    """Per row, the ``j``-th smallest (zero-based) of the sorted values
-    ``srt`` once the elements of ranks ``removed`` are taken out.
+    """Per row, the ``j``-th smallest (zero-based) of the sorted values ``srt``.
+
+    The elements of ranks ``removed`` are taken out first.
 
     The answer is the sorted element at the smallest index ``i`` with
     ``i - #{removed <= i} = j``, which the iteration
@@ -258,8 +264,11 @@ def _kth_without(srt, removed, j: int) -> np.ndarray:
 
 
 def _median_without(srt, removed, m: int) -> np.ndarray:
-    """Per row, the median of the ``m`` sorted values left once the elements
-    of ranks ``removed`` are taken out (as ``median`` of what is left)."""
+    """Per row, the median of the ``m`` sorted values left.
+
+    The values are those left once the elements of ranks ``removed`` are
+    taken out (as ``median`` of what is left).
+    """
     if m <= 0:
         return np.full(srt.shape[0], np.nan)
     if m % 2:
@@ -271,7 +280,7 @@ def _median_without(srt, removed, m: int) -> np.ndarray:
 
 
 def brief_stat(x: np.ndarray, blocks, max_len: int = 3):
-    """The strongest transient change of 1 to ``max_len`` trials, per row.
+    """Find the strongest transient change of 1 to ``max_len`` trials, per row.
 
     Parameters
     ----------
@@ -371,7 +380,7 @@ def bh_adjust(p) -> np.ndarray:
 
 
 def shared_mode(x: np.ndarray):
-    """The trend shared by the rows: the first right singular vector.
+    """Find the trend shared by the rows: the first right singular vector.
 
     Parameters
     ----------
@@ -411,11 +420,13 @@ _ORDER_CELLS = 1_000_000
 
 
 def trial_orders(seed: int, source: int, n_perm: int, n_trials: int):
-    """The random trial orders of one source: ``(n_perm, n_trials)`` indices
-    from numpy's generator seeded with ``(seed, source)``, so that the
-    orders, and the step and brief p-values, do not depend on which other
-    sources are tested (the beyond-trend p does, through the shared trend
-    estimated from all tested sources)."""
+    """Draw the random trial orders of one source: ``(n_perm, n_trials)`` indices.
+
+    The indices come from numpy's generator seeded with ``(seed, source)``, so
+    that the orders, and the step and brief p-values, do not depend on which
+    other sources are tested (the beyond-trend p does, through the shared
+    trend estimated from all tested sources).
+    """
     if n_perm <= 0:
         return np.zeros((0, n_trials), np.int64)
     return np.concatenate(
@@ -424,8 +435,10 @@ def trial_orders(seed: int, source: int, n_perm: int, n_trials: int):
 
 
 def _order_chunks(seed, source, n_perm: int, n_trials: int, rows: int):
-    """:func:`trial_orders` in chunks of up to ``rows`` orders (the same
-    orders: the generator permutes row after row)."""
+    """:func:`trial_orders` in chunks of up to ``rows`` orders.
+
+    The same orders: the generator permutes row after row.
+    """
     rng = np.random.default_rng([int(seed), int(source)])
     done = 0
     while done < n_perm:
@@ -460,9 +473,11 @@ TREND_FIELDS = (
 def _perm_p(
     x, resid, t_obs, seed, source, n_perm, blocks, max_brief, rows=None
 ):
-    """One source's permutation p-values of the step, brief and resid
-    tests (``t_obs``: the observed statistics, in that order), from the
-    trial orders in chunks of ``rows`` (default: about a million cells)."""
+    """One source's permutation p-values of the step, brief and resid tests.
+
+    ``t_obs``: the observed statistics, in that order. From the trial orders
+    in chunks of ``rows`` (default: about a million cells).
+    """
     if rows is None:
         rows = max(1, _ORDER_CELLS // max(1, x.size))
     hits = np.zeros(3, np.int64)
@@ -482,8 +497,11 @@ def _perm_p(
 def _permute(
     out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progress
 ) -> None:
-    """Fill ``out``'s step, brief and resid p-values of the sources ``idx``
-    (rows of ``x`` and ``resid``), in threads (numpy releases the GIL)."""
+    """Fill ``out``'s step, brief and resid p-values of the sources ``idx``.
+
+    The sources are rows of ``x`` and ``resid``; in threads (numpy releases
+    the GIL).
+    """
     import os
     from concurrent.futures import ThreadPoolExecutor
 
@@ -521,7 +539,7 @@ def trend_tests(
     blocks=None,
     min_change: float = 0.1,
 ) -> dict:
-    """The step, brief and beyond-trend tests of every source.
+    """Run the step, brief and beyond-trend tests of every source.
 
     Parameters
     ----------

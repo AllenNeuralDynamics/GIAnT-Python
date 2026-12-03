@@ -164,7 +164,7 @@ def _edit_rois(
     roi_masks,
     roi_union,
     roi_records,
-):
+) -> None:
     """Append selected rectangles as polygon records and overlapping masks."""
     edit_name = f"Edit ROIs z={curr_fz + 1}"
     edit_disp = _compose_display(

@@ -1,5 +1,8 @@
-"""Tests of the spine viewer's data, API and HTML export
-(:mod:`giant_python.spine.view`), on a synthetic session."""
+"""Tests of the spine viewer's data, API and HTML export.
+
+The viewer is :mod:`giant_python.spine.view`; the tests run on a synthetic
+session.
+"""
 
 import base64
 import gzip
@@ -29,7 +32,7 @@ from . import synthetic as syn
 
 @pytest.fixture
 def product(tmp_path):
-    """A synthetic session's spine summary (with network images)."""
+    """Make a synthetic session's spine summary (with network images)."""
     s = syn.make_session(tmp_path)
     rep = make_spine_summary(
         s["run"],
@@ -43,7 +46,7 @@ def product(tmp_path):
     return rep["output"]
 
 
-def test_blur_nan_ignores_nan():
+def test_blur_nan_ignores_nan() -> None:
     """NaN stays NaN and does not pull its neighbours down."""
     img = np.ones((9, 9), np.float32)
     img[4, 4] = np.nan
@@ -52,9 +55,11 @@ def test_blur_nan_ignores_nan():
     np.testing.assert_allclose(out[np.isfinite(out)], 1.0, rtol=1e-6)
 
 
-def test_robust_z_and_late_trials():
-    """Median and MAD z-scores; late trials are the last block, or the
-    second half of one block."""
+def test_robust_z_and_late_trials() -> None:
+    """Median and MAD z-scores.
+
+    Late trials are the last block, or the second half of one block.
+    """
     z = robust_z(np.array([[0.0, 1.0, 2.0, np.nan]]))
     assert z[0, 1] == 0 and np.isnan(z[0, 3])
     np.testing.assert_array_equal(
@@ -63,9 +68,11 @@ def test_robust_z_and_late_trials():
     np.testing.assert_array_equal(late_trials([0, 0, 0, 0]), [0, 0, 1, 1])
 
 
-def test_normalized_field_and_change(product):
-    """Each trial is divided by its median over the common pixels; the
-    change view compares blurred trials, with a brightness in [0, 1]."""
+def test_normalized_field_and_change(product) -> None:
+    """Each trial is divided by its median over the common pixels.
+
+    The change view compares blurred trials, with a brightness in [0, 1].
+    """
     store = SpineStore([(None, product)])
     pr = store.products[0]
     stack = read_product(product)["paths"][1]["images"]["mean_ch1"]
@@ -99,9 +106,11 @@ def test_normalized_field_and_change(product):
     assert act.shape == (1,) + stack.shape[1:]
 
 
-def test_store_sources_roi_and_crops(product):
-    """Sources carry sizes and trends; a window and its crops sit on the
-    same grid around the source."""
+def test_store_sources_roi_and_crops(product) -> None:
+    """Sources carry sizes and trends.
+
+    A window and its crops sit on the same grid around the source.
+    """
     store = SpineStore([("syn", product)], crop_half=4)
     meta = store.meta()
     p1 = meta["products"][0]["paths"][1]
@@ -132,9 +141,11 @@ def test_store_sources_roi_and_crops(product):
     assert ch.shape == (2, n_t + 1, 9, 9)
 
 
-def test_marks_attach_by_position(product, tmp_path):
-    """A mark is stored with its source's position and attaches to the
-    nearest source within 2.5 px; clearing removes it."""
+def test_marks_attach_by_position(product, tmp_path) -> None:
+    """A mark is stored with its source's position.
+
+    It attaches to the nearest source within 2.5 px; clearing removes it.
+    """
     marks = tmp_path / "marks.csv"
     store = SpineStore([(None, product)], marks)
     got = store.set_mark(0, 1, 1, "Growing", "a note")
@@ -161,7 +172,7 @@ def test_marks_attach_by_position(product, tmp_path):
         store.set_mark(0, 1, 1, "Big", "")
 
 
-def test_product_is_read_again_when_it_changes(product, tmp_path):
+def test_product_is_read_again_when_it_changes(product, tmp_path) -> None:
     """A rewritten product shows on the next request."""
     import os
     import shutil
@@ -192,7 +203,7 @@ def _get(url):
         return np.frombuffer(body, np.float32).reshape(shape)
 
 
-def test_server_answers_the_api(product, tmp_path):
+def test_server_answers_the_api(product, tmp_path) -> None:
     """The page and every API route answer; a mark is written by POST."""
     marks = tmp_path / "marks.csv"
     store = SpineStore([(None, product)], marks)
@@ -234,7 +245,7 @@ def test_server_answers_the_api(product, tmp_path):
 
 
 def _static(page: str) -> dict:
-    """The data embedded in an exported page."""
+    """Extract the data embedded in an exported page."""
     m = re.search(
         r'<script id="spine-static" type="application/octet-stream">'
         r"([^<]*)</script>",
@@ -244,7 +255,7 @@ def _static(page: str) -> dict:
 
 
 def _unpack(e) -> np.ndarray:
-    """An embedded array (as the page's ``unpack``)."""
+    """Decode an embedded array (as the page's ``unpack``)."""
     parts = []
     for layer in e["layers"]:
         q = np.frombuffer(base64.b64decode(layer["b64"]), np.uint8)
@@ -253,7 +264,7 @@ def _unpack(e) -> np.ndarray:
     return np.concatenate(parts).reshape(e["shape"])
 
 
-def test_pack_round_trips_within_a_code():
+def test_pack_round_trips_within_a_code() -> None:
     """uint8 codes keep values within half a step and NaN as NaN."""
     rng = np.random.default_rng(0)
     a = rng.normal(1, 0.1, (1, 20, 30)).astype(np.float32)
@@ -270,9 +281,12 @@ def test_pack_round_trips_within_a_code():
     np.testing.assert_allclose(back, ch, atol=0.003)
 
 
-def test_export_html_embeds_the_viewer_data(product, tmp_path):
-    """The page holds the meta, the sources, the mean fields and the crops
-    of the chosen sources, and nothing that needs the server."""
+def test_export_html_embeds_the_viewer_data(product, tmp_path) -> None:
+    """The page holds the meta, the sources, the mean fields and some crops.
+
+    The crops are those of the chosen sources; the page holds nothing that
+    needs the server.
+    """
     out = tmp_path / "page.html"
     rep = export_html(product, out, sources=[2], name="syn")
     page = out.read_text(encoding="utf-8")
@@ -298,8 +312,8 @@ def test_export_html_embeds_the_viewer_data(product, tmp_path):
     np.testing.assert_allclose(back[inside], mean[inside], atol=step)
 
 
-def test_cli_export(product, tmp_path, capsys):
-    """giant spine export-html writes the page and reports it."""
+def test_cli_export(product, tmp_path, capsys) -> None:
+    """Giant spine export-html writes the page and reports it."""
     out = tmp_path / "e.html"
     assert (
         main(
@@ -311,9 +325,11 @@ def test_cli_export(product, tmp_path, capsys):
     assert rep["output"] == str(out) and out.is_file()
 
 
-def test_pick_sources_marked_first_then_by_q_and_size():
-    """The export's crops go to the marked sources, then by q, with ties at
-    the permutation floor going to the larger statistic."""
+def test_pick_sources_marked_first_then_by_q_and_size() -> None:
+    """The export's crops go to the marked sources, then by q.
+
+    Ties at the permutation floor go to the larger statistic.
+    """
     from giant_python.spine.view.export import pick_sources
 
     nan = float("nan")
@@ -330,10 +346,12 @@ def test_pick_sources_marked_first_then_by_q_and_size():
     assert pick_sources(src, "f0", 0) == [0]
 
 
-def test_marks_need_json_from_this_server(product, tmp_path):
-    """The mark endpoint refuses bodies that are not JSON (a cross-origin
-    page could send those without a preflight) and requests whose Origin
-    is another site."""
+def test_marks_need_json_from_this_server(product, tmp_path) -> None:
+    """The mark endpoint refuses bodies that are not JSON and foreign origins.
+
+    Bodies that are not JSON could be sent by a cross-origin page without a
+    preflight; requests whose Origin is another site are refused too.
+    """
     marks = tmp_path / "marks.csv"
     store = SpineStore([(None, product)], marks)
     srv = make_server(store, port=0)
@@ -372,7 +390,7 @@ def test_marks_need_json_from_this_server(product, tmp_path):
         srv.server_close()
 
 
-def test_sources_without_sources_keep_the_fields(product, tmp_path):
+def test_sources_without_sources_keep_the_fields(product, tmp_path) -> None:
     """A path without sources answers with the same, empty, fields."""
     store = SpineStore([(None, product)])
     pr = store.products[0]
@@ -382,9 +400,11 @@ def test_sources_without_sources_keep_the_fields(product, tmp_path):
     assert src["marks"] == {"by_source": {}, "unattached": 0}
 
 
-def test_cache_keys_follow_the_file(product, tmp_path):
-    """A result made from the old file is not served after the file
-    changes, even if it lands in the cache after the reload."""
+def test_cache_keys_follow_the_file(product, tmp_path) -> None:
+    """A result made from the old file is not served after the file changes.
+
+    Even if it lands in the cache after the reload.
+    """
     import os
     import shutil
 
@@ -404,9 +424,11 @@ def test_cache_keys_follow_the_file(product, tmp_path):
     assert new is not old and not isinstance(new, str)
 
 
-def test_server_refuses_untrusted_hosts(product, tmp_path):
-    """Requests naming another host (DNS rebinding) get nothing, and marks
-    from an origin that is not this server's trusted names are refused."""
+def test_server_refuses_untrusted_hosts(product, tmp_path) -> None:
+    """Requests naming another host (DNS rebinding) get nothing.
+
+    Marks from an origin that is not this server's trusted names are refused.
+    """
     store = SpineStore([(None, product)], tmp_path / "marks.csv")
     srv = make_server(store, port=0)
     th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -447,17 +469,21 @@ def test_server_refuses_untrusted_hosts(product, tmp_path):
         srv.server_close()
 
 
-def test_export_refuses_unknown_paths(product, tmp_path):
-    """Asking for a path the summary does not have is an error, not an
-    empty page."""
+def test_export_refuses_unknown_paths(product, tmp_path) -> None:
+    """Asking for a path the summary does not have is an error.
+
+    Not an empty page.
+    """
     with pytest.raises(ValueError, match="no path"):
         export_html(product, tmp_path / "p.html", paths=[7])
     assert not (tmp_path / "p.html").exists()
 
 
-def test_pick_sources_uses_the_strongest_test_at_the_smallest_q():
-    """Among tests tied at a source's smallest q, the largest statistic
-    breaks ties between sources."""
+def test_pick_sources_uses_the_strongest_test_at_the_smallest_q() -> None:
+    """Among tests tied at a source's smallest q, the largest statistic wins.
+
+    It breaks ties between sources.
+    """
     from giant_python.spine.view.export import pick_sources
 
     tr = {
@@ -472,9 +498,11 @@ def test_pick_sources_uses_the_strongest_test_at_the_smallest_q():
     assert pick_sources(src, "f0", 1) == [0]
 
 
-def test_marks_keep_their_order_within_a_path(product, tmp_path):
-    """Two marks with the same time that land on one source: the one
-    written later wins, whatever their rows."""
+def test_marks_keep_their_order_within_a_path(product, tmp_path) -> None:
+    """Two marks with the same time that land on one source.
+
+    The one written later wins, whatever their rows.
+    """
     from giant_python.spine.rois import write_marks
 
     store = SpineStore([(None, product)], tmp_path / "marks.csv")
@@ -502,9 +530,11 @@ def test_marks_keep_their_order_within_a_path(product, tmp_path):
     assert store.marks_for(0, 1)["by_source"][0]["label"] == "Shrinking"
 
 
-def test_pick_sources_keeps_infinite_statistics_first():
-    """An infinite statistic (a change without noise) ranks first among
-    equal q-values."""
+def test_pick_sources_keeps_infinite_statistics_first() -> None:
+    """An infinite statistic (a change without noise) ranks first.
+
+    Among equal q-values.
+    """
     from giant_python.spine.view.export import pick_sources
 
     inf = float("inf")
@@ -518,7 +548,7 @@ def test_pick_sources_keeps_infinite_statistics_first():
     assert pick_sources(src, "f0", 1) == [1]
 
 
-def test_summary_without_rois_loads(product, tmp_path):
+def test_summary_without_rois_loads(product, tmp_path) -> None:
     """A summary with no sources and no user ROIs (no rois group) loads."""
     import shutil
 
@@ -535,14 +565,14 @@ def test_summary_without_rois_loads(product, tmp_path):
     assert store.meta()["products"][0]["paths"][1]["n_sources"] == 0
 
 
-def test_server_on_ipv6_loopback_and_port_80_names(product):
-    """The server binds an IPv6 literal, and at port 80 trusts the names
-    without a port, as browsers send them."""
+def test_server_on_ipv6_loopback_and_port_80_names(product) -> None:
+    """The server binds an IPv6 literal, and at port 80 trusts portless names.
+
+    Those are the names without a port, as browsers send them.
+    """
     import socket as so
 
-    from giant_python.spine.view.server import _bracket
-
-    from giant_python.spine.view.server import allowed_hosts
+    from giant_python.spine.view.server import _bracket, allowed_hosts
 
     assert _bracket("::1") == "[::1]" and _bracket("localhost") == "localhost"
     at80 = allowed_hosts("127.0.0.1", 80)
@@ -568,9 +598,11 @@ def test_server_on_ipv6_loopback_and_port_80_names(product):
         srv.server_close()
 
 
-def test_a_note_alone_keeps_the_label(product, tmp_path):
-    """A note saved on its own keeps the label the source has at that
-    moment (Unsure without one)."""
+def test_a_note_alone_keeps_the_label(product, tmp_path) -> None:
+    """A note saved on its own keeps the label the source has at that moment.
+
+    Unsure without one.
+    """
     store = SpineStore([(None, product)], tmp_path / "marks.csv")
     got = store.set_mark(0, 1, 0, None, "first note")
     assert got["by_source"][0]["label"] == "Unsure"
@@ -584,7 +616,7 @@ def test_a_note_alone_keeps_the_label(product, tmp_path):
     assert len(read_marks(tmp_path / "marks.csv")) == 1
 
 
-def test_export_refuses_unknown_sources_and_images(product, tmp_path):
+def test_export_refuses_unknown_sources_and_images(product, tmp_path) -> None:
     """Source numbers and crop images the summary lacks are errors."""
     with pytest.raises(ValueError, match="no source"):
         export_html(product, tmp_path / "p.html", sources=[99])
@@ -593,9 +625,11 @@ def test_export_refuses_unknown_sources_and_images(product, tmp_path):
     assert not (tmp_path / "p.html").exists()
 
 
-def test_export_crops_only_the_images_asked_for(product, tmp_path):
-    """With --crop-images, a path that lacks them gets no crops rather
-    than every image."""
+def test_export_crops_only_the_images_asked_for(product, tmp_path) -> None:
+    """With --crop-images, a path that lacks them gets no crops.
+
+    Rather than every image.
+    """
     import h5py
 
     out = tmp_path / "p.html"
@@ -611,9 +645,11 @@ def test_export_crops_only_the_images_asked_for(product, tmp_path):
     assert not [k for k in data["crops"] if k.startswith("2|")]
 
 
-def test_cache_makes_a_value_once_for_concurrent_requests():
-    """Concurrent requests for a value being made wait for it instead of
-    making it again."""
+def test_cache_makes_a_value_once_for_concurrent_requests() -> None:
+    """Concurrent requests for a value being made wait for it.
+
+    Instead of making it again.
+    """
     import time as _t
 
     from giant_python.spine.view.data import _Lru
@@ -621,8 +657,8 @@ def test_cache_makes_a_value_once_for_concurrent_requests():
     cache = _Lru(4)
     calls = []
 
-    def make():
-        """A slow value."""
+    def make() -> str:
+        """Make a slow value."""
         calls.append(1)
         _t.sleep(0.2)
         return "v"
@@ -640,9 +676,11 @@ def test_cache_makes_a_value_once_for_concurrent_requests():
     assert cache.making == {}
 
 
-def test_cache_is_bounded_by_bytes():
-    """Values are evicted, oldest first, once their arrays exceed the
-    budget; the newest stays even when it alone is larger."""
+def test_cache_is_bounded_by_bytes() -> None:
+    """Values are evicted, oldest first, once their arrays exceed the budget.
+
+    The newest stays even when it alone is larger.
+    """
     from giant_python.spine.view.data import _Lru
 
     cache = _Lru(3000)
@@ -653,10 +691,12 @@ def test_cache_is_bounded_by_bytes():
     assert list(cache.d) == ["big"]
 
 
-def test_cache_lock_stays_while_requests_wait():
-    """The lock of a key being made stays while any request still uses it,
-    even if the value is evicted meanwhile: a later request for the key
-    waits on the same lock instead of computing in parallel."""
+def test_cache_lock_stays_while_requests_wait() -> None:
+    """The lock of a key being made stays while any request still uses it.
+
+    Even if the value is evicted meanwhile: a later request for the key waits
+    on the same lock instead of computing in parallel.
+    """
     import time as _t
 
     from giant_python.spine.view.data import _Lru
@@ -666,14 +706,14 @@ def test_cache_lock_stays_while_requests_wait():
     peak = []
 
     def make():
-        """A slow value that records how many are being made at once."""
+        """Make a slow value that records how many are being made at once."""
         running.append(1)
         peak.append(len(running))
         _t.sleep(0.05)
         running.pop()
         return np.zeros(10)
 
-    def worker():
+    def worker() -> None:
         """Ask for the key, then for another (evicting it)."""
         cache.get("k", make)
         cache.get(object(), lambda: np.zeros(10))
@@ -687,9 +727,11 @@ def test_cache_lock_stays_while_requests_wait():
     assert cache.making == {}
 
 
-def test_mark_refused_when_the_source_moved(product, tmp_path):
-    """A mark that names a position other than the source's (the summary
-    changed under an open page) is refused and writes nothing."""
+def test_mark_refused_when_the_source_moved(product, tmp_path) -> None:
+    """A mark that names a position other than the source's is refused.
+
+    The summary changed under an open page; the mark writes nothing.
+    """
     store = SpineStore([(None, product)], tmp_path / "marks.csv")
     rs = read_product(product)["paths"][1]["rois"]["sources"]
     with pytest.raises(ValueError, match="changed"):
@@ -701,10 +743,12 @@ def test_mark_refused_when_the_source_moved(product, tmp_path):
     assert got["by_source"][1]["label"] == "Growing"
 
 
-def test_change_needs_only_its_own_cache_entry(product):
-    """change() reads everything it needs from the change record, so it
-    does not reload the normalized stack (no thrashing when the two do not
-    fit together in the cache)."""
+def test_change_needs_only_its_own_cache_entry(product) -> None:
+    """change() reads everything it needs from the change record.
+
+    So it does not reload the normalized stack (no thrashing when the two do
+    not fit together in the cache).
+    """
     store = SpineStore([(None, product)])
     pr = store.products[0]
     pr.change_prep(1, "mean_ch1")
@@ -716,9 +760,12 @@ def test_change_needs_only_its_own_cache_entry(product):
     assert calls == []
 
 
-def test_default_image_calls_and_window_motion_reach_the_page(product):
-    """The page gets the summary's default image, the calls and structural
-    change of each image's tests, and the windows' motion."""
+def test_default_image_calls_and_window_motion_reach_the_page(product) -> None:
+    """The page gets the default image, the calls and the windows' motion.
+
+    That is, the summary's default image, the calls and structural change of
+    each image's tests, and the windows' motion.
+    """
     store = SpineStore([(None, product)])
     p1 = store.meta()["products"][0]["paths"][1]
     assert p1["primary_image"] == "f0_net"
@@ -738,9 +785,12 @@ def test_default_image_calls_and_window_motion_reach_the_page(product):
         assert key in page
 
 
-def test_summaries_before_format_4_still_load(product, tmp_path):
-    """Without the default image, the calls or the window motion (format
-    3), the page gets None for the image and NaN (null) motion."""
+def test_summaries_before_format_4_still_load(product, tmp_path) -> None:
+    """Summaries before format 4 still load.
+
+    Without the default image, the calls or the window motion (format 3), the
+    page gets None for the image and NaN (null) motion.
+    """
     import shutil
 
     import h5py
@@ -765,9 +815,11 @@ def test_summaries_before_format_4_still_load(product, tmp_path):
     assert read_product(copy)["paths"][1]["primary_image"] is None
 
 
-def test_pick_sources_takes_the_calls_first():
-    """The export's crops go to the marked sources, then to the calls (by
-    q), then to the smallest q."""
+def test_pick_sources_takes_the_calls_first() -> None:
+    """The export's crops go to the marked sources, then to the calls.
+
+    The calls are taken by q, then the rest by the smallest q.
+    """
     from giant_python.spine.view.export import pick_sources, primary_image
 
     tr = {

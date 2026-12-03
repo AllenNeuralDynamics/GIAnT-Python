@@ -99,7 +99,7 @@ class TrialRegistration:
 class Timer:
     """Wall time of consecutive phases (synchronizing CUDA at each mark)."""
 
-    def __init__(self, device):
+    def __init__(self, device) -> None:
         """Start timing."""
         self.device = torch.device(device)
         self.times = {}
@@ -258,7 +258,7 @@ class OutputSink:
         var_deflate: int = 1,
         stats=None,
         stats_path=None,
-    ):
+    ) -> None:
         """Open the movie and the alignment file."""
         ho, wo = out_shape
         self.stats = stats
@@ -364,9 +364,11 @@ class OutputSink:
         return tmp
 
     def finish(self, fields: dict, settings: Optional[dict] = None) -> None:
-        """Complete the alignment file and publish it with the movie (and
-        the statistics file; a failure there is logged and the trial is
-        published without statistics)."""
+        """Complete the alignment file and publish it with the movie.
+
+        And with the statistics file; a failure there is logged and the trial
+        is published without statistics.
+        """
         self.movie.close()
         self.adata.finish(fields, settings)  # while the maps are formed
         try:
@@ -545,7 +547,7 @@ def alignment_fields(
     params,
     failed: bool,
 ):
-    """The ALIGNMENTDATA struct, as MultiRoiRegistration saves it."""
+    """Build the ALIGNMENTDATA struct, as MultiRoiRegistration saves it."""
     m = int(params.maxshift)
     window = source.window
     h, w = window.shape
@@ -623,10 +625,12 @@ def open_trial(
 def trial_stats(
     source, ds, margin: int, n_channels: int
 ) -> Optional[StatsWorker]:
-    """Start the trial's statistics (:class:`.stats.worker.StatsWorker`):
-    on a GPU their accumulator is set up on a thread of its own while the
+    """Start the trial's statistics (:class:`.stats.worker.StatsWorker`).
+
+    On a GPU their accumulator is set up on a thread of its own while the
     template is built, and then takes the registered frames there. A
-    failure is logged and registration goes on without statistics."""
+    failure is logged and registration goes on without statistics.
+    """
     from .stats import new_accumulator
 
     try:
@@ -640,9 +644,11 @@ def trial_stats(
 
 
 def _template_and_sink(source, init, ds, params, dtype, paths, stats, timer):
-    """Start the statistics (if ``stats``), build the template and open the
-    outputs ``paths`` (movie, alignment file); the statistics are given up
-    if either fails."""
+    """Start the statistics, build the template and open the outputs.
+
+    The statistics are started if ``stats``; the outputs are ``paths`` (movie,
+    alignment file). The statistics are given up if either fails.
+    """
     layout = source.former.layout
     m = int(params.maxshift)
     h, w = source.window.shape

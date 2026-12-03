@@ -191,7 +191,7 @@ def sharing_slots(layout) -> tuple:
 
 
 def layout_path(movie_path: Union[str, Path]) -> Path:
-    """The layout file of a registered movie.
+    """Return the layout file of a registered movie.
 
     ``<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5`` (or ``.tif``) gives
     ``<stem>_F0LAYOUT.h5`` in the same folder; any other name
@@ -339,8 +339,10 @@ def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
     dev = samples.device
 
     def rows(ch, idx):
-        """Samples of slots ``idx`` (zeros and valid where ``idx`` is -1:
-        no neighbour on the line)."""
+        """Return the samples of slots ``idx``.
+
+        Zeros and valid where ``idx`` is -1: no neighbour on the line.
+        """
         x = samples[ch, torch.from_numpy(np.maximum(idx, 0)).to(dev)]
         none = torch.from_numpy(idx < 0).to(dev)[:, None]
         return torch.where(none, torch.zeros_like(x), x)
@@ -403,7 +405,7 @@ def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
 
 
 def burst_cells(parts: np.ndarray) -> np.ndarray:
-    """The type of each burst, for counting how often each type occurs.
+    """Return the type of each burst, for counting how often each type occurs.
 
     A burst of one sample is typed by its total in steps of 10 raw units
     (41 bins, the last holding every larger total); a burst of two by its
@@ -437,8 +439,10 @@ def burst_cells(parts: np.ndarray) -> np.ndarray:
 
 
 def _keep_bursts(out: dict, ch: int, found: list) -> None:
-    """Store up to ``BURST_EXAMPLES`` of the bursts found of each length,
-    spread evenly over them, with their cells."""
+    """Store up to ``BURST_EXAMPLES`` of the bursts found of each length.
+
+    They are spread evenly over the bursts found, and stored with their cells.
+    """
     for n, items in enumerate(found, start=1):
         if not items:
             continue
@@ -454,8 +458,10 @@ def _keep_bursts(out: dict, ch: int, found: list) -> None:
 
 
 def _count_bursts(out, ch, xs, ok, use, edges, found, sums) -> None:
-    """Count the bursts of one chunk of chains in the cycles ``use``; the
-    chains' levels come from their other cycles."""
+    """Count the bursts of one chunk of chains in the cycles ``use``.
+
+    The chains' levels come from their other cycles.
+    """
     import torch
 
     n_s = int(edges.numel())
@@ -500,9 +506,10 @@ def _count_bursts(out, ch, xs, ok, use, edges, found, sums) -> None:
 
 
 def burst_statistics(samples, nxt: np.ndarray) -> dict:
-    """The events of a recording: a library of bursts of consecutive
-    non-zero samples, and how often each type of burst occurs at different
-    brightness.
+    """Collect the events of a recording.
+
+    The events are a library of bursts of consecutive non-zero samples, and how
+    often each type of burst occurs at different brightness.
 
     The acquisition records an event of the detector as one to a few
     consecutive non-zero samples: one pulse, alone or on the boundary of two
@@ -607,8 +614,9 @@ def burst_statistics(samples, nxt: np.ndarray) -> dict:
 
 
 def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
-    """Chains of a slot and the :data:`LEVEL_LAGS` slots after it, and the
-    chains of the same pixels' next visits within the cycle.
+    """Chains of a slot and the :data:`LEVEL_LAGS` slots after it, and of next visits.
+
+    The second chains are those of the same pixels' next visits within the cycle.
 
     A pixel's next visit is its first one on a later line. Samples of one
     line can share detector pulses, so a second sample of the pixel on the
@@ -655,14 +663,13 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
 def level_statistics(
     samples, nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray
 ) -> dict:
-    """Variance of a sample and its covariance with the samples after it on
-    the line, by local brightness.
+    """Variance of a sample and its covariance with the samples after it on the line.
 
-    With events that add up, both are proportional to the mean. On two
-    recordings they rise faster at bright samples (where more than a tenth
-    of the samples are non-zero): from the dimmest to the brightest
-    samples of 847983, by 3% (variance), a quarter (covariance with the
-    next sample) and more beyond. This table records it.
+    Both are taken by local brightness. With events that add up, both are
+    proportional to the mean. On two recordings they rise faster at bright
+    samples (where more than a tenth of the samples are non-zero): from the
+    dimmest to the brightest samples of 847983, by 3% (variance), a quarter
+    (covariance with the next sample) and more beyond. This table records it.
 
     The moments are measured against a second observation of the same
     tissue, so that brightness that changes with brain motion does not
@@ -768,7 +775,7 @@ def trial_layout(
     settings: Optional[dict] = None,
     device: str = "cpu",
 ) -> dict:
-    """The layout record of one registered trial and path.
+    """Build the layout record of one registered trial and path.
 
     Parameters
     ----------
@@ -795,9 +802,9 @@ def trial_layout(
         For a registration whose frame times, window or online compensation
         differ from the alignment file's.
     """
-    from ..pipeline.reg_stats import _source, read_alignment
-    from ..pipeline.reg_stats import registration_params
     import torch
+
+    from ..pipeline.reg_stats import _source, read_alignment, registration_params
 
     al = read_alignment(adata)
     comp = bool(al["compensated"])
@@ -970,7 +977,7 @@ def read_layout(path: Union[str, Path]) -> dict:
             for k, v in f.attrs.items()
         }
 
-        def visit(name, obj):
+        def visit(name, obj) -> None:
             """Collect every dataset."""
             if isinstance(obj, h5py.Dataset):
                 out[name] = obj[()]
@@ -995,7 +1002,7 @@ def _corner_values(image: np.ndarray, rows: np.ndarray, cols: np.ndarray):
 def reference_frames(
     layout: dict, samples: np.ndarray, frames: Optional[Sequence[int]] = None
 ) -> np.ndarray:
-    """Registered frames of the samples of a layout file's slots.
+    """Return registered frames of the samples of a layout file's slots.
 
     The definition of the file's contents: each raw pixel's value at a
     frame is the weighted mean of its valid samples within ``reach_lines``

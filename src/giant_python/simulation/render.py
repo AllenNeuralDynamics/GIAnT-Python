@@ -34,7 +34,7 @@ from .injection import Alignment, motion_at
 
 
 def _source(former: FrameFormer, alignment: Alignment, times, dt: int):
-    """The frame source matching the alignment's window and compensation."""
+    """Build the frame source matching the alignment's window and compensation."""
     layout = former.layout
     m = alignment.margin
     h, w = (s - 2 * m for s in alignment.shape)
@@ -110,7 +110,7 @@ def iter_registered_frames(
     offset_rc=(0.0, 0.0),
     exclusive: bool = False,
 ) -> Iterator[Tuple[np.ndarray, torch.Tensor, torch.Tensor]]:
-    """Registered frames of ``samples``, a chunk of frames at a time.
+    """Yield registered frames of ``samples``, a chunk of frames at a time.
 
     Parameters
     ----------

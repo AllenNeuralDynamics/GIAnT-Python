@@ -63,7 +63,7 @@ class RoiSet:
     meta: dict = field(default_factory=dict)
 
     def __len__(self) -> int:
-        """Number of ROIs."""
+        """Return the number of ROIs."""
         return int(self.ids.size)
 
     def pixels(self, k: int) -> tuple[np.ndarray, np.ndarray]:
@@ -82,8 +82,10 @@ class RoiSet:
 def _from_images(
     kind: str, weights: np.ndarray, ids, labels, min_rel: float
 ) -> RoiSet:
-    """An :class:`RoiSet` from dense weight images ``(R, rows, cols)``,
-    keeping pixels above ``min_rel`` of each image's maximum."""
+    """Build an :class:`RoiSet` from dense weight images ``(R, rows, cols)``.
+
+    Keeps pixels above ``min_rel`` of each image's maximum.
+    """
     weights = np.nan_to_num(np.asarray(weights, dtype=np.float64))
     n, h, w = weights.shape
     rr, cc = np.mgrid[0:h, 0:w]
@@ -121,7 +123,7 @@ def _from_images(
 
 
 def sources_roiset(profiles: np.ndarray, min_rel: float = 0.0) -> RoiSet:
-    """Sources' mean footprints as windows.
+    """Build windows from the sources' mean footprints.
 
     Parameters
     ----------
@@ -137,8 +139,7 @@ def sources_roiset(profiles: np.ndarray, min_rel: float = 0.0) -> RoiSet:
 
 
 def masks_roiset(masks: np.ndarray, labels: list) -> RoiSet:
-    """User ROIs (boolean masks ``(rois, rows, cols)``) as windows of
-    weight 1."""
+    """User ROIs (boolean masks ``(rois, rows, cols)``) as windows of weight 1."""
     masks = np.asarray(masks, dtype=bool)
     if len(labels) != masks.shape[0]:
         raise ValueError(f"{masks.shape[0]} masks but {len(labels)} labels")
@@ -165,8 +166,10 @@ def disks_roiset(
 
 
 def nearest(roiset: RoiSet, rows, cols, max_dist: float) -> np.ndarray:
-    """For each point, the ROI whose centroid is nearest, within
-    ``max_dist`` pixels (-1 where none is)."""
+    """For each point, the ROI whose centroid is nearest.
+
+    Only ROIs within ``max_dist`` pixels count (-1 where none is).
+    """
     rows = np.asarray(rows, dtype=np.float64).ravel()
     cols = np.asarray(cols, dtype=np.float64).ravel()
     out = np.full(rows.size, -1, np.int64)
@@ -182,8 +185,10 @@ def nearest(roiset: RoiSet, rows, cols, max_dist: float) -> np.ndarray:
 
 
 def read_marks(path) -> list:
-    """Marks from a ``spine_marks.csv`` file, as dicts (``Path`` as int,
-    ``Row0``/``Col0`` as float)."""
+    """Read marks from a ``spine_marks.csv`` file, as dicts.
+
+    ``Path`` is read as int, ``Row0``/``Col0`` as float.
+    """
     out = []
     with open(path, newline="", encoding="utf-8") as fh:
         for row in csv.DictReader(fh):

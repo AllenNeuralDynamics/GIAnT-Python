@@ -49,7 +49,7 @@ __all__ = [
 
 
 def new_accumulator(source, ds, margin: int, n_channels: int):
-    """The statistics accumulator of a trial.
+    """Create the statistics accumulator of a trial.
 
     Parameters
     ----------

@@ -38,8 +38,10 @@ PRIMARY_ORDER = ("f0_gain", "f0_net", "f0_silo_ch{a}", "mean_ch{a}")
 
 
 def primary_image(names, activity_channel: int) -> str | None:
-    """The default image among ``names`` (see the module's notes); None
-    when none of them is one of the candidates."""
+    """Pick the default image among ``names`` (see the module's notes).
+
+    None when none of them is one of the candidates.
+    """
     names = list(names)
     for pat in PRIMARY_ORDER:
         name = pat.format(a=int(activity_channel))
@@ -49,8 +51,10 @@ def primary_image(names, activity_channel: int) -> str | None:
 
 
 def structural_image(names, activity_channel: int) -> str | None:
-    """The first mean image of a channel other than the activity channel
-    (``mean_ch<c>``, lowest ``c``), or None."""
+    """Pick the first mean image of a channel other than the activity channel, or None.
+
+    The image is ``mean_ch<c>``, lowest ``c``.
+    """
     chans = []
     for name in names:
         if name.startswith("mean_ch") and name[7:].isdigit():
@@ -63,8 +67,9 @@ def structural_image(names, activity_channel: int) -> str | None:
 def window_motion(
     tmap, rois: RoiSet, valid: np.ndarray, trials, shape
 ) -> np.ndarray:
-    """Each window's movement beyond its trial's overall shift, as a
-    spread across ``trials`` (pixels; see the module's notes).
+    """Each window's movement beyond its trial's overall shift.
+
+    Given as a spread across ``trials`` (pixels; see the module's notes).
 
     Parameters
     ----------
@@ -134,8 +139,7 @@ def window_motion(
 
 
 def structural_change(norm, ok, k) -> np.ndarray:
-    """A structural channel's change beyond its shared trend at given
-    splits.
+    """Measure a structural channel's change beyond its shared trend at given splits.
 
     Parameters
     ----------

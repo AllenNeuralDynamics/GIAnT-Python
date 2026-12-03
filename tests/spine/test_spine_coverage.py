@@ -1,6 +1,7 @@
-"""Tests of the pixels a trial did not image
-(:mod:`giant_python.spine.coverage`) and of their place in ``giant spine
-readout``."""
+"""Tests of the pixels a trial did not image and of their place in ``giant spine readout``.
+
+See :mod:`giant_python.spine.coverage`.
+"""
 
 import numpy as np
 import pytest
@@ -21,9 +22,12 @@ def _stack(T=6, H=12, W=16, level=10.0):
     return a
 
 
-def test_band_at_the_scan_edge_is_found():
-    """A near-zero band touching the missing pixels, in the later trials and
-    in every channel, is not imaged; one pixel around it too."""
+def test_band_at_the_scan_edge_is_found() -> None:
+    """A near-zero band touching the missing pixels is not imaged.
+
+    The band is in the later trials and in every channel; one pixel around it
+    is not imaged too.
+    """
     ch1, ch2 = _stack(), _stack(level=1.0)
     for c, lvl in ((ch1, 0.2), (ch2, 0.02)):
         c[3:, :, 11:14] = lvl
@@ -37,9 +41,8 @@ def test_band_at_the_scan_edge_is_found():
     ].any()
 
 
-def test_dimming_inside_the_field_or_in_one_channel_is_kept():
-    """Dark pixels away from the scan's edge, or dark in one channel only,
-    are imaged."""
+def test_dimming_inside_the_field_or_in_one_channel_is_kept() -> None:
+    """Dark pixels away from the scan's edge, or dark in one channel only, are imaged."""
     ch1, ch2 = _stack(), _stack(level=1.0)
     ch1[3:, 5:7, 5:7] = 0.1  # interior, both channels
     ch2[3:, 5:7, 5:7] = 0.01
@@ -49,7 +52,7 @@ def test_dimming_inside_the_field_or_in_one_channel_is_kept():
     assert not unimaged_pixels([ch1, ch2], frac=0.0).any()
 
 
-def test_the_frame_border_counts_as_the_edge():
+def test_the_frame_border_counts_as_the_edge() -> None:
     """A band at the frame's border is found without missing pixels."""
     ch = np.full((4, 8, 8), 5.0)
     ch[2:, :, 6:] = 0.0
@@ -57,7 +60,7 @@ def test_the_frame_border_counts_as_the_edge():
     assert un[2:, :, 6:].all() and un.sum() == 2 * 8 * 2
 
 
-def test_unimaged_pixels_checks_its_input():
+def test_unimaged_pixels_checks_its_input() -> None:
     """Channels must share a shape, and there must be one."""
     with pytest.raises(ValueError, match="shape"):
         unimaged_pixels([np.ones((2, 3, 3)), np.ones((2, 3, 4))])
@@ -65,7 +68,7 @@ def test_unimaged_pixels_checks_its_input():
         unimaged_pixels([])
 
 
-def test_window_weight_kept():
+def test_window_weight_kept() -> None:
     """The share of each window's weight on the valid pixels."""
     masks = np.zeros((2, 4, 4), bool)
     masks[0, :, :2] = True
@@ -78,14 +81,16 @@ def test_window_weight_kept():
 
 @pytest.fixture
 def banded(tmp_path, monkeypatch):
-    """The synthetic session with a near-zero band at the right edge of
-    trials 3 and 4 (as left by a step of online motion correction) in every
-    per-trial image."""
+    """Build the synthetic session with a near-zero band at the right edge of trials 3 and 4.
+
+    The band is as left by a step of online motion correction, in every
+    per-trial image.
+    """
     s = syn.make_session(tmp_path)
     real = RunSummary.per_trial_images
 
     def with_band(self, path, name, channel):
-        """The run's per-trial images with the band."""
+        """Return the run's per-trial images with the band."""
         a = np.array(real(self, path, name, channel), dtype=np.float32)
         band = a[2:, :, 17:]
         a[2:, :, 17:] = np.where(np.isfinite(band), 0.02, band)
@@ -95,10 +100,12 @@ def banded(tmp_path, monkeypatch):
     return s
 
 
-def test_readout_leaves_out_the_band(banded, tmp_path):
-    """The band is left out of every image, a source mostly in it gets NaN
-    sizes, and a source partly in it keeps the same window in every trial
-    (no dip)."""
+def test_readout_leaves_out_the_band(banded, tmp_path) -> None:
+    """The band is left out of every image.
+
+    A source mostly in it gets NaN sizes, and a source partly in it keeps the
+    same window in every trial (no dip).
+    """
     notes = []
     rep = make_spine_summary(
         banded["run"],
@@ -130,9 +137,11 @@ def test_readout_leaves_out_the_band(banded, tmp_path):
     assert p["image_attrs"]["mean_ch1"]["covers"] == "field"
 
 
-def test_without_the_mask_the_band_makes_a_dip(banded, tmp_path):
-    """With the mask off, the partly covered source dips in the banded
-    trials (what the mask removes)."""
+def test_without_the_mask_the_band_makes_a_dip(banded, tmp_path) -> None:
+    """With the mask off, the partly covered source dips in the banded trials.
+
+    This is what the mask removes.
+    """
     rep = make_spine_summary(
         banded["run"],
         banded["table"],
@@ -161,15 +170,17 @@ def test_without_the_mask_the_band_makes_a_dip(banded, tmp_path):
         (dict(min_window=1.5), "min_window"),
     ],
 )
-def test_coverage_settings_are_checked(tmp_path, kw, match):
+def test_coverage_settings_are_checked(tmp_path, kw, match) -> None:
     """Settings that cannot work are refused before anything is read."""
     with pytest.raises(ValueError, match=match):
         make_spine_summary(tmp_path, tmp_path / "t.h5", tmp_path / "o", **kw)
 
 
-def test_a_dimmer_trial_is_not_a_band():
-    """A trial whose whole field is dimmer (bleaching, laser power) is not
-    taken for a band, while a band in such a trial still is."""
+def test_a_dimmer_trial_is_not_a_band() -> None:
+    """A trial whose whole field is dimmer (bleaching, laser power) is not taken for a band.
+
+    A band in such a trial still is.
+    """
     ch1, ch2 = _stack(), _stack(level=1.0)
     ch1[4:] *= 0.2
     ch2[4:] *= 0.2
@@ -180,9 +191,11 @@ def test_a_dimmer_trial_is_not_a_band():
     assert un[5, :, 12:14].all() and un.sum() == 12 * 2
 
 
-def test_missing_pixels_of_any_channel_set_the_edge():
-    """The scan's edge is where any channel lacks a value, whatever the
-    channels' order, and no missing pixel is marked."""
+def test_missing_pixels_of_any_channel_set_the_edge() -> None:
+    """The scan's edge is where any channel lacks a value, whatever the channels' order.
+
+    No missing pixel is marked.
+    """
     ch1, ch2 = _stack(), _stack(level=1.0)
     ch1[:, :, 13] = np.nan  # channel 1 misses one more column
     ch1[3:, :, 11:13] = 0.1
@@ -193,9 +206,11 @@ def test_missing_pixels_of_any_channel_set_the_edge():
     assert a[3:, :, 11:13].all() and not a[:, :, 13:].any()
 
 
-def test_no_source_left_is_not_a_reference():
-    """When every source's sizes are NaN (all windows rejected), none is in
-    the normalization's reference set."""
+def test_no_source_left_is_not_a_reference() -> None:
+    """When every source's sizes are NaN, none is in the normalization's reference set.
+
+    Every source's sizes are NaN when all windows are rejected.
+    """
     from giant_python.spine.pipeline import _normalize
 
     nan = np.full((4, 3), np.nan)
@@ -205,9 +220,11 @@ def test_no_source_left_is_not_a_reference():
     assert np.isnan(norm["mean_ch1"]).all()
 
 
-def test_a_trial_without_values_does_not_stop_the_search():
-    """A trial with no value at all (not extracted) neither empties the
-    pixels every trial has nor gets marked."""
+def test_a_trial_without_values_does_not_stop_the_search() -> None:
+    """A trial with no value at all (not extracted) does not stop the search.
+
+    It neither empties the pixels every trial has nor gets marked.
+    """
     ch1, ch2 = _stack(), _stack(level=1.0)
     ch1[1] = np.nan
     ch2[1] = np.nan
@@ -218,20 +235,25 @@ def test_a_trial_without_values_does_not_stop_the_search():
     assert un.sum() == 3 * 12 * 3
 
 
-def test_a_wide_band_does_not_set_the_brightness_scale():
-    """Without the share limit, a band covering most of the field in two
-    trials is found, and the rest of the field is not marked in the other
-    trials; with it (default), such trials are skipped."""
+def test_a_wide_band_does_not_set_the_brightness_scale() -> None:
+    """Without the share limit, a band covering most of the field in two trials is found.
+
+    The rest of the field is not marked in the other trials; with the limit
+    (default), such trials are skipped.
+    """
     ch = np.full((6, 10, 10), 10.0)
     ch[4:, :, 4:] = 0.2  # 60% of the pixels
     un = unimaged_pixels([ch], frac=0.5, dilate=0, max_share=1.0)
     assert un[4:, :, 4:].all() and un.sum() == 2 * 10 * 6
 
 
-def test_a_band_too_large_to_tell_from_the_scene_is_not_marked():
-    """A brightness change together with a band over most of the field
-    cannot be told from a change of the scene: such trials get nothing
-    marked and are reported, rather than losing their windows."""
+def test_a_band_too_large_to_tell_from_the_scene_is_not_marked() -> None:
+    """A brightness change with a band over most of the field cannot be told from a scene change.
+
+    A brightness change together with a band over most of the field cannot be
+    told from a change of the scene: such trials get nothing marked and are
+    reported, rather than losing their windows.
+    """
     ch = np.full((6, 10, 10), 2.0)
     ch[4:] = 10.0
     ch[4:, :, 4:] = 0.2
@@ -246,9 +268,8 @@ def test_a_band_too_large_to_tell_from_the_scene_is_not_marked():
     assert un[4:, :, 9:].all() and un.sum() == 2 * 10 and skipped.size == 0
 
 
-def test_wide_band_skipped_by_default():
-    """With the default share limit, a band over 60% of the field is
-    reported, not marked."""
+def test_wide_band_skipped_by_default() -> None:
+    """With the default share limit, a band over 60% of the field is reported, not marked."""
     ch = np.full((6, 10, 10), 10.0)
     ch[4:, :, 4:] = 0.2
     un, skipped = unimaged_pixels([ch], frac=0.5, with_skipped=True)

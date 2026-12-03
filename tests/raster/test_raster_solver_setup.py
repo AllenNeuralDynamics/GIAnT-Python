@@ -36,7 +36,7 @@ PARAMS_A = SolverParams(
 PARAMS_B = SolverParams()
 
 
-def _close(a, b, tol=1e-13):
+def _close(a, b, tol=1e-13) -> None:
     """Largest difference relative to the largest reference value."""
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
     assert a.shape == b.shape
@@ -44,9 +44,8 @@ def _close(a, b, tol=1e-13):
 
 
 @pytest.mark.parametrize("name, params", [("a", PARAMS_A), ("b", PARAMS_B)])
-def test_filters_match_matlab(name, params):
-    """Footprint filter, surround filters and kernels of
-    setParamsExtractTrial."""
+def test_filters_match_matlab(name, params) -> None:
+    """Footprint filter, surround filters and kernels of setParamsExtractTrial."""
     with h5py.File(HELPERS, "r") as f:
         g = f["params"][name]
         _close(params.hfilter, g["Hfilter"][()])
@@ -59,9 +58,11 @@ def test_filters_match_matlab(name, params):
             assert params.denoise_window == g["denoiseWindow_samps"][()]
 
 
-def test_kernel_and_windows():
-    """The kernel is causal, sums to 1 and peaks at its centre; the windows
-    follow MATLAB's rounding."""
+def test_kernel_and_windows() -> None:
+    """The kernel is causal, sums to 1 and peaks at its centre.
+
+    The windows follow MATLAB's rounding.
+    """
     k = temporal_kernel(4.8)
     n = int(np.ceil(6 * 4.8))
     assert k.size == 2 * n + 1
@@ -76,7 +77,7 @@ def test_kernel_and_windows():
     assert SolverParams(tau_full=7.0).tau_frames == 7.0
 
 
-def test_params_reject_bad_values():
+def test_params_reject_bad_values() -> None:
     """Values the solver cannot run with are refused."""
     with pytest.raises(ValueError, match="debias_variance"):
         SolverParams(debias_variance="other")
@@ -107,9 +108,8 @@ def test_params_reject_bad_values():
     )
 
 
-def test_initial_footprints_match_matlab():
-    """Starting footprints, also for sources at the map's edge and next
-    to an unselected pixel."""
+def test_initial_footprints_match_matlab() -> None:
+    """Starting footprints, also for sources at the map's edge and next to an unselected pixel."""
     with h5py.File(HELPERS, "r") as f:
         g = f["foot"]
         sel = g["selPix"][()].astype(bool)
@@ -120,7 +120,7 @@ def test_initial_footprints_match_matlab():
         assert np.array_equal(valid, g["Hvalid"][()].astype(bool))
 
 
-def test_sel_coords_are_column_major():
+def test_sel_coords_are_column_major() -> None:
     """Pixels are listed as MATLAB's find(sel) lists them."""
     sel = np.array([[1, 0, 1], [1, 1, 0]], dtype=bool)
     rows, cols = sel_coords(sel)
@@ -128,9 +128,11 @@ def test_sel_coords_are_column_major():
     assert cols.tolist() == [0, 0, 1, 2]
 
 
-def test_conv_operator_is_same_convolution():
-    """The operator equals a 'same' convolution of the map, zero outside
-    the selected pixels, read at the selected pixels."""
+def test_conv_operator_is_same_convolution() -> None:
+    """The operator equals a 'same' convolution of the map, zero outside the selected pixels.
+
+    It is read at the selected pixels.
+    """
     rng = np.random.default_rng(0)
     sel = rng.random((9, 11)) < 0.7
     rows, cols = sel_coords(sel)
@@ -148,7 +150,7 @@ def test_conv_operator_is_same_convolution():
         np.testing.assert_allclose(got, same[rows, cols], atol=1e-13)
 
 
-def test_subproblem_checks_its_arrays():
+def test_subproblem_checks_its_arrays() -> None:
     """A subproblem whose arrays do not fit together is refused."""
     sel = np.ones((3, 3), dtype=bool)
     y = np.zeros((1, 9, 20), np.float32)
@@ -166,8 +168,8 @@ def test_subproblem_checks_its_arrays():
         Subproblem(y=y, finv=finv, sel=sel, sources_rc=[[1, 1], [1, 1]])
 
 
-def _write_matlab_params(g, params: SolverParams, **extra):
-    """A MATLAB params struct as a v7.3 file holds it."""
+def _write_matlab_params(g, params: SolverParams, **extra) -> None:
+    """Write a MATLAB params struct as a v7.3 file holds it."""
     fields = dict(
         analyzeHz=params.analyze_hz,
         tau_s=params.tau_s,
@@ -219,10 +221,12 @@ def _write_matlab_subproblem(folder, y, finv, sel, rc, params, row0, col0):
     return folder / "sub_001.mat"
 
 
-def test_load_matlab_subproblem(tmp_path):
-    """A saved subproblem is read in the port's convention: channels x
-    pixels x frames, zero-based sources, pixel indices in the trial's
-    list, and its parameters."""
+def test_load_matlab_subproblem(tmp_path) -> None:
+    """A saved subproblem is read in the port's convention.
+
+    Channels x pixels x frames, zero-based sources, pixel indices in the
+    trial's list, and its parameters.
+    """
     rng = np.random.default_rng(1)
     sel = np.ones((4, 5), dtype=bool)
     sel[0, 0] = sel[3, 4] = False
@@ -257,9 +261,11 @@ def test_load_matlab_subproblem(tmp_path):
     assert load_matlab_subproblem(path, np.float32)[0].y.dtype == np.float32
 
 
-def test_trial_file_of_another_trial_is_refused(tmp_path):
-    """A trial.mat that does not select every pixel of the subproblem
-    cannot give its pixel indices."""
+def test_trial_file_of_another_trial_is_refused(tmp_path) -> None:
+    """A trial.mat that does not select every pixel of the subproblem is refused.
+
+    It cannot give the subproblem's pixel indices.
+    """
     sel = np.ones((3, 3), dtype=bool)
     path = _write_matlab_subproblem(
         tmp_path,
@@ -283,9 +289,11 @@ def test_trial_file_of_another_trial_is_refused(tmp_path):
         load_matlab_subproblem(path)
 
 
-def test_single_channel_subproblem_without_trial_file(tmp_path):
-    """One channel is saved as a 2-D array; without trial.mat the pixel
-    indices are unknown."""
+def test_single_channel_subproblem_without_trial_file(tmp_path) -> None:
+    """One channel is saved as a 2-D array.
+
+    Without trial.mat the pixel indices are unknown.
+    """
     sel = np.ones((2, 3), dtype=bool)
     y = np.arange(6 * 7, dtype=np.float64).reshape(1, 6, 7)
     path = _write_matlab_subproblem(
@@ -307,7 +315,7 @@ def test_single_channel_subproblem_without_trial_file(tmp_path):
     assert sub.pixels is None
 
 
-def test_params_warn_when_saved_filters_differ(tmp_path):
+def test_params_warn_when_saved_filters_differ(tmp_path) -> None:
     """A saved kernel that the scalar parameters do not give is reported."""
     with h5py.File(tmp_path / "p.mat", "w") as f:
         g = f.create_group("params")
@@ -319,7 +327,7 @@ def test_params_warn_when_saved_filters_differ(tmp_path):
     assert p == SolverParams(tau_full=4.8, photon_scale=None, valid_kernel=3)
 
 
-def test_subproblem_fixture_starts_as_matlab():
+def test_subproblem_fixture_starts_as_matlab() -> None:
     """The fixture's starting footprints are MATLAB's."""
     with h5py.File(SUBPROBLEM, "r") as f:
         sel = f["in/sel"][()].astype(bool)
@@ -331,9 +339,11 @@ def test_subproblem_fixture_starts_as_matlab():
         assert np.array_equal(valid, f["init/Hvalid"][()].astype(bool))
 
 
-def test_valid_kernel_widens_the_support_only():
-    """A larger validKernel widens where Hs may go, nothing else; a source
-    at the crop's edge gets the part of the square inside it."""
+def test_valid_kernel_widens_the_support_only() -> None:
+    """A larger validKernel widens where Hs may go, nothing else.
+
+    A source at the crop's edge gets the part of the square inside it.
+    """
     sel = np.ones((15, 15), dtype=bool)
     rc = np.array([[7, 7], [0, 1]])
     hs3, h3, v3 = initial_footprints(sel, rc, 1.33)
@@ -349,13 +359,13 @@ def test_valid_kernel_widens_the_support_only():
 
 
 @pytest.mark.parametrize("bad", [0, 2, 4, -3, 3.0, True])
-def test_valid_kernel_must_be_odd_and_positive(bad):
+def test_valid_kernel_must_be_odd_and_positive(bad) -> None:
     """An even, non-positive or non-integer side is rejected."""
     with pytest.raises(ValueError, match="valid_kernel"):
         SolverParams(valid_kernel=bad)
 
 
-def test_valid_kernel_from_matlab():
+def test_valid_kernel_from_matlab() -> None:
     """params_from_matlab reads validKernel's side; 3 without one."""
     with h5py.File("vk.h5", "w", driver="core", backing_store=False) as f:
         assert params_from_matlab(f.create_group("none")).valid_kernel == 3

@@ -1,6 +1,7 @@
 """Registration summary statistics (``registration.stats``)."""
 
 from pathlib import Path
+from typing import NoReturn
 
 import h5py
 import numpy as np
@@ -8,7 +9,7 @@ import pytest
 import torch
 
 from giant_python.io.hdf5 import save_struct_h5
-from giant_python.io.slap2_raster import read_raster_samples
+from giant_python.io.slap2_raster import RasterLayout, read_raster_samples
 from giant_python.registration import multiroi
 from giant_python.registration.frames import FrameFormer
 from giant_python.registration.interpolation import interp_frame
@@ -21,7 +22,6 @@ from giant_python.registration.stats import (
     read_stats,
     stats_path,
 )
-from giant_python.io.slap2_raster import RasterLayout
 from giant_python.registration.stats.gain import (
     curve_from_sums,
     next_slots,
@@ -35,8 +35,7 @@ from giant_python.registration.stats.geometry import (
 )
 from giant_python.registration.stats.session import combine_trials
 
-from .synthetic import HEADER_WORDS, LINE_HEADER_BYTES, make_layout
-from .synthetic import write_recording
+from .synthetic import HEADER_WORDS, LINE_HEADER_BYTES, make_layout, write_recording
 
 MOVIE = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
 ADATA = "E1T1DMD1_ALIGNMENTDATA.h5"
@@ -53,7 +52,7 @@ def recording(tmp_path_factory):
 
 @pytest.fixture
 def patched(recording, monkeypatch):
-    """The recording's layout, read by registration."""
+    """Patch registration to read the recording's layout."""
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: recording)
     return recording
 
@@ -84,7 +83,7 @@ def _motion(n, seed=0, jump=None):
 
 
 def _registered(source, ds, motion, margin):
-    """Registered frames and variance factors (``interp_frame``)."""
+    """Yield registered frames and variance factors (``interp_frame``)."""
     vals, fresh = source.frames(ds)
     win = source.window
     for k in range(ds.size):
@@ -102,8 +101,10 @@ def _registered(source, ds, motion, margin):
 
 
 def _coefficients(layout, source, ds, motion, margin, t, p):
-    """Sample coefficients of registered frame ``t`` at output pixel ``p``
-    by the definition (slow loops)."""
+    """Sample coefficients of registered frame ``t`` at output pixel ``p`` by the definition.
+
+    This uses slow loops.
+    """
     win = source.window
     w_out = win.shape[1] + 2 * margin
     ids = source.former.pixels[source.pixels.numpy()]
@@ -134,7 +135,7 @@ def _coefficients(layout, source, ds, motion, margin, t, p):
     return out
 
 
-def test_geometry_matches_definition(recording):
+def test_geometry_matches_definition(recording) -> None:
     """Photon-noise sums equal sums over the samples' coefficients."""
     layout = recording
     samples = read_raster_samples(layout, (0, layout.num_cycles))
@@ -172,7 +173,7 @@ def test_geometry_matches_definition(recording):
 
 
 def _compound_poisson(rate, rng, k=5.0, theta=22.0):
-    """Samples: sums of Poisson(rate) integer gamma pulses (int16)."""
+    """Draw samples: sums of Poisson(rate) integer gamma pulses (int16)."""
     n = rng.poisson(rate)
     out = np.zeros(rate.shape)
     for j in range(int(n.max())):
@@ -182,9 +183,12 @@ def _compound_poisson(rate, rng, k=5.0, theta=22.0):
 
 
 def scan_layout(path: Path, n_cycles: int) -> RasterLayout:
-    """A raster scanned row by row: line ``r + 2`` samples row ``8 + r``,
-    columns 10-39 from left to right (so consecutive samples on a line are
-    horizontal neighbours); line 1 has no samples."""
+    """Build a raster scanned row by row.
+
+    Line ``r + 2`` samples row ``8 + r``, columns 10-39 from left to right
+    (so consecutive samples on a line are horizontal neighbours); line 1 has
+    no samples.
+    """
     n_rows, n_cols, n_ch, rows = 36, 50, 2, 20
     p = rows + 1
     slot_line, slot_pos, slot_pixel = [], [], []
@@ -220,9 +224,11 @@ def scan_layout(path: Path, n_cycles: int) -> RasterLayout:
 
 
 def _shared_pulses(rate, nxt, rng, p_split=0.35, k=5.0, theta=22.0):
-    """Compound-Poisson samples whose pulses are sometimes shared with the
-    next sample on the line: with probability ``p_split`` a fraction
-    ``U(0, 0.5)`` of a pulse goes to the next sample."""
+    """Draw compound-Poisson samples whose pulses are sometimes shared with the next sample.
+
+    With probability ``p_split`` a fraction ``U(0, 0.5)`` of a pulse goes to
+    the next sample on the line.
+    """
     n = rng.poisson(rate)
     out = np.zeros(rate.shape)
     has = nxt >= 0
@@ -237,9 +243,11 @@ def _shared_pulses(rate, nxt, rng, p_split=0.35, k=5.0, theta=22.0):
     return out.astype(np.int16)
 
 
-def test_gain_groups_without_zeros_keep_their_gains():
-    """Bright groups that have no zero sample keep their gains; the
-    non-zero rate comes from the groups that have zeros."""
+def test_gain_groups_without_zeros_keep_their_gains() -> None:
+    """Bright groups that have no zero sample keep their gains.
+
+    The non-zero rate comes from the groups that have zeros.
+    """
     rng = np.random.default_rng(4)
     rate = np.repeat(np.geomspace(0.05, 60, 320)[:, None], 2000, 1)
     x = (100 * rng.poisson(rate)).astype(np.int16)
@@ -258,10 +266,11 @@ def test_gain_groups_without_zeros_keep_their_gains():
     assert np.isnan(curve.at(np.nan)["g2"])
 
 
-def test_gain_sums_do_not_overflow():
-    """Cubes of extreme second differences over a long trial would
-    overflow int64; those sums are float64 then (and exact int64 for
-    ordinary trials)."""
+def test_gain_sums_do_not_overflow() -> None:
+    """Cubes of extreme second differences over a long trial would overflow int64.
+
+    Those sums are float64 then (and exact int64 for ordinary trials).
+    """
     x = np.zeros((2, 150_000), dtype=np.int16)
     x[:, ::3] = 32767  # d = 65534, -32767, -32767: cubes sum to > 2^63
     got = slot_sums(torch.from_numpy(x[None]), 0)
@@ -277,9 +286,11 @@ def test_gain_sums_do_not_overflow():
     np.testing.assert_allclose(curve.g3, 3e18 / (6 * 980), rtol=1e-12)
 
 
-def test_components_of_tall_and_wide_inputs():
-    """The top components equal numpy's SVD whichever Gram matrix is
-    smaller (more time bins than spatial bins, or fewer)."""
+def test_components_of_tall_and_wide_inputs() -> None:
+    """The top components equal numpy's SVD whichever Gram matrix is smaller.
+
+    That is, with more time bins than spatial bins, or fewer.
+    """
     from giant_python.registration.stats.svd import _components
 
     rng = np.random.default_rng(9)
@@ -304,9 +315,11 @@ def test_components_of_tall_and_wide_inputs():
         np.testing.assert_allclose(s, [np.linalg.norm(a) * np.linalg.norm(b)])
 
 
-def test_regression_weights_of_undetermined_pixels():
-    """A pixel whose valid bins leave a time course flat gets NaN weights
-    (not an error); the others are fitted."""
+def test_regression_weights_of_undetermined_pixels() -> None:
+    """A pixel whose valid bins leave a time course flat gets NaN weights (not an error).
+
+    The others are fitted.
+    """
     from giant_python.registration.stats.svd import regression_weights
 
     rng = np.random.default_rng(8)
@@ -322,7 +335,7 @@ def test_regression_weights_of_undetermined_pixels():
     assert np.isnan(w[1]).all()
 
 
-def test_gain_curve_of_compound_poisson():
+def test_gain_curve_of_compound_poisson() -> None:
     """Gains equal E[A^2]/E[A] and E[A^3]/E[A] of the pulse heights."""
     rng = np.random.default_rng(3)
     rate = np.repeat(np.geomspace(0.03, 3, 1600)[:, None], 3000, 1)
@@ -362,8 +375,10 @@ def _interior(maps):
 
 @pytest.fixture(scope="module")
 def uniform(tmp_path_factory):
-    """A uniform scene of compound-Poisson samples (0.05 and 2 photons
-    per sample in the two channels; no file needed)."""
+    """Simulate a uniform scene of compound-Poisson samples.
+
+    0.05 and 2 photons per sample in the two channels; no file needed.
+    """
     path = tmp_path_factory.mktemp("uni") / "uniform_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1600)
     rng = np.random.default_rng(5)
@@ -372,10 +387,12 @@ def uniform(tmp_path_factory):
     return layout, _compound_poisson(rate, rng), rate
 
 
-def test_photon_noise_maps_read_zero(uniform):
-    """Under photon noise alone the normalised maps are 0 at any
-    brightness (means over pixels: a variance from few blocks is unbiased
-    but its median is low, as for chi-square)."""
+def test_photon_noise_maps_read_zero(uniform) -> None:
+    """Under photon noise alone the normalised maps are 0 at any brightness.
+
+    Means over pixels: a variance from few blocks is unbiased but its median
+    is low, as for chi-square.
+    """
     layout, samples, _ = uniform
     res = _stats(layout, samples, last=11000.0)
     maps = res["maps"]
@@ -396,7 +413,7 @@ def test_photon_noise_maps_read_zero(uniform):
     assert res["svd"]["var_share"].shape == (2, 3)
 
 
-def test_events_raise_fast_skewness(uniform):
+def test_events_raise_fast_skewness(uniform) -> None:
     """Positive transients raise the fast maps where they are."""
     layout, _, rate = uniform
     rate = rate.copy()
@@ -435,11 +452,13 @@ def test_events_raise_fast_skewness(uniform):
         ),
     ],
 )
-def test_registration_and_command_agree(patched, tmp_path, device):
-    """``giant reg-stats`` on registration's outputs gives the same maps
-    (on a GPU registration's run on a thread and stream of their own, the
-    command's in line); the mean equals ``meanIM``; statistics do not
-    change the movie."""
+def test_registration_and_command_agree(patched, tmp_path, device) -> None:
+    """``giant reg-stats`` on registration's outputs gives the same maps.
+
+    On a GPU registration's run on a thread and stream of their own, the
+    command's in line. The mean equals ``meanIM``; statistics do not change
+    the movie.
+    """
     from giant_python.pipeline.reg_stats import trial_stats
 
     layout = patched
@@ -473,9 +492,11 @@ def test_registration_and_command_agree(patched, tmp_path, device):
 
 
 @pytest.mark.parametrize("last", [2.0, 60.0])
-def test_short_trials_get_statistics(patched, tmp_path, last):
-    """A one-frame (or three-frame) trial gets a statistics file (maps
-    NaN where too few frames), equal to the command's."""
+def test_short_trials_get_statistics(patched, tmp_path, last) -> None:
+    """A one-frame (or three-frame) trial gets a statistics file equal to the command's.
+
+    Its maps are NaN where there are too few frames.
+    """
     from giant_python.pipeline.reg_stats import trial_stats
 
     layout = patched
@@ -491,9 +512,12 @@ def test_short_trials_get_statistics(patched, tmp_path, last):
         np.testing.assert_array_equal(a["maps"][k], b["maps"][k], err_msg=k)
 
 
-def test_command_treats_empty_frames_as_missing(patched, tmp_path):
-    """A frame without data counts as missing in the command even where
-    the alignment file gives it a motion (as GIAnT-MATLAB's may)."""
+def test_command_treats_empty_frames_as_missing(patched, tmp_path) -> None:
+    """A frame without data counts as missing in the command.
+
+    This holds even where the alignment file gives it a motion (as
+    GIAnT-MATLAB's may).
+    """
     from giant_python.pipeline.reg_stats import trial_stats
 
     layout = patched
@@ -518,7 +542,7 @@ def test_command_treats_empty_frames_as_missing(patched, tmp_path):
         assert finite["attrs"][k] == missing["attrs"][k]
 
 
-def test_rerun_without_stats_removes_old_file(patched, tmp_path):
+def test_rerun_without_stats_removes_old_file(patched, tmp_path) -> None:
     """A registration without statistics leaves none from an earlier one."""
     layout = patched
     params = multiroi.MultiRoiRegistrationParams(maxshift=6)
@@ -532,11 +556,13 @@ def test_rerun_without_stats_removes_old_file(patched, tmp_path):
 @pytest.mark.parametrize("step", ["start", "setup", "add", "finish", "write"])
 def test_failed_statistics_leave_registration(
     patched, tmp_path, step, monkeypatch, caplog
-):
-    """A statistics step that fails (on the worker thread, or writing the
-    file, with its cleanup failing too) is logged; registration publishes
-    the same movie and alignment file, without statistics (and removes an
-    earlier statistics file)."""
+) -> None:
+    """A statistics step that fails is logged.
+
+    The step fails on the worker thread, or writing the file, with its
+    cleanup failing too. Registration publishes the same movie and alignment
+    file, without statistics (and removes an earlier statistics file).
+    """
     import pathlib
 
     from giant_python.registration.stats import accumulate, io
@@ -549,8 +575,8 @@ def test_failed_statistics_leave_registration(
         layout.files[0], 1, 3000, ref / MOVIE, ref / ADATA, params, stats=False
     )
 
-    def fail(*args, **kwargs):
-        """A broken step."""
+    def fail(*args, **kwargs) -> NoReturn:
+        """Fail as a broken step."""
         raise RuntimeError("broken statistics")
 
     if step == "start":
@@ -589,10 +615,11 @@ def test_failed_statistics_leave_registration(
             np.testing.assert_array_equal(f[k][()], g[k][()])
 
 
-def test_command_checks_online_compensation(tmp_path, monkeypatch):
-    """For an online-compensated trial the command rebuilds the
-    compensation registration saved (same maps) and refuses a trial whose
-    saved record differs."""
+def test_command_checks_online_compensation(tmp_path, monkeypatch) -> None:
+    """For an online-compensated trial the command rebuilds the compensation registration saved.
+
+    It gets the same maps and refuses a trial whose saved record differs.
+    """
     from giant_python.pipeline.reg_stats import trial_stats
 
     from .synthetic import online_offsets
@@ -624,10 +651,12 @@ def test_command_checks_online_compensation(tmp_path, monkeypatch):
 
 def test_statistics_file_that_cannot_be_moved(
     patched, tmp_path, monkeypatch, caplog
-):
-    """If the statistics file cannot be moved into place, the movie and the
-    alignment file are published all the same, without statistics (an
-    earlier statistics file is removed)."""
+) -> None:
+    """If the statistics file cannot be moved into place, the other outputs are published.
+
+    The movie and the alignment file are published all the same, without
+    statistics (an earlier statistics file is removed).
+    """
     import os
 
     layout = patched
@@ -650,7 +679,7 @@ def test_statistics_file_that_cannot_be_moved(
     assert sorted(p.name for p in tmp_path.iterdir()) == [ADATA, MOVIE]
 
 
-def test_reg_stats_command(patched, tmp_path):
+def test_reg_stats_command(patched, tmp_path) -> None:
     """The CLI writes the statistics of a table's trials once."""
     from giant_python.cli import main
     from giant_python.pipeline.reg_stats import reg_stats
@@ -695,9 +724,8 @@ def test_reg_stats_command(patched, tmp_path):
                  "--device", "cpu"]) == 1  # fmt: skip
 
 
-def test_validity_mismatch_counts_channels():
-    """Samples whose validity differs from the first channel's are counted
-    per channel."""
+def test_validity_mismatch_counts_channels() -> None:
+    """Samples whose validity differs from the first channel's are counted per channel."""
     from giant_python.io.slap2_raster import INVALID_SAMPLE
     from giant_python.registration.stats.gain import validity_mismatch
 
@@ -709,7 +737,7 @@ def test_validity_mismatch_counts_channels():
     assert validity_mismatch(torch.from_numpy(x)) == [0, 9, 5]
 
 
-def test_stats_path_names():
+def test_stats_path_names() -> None:
     """Statistics files sit next to the movie, named after it."""
     assert stats_path(Path("d") / MOVIE).name == "E1T1DMD1_REGSTATS-80Hz.h5"
     tif = Path("E2T3DMD2_REGISTERED_DOWNSAMPLED-80Hz.tif")
@@ -720,9 +748,11 @@ def test_stats_path_names():
 # ----------------------------------------------------------------- session
 
 
-def test_combine_trials_weights_by_frames():
-    """Session maps: shifted, frame-weighted means; normalised maps from
-    the averages."""
+def test_combine_trials_weights_by_frames() -> None:
+    """Session maps: shifted, frame-weighted means.
+
+    Normalised maps are formed from the averages.
+    """
     shape = (1, 20, 30)
     trials = []
     for t, (n, var) in enumerate(((100.0, 2.0), (300.0, 4.0))):
@@ -749,9 +779,8 @@ def test_combine_trials_weights_by_frames():
     assert out["n_trials"][0, 5, -1] == 1
 
 
-def test_combine_trials_of_different_sizes():
-    """Trials of different registered sizes share the largest canvas
-    (top left, as SILo's)."""
+def test_combine_trials_of_different_sizes() -> None:
+    """Trials of different registered sizes share the largest canvas (top left, as SILo's)."""
     trials = []
     for shape in ((1, 20, 30), (1, 18, 32)):
         maps = {k: np.full(shape, 50.0) for k in ("n_valid", "n_blocks",
@@ -780,7 +809,7 @@ def test_combine_trials_of_different_sizes():
     assert (out["n_trials"][0, 2:-2, 2:-2] == 2).all()
 
 
-def test_pair_sums_match_definition(tmp_path):
+def test_pair_sums_match_definition(tmp_path) -> None:
     """Sums over pairs of consecutive samples equal their definition."""
     layout = scan_layout(tmp_path / "scan_DMD1-TRIAL000001.dat", 600)
     samples = np.ones((2, layout.slot_line.size, 600), dtype=np.int16)
@@ -817,10 +846,12 @@ def test_pair_sums_match_definition(tmp_path):
                 assert abs(res[name][t - f0, j] - ref) <= 1e-5 * g0
 
 
-def test_shared_pulses_read_zero(tmp_path):
-    """Pulses shared by consecutive samples correlate neighbouring pixels;
-    with the pair terms, photon noise still reads 0 after registration's
-    bilinear resampling mixes them."""
+def test_shared_pulses_read_zero(tmp_path) -> None:
+    """Pulses shared by consecutive samples correlate neighbouring pixels.
+
+    With the pair terms, photon noise still reads 0 after registration's
+    bilinear resampling mixes them.
+    """
     layout = scan_layout(tmp_path / "scan_DMD1-TRIAL000001.dat", 1600)
     nxt = next_slots(layout.slot_line, layout.slot_pos)
     rng = np.random.default_rng(7)

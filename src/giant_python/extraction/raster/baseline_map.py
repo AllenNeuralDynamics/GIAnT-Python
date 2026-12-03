@@ -66,7 +66,7 @@ _REGISTERED = "_REGISTERED"
 
 
 def baseline_file(baseline_dir, movie_or_stem: str) -> Path:
-    """The network baseline file of a trial.
+    """Return the network baseline file of a trial.
 
     Parameters
     ----------
@@ -83,7 +83,7 @@ def baseline_file(baseline_dir, movie_or_stem: str) -> Path:
 
 
 def read_network_baseline(path) -> tuple[np.ndarray, dict]:
-    """A network baseline file as ``(frames, rows, cols)`` float32 counts.
+    """Read a network baseline file as ``(frames, rows, cols)`` float32 counts.
 
     ``slap2-f0`` writes ``/baseline`` as (frame, MATLAB column, MATLAB
     row), so that MATLAB's ``h5read`` gives SiLo's rows x cols x frames;
@@ -270,7 +270,7 @@ def map_baseline(
     fallback_data: np.ndarray | None = None,
     solver_params=None,
 ) -> MappedBaseline:
-    """The network's baseline at a trial's selected pixels and frames.
+    """Map the network's baseline to a trial's selected pixels and frames.
 
     Parameters
     ----------
@@ -363,8 +363,9 @@ _IDENTITY_ATTRS = ("checkpoint", "step", "gain", "n_frames", "source")
 
 @dataclass
 class TrialBaseline:
-    """The network's baseline at a trial's selected pixels, at the
-    registration's frames: what a container stores in ``/baseline``.
+    """The network's baseline at a trial's selected pixels, at the registration's frames.
+
+    What a container stores in ``/baseline``.
 
     Attributes
     ----------
@@ -387,7 +388,7 @@ class TrialBaseline:
 
 
 def _attr_value(v):
-    """An HDF5 attribute as a JSON type."""
+    """Convert an HDF5 attribute to a JSON type."""
     if isinstance(v, bytes):
         return v.decode("utf-8", "replace")
     if isinstance(v, np.ndarray):

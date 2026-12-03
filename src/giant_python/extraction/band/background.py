@@ -57,7 +57,7 @@ def _interp_columns(  # noqa: C901
     dtype,
     method="linear",
     spline_weight_cache=None,
-):
+) -> None:
     """Interpolate each multi-point column onto its selected pixels.
 
     Selected rows that coincide with a reference row are copied exactly; those

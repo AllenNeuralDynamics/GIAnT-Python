@@ -95,7 +95,7 @@ def run_parameter_gui(
         Optional[tuple[BandSiloParams, ExecutionOptions, AnnotationOptions]],
     ] = {"options": None}
 
-    def on_ok():
+    def on_ok() -> None:
         """Validate controls and return a replacement parameter instance."""
         try:
             updates = {
@@ -128,7 +128,7 @@ def run_parameter_gui(
         except ValueError as error:
             messagebox.showerror("Error", f"Invalid parameter values: {error}")
 
-    def on_cancel():
+    def on_cancel() -> None:
         """Discard edits and close the dialog."""
         root.destroy()
 

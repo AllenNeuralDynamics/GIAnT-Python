@@ -35,7 +35,7 @@ def sha(path) -> str:
 # --------------------------------------------------------- pure functions
 
 
-def test_time_course_peaks_at_one():
+def test_time_course_peaks_at_one() -> None:
     """Instant rise: exp decay from 1; short rise: peak 1 at its delay."""
     t = np.array([-0.01, 0.0, 0.024, 0.048])
     np.testing.assert_allclose(
@@ -50,7 +50,7 @@ def test_time_course_peaks_at_one():
     assert inj.time_course(-1e-9, 0.024, 0.003) == 0
 
 
-def test_event_traces_sum_events():
+def test_event_traces_sum_events() -> None:
     """Traces are sums of size x time course at the line times."""
     s = inj.InjectionSettings(tau_s=0.01)
     ev = inj.Events(
@@ -70,7 +70,7 @@ def test_event_traces_sum_events():
     assert np.all(tr[1, : 12 - 5] == 0)
 
 
-def test_draw_events_respect_edges_dead_time_and_classes():
+def test_draw_events_respect_edges_dead_time_and_classes() -> None:
     """Onsets stay inside the edges, apart by the dead time; classes mix."""
     s = inj.InjectionSettings(rate_hz=4.0, min_interval_s=0.1, edge_s=0.5)
     period = 1e-4
@@ -102,9 +102,11 @@ def test_draw_events_respect_edges_dead_time_and_classes():
 
 
 def _draw_events_before_sync(n_sources, first, last, period, s, rng):
-    """The event draws as they were before ``sync_share`` existed (the
-    loop of ``draw_events`` at GIAnT-Python a673714, kept here as the
-    reference): source, onset line and size class of every event."""
+    """Draw the events as they were drawn before ``sync_share`` existed.
+
+    This is the loop of ``draw_events`` at GIAnT-Python a673714, kept here as
+    the reference: source, onset line and size class of every event.
+    """
     edge = s.edge_s / period
     lo, hi = float(first) + edge, float(last) - edge
     mean_gap = 1.0 / s.rate_hz / period
@@ -127,10 +129,12 @@ def _draw_events_before_sync(n_sources, first, last, period, s, rng):
     return np.concatenate(src), np.concatenate(onset), np.concatenate(classes)
 
 
-def test_draw_events_with_common_onsets():
-    """``sync_share`` gives every source the onsets of one common train
-    beside its own: the common ones are in every source, the dead time
-    holds, the rate is about kept, and a share of 0 changes no draw."""
+def test_draw_events_with_common_onsets() -> None:
+    """``sync_share`` gives every source the onsets of one common train beside its own.
+
+    The common ones are in every source, the dead time holds, the rate is
+    about kept, and a share of 0 changes no draw.
+    """
     period = 1e-4
     s = inj.InjectionSettings(rate_hz=2.0, min_interval_s=0.1, edge_s=0.5)
     args = (60, 1.0, 600001.0, period)  # a minute
@@ -196,7 +200,7 @@ def test_draw_events_with_common_onsets():
     assert gap.min() >= 0.1 / period - 1e-6
 
 
-def test_settings_reject_bad_values():
+def test_settings_reject_bad_values() -> None:
     """Invalid settings raise."""
     with pytest.raises(ValueError):
         inj.InjectionSettings(rise_s=0.03)
@@ -208,7 +212,7 @@ def test_settings_reject_bad_values():
         inj.InjectionSettings(rate_hz=-1)
 
 
-def test_footprints():
+def test_footprints() -> None:
     """Gaussian peak 1 and cut at its radius; image footprints interpolate."""
     g = inj.GaussianFootprint(1.33, 4.0)
     assert g(0.0, 0.0) == 1.0
@@ -225,9 +229,8 @@ def test_footprints():
     assert patch[3, 3] == pytest.approx(np.exp(-0.5 * (0.4 / 1.33) ** 2))
 
 
-def test_place_sources_follow_the_rules():
-    """Sources sit on labeled pixels, away from edges, others and each
-    other."""
+def test_place_sources_follow_the_rules() -> None:
+    """Sources sit on labeled pixels, away from edges, others and each other."""
     rng = np.random.default_rng(0)
     img = np.full((60, 80), 1.0)
     img[20:24, 5:75] = 10.0  # a horizontal "dendrite"
@@ -246,10 +249,13 @@ def test_place_sources_follow_the_rules():
     assert np.hypot(*(pos - exclude).T).min() >= 8
 
 
-def test_place_sources_keep_apart_from_placed_ones():
-    """Candidates within the minimum distance of sources placed already
-    are dropped before any is chosen: one that is too near cannot stand in
-    the way of a free one behind it."""
+def test_place_sources_keep_apart_from_placed_ones() -> None:
+    """Candidates near sources placed already are dropped before any is chosen.
+
+    Candidates within the minimum distance of sources placed already are
+    dropped first: one that is too near cannot stand in the way of a free
+    one behind it.
+    """
     img = np.full((40, 60), 1.0)
     img[19:22, 20:41] = 10.0  # a short "dendrite"
     s = inj.PlacementSettings(min_separation_px=6, edge_px=5, exclude_px=8)
@@ -283,7 +289,7 @@ def test_place_sources_keep_apart_from_placed_ones():
         assert np.hypot(*(pos[0] - placed[0])) >= 6
 
 
-def test_align_images_recovers_subpixel_shift():
+def test_align_images_recovers_subpixel_shift() -> None:
     """A smooth random image moved by a known shift is found again."""
     from scipy.ndimage import gaussian_filter
 
@@ -299,8 +305,8 @@ def test_align_images_recovers_subpixel_shift():
 # ------------------------------------------------------ synthetic recordings
 
 
-def write_static(layout, gain: float, rate: float, seed: int = 0):
-    """Samples ``gain * Poisson(rate * brightness)`` of a static scene."""
+def write_static(layout, gain: float, rate: float, seed: int = 0) -> None:
+    """Write samples ``gain * Poisson(rate * brightness)`` of a static scene."""
     rng = np.random.default_rng(seed)
     words = np.zeros((layout.num_cycles, layout.words_per_cycle), np.int16)
     bright = 1 + 9 * ((layout.slot_pixel * 7919) % 97) / 97.0
@@ -317,7 +323,7 @@ def write_static(layout, gain: float, rate: float, seed: int = 0):
         f.write(words.tobytes())
 
 
-def test_measure_raw_per_photon(tmp_path):
+def test_measure_raw_per_photon(tmp_path) -> None:
     """The variance-to-mean ratio of scaled Poisson samples is the gain."""
     layout = make_layout(tmp_path / "g_DMD1-TRIAL000001.dat", 400, seed=2)
     write_static(layout, gain=110.0, rate=0.05)
@@ -339,8 +345,11 @@ def online(tmp_path_factory):
 
 
 def truth_geometry(layout, offs, truth, lines):
-    """Geometry in the scene frame: sample of DMD (r, c) on line l shows
-    the scene at (r + y_dmd - m_r, c + x - m_c)."""
+    """Geometry in the scene frame.
+
+    The sample of DMD (r, c) on line l shows the scene at
+    (r + y_dmd - m_r, c + x - m_c).
+    """
     x, _, y_dmd = offs
     ln = np.arange(lines[0], lines[1] + 1)
     shift = np.stack(
@@ -349,9 +358,12 @@ def truth_geometry(layout, offs, truth, lines):
     return inj.TrialGeometry(lines[0], shift.astype(np.float64), True)
 
 
-def test_sample_model_follows_the_tissue(online):
-    """Expected counts are photon_scale x footprint at the sample's tissue
-    position x the trace at its line, for every chunk of cycles."""
+def test_sample_model_follows_the_tissue(online) -> None:
+    """Expected counts follow the tissue, for every chunk of cycles.
+
+    They are photon_scale x footprint at the sample's tissue position x the
+    trace at its line.
+    """
     layout, offs, truth = online
     lines = (8, layout.total_lines - 3)
     geo = truth_geometry(layout, offs, truth, lines)
@@ -423,7 +435,7 @@ def registered_table(layout, tmp_path, compensate: bool, trials):
 
 @pytest.fixture(scope="module")
 def registered(online, tmp_path_factory):
-    """The online recording registered as two trials, both ways."""
+    """Register the online recording as two trials, both ways."""
     layout, _, _ = online
     out = {}
     with pytest.MonkeyPatch.context() as mp:
@@ -439,9 +451,11 @@ def registered(online, tmp_path_factory):
 @pytest.mark.parametrize("compensate", [True, False])
 def test_geometry_from_registration_tracks_true_motion(
     online, registered, compensate
-):
-    """The registered position of each line's samples follows the tissue:
-    shift(l) equals the true scene shift up to a constant."""
+) -> None:
+    """The registered position of each line's samples follows the tissue.
+
+    shift(l) equals the true scene shift up to a constant.
+    """
     layout, offs, truth = online
     table = Path(registered[compensate])
     al = inj.read_alignment(
@@ -477,9 +491,11 @@ def run_injection(online, table, out, monkeypatch, **kw):
 
 def test_no_events_leave_the_copy_identical(
     online, registered, tmp_path, monkeypatch
-):
-    """Without events the copy equals the original byte for byte, and the
-    .meta file is copied."""
+) -> None:
+    """Without events the copy equals the original byte for byte.
+
+    The .meta file is copied.
+    """
     layout, _, _ = online
     s = inj.InjectionSettings(rate_hz=0.0, raw_per_photon=1.0)
     summary = run_injection(
@@ -524,12 +540,15 @@ def injected(online, registered, tmp_path_factory):
     return out, summary, BRIGHT
 
 
-def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
-    """A source that the tool itself puts on a pixel without data in the
+def test_placed_sources_without_data_are_moved(online, registered, tmp_path) -> None:
+    """A source the tool put on a pixel without data where its peaks are calibrated is moved.
+
+    A source that the tool itself puts on a pixel without data in the
     stretch its frame peaks are calibrated on is placed anew: at the
     minimum distance from the sources that stay and from every place tried
     before; the others stay. A position that was given is not moved (an
-    error, as before), and so is a move with no place left."""
+    error, as before), and so is a move with no place left.
+    """
     first = np.array([[16.0, 20.0], [16.0, 200.0], [12.0, 27.0]])
     asked = []
     # the free candidates of the move, in the order they are drawn: the
@@ -546,8 +565,11 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
         exclude_rc=None,
         keep_apart_rc=None,
     ):
-        """Stand-in for place_sources: a first placement with a source
-        where no data is, then the candidates of a move."""
+        """Stand-in for place_sources.
+
+        A first placement with a source where no data is, then the
+        candidates of a move.
+        """
         asked.append((n, exclude_rc, keep_apart_rc))
         if len(asked) == 1:  # the path's placement: one where no data is
             return first.copy(), 3
@@ -666,9 +688,11 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path):
     assert len(asked) == 1 + inj.REPLACE_ROUNDS
 
 
-def test_injection_changes_only_injected_samples(online, injected):
-    """Only channel-0 raster samples change, never invalid ones, and the
-    added counts are the recorded ones."""
+def test_injection_changes_only_injected_samples(online, injected) -> None:
+    """Only channel-0 raster samples change, never invalid ones.
+
+    The added counts are the recorded ones.
+    """
     layout, _, _ = online
     out, summary, s = injected
     src = Path(layout.files[0])
@@ -691,9 +715,8 @@ def test_injection_changes_only_injected_samples(online, injected):
     assert total == pytest.approx(drawn * s.raw_per_photon, rel=1e-3)
 
 
-def test_truth_file_describes_the_injection(online, injected):
-    """The truth has positions per trial, events and traces at frame
-    lines."""
+def test_truth_file_describes_the_injection(online, injected) -> None:
+    """The truth has positions per trial, events and traces at frame lines."""
     layout, _, _ = online
     out, summary, s = injected
     truth = inj.read_truth(out / inj.TRUTH_NAME)
@@ -733,11 +756,14 @@ def test_truth_file_describes_the_injection(online, injected):
 
 def test_injected_signal_is_still_and_as_expected(
     online, registered, injected
-):
-    """In registered frames made with the original's motion, the copy minus
-    the original matches the expected counts within Poisson noise, and a
-    static source's centroid stays put (drift < 0.1 px) across the online
-    offsets' switches."""
+) -> None:
+    """In frames registered with the original's motion, the copy matches the expected counts.
+
+    In registered frames made with the original's motion, the copy minus the
+    original matches the expected counts within Poisson noise, and a static
+    source's centroid stays put (drift < 0.1 px) across the online offsets'
+    switches.
+    """
     layout, _, _ = online
     out, _, s = injected
     table = Path(registered[True])
@@ -806,9 +832,11 @@ def test_injected_signal_is_still_and_as_expected(
 
 def test_registered_copy_keeps_the_motion(
     online, registered, tmp_path, monkeypatch
-):
-    """Registering the injected copy gives the original's motion up to the
-    grid's anchoring; the truth then records both."""
+) -> None:
+    """Registering the injected copy gives the original's motion up to the grid's anchoring.
+
+    The truth then records both.
+    """
     layout, _, _ = online
     out = tmp_path / "inj"
     run_injection(
@@ -842,9 +870,11 @@ def test_registered_copy_keeps_the_motion(
         np.testing.assert_allclose(off["shift_rc"], d["copy_shift_rc"])
 
 
-def test_saturation_invalid_samples_and_chunking(online, tmp_path):
-    """Huge events saturate at 32767; invalid samples stay; results do not
-    depend on the chunk size."""
+def test_saturation_invalid_samples_and_chunking(online, tmp_path) -> None:
+    """Huge events saturate at 32767; invalid samples stay.
+
+    Results do not depend on the chunk size.
+    """
     layout, offs, truth = online
     src = Path(layout.files[0])
     data = np.fromfile(src, np.int16)
@@ -875,7 +905,7 @@ def test_saturation_invalid_samples_and_chunking(online, tmp_path):
     assert outs[0].max() == inj.SAMPLE_MAX
 
 
-def test_command_line(online, registered, tmp_path, monkeypatch, capsys):
+def test_command_line(online, registered, tmp_path, monkeypatch, capsys) -> None:
     """``python -m giant_python.simulation.injection`` runs a session."""
     layout, _, _ = online
     monkeypatch.setattr(inj, "raster_layout", lambda path: layout)
@@ -915,7 +945,7 @@ def test_command_line(online, registered, tmp_path, monkeypatch, capsys):
     assert "trace_frames" not in p["trials_detail"][2]
 
 
-def test_cuda_render_matches_cpu(online, registered):
+def test_cuda_render_matches_cpu(online, registered) -> None:
     """Rendering on CUDA equals the CPU."""
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
@@ -935,9 +965,11 @@ def test_cuda_render_matches_cpu(online, registered):
 
 def test_ragged_table_keeps_copy_columns(
     online, registered, tmp_path, monkeypatch
-):
-    """A trial without a recording is skipped; the others keep their
-    column of the copy's trial table."""
+) -> None:
+    """A trial without a recording is skipped.
+
+    The others keep their column of the copy's trial table.
+    """
     from giant_python.io.hdf5 import load_struct_h5
 
     table = load_struct_h5(registered[False])
@@ -960,9 +992,12 @@ def test_ragged_table_keeps_copy_columns(
     np.testing.assert_array_equal(np.unique(truth["events"]["trial"]), [2])
 
 
-def test_sizes_are_peaks_in_frames(online, injected):
-    """With sizes in frame units, an isolated event's noiseless peak in the
-    200 Hz frames at its source's peak pixel is its size, on average."""
+def test_sizes_are_peaks_in_frames(online, injected) -> None:
+    """With sizes in frame units, an isolated event's noiseless peak is its size.
+
+    The peak is taken in the 200 Hz frames at its source's peak pixel, and
+    equals the size on average.
+    """
     out, _, s = injected
     truth = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
     fp = truth["frame_peak"]
@@ -998,7 +1033,7 @@ def test_sizes_are_peaks_in_frames(online, injected):
     assert np.mean(ratios) == pytest.approx(1.0, abs=0.06)
 
 
-def test_refuses_to_write_into_the_original(online, registered, monkeypatch):
+def test_refuses_to_write_into_the_original(online, registered, monkeypatch) -> None:
     """The copy's folder cannot be the original's data folder."""
     layout, _, _ = online
     src = Path(layout.files[0])
@@ -1013,9 +1048,11 @@ def test_refuses_to_write_into_the_original(online, registered, monkeypatch):
         )
 
 
-def test_registration_offset_includes_the_grid(registered):
-    """Different padding, window and reference offset move the copy's
-    positions; mixed compensation is refused."""
+def test_registration_offset_includes_the_grid(registered) -> None:
+    """Different padding, window and reference offset move the copy's positions.
+
+    Mixed compensation is refused.
+    """
     from dataclasses import replace as dc_replace
 
     moco = Path(registered[True]).parent / "motion_correction"
@@ -1045,9 +1082,12 @@ def test_registration_offset_includes_the_grid(registered):
         inj.registration_offset(a, plain)
 
 
-def test_frame_motion_uses_each_frames_own_reference(registered):
-    """A frame at a registered frame's time but with another reference
-    offset is moved by its own reference, not the recorded motion."""
+def test_frame_motion_uses_each_frames_own_reference(registered) -> None:
+    """A frame with another reference offset is moved by its own reference.
+
+    The frame is at a registered frame's time but with another reference
+    offset, and is moved by its own reference, not the recorded motion.
+    """
     from giant_python.simulation.render import frame_motion
 
     moco = Path(registered[True]).parent / "motion_correction"
@@ -1064,9 +1104,11 @@ def test_frame_motion_uses_each_frames_own_reference(registered):
     np.testing.assert_allclose(other[ok, 0], al.motion_r[ok], atol=1e-9)
 
 
-def test_calibration_keeps_overlapping_sources_apart(online, registered):
-    """Overlapping sources are calibrated in turns: a close neighbour does
-    not change a source's frame peak."""
+def test_calibration_keeps_overlapping_sources_apart(online, registered) -> None:
+    """Overlapping sources are calibrated in turns.
+
+    A close neighbour does not change a source's frame peak.
+    """
     layout, _, _ = online
     moco = Path(registered[True]).parent / "motion_correction"
     al = inj.read_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5")
@@ -1102,9 +1144,12 @@ def test_calibration_keeps_overlapping_sources_apart(online, registered):
 
 def test_inputs_that_would_corrupt_a_dataset_are_refused(
     online, registered, tmp_path, monkeypatch
-):
-    """Repeated trials or paths, and an output folder that already holds a
-    dataset, are refused before anything is written."""
+) -> None:
+    """Repeated trials or paths and an existing dataset are refused before writing.
+
+    Repeated trials or paths, and an output folder that already holds a
+    dataset, are refused before anything is written.
+    """
     s = inj.InjectionSettings(
         raw_per_photon=4.0, frame_traces=False, size_reference="tissue"
     )
@@ -1141,9 +1186,8 @@ def test_inputs_that_would_corrupt_a_dataset_are_refused(
         )
 
 
-def test_copy_table_paths_and_absolute_folders(tmp_path, monkeypatch):
-    """The copy's table has absolute folders and no files for paths that
-    were not copied."""
+def test_copy_table_paths_and_absolute_folders(tmp_path, monkeypatch) -> None:
+    """The copy's table has absolute folders and no files for paths not copied."""
     from giant_python.io.hdf5 import load_struct_h5
 
     table = {
@@ -1168,7 +1212,7 @@ def test_copy_table_paths_and_absolute_folders(tmp_path, monkeypatch):
     assert "motion_correction" not in t
 
 
-def test_image_footprint_peak_and_calibration(online, registered):
+def test_image_footprint_peak_and_calibration(online, registered) -> None:
     """An off-centre image footprint is calibrated at its maximum."""
     layout, _, _ = online
     img = np.zeros((5, 5))
@@ -1187,10 +1231,12 @@ def test_image_footprint_peak_and_calibration(online, registered):
     assert 0.05 < peak[0] < 1.0
 
 
-def test_expected_frames_follow_the_trial_grid(online, registered):
-    """A path-frame pixel outside the trial grid's size is still rendered
-    where its trial position has data; channel 1 renders with channel 0's
-    freshness."""
+def test_expected_frames_follow_the_trial_grid(online, registered) -> None:
+    """A path-frame pixel outside the trial grid's size is still rendered.
+
+    It is rendered where its trial position has data; channel 1 renders
+    with channel 0's freshness.
+    """
     layout, _, _ = online
     moco = Path(registered[True]).parent / "motion_correction"
     al = inj.read_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5")
@@ -1214,9 +1260,12 @@ def test_expected_frames_follow_the_trial_grid(online, registered):
     np.testing.assert_allclose(ch1, here, rtol=1e-6)  # no invalid samples
 
 
-def test_trace_frames_skip_kernels_reaching_a_neighbour_trial(injected):
-    """Two trials of one file: frames whose kernel reads the other trial's
-    injected samples are NaN in the truth's frame traces."""
+def test_trace_frames_skip_kernels_reaching_a_neighbour_trial(injected) -> None:
+    """Two trials of one file: frames reading the other trial's injections are NaN.
+
+    Frames whose kernel reads the other trial's injected samples are NaN in
+    the truth's frame traces.
+    """
     out, _, _ = injected
     truth = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
     reach = 24
@@ -1231,7 +1280,7 @@ def test_trace_frames_skip_kernels_reaching_a_neighbour_trial(injected):
 
 def test_relative_registration_folder_is_stored_absolute(
     online, registered, tmp_path, monkeypatch
-):
+) -> None:
     """A relative registration folder is recorded as an absolute path."""
     import os
 
@@ -1256,10 +1305,12 @@ def test_relative_registration_folder_is_stored_absolute(
     assert os.path.isabs(truth["origin"]["moco_dir"])
 
 
-def test_more_inputs_are_checked(online, registered, tmp_path):
-    """Non-finite gains are refused; sources without data cannot be
-    calibrated; copies' filenames are their basenames; larger trial grids
-    keep their data when shifted into the path frame."""
+def test_more_inputs_are_checked(online, registered, tmp_path) -> None:
+    """Non-finite gains are refused; sources without data cannot be calibrated.
+
+    Copies' filenames are their basenames; larger trial grids keep their
+    data when shifted into the path frame.
+    """
     from giant_python.io.hdf5 import load_struct_h5
 
     for bad in (float("inf"), float("nan")):
@@ -1296,9 +1347,12 @@ def test_more_inputs_are_checked(online, registered, tmp_path):
 
 def test_bad_chunks_and_name_collisions_are_refused(
     online, registered, tmp_path, monkeypatch
-):
-    """A nonpositive chunk size, and two recordings that would be copied
-    under one name, are refused before anything is written."""
+) -> None:
+    """A nonpositive chunk size and copies sharing a name are refused before writing.
+
+    A nonpositive chunk size, and two recordings that would be copied under
+    one name, are refused before anything is written.
+    """
     import shutil
 
     from giant_python.io.hdf5 import load_struct_h5
@@ -1338,9 +1392,11 @@ def test_bad_chunks_and_name_collisions_are_refused(
     assert not (tmp_path / "t").exists()
 
 
-def test_neighbours_share_recording_files():
-    """Trials are neighbours when their recordings share a file, whatever
-    file each trial names."""
+def test_neighbours_share_recording_files() -> None:
+    """Trials are neighbours when their recordings share a file.
+
+    This holds whatever file each trial names.
+    """
     ctx = {
         "names": ["c0.dat", "c1.dat", "other.dat"],
         "files": {
@@ -1359,9 +1415,11 @@ def test_neighbours_share_recording_files():
 
 def test_no_events_need_no_calibration(
     online, registered, tmp_path, monkeypatch
-):
-    """Without events nothing is calibrated, even in a trial too short to
-    calibrate, and the copy stays identical."""
+) -> None:
+    """Without events nothing is calibrated, and the copy stays identical.
+
+    This holds even in a trial too short to calibrate.
+    """
     layout, _, _ = online
     s = inj.InjectionSettings(rate_hz=0.0, edge_s=1.6, raw_per_photon=1.0)
     run_injection(
@@ -1373,9 +1431,11 @@ def test_no_events_need_no_calibration(
     np.testing.assert_array_equal(truth["frame_peak"], 1.0)
 
 
-def test_silo_frames_leave_out_the_kernels_edge(online, registered):
-    """Frame traces and calibration use SILo's extraction frames, which
-    leave out the samples exactly at the kernel's reach."""
+def test_silo_frames_leave_out_the_kernels_edge(online, registered) -> None:
+    """Frame traces and calibration use SILo's extraction frames.
+
+    These leave out the samples exactly at the kernel's reach.
+    """
     layout, _, _ = online
     moco = Path(registered[True]).parent / "motion_correction"
     al = inj.read_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5")

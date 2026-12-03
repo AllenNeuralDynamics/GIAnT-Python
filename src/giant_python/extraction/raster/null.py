@@ -38,8 +38,10 @@ import numpy as np
 
 
 class NullUnavailable(ValueError):
-    """A trial has too few pixels with enough frames for the noise model or
-    the null calibration (a trial of a few frames, or almost unimaged)."""
+    """A trial has too few pixels with enough frames for the noise model.
+
+    Or for the null calibration (a trial of a few frames, or almost unimaged).
+    """
 
 
 _N_BINS = 12
@@ -59,7 +61,7 @@ def _pooled_corr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def spatial_kernel(rho: float) -> np.ndarray:
-    """``[a, 1, a] / (1 + 2a)``, whose neighbour correlation is ``rho``."""
+    """Return ``[a, 1, a] / (1 + 2a)``, whose neighbour correlation is ``rho``."""
     rho = float(np.clip(rho, 0.0, 0.7))
     a = 0.0 if rho == 0 else (1 - np.sqrt(1 - 2 * rho**2)) / (2 * rho)
     return np.array([a, 1.0, a]) / (1 + 2 * a)
@@ -204,8 +206,11 @@ def _filter_rows_cols(d: np.ndarray, kr: np.ndarray, kc: np.ndarray):
 
 
 def _fill_unobserved(lam: np.ndarray) -> np.ndarray:
-    """Rates at non-finite voxels from the nearest earlier observed frame of
-    the same pixel (the next later one before the first); 0 if never."""
+    """Fill rates at non-finite voxels from the nearest earlier observed frame.
+
+    The nearest earlier observed frame of the same pixel (the next later one
+    before the first); 0 if never.
+    """
     ok = np.isfinite(lam)
     if ok.all():
         return lam
@@ -221,8 +226,9 @@ def _fill_unobserved(lam: np.ndarray) -> np.ndarray:
 
 
 def _variance_factor(lam, a, b, h, vidx, rows, cols, kt, kr, kc):
-    """Per-voxel factor (frames a..b-1) that gives each voxel the variance
-    ``gain * b * v``.
+    """Per-voxel factor (frames a..b-1).
+
+    It gives each voxel the variance ``gain * b * v``.
 
     The kernels mix the neighbouring voxels' Poisson fluctuations into a
     voxel, in space and time, so where the rate changes across the kernel
@@ -263,7 +269,7 @@ def null_movie(
     seed: int,
     block: int = 256,
 ) -> np.ndarray:
-    """A Z-scored noise movie with the trial's baseline and noise model.
+    """Draw a Z-scored noise movie with the trial's baseline and noise model.
 
     Parameters
     ----------
@@ -340,8 +346,10 @@ def null_movie(
 
 
 def _brightness_bins(lp: np.ndarray, draws: int):
-    """Bins of log brightness, each holding at least ``_MIN_BIN_VALUES``
-    null values (pixels x draws) when there are that many in all.
+    """Bins of log brightness, each holding at least ``_MIN_BIN_VALUES`` null values.
+
+    Null values are pixels x draws; the minimum holds when there are that many
+    in all.
 
     Up to ``_N_BINS`` equal-count bins by value, so tied pixels stay
     together; a bin left under the minimum (ties collapse edges, or a few
@@ -373,9 +381,12 @@ def _brightness_bins(lp: np.ndarray, draws: int):
 
 
 def _calibration_maps(photons, centre, m0, s0):
-    """Per-pixel null centre and scale: linear in log photons between the
-    bins' centres, constant beyond the outer ones. Zero or negative
-    brightness takes the dimmest bin; undefined (NaN) the middle one."""
+    """Per-pixel null centre and scale.
+
+    Linear in log photons between the bins' centres, constant beyond the outer
+    ones. Zero or negative brightness takes the dimmest bin; undefined (NaN)
+    the middle one.
+    """
     with np.errstate(divide="ignore", invalid="ignore"):
         lp = np.log(photons)
     m_map = np.interp(lp, centre, m0)

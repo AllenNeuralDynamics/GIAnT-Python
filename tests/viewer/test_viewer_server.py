@@ -12,12 +12,12 @@ import pytest
 from giant_python.cli import build_parser
 from giant_python.viewer.server import make_server, make_store
 
-from .synthetic import H, N_TRIALS, W, write_session
+from .synthetic import N_TRIALS, H, W, write_session
 
 
 @pytest.fixture
 def server(tmp_path):
-    """A running server on a synthetic session with two runs."""
+    """Start a running server on a synthetic session with two runs."""
     syn = write_session(tmp_path, "patchwise")
     args = build_parser().parse_args(
         [
@@ -49,7 +49,7 @@ def _get(url):
         return r.read(), r.headers
 
 
-def test_api(server):
+def test_api(server) -> None:
     """Every endpoint answers with the expected shapes."""
     base, store = server
     body, _ = _get(base + "/")
@@ -86,7 +86,7 @@ def test_api(server):
     assert json.loads(_get(base + "/api/progress?key=1/0")[0]) == {"msg": ""}
 
 
-def test_api_errors(server):
+def test_api_errors(server) -> None:
     """Unknown paths and bad keys are errors, not crashes."""
     base, _ = server
     with pytest.raises(urllib.error.HTTPError) as e:
@@ -103,7 +103,7 @@ def test_api_errors(server):
     assert e.value.code == 400
 
 
-def test_runs_must_share_the_activity_channel(tmp_path):
+def test_runs_must_share_the_activity_channel(tmp_path) -> None:
     """Runs read with different activity channels are not compared."""
     from giant_python.viewer.run import SiloRun
     from giant_python.viewer.server import Store
@@ -125,7 +125,7 @@ def test_runs_must_share_the_activity_channel(tmp_path):
         Store([a, b], session)
 
 
-def test_large_valid_kernel_is_reported(tmp_path):
+def test_large_valid_kernel_is_reported(tmp_path) -> None:
     """A 9 x 9 support (81 values) is still described."""
     import h5py
 

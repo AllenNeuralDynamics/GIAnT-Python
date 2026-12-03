@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import NoReturn
 
 import h5py
 import numpy as np
@@ -52,7 +53,7 @@ def frames_reference(layout, samples, times, dt):
     return num, den
 
 
-def test_reader_and_line_headers(recording):
+def test_reader_and_line_headers(recording) -> None:
     """Samples land at their slots; header offsets decode."""
     layout, _ = recording
     s = read_raster_samples(layout, (10, 20), chunk_cycles=3)
@@ -67,7 +68,7 @@ def test_reader_and_line_headers(recording):
     np.testing.assert_allclose(z, 0.25 * cyc)
 
 
-def test_frame_former_matches_definition(recording):
+def test_frame_former_matches_definition(recording) -> None:
     """Exp-kernel sums equal the definition, invalid samples masked."""
     layout, _ = recording
     samples = read_raster_samples(layout, (0, layout.num_cycles))
@@ -85,7 +86,7 @@ def test_frame_former_matches_definition(recording):
         part.sums([20], 20)
 
 
-def test_register_trial_recovers_motion(recording, tmp_path, monkeypatch):
+def test_register_trial_recovers_motion(recording, tmp_path, monkeypatch) -> None:
     """Recovered motion follows the known motion (up to a constant)."""
     layout, truth = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -130,7 +131,7 @@ def digests(*paths):
 @pytest.mark.parametrize("save_tif", [True, False])
 def test_failed_rerun_keeps_the_previous_outputs(
     recording, tmp_path, monkeypatch, save_tif
-):
+) -> None:
     """A run that fails while writing leaves an existing pair as it was."""
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -149,7 +150,7 @@ def test_failed_rerun_keeps_the_previous_outputs(
             raise OSError("disk full")
         return add(self, k, regs, var_factor, *rest)
 
-    def fail_at_the_end(*args, **kwargs):
+    def fail_at_the_end(*args, **kwargs) -> NoReturn:
         """Fail after the movie is complete."""
         raise OSError("disk full")
 
@@ -167,7 +168,7 @@ def test_failed_rerun_keeps_the_previous_outputs(
 
 def test_interrupted_publish_leaves_no_alignment_file(
     recording, tmp_path, monkeypatch
-):
+) -> None:
     """A pair that cannot be moved into place leaves no alignment file.
 
     The movie may then be new, but without an alignment file the trial is
@@ -181,7 +182,7 @@ def test_interrupted_publish_leaves_no_alignment_file(
     multiroi.register_trial(*args)
     replace = os.replace
 
-    def refuse_alignment_file(src, dst):
+    def refuse_alignment_file(src, dst) -> None:
         """Fail to move the alignment file into place."""
         if Path(dst) == adata:
             raise PermissionError("in use")
@@ -195,15 +196,17 @@ def test_interrupted_publish_leaves_no_alignment_file(
     assert sorted(tmp_path.iterdir()) == sorted([movie, stats])
 
 
-def blank_frames(monkeypatch, blank, half=None):
-    """Frames formed at times where ``blank(times)`` holds have no samples;
-    where ``half(times)`` holds, the lower half of the raster has none."""
+def blank_frames(monkeypatch, blank, half=None) -> None:
+    """Frames formed at times where ``blank(times)`` holds have no samples.
+
+    Where ``half(times)`` holds, the lower half of the raster has none.
+    """
     from giant_python.registration.frames import FrameFormer
 
     frames = FrameFormer.frames
 
     def blanked(self, times, dt, channels=None):
-        """The frames, with the selected ones emptied."""
+        """Form the frames, with the selected ones emptied."""
         vals, fresh = frames(self, times, dt, channels)
         t = np.asarray(times).ravel()
         lower = self.rows > np.median(self.rows)
@@ -221,10 +224,12 @@ def blank_frames(monkeypatch, blank, half=None):
 @pytest.mark.parametrize("schedule", ["sequential", "grow"])
 def test_frame_without_samples_is_missing(
     recording, tmp_path, monkeypatch, schedule
-):
-    """A frame without valid samples in mid-trial gets NaN motion and an
-    all-NaN movie frame; the other frames are registered exactly as in a
-    run without that frame, and the trial does not fail."""
+) -> None:
+    """A frame without valid samples in mid-trial gets NaN motion and an all-NaN movie frame.
+
+    The other frames are registered exactly as in a run without that frame,
+    and the trial does not fail.
+    """
     from giant_python.registration.growth import MISSING
 
     layout, _ = recording
@@ -286,11 +291,12 @@ def test_frame_without_samples_is_missing(
 @pytest.mark.parametrize("schedule", ["sequential", "grow"])
 def test_trial_without_samples_at_its_start_or_at_all(
     recording, tmp_path, monkeypatch, schedule
-):
-    """A recording that starts late is registered from its first frames
-    with samples, in the usual window even if the first of them covers
-    only part of the raster; a trial without any samples completes and is
-    flagged."""
+) -> None:
+    """A recording that starts late is registered from its first frames with samples.
+
+    It is registered in the usual window even if the first of them covers only
+    part of the raster; a trial without any samples completes and is flagged.
+    """
     from giant_python.registration.sources import make_source
 
     layout, _ = recording
@@ -329,7 +335,7 @@ def test_trial_without_samples_at_its_start_or_at_all(
 
 def test_register_trial_keeps_fractional_lines(
     recording, tmp_path, monkeypatch
-):
+) -> None:
     """Fractional trial edges set the frame times, as in MATLAB.
 
     Trial tables of continuous recordings cut trials at ``linspace`` edges;
@@ -357,7 +363,7 @@ def test_register_trial_keeps_fractional_lines(
 
 def test_register_multiroi_updates_trial_table(
     recording, tmp_path, monkeypatch
-):
+) -> None:
     """The pipeline writes MATLAB-named outputs and motion_correction."""
     from giant_python.pipeline.register import register_multiroi
 
@@ -400,7 +406,7 @@ def test_register_multiroi_updates_trial_table(
 
 
 def one_trial_table(layout, tmp_path):
-    """A MATLAB-style trial table with one 3000-line trial."""
+    """Write a MATLAB-style trial table with one 3000-line trial."""
     dat = Path(layout.files[0])
     table = tmp_path / "trial_table.h5"
     save_struct_h5(
@@ -420,7 +426,7 @@ def one_trial_table(layout, tmp_path):
     return table
 
 
-def test_rerun_keeps_the_saved_failure_flag(recording, tmp_path, monkeypatch):
+def test_rerun_keeps_the_saved_failure_flag(recording, tmp_path, monkeypatch) -> None:
     """Reused outputs report the registrationFailed they were saved with."""
     from giant_python.pipeline.register import register_multiroi
 
@@ -445,7 +451,7 @@ def test_rerun_keeps_the_saved_failure_flag(recording, tmp_path, monkeypatch):
 
 def test_rerun_with_other_settings_registers_again(
     recording, tmp_path, monkeypatch
-):
+) -> None:
     """Outputs are reused only if made with the requested settings."""
     from giant_python.pipeline.register import register_multiroi
     from giant_python.registration.outputs import SETTINGS_ATTR
@@ -484,9 +490,11 @@ def test_rerun_with_other_settings_registers_again(
 
 def test_failed_rerun_does_not_name_the_old_outputs(
     recording, tmp_path, monkeypatch
-):
-    """A re-registration that raises leaves the old files on disk but
-    clears their names, so the table never pairs them with new settings."""
+) -> None:
+    """A re-registration that raises leaves the old files on disk but clears their names.
+
+    So the table never pairs them with new settings.
+    """
     from giant_python.pipeline.register import register_multiroi
 
     layout, _ = recording
@@ -499,7 +507,7 @@ def test_failed_rerun_does_not_name_the_old_outputs(
     files = [moco / fields["fn_reg_ds"][0, 0], moco / fields["fn_adata"][0, 0]]
     before = digests(*files)
 
-    def fail(*args, **kwargs):
+    def fail(*args, **kwargs) -> NoReturn:
         """Fail before anything is published."""
         raise OSError("disk full")
 
@@ -519,9 +527,12 @@ def test_failed_rerun_does_not_name_the_old_outputs(
 @pytest.mark.parametrize("case", ["row_major", "channels", "device"])
 def test_rejected_request_writes_nothing(
     recording, tmp_path, monkeypatch, case
-):
-    """A request that fails validation (a row-major table, an unsupported
-    recording, an unavailable device) leaves outputs and table untouched."""
+) -> None:
+    """A request that fails validation leaves outputs and table untouched.
+
+    Such requests are a row-major table, an unsupported recording, an
+    unavailable device.
+    """
     from giant_python.pipeline.register import register_multiroi
 
     layout, _ = recording
@@ -555,9 +566,11 @@ def test_rejected_request_writes_nothing(
     assert sorted(moco.iterdir()) == sorted(old)
 
 
-def test_ragged_table_skips_empty_cells(recording, tmp_path, monkeypatch):
-    """A cell without a recording (one path has fewer trials) is skipped
-    and flagged, with empty output names; the other cells register."""
+def test_ragged_table_skips_empty_cells(recording, tmp_path, monkeypatch) -> None:
+    """A cell without a recording (one path has fewer trials) is skipped and flagged.
+
+    It gets empty output names; the other cells register.
+    """
     from giant_python.pipeline.register import register_multiroi
 
     layout, _ = recording
@@ -607,7 +620,7 @@ def test_ragged_table_skips_empty_cells(recording, tmp_path, monkeypatch):
     assert mc["registration_failed"][1, 1] == 1
 
 
-def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch):
+def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch) -> None:
     """Only the registration fields are replaced, once all are written.
 
     Other entries of the group and their attributes are left untouched.
@@ -640,7 +653,7 @@ def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch):
     }
     write = register.write_matlab_value
 
-    def fail_on_align_params(grp, key, value):
+    def fail_on_align_params(grp, key, value) -> None:
         """Fail while writing the last field."""
         if key.startswith("align_params"):
             raise OSError("disk full")
@@ -681,7 +694,7 @@ def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch):
 
 def test_register_multiroi_keeps_fractional_lines(
     recording, tmp_path, monkeypatch
-):
+) -> None:
     """The pipeline passes the table's fractional trial edges on unrounded."""
     from giant_python.io.hdf5 import load_struct_h5
     from giant_python.pipeline.register import register_multiroi
@@ -721,7 +734,7 @@ def test_register_multiroi_keeps_fractional_lines(
     )
 
 
-def test_unsupported_options_raise():
+def test_unsupported_options_raise() -> None:
     """MATLAB options that are not ported are rejected."""
     with pytest.raises(NotImplementedError):
         multiroi.MultiRoiRegistrationParams(ref_stack_template=True)
@@ -731,7 +744,7 @@ def test_unsupported_options_raise():
         resolve_registration_options({"compensateOnline": True})
 
 
-def test_save_struct_h5_is_column_major(tmp_path):
+def test_save_struct_h5_is_column_major(tmp_path) -> None:
     """Values come back in MATLAB orientation and MATLAB classes."""
     path = tmp_path / "s.h5"
     save_struct_h5(
@@ -758,7 +771,7 @@ def test_save_struct_h5_is_column_major(tmp_path):
     assert back["g"]["single"].dtype == np.float32
 
 
-def test_registration_runs_on_cuda_like_cpu(recording, tmp_path, monkeypatch):
+def test_registration_runs_on_cuda_like_cpu(recording, tmp_path, monkeypatch) -> None:
     """CUDA and CPU give the same motion (skipped without a GPU)."""
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
@@ -784,7 +797,7 @@ def test_registration_runs_on_cuda_like_cpu(recording, tmp_path, monkeypatch):
     assert np.median(diff) < 1e-3 and diff.max() < 0.1
 
 
-def test_var_factor_deflate_keeps_values(recording, tmp_path, monkeypatch):
+def test_var_factor_deflate_keeps_values(recording, tmp_path, monkeypatch) -> None:
     """Deflated varFacDS (default) holds the same values as uncompressed."""
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -814,7 +827,7 @@ def test_var_factor_deflate_keeps_values(recording, tmp_path, monkeypatch):
         assert m["data"].compression_opts == 1
 
 
-def test_cycle_split_names():
+def test_cycle_split_names() -> None:
     """Files of CYCLE-split recordings are recognised by name only."""
     assert is_cycle_split("acq_DMD1-TRIAL000001-CYCLE-000000.dat")
     assert is_cycle_split("d/acq_DMD2-CYCLE-318000.dat")
@@ -824,7 +837,7 @@ def test_cycle_split_names():
 
 
 def split_recording(layout, k, tmp_path):
-    """The recording written as two files, split before cycle ``k``."""
+    """Write the recording as two files, split before cycle ``k``."""
     raw = np.fromfile(layout.files[0], dtype=np.int16)
     head = raw[:HEADER_WORDS]
     body = raw[HEADER_WORDS:].reshape(layout.num_cycles, -1)
@@ -845,7 +858,7 @@ def split_recording(layout, k, tmp_path):
 
 def test_split_recording_reads_and_registers_alike(
     recording, tmp_path, monkeypatch
-):
+) -> None:
     """Reads and registration across two files equal those of one file."""
     layout, _ = recording
     k = 500

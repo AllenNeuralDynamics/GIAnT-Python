@@ -19,9 +19,11 @@ from giant_python.spine.readout import project
 from . import synthetic as syn
 
 
-def test_gain_maps_average_overlapping_subproblems(tmp_path):
-    """A pixel in two subproblems gets the mean of its gains, and their
-    spread is reported."""
+def test_gain_maps_average_overlapping_subproblems(tmp_path) -> None:
+    """A pixel in two subproblems gets the mean of its gains.
+
+    Their spread is reported.
+    """
     work = syn.make_gain_work(tmp_path, lambda t: 1.0 + 0.1 * t)
     rows, cols, shape = selected_pixels(work / "plan" / "path1.h5")
     gain, spread, n_files = gain_maps(work, 1, syn.N_TRIALS)
@@ -42,7 +44,7 @@ def test_gain_maps_average_overlapping_subproblems(tmp_path):
     assert np.isnan(gain[1, 0, 0])
 
 
-def test_trial_gains_needs_a_gain_record(tmp_path):
+def test_trial_gains_needs_a_gain_record(tmp_path) -> None:
     """Results of a mode without gains are refused."""
     path = tmp_path / "r.h5"
     with h5py.File(path, "w") as f:
@@ -54,9 +56,8 @@ def test_trial_gains_needs_a_gain_record(tmp_path):
         trial_gains([path])
 
 
-def test_readout_adds_the_gain_image(tmp_path):
-    """``f0_gain`` is the gain times the network's image, at the selected
-    pixels."""
+def test_readout_adds_the_gain_image(tmp_path) -> None:
+    """``f0_gain`` is the gain times the network's image, at the selected pixels."""
     s = syn.make_session(tmp_path)
     work = syn.make_gain_work(tmp_path, lambda t: 1.0, s["baselines"])
     rep = make_spine_summary(
@@ -108,9 +109,12 @@ def test_readout_adds_the_gain_image(tmp_path):
         make_spine_summary(s["run"], s["table"], tmp_path, gain_work_dir=work)
 
 
-def test_results_files_select_the_plan_and_the_exact_trial(tmp_path):
-    """Results of another plan are left out, a longer trial number with the
-    same prefix is not this trial, and two solves of the plan are refused."""
+def test_results_files_select_the_plan_and_the_exact_trial(tmp_path) -> None:
+    """Results of another plan are left out.
+
+    A longer trial number with the same prefix is not this trial, and two
+    solves of the plan are refused.
+    """
     work = syn.make_gain_work(tmp_path, lambda t: 1.0)
     res = work / "results"
     info = {"baseline_step": {"gain": [9.0]}}
@@ -144,9 +148,11 @@ def test_results_files_select_the_plan_and_the_exact_trial(tmp_path):
         results_files(work, 1, 2)
 
 
-def test_trial_gains_counts_a_copied_subproblem_once(tmp_path):
-    """A subproblem in two files (identical copies) is one subproblem; two
-    different copies are refused."""
+def test_trial_gains_counts_a_copied_subproblem_once(tmp_path) -> None:
+    """A subproblem in two files (identical copies) is one subproblem.
+
+    Two different copies are refused.
+    """
     work = syn.make_gain_work(tmp_path, lambda t: 1.0)
     rows, cols, _ = selected_pixels(work / "plan" / "path1.h5")
     n = rows.size
@@ -168,9 +174,11 @@ def test_trial_gains_counts_a_copied_subproblem_once(tmp_path):
         gain_maps(work, 1, syn.N_TRIALS)
 
 
-def test_trial_gains_refuses_a_shared_time_course(tmp_path):
-    """'gain_shared' subproblems are read only while their shared time
-    course is 1 (then the baseline is still gain x network baseline)."""
+def test_trial_gains_refuses_a_shared_time_course(tmp_path) -> None:
+    """'gain_shared' subproblems are read only while their shared time course is 1.
+
+    Then the baseline is still gain x network baseline.
+    """
     path = tmp_path / "r.h5"
     step = {"gain": [2.0, 2.0], "shared": [1.0, 1.0, 1.0]}
     syn.write_results(path, {0: ([0, 1], {"baseline_step": step})})
@@ -182,7 +190,7 @@ def test_trial_gains_refuses_a_shared_time_course(tmp_path):
         trial_gains([path])
 
 
-def test_summary_key_follows_the_gain_plan(tmp_path):
+def test_summary_key_follows_the_gain_plan(tmp_path) -> None:
     """A changed plan gives a new summary, not the old one reused."""
     s = syn.make_session(tmp_path)
     work = syn.make_gain_work(tmp_path, lambda t: 1.0, s["baselines"])
@@ -199,10 +207,12 @@ def test_summary_key_follows_the_gain_plan(tmp_path):
     assert rep2["key"] != rep["key"] and not rep2["reused"]
 
 
-def test_gains_need_the_images_baseline_files(tmp_path):
-    """Gains are used only with the baseline files they were fitted
-    against: a baseline predicted again after the solve, or results that
-    record no network baseline, are refused."""
+def test_gains_need_the_images_baseline_files(tmp_path) -> None:
+    """Gains are used only with the baseline files they were fitted against.
+
+    A baseline predicted again after the solve, or results that record no
+    network baseline, are refused.
+    """
     import os
 
     s = syn.make_session(tmp_path)
@@ -226,10 +236,12 @@ def test_gains_need_the_images_baseline_files(tmp_path):
         make_spine_summary(s["run"], s["table"], tmp_path / "out", **kw)
 
 
-def test_trial_gains_needs_every_subproblem(tmp_path):
-    """As in the collect stage, a trial's results must hold all of its
-    subproblems: a missing shard, or files that disagree on the number of
-    subproblems, are refused; a trial too short to extract is not."""
+def test_trial_gains_needs_every_subproblem(tmp_path) -> None:
+    """As in the collect stage, a trial's results must hold all of its subproblems.
+
+    A missing shard, or files that disagree on the number of subproblems,
+    are refused; a trial too short to extract is not.
+    """
     info = {"baseline_step": {"gain": [1.0, 1.0]}}
     a, b = tmp_path / "a.h5", tmp_path / "b.h5"
     syn.write_results(a, {0: ([0, 1], info)}, n_subproblems=2)

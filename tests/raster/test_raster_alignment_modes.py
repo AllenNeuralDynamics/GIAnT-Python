@@ -1,9 +1,10 @@
-"""Tests of the affine and patchwise across-trial alignments (ports of
-GIAnT-MATLAB's ``TestTrialAlignment.m``) and of their helpers."""
+"""Tests of the affine and patchwise across-trial alignments and of their helpers.
+
+The alignment tests are ports of GIAnT-MATLAB's ``TestTrialAlignment.m``.
+"""
 
 import numpy as np
 import pytest
-
 
 from giant_python.extraction.raster.alignment import (
     CubicInterpolant,
@@ -25,15 +26,17 @@ from giant_python.extraction.raster.plan import PlanParams
 from .alignment_synthetic import field_error, neuron, trials
 
 
-def test_cubic_reproduces_quadratics_and_grid_values():
-    """Keys' convolution with MATLAB's boundary rows is exact for
-    quadratics, also next to the edges, and returns the image on the
-    grid; NaN outside the image."""
+def test_cubic_reproduces_quadratics_and_grid_values() -> None:
+    """Keys' convolution with MATLAB's boundary rows is exact for quadratics.
+
+    Also next to the edges, and returns the image on the grid; NaN outside
+    the image.
+    """
     rng = np.random.default_rng(0)
     rr, cc = np.mgrid[0:9, 0:11].astype(float)
 
     def f(r, c):
-        """A quadratic surface."""
+        """Evaluate a quadratic surface."""
         return (
             1 + 0.3 * r - 0.2 * c + 0.05 * r * r - 0.04 * r * c + 0.02 * c**2
         )
@@ -47,10 +50,12 @@ def test_cubic_reproduces_quadratics_and_grid_values():
     assert np.isnan(out).all()
 
 
-def test_cubic_nan_reaches_its_whole_stencil():
-    """A NaN pixel makes every point whose 4 x 4 stencil holds it NaN, also
-    a grid point next to it (MATLAB's interp2), unlike linear
-    interpolation; the cubic warp falls back to linear there."""
+def test_cubic_nan_reaches_its_whole_stencil() -> None:
+    """A NaN pixel makes every point whose 4 x 4 stencil holds it NaN.
+
+    Also a grid point next to it (MATLAB's interp2), unlike linear
+    interpolation; the cubic warp falls back to linear there.
+    """
     im = np.arange(80, dtype=float).reshape(8, 10)
     im[4, 5] = np.nan
     assert np.isnan(interp2_cubic(im, 4.0, 4.0))  # on the grid, next to it
@@ -63,7 +68,7 @@ def test_cubic_nan_reaches_its_whole_stencil():
     np.testing.assert_array_equal(np.isnan(cub), np.isnan(lin))
 
 
-def test_gradient_is_matlabs():
+def test_gradient_is_matlabs() -> None:
     """Central differences inside, one-sided differences at the edges."""
     im = np.array([[0.0, 1, 4, 9], [1, 3, 5, 7], [2, 2, 2, 2]])
     g_r, g_c = matlab_gradient(im)
@@ -72,9 +77,11 @@ def test_gradient_is_matlabs():
     np.testing.assert_array_equal(g_r[1], [1, 0.5, -1, -3.5])
 
 
-def test_field_reproduces_affine_map():
-    """Displacements at the centres that follow an affine map give that
-    map everywhere, also far outside the centres."""
+def test_field_reproduces_affine_map() -> None:
+    """Displacements at the centres that follow an affine map give that map everywhere.
+
+    Also far outside the centres.
+    """
     rng = np.random.default_rng(1)
     nodes = np.column_stack(
         [rng.random(12) * 200 + 50, rng.random(12) * 400 + 50]
@@ -94,9 +101,11 @@ def test_field_reproduces_affine_map():
     assert np.nanmax(np.abs(out - ref)) < 1e-9
 
 
-def test_field_apply_matches_field_matrix():
-    """Evaluating a bent field without the field matrix gives the same
-    displacements, also with fewer than 3 centres (their mean)."""
+def test_field_apply_matches_field_matrix() -> None:
+    """Evaluating a bent field without the field matrix gives the same displacements.
+
+    Also with fewer than 3 centres (their mean).
+    """
     rng = np.random.default_rng(2)
     nodes = np.column_stack(
         [rng.random(40) * 200 + 50, rng.random(40) * 400 + 50]
@@ -117,7 +126,7 @@ def test_field_apply_matches_field_matrix():
     )
 
 
-def test_inverse_undoes_bent_field():
+def test_inverse_undoes_bent_field() -> None:
     """trialWarpInverse: back to the consensus points to 1e-5 px."""
     rng = np.random.default_rng(3)
     nodes = np.column_stack(
@@ -136,9 +145,11 @@ def test_inverse_undoes_bent_field():
     assert (r2[0], c2[0]) == (2.75, 5.5)
 
 
-def test_matlab_conversion_of_a_field():
-    """MATLAB's one-based centres and affine maps convert to zero-based;
-    displacements stay; the map of a point moves with the base."""
+def test_matlab_conversion_of_a_field() -> None:
+    """MATLAB's one-based centres and affine maps convert to zero-based.
+
+    Displacements stay; the map of a point moves with the base.
+    """
     rng = np.random.default_rng(4)
     nodes1 = np.column_stack(
         [rng.random(8) * 50 + 10, rng.random(8) * 80 + 10]
@@ -157,9 +168,11 @@ def test_matlab_conversion_of_a_field():
     np.testing.assert_allclose(warp.to_matlab(), a1)
 
 
-def test_kmeans_finds_separated_clusters():
-    """Three well separated clusters are found from k-means++ starts; an
-    empty cluster restarts at the farthest point."""
+def test_kmeans_finds_separated_clusters() -> None:
+    """Three well separated clusters are found from k-means++ starts.
+
+    An empty cluster restarts at the farthest point.
+    """
     rng = np.random.default_rng(5)
     centres = np.array([[0.0, 0], [50, 0], [0, 50]])
     x = np.vstack([c + rng.standard_normal((200, 2)) for c in centres])
@@ -179,7 +192,7 @@ def test_kmeans_finds_separated_clusters():
     assert sorted(np.bincount(labels, minlength=3)) == [1, 1, 1]
 
 
-def test_patch_size_is_bounded():
+def test_patch_size_is_bounded() -> None:
     """A patch needs at least one pixel; one pixel per patch at most."""
     valid = np.zeros((6, 8), bool)
     valid[1:4, 2:6] = True
@@ -192,9 +205,8 @@ def test_patch_size_is_bounded():
         PlanParams(align_patch_px=0.5)
 
 
-def test_patches_have_their_size():
-    """About patch_px pixels each, none under half of it, centred on their
-    pixels."""
+def test_patches_have_their_size() -> None:
+    """About patch_px pixels each, none under half of it, centred on their pixels."""
     valid = np.zeros((120, 160), bool)
     valid[10:100, 20:150] = True
     valid[40:60, 60:90] = False
@@ -212,15 +224,17 @@ def test_patches_have_their_size():
 
 @pytest.fixture(scope="module")
 def synthetic_neuron():
-    """The labeled neuron of MATLAB's test and its scanned pixels."""
+    """Build the labeled neuron of MATLAB's test and its scanned pixels."""
     rng = np.random.default_rng(1)
     truth, scan = neuron(rng)
     return truth, scan, rng
 
 
-def test_affine_recovers_known_maps(synthetic_neuron):
-    """The relative maps between trials are recovered to 0.05 px, much
-    better than the rigid start."""
+def test_affine_recovers_known_maps(synthetic_neuron) -> None:
+    """The relative maps between trials are recovered to 0.05 px.
+
+    Much better than the rigid start.
+    """
     truth, scan, rng = synthetic_neuron
     m, _, u, a0 = trials(truth, scan, False, rng)
     a, info = align_trials_affine(m, a0)
@@ -230,10 +244,12 @@ def test_affine_recovers_known_maps(synthetic_neuron):
     assert np.all(info.corr > 0.9)
 
 
-def test_patchwise_recovers_bends(synthetic_neuron):
-    """Smooth bends (over ~40 px) on top of affine maps: recovered to 0.08
-    px, much better than the rigid start and beyond an affine fit; no
-    patch under half the target size."""
+def test_patchwise_recovers_bends(synthetic_neuron) -> None:
+    """Smooth bends (over ~40 px) on top of affine maps are recovered to 0.08 px.
+
+    Much better than the rigid start and beyond an affine fit; no patch under
+    half the target size.
+    """
     truth, scan, rng = synthetic_neuron
     m, mh, u, a0 = trials(truth, scan, True, rng)
     fit, info = align_trials_patchwise(m, a0, mh, 1500)
@@ -252,9 +268,8 @@ def test_patchwise_recovers_bends(synthetic_neuron):
     assert np.isfinite(plane.coords(0, 1.0, 1.0)[0])
 
 
-def test_patchwise_adds_nothing_without_bends(synthetic_neuron):
-    """Affine maps only: the patchwise field is as good as the affine
-    fit."""
+def test_patchwise_adds_nothing_without_bends(synthetic_neuron) -> None:
+    """Affine maps only: the patchwise field is as good as the affine fit."""
     truth, scan, rng = synthetic_neuron
     m, mh, u, a0 = trials(truth, scan, False, rng)
     fit, _ = align_trials_patchwise(m, a0, mh, 1500)
@@ -263,9 +278,12 @@ def test_patchwise_adds_nothing_without_bends(synthetic_neuron):
     assert err < 0.05
 
 
-def test_patchwise_given_patches_and_without_halves():
-    """Given its own patches back, the fit is the same; without halves the
-    departures are kept as fitted (weight 1) and the fit still runs."""
+def test_patchwise_given_patches_and_without_halves() -> None:
+    """Given its own patches back, the fit is the same.
+
+    Without halves the departures are kept as fitted (weight 1) and the fit
+    still runs.
+    """
     rng = np.random.default_rng(7)
     truth, scan = neuron(rng, (70, 90))
     m, mh, _, a0 = trials(truth, scan, True, rng, n_trials=3)
@@ -281,7 +299,7 @@ def test_patchwise_given_patches_and_without_halves():
     assert np.isfinite(plain.disp).all()
 
 
-def test_too_few_trials_or_pixels_keep_the_start():
+def test_too_few_trials_or_pixels_keep_the_start() -> None:
     """With fewer than 2 trials to fit, the maps are the starting ones."""
     m = np.random.default_rng(6).random((2, 30, 40))
     a0 = np.array([np.eye(2, 3), np.full((2, 3), np.nan)])

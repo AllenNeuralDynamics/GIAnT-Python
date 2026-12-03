@@ -16,7 +16,7 @@ from giant_python.extraction.raster.seeding import (
 FIXTURE = Path(__file__).parent / "data" / "matlab_plan.h5"
 
 
-def test_disk_strel_matches_matlab():
+def test_disk_strel_matches_matlab() -> None:
     """strel('disk', r).Neighborhood of MATLAB R2024b for r = 0 .. 39."""
     with h5py.File(FIXTURE, "r") as f:
         g = f["strel_disk"]
@@ -26,9 +26,12 @@ def test_disk_strel_matches_matlab():
             )
 
 
-def test_disk_strel_shapes():
-    """MATLAB's disk is smaller than its radius says: radius 3 is a full
-    5 x 5 square, radius 6 an 11 x 11 octagon (SiLo's selRadius)."""
+def test_disk_strel_shapes() -> None:
+    """MATLAB's disk is smaller than its radius says.
+
+    Radius 3 is a full 5 x 5 square, radius 6 an 11 x 11 octagon (SiLo's
+    selRadius).
+    """
     assert disk_strel(0).shape == (1, 1)
     np.testing.assert_array_equal(
         disk_strel(1), [[0, 1, 0], [1, 1, 1], [0, 1, 0]]
@@ -49,10 +52,12 @@ def test_disk_strel_shapes():
         disk_strel(5, 5)
 
 
-def test_sources_from_seeds_rounds_and_prunes():
-    """Positions round as MATLAB's (halves up in its one-based
-    coordinates), the first seed of a pixel wins, order is kept, and
-    positions are clamped to the image."""
+def test_sources_from_seeds_rounds_and_prunes() -> None:
+    """Positions round as MATLAB's (halves up in its one-based coordinates).
+
+    The first seed of a pixel wins, order is kept, and positions are clamped
+    to the image.
+    """
     seeds = np.array(
         [
             [5.0, 3.5, 7.49, 0.4],  # MATLAB 4.5, 8.49 -> pixel (5, 8)
@@ -70,10 +75,12 @@ def test_sources_from_seeds_rounds_and_prunes():
     assert all(x.size == 0 for x in empty)
 
 
-def test_select_source_pixels():
-    """A source's pixels are MATLAB's disk within the image and the valid
-    pixels, in column-major order; sources that lose their own pixel or
-    nearly all pixels are pruned."""
+def test_select_source_pixels() -> None:
+    """A source's pixels are MATLAB's disk within the image and the valid pixels.
+
+    They are in column-major order; sources that lose their own pixel or
+    nearly all pixels are pruned.
+    """
     valid = np.ones((30, 40), bool)
     valid[:, 25:] = False
     valid[12, 10] = False
@@ -104,10 +111,12 @@ def test_select_source_pixels():
     assert more.pixels[0].size == 6 and more.keep[0]
 
 
-def test_seed_sources():
-    """The default method seeds blobs; the soma mask excludes them; unknown
-    and unported methods are refused; an image without usable pixels gives
-    no seeds."""
+def test_seed_sources() -> None:
+    """The default method seeds blobs; the soma mask excludes them.
+
+    Unknown and unported methods are refused; an image without usable pixels
+    gives no seeds.
+    """
     rng = np.random.default_rng(0)
     im = rng.normal(0, 0.3, (40, 50))
     rr, cc = np.mgrid[:40, :50]

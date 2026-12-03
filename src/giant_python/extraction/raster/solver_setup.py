@@ -89,11 +89,12 @@ def _check_numbers(params) -> None:
 
 
 def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
-    """The frames a trial's F0 image averages: those kept (not discarded
-    for motion), less ``trim_s`` seconds at each end, where the baseline
-    fit is biased (``round(trim_s * analyze_hz)`` frames, halves rounded
-    up as MATLAB does); all kept frames when the trim would leave none
-    (GIAnT-MATLAB's ``F0imTrim_s``, ``processAllTrials_Async.m``).
+    """Return the frames a trial's F0 image averages.
+
+    Those kept (not discarded for motion), less ``trim_s`` seconds at each
+    end, where the baseline fit is biased (``round(trim_s * analyze_hz)``
+    frames, halves rounded up as MATLAB does); all kept frames when the trim
+    would leave none (GIAnT-MATLAB's ``F0imTrim_s``, ``processAllTrials_Async.m``).
 
     Parameters
     ----------
@@ -465,7 +466,7 @@ def initial_footprints(
     sigma_px: float,
     valid_kernel: int = 3,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Starting footprints of ``extractSources``.
+    """Build the starting footprints of ``extractSources``.
 
     Returns
     -------
@@ -506,14 +507,14 @@ def _is_empty(ds: h5py.Dataset) -> bool:
 
 
 def _mat_scalar(g: h5py.Group, name: str, default=None):
-    """A numeric scalar field of a MATLAB struct, or ``default``."""
+    """Read a numeric scalar field of a MATLAB struct, or ``default``."""
     if name not in g or _is_empty(g[name]):
         return default
     return float(np.asarray(g[name]).ravel()[0])
 
 
 def _mat_str(g: h5py.Group, name: str, default: str) -> str:
-    """A char field of a MATLAB struct, or ``default``."""
+    """Read a char field of a MATLAB struct, or ``default``."""
     if name not in g or _is_empty(g[name]):
         return default
     codes = np.asarray(g[name]).ravel()
@@ -521,7 +522,7 @@ def _mat_str(g: h5py.Group, name: str, default: str) -> str:
 
 
 def _mat_valid_kernel(g: h5py.Group, default: int) -> int:
-    """The side of a saved ``validKernel``: a square of trues, odd side."""
+    """Read the side of a saved ``validKernel``: a square of trues, odd side."""
     if "validKernel" not in g or _is_empty(g["validKernel"]):
         return default
     k = np.asarray(g["validKernel"])
@@ -535,7 +536,7 @@ def _mat_valid_kernel(g: h5py.Group, default: int) -> int:
 
 
 def params_from_matlab(g: h5py.Group) -> SolverParams:
-    """The solver's parameters from a saved MATLAB ``params`` struct.
+    """Read the solver's parameters from a saved MATLAB ``params`` struct.
 
     The filters and kernels are derived again from the scalar parameters;
     a warning is given if they differ from the saved ones.
@@ -547,7 +548,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
     d = SolverParams()
 
     def num(name, default):
-        """A scalar field, or the default."""
+        """Read a scalar field, or the default."""
         return _mat_scalar(g, name, default)
 
     p = SolverParams(
@@ -598,7 +599,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
 
 
 def _trial_pixel_index(trial_file: Path, row0, col0, sel) -> np.ndarray:
-    """Indices of a crop's pixels in the trial's selected-pixel list."""
+    """Find the indices of a crop's pixels in the trial's selected-pixel list."""
     with h5py.File(trial_file, "r") as f:
         full = np.asarray(f["selPix"], dtype=bool).T
     index = np.full(full.shape, -1, dtype=np.int64)

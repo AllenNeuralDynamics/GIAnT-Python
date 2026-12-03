@@ -96,7 +96,7 @@ class PlainFrames:
 
     compensation: Optional[LineOffsets] = None
 
-    def __init__(self, former: FrameFormer, valid: np.ndarray, dt: int):
+    def __init__(self, former: FrameFormer, valid: np.ndarray, dt: int) -> None:
         """Trim the window to the valid pixels' bounding box."""
         if not valid.any():
             raise ValueError("the first initial frame has no samples")
@@ -120,8 +120,10 @@ class PlainFrames:
         )
 
     def frames(self, times):
-        """``(channels, frames, pixels)`` values and ``(frames, pixels)``
-        freshness at the window's pixels."""
+        """Form ``(channels, frames, pixels)`` values and ``(frames, pixels)`` freshness.
+
+        Both are at the window's pixels.
+        """
         vals, fresh = self.former.frames(times, self.dt)
         return vals[:, :, self.pixels], fresh[:, self.pixels]
 
@@ -147,7 +149,7 @@ class CompensatedFrames:
 
     def __init__(
         self, former: FrameFormer, offsets: LineOffsets, dt: int, times
-    ):
+    ) -> None:
         """Trim to the raster's extent and list every reachable pixel."""
         self.former = former
         self.compensation = offsets
@@ -221,8 +223,10 @@ class CompensatedFrames:
         return self._dest[key]
 
     def frames(self, times):
-        """``(channels, frames, pixels)`` values and ``(frames, pixels)``
-        freshness at the window's pixels, samples moved per line."""
+        """Form ``(channels, frames, pixels)`` values and ``(frames, pixels)`` freshness.
+
+        Both are at the window's pixels, samples moved per line.
+        """
         times = np.asarray(times, dtype=np.int64).ravel()
         refs = self.references(times)
         n_ch = self.former.layout.num_channels
@@ -251,7 +255,7 @@ class CompensatedFrames:
 
 
 def _window_pixels(former: FrameFormer, init, dt: int) -> np.ndarray:
-    """The former's pixels whose bounding box is the registration window.
+    """Select the former's pixels whose bounding box is the registration window.
 
     MATLAB trims to the pixels valid in the first initial frame. When that
     frame has no samples (e.g. a trial whose recording starts late), the
@@ -270,9 +274,10 @@ def _window_pixels(former: FrameFormer, init, dt: int) -> np.ndarray:
 
 
 def _sampled(former: FrameFormer, times, dt: int) -> np.ndarray:
-    """``(frames, pixels)``: whether each frame has a valid sample of each
-    of the former's pixels in every channel, counting the samples taken
-    behind the DMD curtain.
+    """Whether each frame has a valid sample of each of the former's pixels in every channel.
+
+    Returns ``(frames, pixels)``, counting the samples taken behind the DMD
+    curtain.
 
     The former's samples behind the curtain are marked invalid (see
     :func:`giant_python.io.slap2_raster.unlit_samples`); with a curtain,
@@ -306,7 +311,7 @@ def _sampled(former: FrameFormer, times, dt: int) -> np.ndarray:
 def make_source(
     layout, former, first_line, last_line, init, ds, dt, compensate: bool
 ):
-    """The trial's frame source.
+    """Make the trial's frame source.
 
     Parameters
     ----------

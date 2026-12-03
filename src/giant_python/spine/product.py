@@ -1,5 +1,6 @@
-"""The ``spine_summary`` file: everything the spine-size viewer and later
-analyses need from one run, in one compact HDF5 file.
+"""The ``spine_summary`` file: everything the spine-size viewer and later analyses need.
+
+Everything comes from one run, in one compact HDF5 file.
 
 Layout (row-major, numpy orientation; images ``(trials, rows, cols)`` in the
 run's consensus frame, zero-based coordinates)::
@@ -113,7 +114,7 @@ _IMAGE_OPTS = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
 
 
 def _code_version() -> str:
-    """The installed GIAnT-Python version."""
+    """Return the installed GIAnT-Python version."""
     try:
         from importlib.metadata import version
 
@@ -155,15 +156,17 @@ def read_roiset(g: h5py.Group, shape: tuple) -> RoiSet:
 
 
 def _attr_str(v) -> str | None:
-    """A string attribute as str (None when absent)."""
+    """Decode a string attribute as str (None when absent)."""
     if v is None:
         return None
     return v.decode() if isinstance(v, bytes) else str(v)
 
 
 def _write_root_attrs(f, settings, inputs, run_dir, report) -> None:
-    """The file's attributes (format, provenance, settings, inputs and the
-    readout's report)."""
+    """Write the file's attributes.
+
+    Format, provenance, settings, inputs and the readout's report.
+    """
     f.attrs["format"] = FORMAT
     f.attrs["format_version"] = FORMAT_VERSION
     f.attrs["code_version"] = _code_version()
@@ -187,8 +190,10 @@ def _write_trends(g: h5py.Group, trends: dict) -> None:
 
 
 def _write_path_attrs(g: h5py.Group, p: dict) -> None:
-    """A path group's attributes (frame size, trials, activity channel and
-    default image)."""
+    """Write a path group's attributes.
+
+    Frame size, trials, activity channel and default image.
+    """
     g.attrs["rows"], g.attrs["cols"] = p["shape"]
     g.attrs["n_trials"] = len(p["trials"]["table_index"])
     g.attrs["activity_channel"] = int(p.get("activity_channel", 1))
@@ -208,7 +213,7 @@ def _write_unimaged(g: h5py.Group, unimaged) -> None:
 
 def write_product(
     path, paths: dict, settings: dict, inputs: dict, run_dir, report=None
-):
+) -> None:
     """Write a ``spine_summary`` file.
 
     Parameters

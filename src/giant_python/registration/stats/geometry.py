@@ -128,9 +128,11 @@ def bilinear_corners(motion_r: float, motion_c: float, margin: int):
 
 
 def spatial_factor(frac) -> float:
-    """Variance of a 2 x 2 sum of registered pixels relative to four times
-    one pixel's, from the shared raw pixels of bilinear interpolation
-    (equal raw pixels assumed): ``(1 + rho_r) (1 + rho_c)``."""
+    """Variance of a 2 x 2 sum of registered pixels relative to four times one pixel's.
+
+    From the shared raw pixels of bilinear interpolation (equal raw pixels
+    assumed): ``(1 + rho_r) (1 + rho_c)``.
+    """
     out = 1.0
     for f in frac:
         out *= 1.0 + f * (1 - f) / ((1 - f) ** 2 + f**2)
@@ -138,9 +140,10 @@ def spatial_factor(frac) -> float:
 
 
 def pair_bin_factor(frac, shares: dict) -> float:
-    """Consecutive-sample pairs inside a 2 x 2 sum of registered pixels,
-    relative to four times one pixel's own single-sample variance (equal
-    raw pixels assumed, as :func:`spatial_factor`).
+    """Consecutive-sample pairs inside a 2 x 2 sum of registered pixels.
+
+    Relative to four times one pixel's own single-sample variance (equal raw
+    pixels assumed, as :func:`spatial_factor`).
 
     Per axis with fractional shift ``f`` the sum's raw-pixel weights are
     ``(1 - f, 1, f)``: ``A = (1 - f)^2 + 1 + f^2`` along an axis the pair
@@ -226,7 +229,7 @@ class FrameGeometry:
         Registered frame shape.
     """
 
-    def __init__(self, source, ds, margin: int):
+    def __init__(self, source, ds, margin: int) -> None:
         """Pixel tables of the window and the frames' kernel range."""
         self.source = source
         self.former = source.former
@@ -308,8 +311,11 @@ class FrameGeometry:
         return s[near], d[near]
 
     def _pair_shares(self) -> dict:
-        """``{(dr, dc): share}``: the plane's samples whose next sample is
-        in the neighbouring pixel ``(dr, dc)``, as a share of all of them."""
+        """``{(dr, dc): share}``: the plane's samples whose next sample is in pixel ``(dr, dc)``.
+
+        The samples whose next sample is in the neighbouring pixel
+        ``(dr, dc)``, as a share of all of them.
+        """
         lay = self.former.layout
         n = int((lay.line_fast_z[lay.slot_line - 1] == 1).sum())
         dirs = self.slot_dirs[1]
@@ -321,9 +327,11 @@ class FrameGeometry:
         }
 
     def adjacency(self, dr: int, dc: int, delta) -> torch.Tensor:
-        """``(P, n_win + 1)`` float32: slots on line ``l`` of the window
-        pixel whose next sample is at ``pixel + delta`` (displacement
-        ``(dr, dc)``)."""
+        """``(P, n_win + 1)`` float32: slots on line ``l`` of the window pixel.
+
+        Those whose next sample is at ``pixel + delta`` (displacement
+        ``(dr, dc)``).
+        """
         key = (int(dr), int(dc), tuple(delta))
         if key not in self._adjacent:
             lay = self.former.layout
@@ -352,8 +360,10 @@ class FrameGeometry:
         return self._adjacent[key]
 
     def incidence(self, dr: int, dc: int) -> torch.Tensor:
-        """``(P, n_win + 1)`` float32: line ``l`` has a slot of the window
-        pixel (the last column, for raw pixels without samples, is 0)."""
+        """``(P, n_win + 1)`` float32: line ``l`` has a slot of the window pixel.
+
+        The last column, for raw pixels without samples, is 0.
+        """
         key = (int(dr), int(dc))
         if key not in self._incidence:
             p = self.former.layout.lines_per_cycle
@@ -457,10 +467,12 @@ class FrameGeometry:
         return out
 
     def _raw(self, which: int, a: int, b: int) -> torch.Tensor:
-        """Line tables of frames ``[a, b)`` summed over each window pixel's
-        lines and the displacement groups: ``(quantities, b - a, n_win +
-        1)`` float32 (``which`` 1: single-frame sums, 2: pair sums), 0 in
-        the last column."""
+        """Line tables of frames ``[a, b)`` summed over window pixels and displacement groups.
+
+        Summed over each window pixel's lines and the displacement groups:
+        ``(quantities, b - a, n_win + 1)`` float32 (``which`` 1: single-frame
+        sums, 2: pair sums), 0 in the last column.
+        """
         total = None
         for key, (rows, single, pair) in self.tables.items():
             r = rows[a:b]
@@ -484,10 +496,12 @@ class FrameGeometry:
         return total
 
     def _images(self, key, t: torch.Tensor, which: int) -> torch.Tensor:
-        """Line tables ``t`` ``(q, frames, P)`` on the window pixels; for the
-        single sums also, per direction of :attr:`directions`, ``sum w^2``,
-        ``sum w^3`` and the sample count over the slots whose next sample is
-        in that direction (appended in that order)."""
+        """Line tables ``t`` ``(q, frames, P)`` on the window pixels.
+
+        For the single sums also, per direction of :attr:`directions`,
+        ``sum w^2``, ``sum w^3`` and the sample count over the slots whose next
+        sample is in that direction (appended in that order).
+        """
         flat = t.reshape(-1, t.shape[-1])
         m = self.incidence(*key)
         imgs = [(flat @ m).reshape(t.shape[:2] + (m.shape[1],))]
@@ -503,8 +517,9 @@ class FrameGeometry:
     # ----------------------------------------------------- registered sums
 
     def corners(self, motion: np.ndarray, present: np.ndarray):
-        """Each frame's bilinear offsets, coefficients and fractions
-        (:func:`bilinear_corners`, for many frames).
+        """Each frame's bilinear offsets, coefficients and fractions.
+
+        As :func:`bilinear_corners`, for many frames.
 
         Parameters
         ----------
@@ -537,8 +552,10 @@ class FrameGeometry:
         return off, coef, frac
 
     def corner_index(self, out_idx: torch.Tensor, off: np.ndarray):
-        """``(n, 4, n_idx)`` window-list index of each output pixel's raw
-        neighbours (``n_win`` outside the window or where unsampled)."""
+        """``(n, 4, n_idx)`` window-list index of each output pixel's raw neighbours.
+
+        ``n_win`` outside the window or where unsampled.
+        """
         h, w = self.window.shape
         big_w = self.out_shape[1]
         rr = torch.div(out_idx, big_w, rounding_mode="floor")
@@ -554,8 +571,9 @@ class FrameGeometry:
         return torch.stack(out, 1)
 
     def pair_coefficients(self, off, coef, n_first) -> np.ndarray:
-        """Products of the corner coefficients of frames ``t`` and ``t + l``
-        at the raw pixels the two share.
+        """Products of the corner coefficients of frames ``t`` and ``t + l``.
+
+        At the raw pixels the two share.
 
         Returns
         -------
@@ -645,10 +663,11 @@ class FrameGeometry:
         return self._rows[k]
 
     def _adjacent_terms(self, adj: list, g, c, k: int, pairs) -> None:
-        """Add corner ``k``'s pairs of consecutive samples to ``adj``
-        (``sum c c' w^2``, ``sum c^2 c' w^3``, ``sum c c'^2 w^3``, pair
-        counts), from its gathered sums ``g`` (rows of
-        :meth:`_corner_rows`)."""
+        """Add corner ``k``'s pairs of consecutive samples to ``adj``.
+
+        ``sum c c' w^2``, ``sum c^2 c' w^3``, ``sum c c'^2 w^3``, pair counts,
+        from its gathered sums ``g`` (rows of :meth:`_corner_rows`).
+        """
         c1 = c[:, k : k + 1]
         for j, k2 in enumerate(pairs):
             c2 = c[:, k2 : k2 + 1]
@@ -713,9 +732,11 @@ class FrameGeometry:
         return out
 
     def _pair_part(self, f0: int, cidx, cc, nrm, a: int, b: int):
-        """``A2``, ``A3(t, t, u)``, ``A3(t, u, u)`` of frames ``[a, b)``
-        (relative to the chunk starting at frame ``f0``) with ``u = t + l``:
-        ``(3 n_lags, b - a, n_idx)`` lag-major."""
+        """``A2``, ``A3(t, t, u)``, ``A3(t, u, u)`` of frames ``[a, b)``.
+
+        Relative to the chunk starting at frame ``f0``, with ``u = t + l``:
+        ``(3 n_lags, b - a, n_idx)`` lag-major.
+        """
         raw = self._raw(2, f0 + a, f0 + b)
         lag3 = raw.shape[0]
         acc = None

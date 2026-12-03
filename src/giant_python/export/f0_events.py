@@ -38,8 +38,10 @@ RATE_KS = (3.0, 4.0, 5.0, 6.0, 8.0)
 
 
 def events(den: np.ndarray, threshold: float, keep: np.ndarray):
-    """``(starts, ends)`` (end exclusive) of the runs of kept frames where
-    ``den`` exceeds ``threshold``."""
+    """Find the runs of kept frames where ``den`` exceeds ``threshold``.
+
+    Return them as ``(starts, ends)`` (end exclusive).
+    """
     on = np.isfinite(den) & (den > threshold) & keep
     if not on.any():
         return np.zeros(0, np.int64), np.zeros(0, np.int64)
@@ -48,8 +50,10 @@ def events(den: np.ndarray, threshold: float, keep: np.ndarray):
 
 
 def event_sizes(den: np.ndarray, f0: np.ndarray, starts, ends):
-    """Peak of ``dF_denoised`` in each event (raw) and over ``F0`` at the
-    peak (dF/F)."""
+    """Peak of ``dF_denoised`` in each event, raw and as dF/F.
+
+    The dF/F size is the peak over ``F0`` at the peak.
+    """
     raw, dff = [], []
     for a, b in zip(starts, ends):
         k = a + int(np.nanargmax(den[a:b]))
@@ -77,13 +81,15 @@ def _quantiles(x: np.ndarray) -> dict:
 
 
 def synchrony(trials: list, window: int):
-    """Share of events with another source's onset within ``window``
-    frames of the same trial, observed and expected for independent
+    """Share of events with another source's onset within ``window`` frames.
+
+    Onsets count within the same trial, observed and expected for independent
     sources, both over the partners observed at the event: a source with
     no trace there can neither coincide nor count towards chance.
     ``trials``: per trial, ``(starts, observed)`` with each source's onset
     frames (local to the trial) and its observed frames (bool, kept frames
-    with a finite trace)."""
+    with a finite trace).
+    """
     hits, tot, expect = 0, 0, 0.0
     w = 2 * int(window) + 1
     for starts, observed in trials:
@@ -126,11 +132,13 @@ def synchrony(trials: list, window: int):
 def path_statistics(
     run, d: int, sync_frames: int = 2, k: float = EVENT_K
 ) -> dict:
-    """Event statistics of path ``d`` (one-based) of a SILo run
-    (:class:`~giant_python.viewer.run.SiloRun`); events cross ``k`` noise
-    SDs. Events, peaks and synchrony stay within each trial (the traces are
+    """Event statistics of path ``d`` (one-based) of a SILo run.
+
+    The run is a :class:`~giant_python.viewer.run.SiloRun`; events cross ``k``
+    noise SDs. Events, peaks and synchrony stay within each trial (the traces are
     concatenated trials), and each source's exposure is its kept frames with
-    a finite trace."""
+    a finite trace.
+    """
     p = run.path(d)
     hz = float(run.param("analyzeHz", 200.0) or 200.0)
     out = {

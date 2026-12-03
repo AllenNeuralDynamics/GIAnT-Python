@@ -65,7 +65,7 @@ class LineOffsets:
 
 
 def dmd_y(x, y, switch_lines, lead=Y_LEAD) -> np.ndarray:
-    """y on the DMD: each change of the header y applied ``lead`` earlier.
+    """Y on the DMD: each change of the header y applied ``lead`` earlier.
 
     Parameters
     ----------
@@ -141,7 +141,7 @@ def line_offsets(
 def frame_offsets(
     offsets: LineOffsets, times, dt: int, lines_per_cycle: int
 ) -> np.ndarray:
-    """The offset each frame mostly saw (``frameOnlineOffsets``).
+    """Compute the offset each frame mostly saw (``frameOnlineOffsets``).
 
     Parameters
     ----------
@@ -198,7 +198,7 @@ def line_shifts(offsets: LineOffsets, lines: np.ndarray, refs: np.ndarray):
 
 
 def compensation_record(offsets: LineOffsets, refs: np.ndarray) -> dict:
-    """The ``slap2/onlineCompensation`` group of the alignment file.
+    """Build the ``slap2/onlineCompensation`` group of the alignment file.
 
     Parameters
     ----------

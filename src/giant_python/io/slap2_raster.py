@@ -146,12 +146,12 @@ def _line_ids(ids, n_samples: int) -> np.ndarray:
 
 
 def _data_files(reader) -> list:
-    """The ``DataFile`` objects of a reader, in cycle order."""
+    """List the ``DataFile`` objects of a reader, in cycle order."""
     return list(getattr(reader, "hDataFiles", None) or [reader])
 
 
 def _text(value) -> str:
-    """A metadata string; ``slap2_utils`` gives some as character codes."""
+    """Decode a metadata string; ``slap2_utils`` gives some as character codes."""
     if isinstance(value, str):
         return value
     if value is None:
@@ -160,7 +160,7 @@ def _text(value) -> str:
 
 
 def _dmd_curtain(meta, n_rows: int):
-    """The acquisition path's curtain and its DMD's line shear.
+    """Read the acquisition path's curtain and its DMD's line shear.
 
     Returns ``(None, None)`` when the metadata do not record a curtain;
     the shear is zeros when the DMD's ``lineShear`` is missing or does not

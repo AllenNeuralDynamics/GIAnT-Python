@@ -28,7 +28,7 @@ from .render import TrialMap
 
 
 def _mat(f, name: str):
-    """A summary dataset in MATLAB orientation, or None."""
+    """Read a summary dataset in MATLAB orientation, or None."""
     if name not in f:
         return None
     a = f[name][()]
@@ -36,7 +36,7 @@ def _mat(f, name: str):
 
 
 def _scalar(v):
-    """An HDF5 value as a Python scalar or string."""
+    """Convert an HDF5 value to a Python scalar or string."""
     a = np.asarray(v)
     if a.dtype.kind in "SO":
         x = a.ravel()[0] if a.size else ""
@@ -47,7 +47,7 @@ def _scalar(v):
 
 
 def find_summaries(run_dir) -> Path:
-    """The folder holding a run's ``experiment_summary.h5``."""
+    """Find the folder holding a run's ``experiment_summary.h5``."""
     run_dir = Path(run_dir)
     for d in (run_dir, run_dir / "source_extraction"):
         if (d / "experiment_summary.h5").exists():
@@ -62,7 +62,7 @@ def find_summaries(run_dir) -> Path:
 
 
 def _plan_file(run_dir: Path, summaries: Path, d: int) -> Optional[Path]:
-    """The plan file of path ``d`` (one-based), if the run kept it."""
+    """Find the plan file of path ``d`` (one-based), if the run kept it."""
     for p in (
         run_dir / "work" / "plan" / f"path{d}.h5",
         summaries / "silo" / "plan" / f"path{d}.h5",
@@ -73,9 +73,11 @@ def _plan_file(run_dir: Path, summaries: Path, d: int) -> Optional[Path]:
 
 
 def footprint_width(profile: np.ndarray, r0: float, c0: float, radius=6):
-    """RMS width per axis (px) of a footprint image over the disk of
-    ``radius`` px around its source pixel ``(r0, c0)``, values clipped at
-    0 (the measure of the footprint-support comparisons)."""
+    """RMS width per axis (px) of a footprint image around its source pixel.
+
+    It is taken over the disk of ``radius`` px around ``(r0, c0)``, values
+    clipped at 0 (the measure of the footprint-support comparisons).
+    """
     r0, c0 = int(round(r0)), int(round(c0))
     rr, cc = np.mgrid[-radius : radius + 1, -radius : radius + 1]
     m = rr**2 + cc**2 <= radius**2
@@ -131,7 +133,7 @@ class Sources:
 
 
 def _vec(a, n: int, fill=np.nan) -> np.ndarray:
-    """A summary vector as float64 of length ``n``."""
+    """Return a summary vector as float64 of length ``n``."""
     if a is None:
         return np.full(n, fill)
     return np.asarray(a, dtype=np.float64).ravel()[:n]
@@ -188,7 +190,7 @@ class PathData:
         return np.concatenate([[0], np.cumsum(self.n_frames)]).astype(int)
 
     def trial_span(self, t: int) -> slice:
-        """The concatenated frames of trial ``t`` (zero-based)."""
+        """Return the concatenated frames of trial ``t`` (zero-based)."""
         o = self.offsets
         return slice(int(o[t]), int(o[t + 1]))
 
@@ -207,7 +209,7 @@ class SiloRun:
         Label shown on the page (default: the folder's name).
     """
 
-    def __init__(self, run_dir, name: Optional[str] = None):
+    def __init__(self, run_dir, name: Optional[str] = None) -> None:
         """Open the run and read its parameters."""
         self.run_dir = Path(run_dir)
         self.summaries = find_summaries(self.run_dir)
@@ -232,7 +234,7 @@ class SiloRun:
         self._lock = threading.Lock()
 
     def param(self, name: str, default=None):
-        """A value of the run's ``params`` (MATLAB names)."""
+        """Return a value of the run's ``params`` (MATLAB names)."""
         v = self.params.get(name, default)
         return default if v is None or v == "" else v
 
@@ -242,7 +244,7 @@ class SiloRun:
         return int(self.param("activityChannel", 1)) - 1
 
     def describe(self) -> dict:
-        """The run's settings that the page shows."""
+        """Return the run's settings that the page shows."""
         keys = (
             "baselineSource",
             "baselineMode",
@@ -315,8 +317,11 @@ class SiloRun:
         )
 
     def traces(self, d: int) -> dict:
-        """The activity channel's traces of path ``d``: name to array
-        ``(total frames, kept sources)`` (dF_denoised, dF_ls, events, F0)."""
+        """Return the activity channel's traces of path ``d``.
+
+        A dict from name to array ``(total frames, kept sources)`` (dF_denoised,
+        dF_ls, events, F0).
+        """
         p = self.path(d)
         with self._lock:
             if not p._traces:
@@ -337,8 +342,10 @@ class SiloRun:
         return out
 
     def profile_patch(self, d: int, s: int, half: int = 7):
-        """Source ``s``'s mean footprint (``sources/spatial/profiles``)
-        around its pixel: ``(patch, row0, col0)``."""
+        """Source ``s``'s mean footprint (``sources/spatial/profiles``) around its pixel.
+
+        Returned as ``(patch, row0, col0)``.
+        """
         p = self.path(d)
         r0, c0 = (int(v) for v in p.sources.pixel[s])
         ra = slice(max(0, r0 - half), min(p.shape[0], r0 + half + 1))
@@ -349,8 +356,10 @@ class SiloRun:
         return patch, ra.start, ca.start
 
     def footprints(self, d: int) -> list:
-        """Each trial's footprints of path ``d`` on the canvas, as
-        ``(rows, cols, sources, values)`` (None for a trial without)."""
+        """Each trial's footprints of path ``d`` on the canvas.
+
+        Given as ``(rows, cols, sources, values)`` (None for a trial without).
+        """
         p = self.path(d)
         with self._lock:
             if p._footprints is None:
@@ -358,8 +367,10 @@ class SiloRun:
             return p._footprints
 
     def trial_centroids(self, d: int) -> np.ndarray:
-        """Per-trial footprint centroids ``(trials, sources, 2)`` (NaN
-        where a trial has none)."""
+        """Per-trial footprint centroids ``(trials, sources, 2)``.
+
+        NaN where a trial has none.
+        """
         self.footprints(d)
         return self.path(d)._trial_rc
 
@@ -418,7 +429,7 @@ def _read_maps(f, fi: str, n_trials: int):
 
 
 def _read_sources(f, g: str, shape) -> Sources:
-    """A path's kept and rejected sources from the experiment summary."""
+    """Read a path's kept and rejected sources from the experiment summary."""
     rc = _rc(_mat(f, f"{g}/sources/spatial/coords"))
     n = rc.shape[0]
     pixel = _rc(_mat(f, f"{g}/visualizations/act_im_peaks"))

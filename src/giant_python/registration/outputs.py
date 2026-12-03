@@ -49,9 +49,11 @@ that outputs saved before are registered again rather than reused.
 
 
 def unlit_masked(adata_path) -> bool:
-    """Whether an alignment file's frames left out the samples taken behind
-    the DMD curtain (``slap2/unlitMasked``; False in files registered
-    before it was recorded, whose frames kept them)."""
+    """Whether an alignment file's frames left out the samples taken behind the DMD curtain.
+
+    ``slap2/unlitMasked``; False in files registered before it was recorded,
+    whose frames kept them.
+    """
     with h5py.File(adata_path, "r") as f:
         if "slap2/unlitMasked" not in f:
             return False
@@ -59,7 +61,7 @@ def unlit_masked(adata_path) -> bool:
 
 
 def settings_record(params) -> dict:
-    """The settings that produced a trial's outputs, as saved with them.
+    """Build the record of the settings that produced a trial's outputs, as saved with them.
 
     The trial table's ``align_params`` fields (MATLAB names) without
     ``overwriteExisting``, which only decides whether outputs are made,
@@ -88,7 +90,7 @@ def settings_record(params) -> dict:
 class _Background:
     """Run writes in order on one thread, with a bounded backlog."""
 
-    def __init__(self, max_pending: int = 64):
+    def __init__(self, max_pending: int = 64) -> None:
         """Start the thread."""
         self._pool = ThreadPoolExecutor(max_workers=1)
         self._pending = deque()
@@ -139,7 +141,7 @@ class _ChunkedFrames:
     filter, so any reader (MATLAB's ``h5read`` included) decompresses them.
     """
 
-    def __init__(self, group, name, n_frames, shape, level: int):
+    def __init__(self, group, name, n_frames, shape, level: int) -> None:
         """Create the dataset ``(n_frames, cols, rows)`` (MATLAB layout)."""
         rows, cols = shape
         self.level = int(level)
@@ -200,7 +202,7 @@ class MovieWriter:
         n_pages: int,
         tiff: bool = True,
         deflate: int = 1,
-    ):
+    ) -> None:
         """Open the temporary file."""
         self.path = Path(path)
         self.tmp = partial_path(self.path)
@@ -291,7 +293,7 @@ class AlignmentFile:
         var_shape,
         n_frames: int,
         deflate: int = 1,
-    ):
+    ) -> None:
         """Create the temporary file and the variance-factor dataset."""
         self.path = Path(path)
         self.tmp = partial_path(self.path)

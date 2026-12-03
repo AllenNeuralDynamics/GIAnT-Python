@@ -19,20 +19,20 @@ from giant_python.spine.summary_io import TrialMap
 from . import synthetic as syn
 
 
-def test_kept_frames_trims_both_ends():
+def test_kept_frames_trims_both_ends() -> None:
     """The first and last round(trim_s * align_hz) frames are left out."""
     keep = kept_frames(np.zeros(100), align_hz=10.0, trim_s=0.5)
     assert not keep[:5].any() and not keep[-5:].any()
     assert keep[5:95].all()
 
 
-def test_kept_frames_falls_back_when_too_short():
+def test_kept_frames_falls_back_when_too_short() -> None:
     """A trial too short to trim keeps its frames that are not discarded."""
     keep = kept_frames(np.zeros(10), align_hz=10.0, trim_s=1.0)
     assert keep.all()
 
 
-def test_kept_frames_drops_motion_discards():
+def test_kept_frames_drops_motion_discards() -> None:
     """Frames SiLo discards for motion do not enter."""
     rne = np.zeros(400)
     rne[200:204] = 1.0  # a sharp rise of the registration error
@@ -41,13 +41,13 @@ def test_kept_frames_drops_motion_discards():
     assert keep[:150].all()
 
 
-def _baseline_file(path, frames):
+def _baseline_file(path, frames) -> None:
     """Write ``frames`` ``(frame, rows, cols)`` as a baseline file."""
     with h5py.File(path, "w") as f:
         f["baseline"] = np.transpose(frames, (0, 2, 1)).astype(np.float32)
 
 
-def test_baseline_trial_mean_matches_numpy(tmp_path):
+def test_baseline_trial_mean_matches_numpy(tmp_path) -> None:
     """The blockwise mean over kept frames equals numpy's, NaN kept out."""
     rng = np.random.default_rng(1)
     frames = rng.random((70, 6, 9))
@@ -65,7 +65,7 @@ def test_baseline_trial_mean_matches_numpy(tmp_path):
     assert np.isnan(mean[0, 0])
 
 
-def test_baseline_trial_mean_checks_frame_count(tmp_path):
+def test_baseline_trial_mean_checks_frame_count(tmp_path) -> None:
     """A frame mask of the wrong length is refused."""
     path = tmp_path / "b.h5"
     _baseline_file(path, np.ones((10, 3, 3)))
@@ -73,7 +73,7 @@ def test_baseline_trial_mean_checks_frame_count(tmp_path):
         baseline_trial_mean(path, np.ones(9, bool))
 
 
-def test_to_consensus_undoes_a_shift():
+def test_to_consensus_undoes_a_shift() -> None:
     """A shifted trial image lands back on the consensus scene."""
     tmap = TrialMap(
         np.array([[[1, 0, 0], [0, 1, 0]], [[1, 0, 2], [0, 1, -1]]], float)
@@ -87,7 +87,7 @@ def test_to_consensus_undoes_a_shift():
     np.testing.assert_allclose(out[ok], scene[ok])
 
 
-def test_to_consensus_places_small_trials_top_left():
+def test_to_consensus_places_small_trials_top_left() -> None:
     """A trial smaller than the frame is padded at the bottom right."""
     tmap = TrialMap(np.array([[[1, 0, 0], [0, 1, 0]]], float))
     img = np.arange(12.0).reshape(3, 4)
@@ -96,9 +96,11 @@ def test_to_consensus_places_small_trials_top_left():
     assert np.isnan(out[3:]).all() and np.isnan(out[:, 4:]).all()
 
 
-def test_network_f0_stack_recovers_the_scene(tmp_path):
-    """Per-trial F0 images equal the scaled scene where the trial covers
-    it, and the trimmed frames do not enter."""
+def test_network_f0_stack_recovers_the_scene(tmp_path) -> None:
+    """Per-trial F0 images equal the scaled scene where the trial covers it.
+
+    The trimmed frames do not enter.
+    """
     s = syn.make_session(tmp_path)
     tmap = TrialMap(
         np.stack([[[1, 0, dr], [0, 1, dc]] for dr, dc in syn.SHIFTS]).astype(
@@ -121,7 +123,7 @@ def test_network_f0_stack_recovers_the_scene(tmp_path):
     assert st.inputs[0]["baseline"]["name"] == "E1T1DMD1_BASELINE-80Hz.h5"
 
 
-def test_network_f0_stack_skips_missing_trials(tmp_path):
+def test_network_f0_stack_skips_missing_trials(tmp_path) -> None:
     """Trials without a stem, a baseline file or a map stay NaN."""
     s = syn.make_session(tmp_path)
     affine = np.zeros((syn.N_TRIALS, 2, 3))
@@ -136,7 +138,7 @@ def test_network_f0_stack_skips_missing_trials(tmp_path):
     assert list(st.n_frames[1:]) == [0, 0, 0]
 
 
-def test_stack_key_changes_with_inputs():
+def test_stack_key_changes_with_inputs() -> None:
     """The cache key depends on every part."""
     a = stack_key("x", {"trim_s": 1.0}, np.zeros(3))
     assert a == stack_key("x", {"trim_s": 1.0}, np.zeros(3))
@@ -144,9 +146,11 @@ def test_stack_key_changes_with_inputs():
     assert a != stack_key("x", {"trim_s": 1.0}, np.ones(3))
 
 
-def test_file_identity_keeps_folders_apart(tmp_path):
-    """Two files with the same name, size and modification time in
-    different folders have different identities."""
+def test_file_identity_keeps_folders_apart(tmp_path) -> None:
+    """Two files with the same name, size and modification time have different identities.
+
+    The files are in different folders.
+    """
     import os
 
     a = tmp_path / "a" / "x.h5"
@@ -162,9 +166,11 @@ def test_file_identity_keeps_folders_apart(tmp_path):
     assert ia != ib
 
 
-def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path):
-    """The aligned flags (a scan of every trial's map) are read once, not
-    per trial."""
+def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path) -> None:
+    """The aligned flags are read once, not per trial.
+
+    Reading them is a scan of every trial's map.
+    """
     s = syn.make_session(tmp_path)
     calls = []
 
@@ -186,7 +192,7 @@ def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path):
     assert len(calls) == 1
 
 
-def test_trim_dropped_flags_untrimmed_trials():
+def test_trim_dropped_flags_untrimmed_trials() -> None:
     """trim_dropped says whether kept_frames had to drop the trim."""
     from giant_python.spine.images import trim_dropped
 

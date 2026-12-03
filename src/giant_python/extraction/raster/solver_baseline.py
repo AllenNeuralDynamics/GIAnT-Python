@@ -146,7 +146,7 @@ def split_freq(
 
 
 def initial_baseline(y: np.ndarray, params: SolverParams) -> np.ndarray:
-    """Starting baseline of a channel: ``splitFreq``'s low-pass, bounded.
+    """Compute the starting baseline of a channel: ``splitFreq``'s low-pass, bounded.
 
     Where the low-pass is NaN (a pixel with no low page for longer than
     the fill passes of :func:`split_freq_pages` reach), the baseline is
@@ -312,7 +312,7 @@ def _bvls_fallback(g, c, lb, ub):
             scale = 1.0  # no linear term: G's unit diagonal sets the scale
 
         def objective(v):
-            """The objective and its gradient, over the linear term's scale."""
+            """Return the objective and its gradient, over the linear term's scale."""
             gv = gf @ v
             return (0.5 * v @ gv - cf @ v) / scale, (gv - cf) / scale
 
@@ -455,7 +455,7 @@ def solve_box_qp(
 
 
 def surround_operators(sel: np.ndarray, params: SolverParams) -> list:
-    """The three surround filters as pixels x pixels matrices.
+    """Build the three surround filters as pixels x pixels matrices.
 
     Dense where the filter reaches a good share of the pixels (a small
     subproblem), sparse otherwise.
@@ -483,7 +483,7 @@ def baseline_programs(
     operators: list | None = None,
     offset: np.ndarray | None = None,
 ) -> dict:
-    """The per-pixel quadratic programs of ``fitB``.
+    """Form the per-pixel quadratic programs of ``fitB``.
 
     Each pixel's coefficients are those of its sources' contributions,
     the three surround predictors and the baseline spline, in that order.
@@ -574,8 +574,10 @@ def baseline_from_coef(
     min_baseline: float,
     offset: np.ndarray | None = None,
 ) -> np.ndarray:
-    """The baseline of ``fitB`` from its coefficients: surround + spline
-    (plus the offset the programs were formed with, if any)."""
+    """Compute the baseline of ``fitB`` from its coefficients: surround + spline.
+
+    Plus the offset the programs were formed with, if any.
+    """
     n_src = programs["n_sources"]
     sur, bs = programs["surround"], programs["spline"]
     d = n_src + sur.shape[0]
@@ -721,7 +723,7 @@ def fit_gain(
     predictor: np.ndarray,
     min_baseline: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The baseline ``max(min_baseline, gain * predictor)`` per pixel.
+    """Fit the baseline ``max(min_baseline, gain * predictor)`` per pixel.
 
     The gains come from :func:`gain_programs`, solved by
     :func:`solve_box_qp`.
@@ -747,7 +749,7 @@ def shared_time_course(
     finv: np.ndarray,
     halves: tuple | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """A factor per frame shared by pixels, and how it was shrunk.
+    """Estimate a factor per frame shared by pixels, and how it was shrunk.
 
     From pixels (outside the footprints) with data ``y``, predicted
     baseline ``q`` and sources' part ``src`` (all pixels x frames): per
@@ -922,7 +924,7 @@ def fit_network_gain(
     shared: bool = False,
     sel: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """The baseline step of the 'gain' and 'gain_shared' modes.
+    """Run the baseline step of the 'gain' and 'gain_shared' modes.
 
     'gain': ``B = g_p * b_ext`` with one gain per pixel
     (:func:`fit_gain`). 'gain_shared' (``shared``): ``B = g_p * b_ext *

@@ -1,6 +1,8 @@
-"""Tests of the iterative fits of the subproblem solver: the loss and its
-derivatives, the kernel, the bounded Newton solver, and the fits against
-GIAnT-MATLAB's from the same inputs."""
+"""Tests of the iterative fits of the subproblem solver.
+
+The loss and its derivatives, the kernel, the bounded Newton solver, and the
+fits against GIAnT-MATLAB's from the same inputs.
+"""
 
 from pathlib import Path
 
@@ -24,7 +26,7 @@ DT = torch.float64
 
 
 def _t(a):
-    """A float64 tensor with a leading batch dimension of one."""
+    """Make a float64 tensor with a leading batch dimension of one."""
     return torch.as_tensor(np.ascontiguousarray(a), dtype=DT)[None]
 
 
@@ -54,7 +56,7 @@ def _small_problem(seed=0, n_px=14, n_src=2, n_t=60, batch=1, tau=3.0):
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-def test_loss_derivatives(fixed):
+def test_loss_derivatives(fixed) -> None:
     """First and second derivative of the loss in the model, by autograd."""
     rng = np.random.default_rng(0)
     z = torch.as_tensor(rng.random((2, 3, 5)) * 4)
@@ -75,9 +77,11 @@ def test_loss_derivatives(fixed):
 
 @pytest.mark.parametrize("tau", [0.7, 4.8, 30.0])
 @pytest.mark.parametrize("n_t", [5, 40, 400])
-def test_time_kernel_matches_convolution(tau, n_t):
-    """The exponential kernels by shifted additions equal a 'same'
-    convolution, for trials shorter and longer than the kernel."""
+def test_time_kernel_matches_convolution(tau, n_t) -> None:
+    """The exponential kernels by shifted additions equal a 'same' convolution.
+
+    This holds for trials shorter and longer than the kernel.
+    """
     rng = np.random.default_rng(1)
     k = temporal_kernel(tau)
     kern = sf.TimeKernel(torch.as_tensor(k))
@@ -89,7 +93,7 @@ def test_time_kernel_matches_convolution(tau, n_t):
     np.testing.assert_allclose(ya, _conv_same(x, k[::-1]), atol=1e-13)
 
 
-def test_time_kernel_general():
+def test_time_kernel_general() -> None:
     """Kernels that are not causal exponentials go through conv1d."""
     rng = np.random.default_rng(2)
     x = rng.standard_normal((1, 2, 30))
@@ -108,7 +112,7 @@ def test_time_kernel_general():
         sf.TimeKernel(torch.ones(4))
 
 
-def _check_derivatives(problem, x):
+def _check_derivatives(problem, x) -> None:
     """Gradient, Hessian products and diagonal against autograd."""
     x = x.clone().requires_grad_()
     f = problem.value(x)
@@ -131,7 +135,7 @@ def _check_derivatives(problem, x):
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-def test_activity_problem_derivatives(fixed):
+def test_activity_problem_derivatives(fixed) -> None:
     """The activity fit's gradient and curvature, with either variance."""
     z, h, b, w, s, k = _small_problem(n_px=6, n_t=14)
     s0 = (h @ sf.TimeKernel(k).conv(s) + b + 1) if fixed else None
@@ -139,7 +143,7 @@ def test_activity_problem_derivatives(fixed):
     _check_derivatives(problem, s * 0.5 + 1)
 
 
-def test_footprint_problem_derivatives():
+def test_footprint_problem_derivatives() -> None:
     """The footprint fit's gradient and curvature."""
     z, h, b, w, s, k = _small_problem(n_px=6, n_t=14)
     rng = np.random.default_rng(6)
@@ -150,9 +154,11 @@ def test_footprint_problem_derivatives():
     _check_derivatives(problem, h.clone())
 
 
-def test_preconditioner_inverts_one_source():
-    """For one source the preconditioner is the inverse of the Hessian on
-    the free events, up to the kernel's truncation."""
+def test_preconditioner_inverts_one_source() -> None:
+    """For one source the preconditioner is the inverse of the Hessian on the free events.
+
+    Up to the kernel's truncation.
+    """
     z, h, b, w, s, k = _small_problem(n_px=8, n_src=1, n_t=200)
     problem = sf.ActivityProblem(z, h, b, k, w, 0.9)
     problem.value_grad(s)
@@ -169,7 +175,7 @@ def test_preconditioner_inverts_one_source():
     assert float((jacobi - v).norm() / v.norm()) > 0.3
 
 
-def test_preconditioner_falls_back_to_diagonal():
+def test_preconditioner_falls_back_to_diagonal() -> None:
     """Kernels that are not exponential get the Hessian's diagonal."""
     z, h, b, w, s, _ = _small_problem(n_px=6, n_t=20)
     k = torch.as_tensor([0.0, 0.0, 0.6, 0.1, 0.3], dtype=DT)
@@ -181,9 +187,11 @@ def test_preconditioner_falls_back_to_diagonal():
     assert torch.equal(problem.preconditioner(free, diag)(r), r / diag)
 
 
-def test_activity_fit_reaches_scipy_optimum():
-    """The fit ends at the optimum that L-BFGS-B approaches, with many
-    events on their bound."""
+def test_activity_fit_reaches_scipy_optimum() -> None:
+    """The fit ends at the optimum that L-BFGS-B approaches.
+
+    Many events are on their bound.
+    """
     z, h, b, w, s_true, k = _small_problem(seed=3, n_px=20, n_t=120)
     start = torch.full_like(s_true, 5.0)
     s, info = sf.fit_activity(z, h, b, k, w, 0.9, start, history=True)
@@ -216,7 +224,7 @@ def test_activity_fit_reaches_scipy_optimum():
     assert np.corrcoef(found.ravel(), truth.ravel())[0, 1] > 0.7
 
 
-def test_fit_does_not_depend_on_its_start():
+def test_fit_does_not_depend_on_its_start() -> None:
     """A convex fit has one optimum: two starts end at the same events."""
     z, h, b, w, s_true, k = _small_problem(seed=4, n_px=16, n_t=80)
     a, _ = sf.fit_activity(z, h, b, k, w, 0.9, torch.zeros_like(s_true))
@@ -224,9 +232,11 @@ def test_fit_does_not_depend_on_its_start():
     assert torch.allclose(a, c, atol=1e-4)
 
 
-def test_batched_fit_equals_separate_fits():
-    """Members of a batch, padded with weightless pixels and a source held
-    at zero, get the fits they get alone."""
+def test_batched_fit_equals_separate_fits() -> None:
+    """Members of a batch get the fits they get alone.
+
+    They are padded with weightless pixels and a source held at zero.
+    """
     z, h, b, w, s_true, k = _small_problem(seed=5, n_px=12, n_t=70, batch=2)
     # member 1: 9 pixels and one source; the rest is padding
     w[1, 9:] = 0
@@ -252,9 +262,11 @@ def test_batched_fit_equals_separate_fits():
     assert float(info.loss[1]) == pytest.approx(float(i1.loss[0]), rel=1e-10)
 
 
-def test_iteration_cap_and_free_entries():
-    """A capped fit reports that it did not converge and still lowers the
-    loss; entries that are not free stay at zero."""
+def test_iteration_cap_and_free_entries() -> None:
+    """A capped fit reports that it did not converge and still lowers the loss.
+
+    Entries that are not free stay at zero.
+    """
     z, h, b, w, s_true, k = _small_problem(seed=6, n_px=16, n_t=80)
     start = torch.full_like(s_true, 5.0)
     problem = sf.ActivityProblem(z, h, b, k, w, 0.9)
@@ -269,9 +281,11 @@ def test_iteration_cap_and_free_entries():
     assert torch.all(s2[~free] == 0) and float(s2[free].min()) >= 0
 
 
-def test_fixed_variance_fit_is_weighted_least_squares():
-    """With the variance held, the fit of the free events is the bounded
-    weighted least-squares solution."""
+def test_fixed_variance_fit_is_weighted_least_squares() -> None:
+    """With the variance held, the fit of the free events is weighted least squares.
+
+    It is the bounded weighted least-squares solution.
+    """
     z, h, b, w, s_true, k = _small_problem(seed=7, n_px=10, n_src=1, n_t=40)
     kern = sf.TimeKernel(k)
     s0 = h @ kern.conv(s_true) + b + 1
@@ -294,9 +308,11 @@ def test_fixed_variance_fit_is_weighted_least_squares():
     np.testing.assert_allclose(s.numpy().ravel()[idx], ref, atol=1e-5)
 
 
-def test_footprint_fit_stays_on_its_support():
-    """Footprints are fitted within their support, not below zero, and
-    reach a lower loss than the start."""
+def test_footprint_fit_stays_on_its_support() -> None:
+    """Footprints are fitted within their support, not below zero.
+
+    They reach a lower loss than the start.
+    """
     z, h, b, w, s, k = _small_problem(seed=8, n_px=12, n_t=90)
     x = sf.TimeKernel(k).conv(s)
     g = torch.eye(12, dtype=DT)[None] * 0.6 + 0.4 / 12
@@ -341,7 +357,7 @@ def matlab():
     return d
 
 
-def test_loss_is_matlabs(matlab):
+def test_loss_is_matlabs(matlab) -> None:
     """MATLAB's reported losses are this loss at MATLAB's solutions."""
     m = matlab
     lam = PARAMS.lam
@@ -373,9 +389,11 @@ def test_loss_is_matlabs(matlab):
     )
 
 
-def test_fits_reach_matlabs_loss_or_lower(matlab):
-    """Each fit, started from MATLAB's inputs, ends at a loss no higher
-    than MATLAB's (whose fits stop at iteration caps or tolerances)."""
+def test_fits_reach_matlabs_loss_or_lower(matlab) -> None:
+    """Each fit, started from MATLAB's inputs, ends at a loss no higher than MATLAB's.
+
+    MATLAB's fits stop at iteration caps or tolerances.
+    """
     m = matlab
     lam = PARAMS.lam
     s, info = sf.fit_activity(

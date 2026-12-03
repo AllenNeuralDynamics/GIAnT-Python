@@ -213,13 +213,13 @@ class TrialAlignment:
 
 
 def _matlab_2d(ds: h5py.Dataset, row_major: bool) -> np.ndarray:
-    """A 2-D dataset in MATLAB's orientation."""
+    """Read a 2-D dataset in MATLAB's orientation."""
     a = np.asarray(ds[()], dtype=np.float64)
     return a if row_major else a.T
 
 
 def _compensation_record(grp, row_major: bool) -> Optional[dict]:
-    """The enabled ``onlineCompensation`` record of an alignment file."""
+    """Read the enabled ``onlineCompensation`` record of an alignment file."""
     if "onlineCompensation" not in grp:
         return None
     oc = grp["onlineCompensation"]
@@ -270,7 +270,7 @@ def online_compensation(
     line_range,
     kernel_lines: int,
 ):
-    """The compensation registration used and the motion to interpolate.
+    """Return the compensation registration used and the motion to interpolate.
 
     Port of ``onlineCompensation``. If registration undid the online motion
     correction, each registered frame's motion is relative to the DMD
@@ -408,7 +408,7 @@ class RasterPixelFrames:
         comp: Optional[OnlineCompensation] = None,
         device="cpu",
         band: int = 16,
-    ):
+    ) -> None:
         """Read the samples of the slots that land on the wanted pixels."""
         times = np.asarray(times, dtype=np.int64)
         self.dt = int(dt)
@@ -626,7 +626,7 @@ class _WholePixels:
         Where frames are interpolated.
     """
 
-    def __init__(self, tpos, shape, r_d, c_d, m_r, m_c, device):
+    def __init__(self, tpos, shape, r_d, c_d, m_r, m_c, device) -> None:
         """Pad the table by the points' and the motion's reach."""
         n1, n2 = shape
         r_i, c_i = r_d.astype(np.int64), c_d.astype(np.int64)
@@ -883,16 +883,21 @@ def upsample_discard(discard, n_frames: int) -> np.ndarray:
 
 
 def medfilt3(a: np.ndarray) -> np.ndarray:
-    """MATLAB's ``medfilt2(a, [3 3])``: zeros outside the image, and NaN
-    wherever the window holds a NaN."""
+    """MATLAB's ``medfilt2(a, [3 3])``.
+
+    Zeros outside the image, and NaN wherever the window holds a NaN.
+    """
     p = np.pad(np.asarray(a, dtype=np.float64), 1)
     win = np.lib.stride_tricks.sliding_window_view(p, (3, 3))
     return np.median(win.reshape(a.shape + (9,)), axis=-1)
 
 
 def labeled_pixels(mean_activity: np.ndarray) -> np.ndarray:
-    """Pixels of the global trace: brighter than three times the 25th
-    percentile of the median-filtered mean image of the activity channel."""
+    """Pixels of the global trace.
+
+    Those brighter than three times the 25th percentile of the
+    median-filtered mean image of the activity channel.
+    """
     lab = medfilt3(mean_activity)
     with np.errstate(invalid="ignore"):
         bright = lab > 3 * matlab_prctile(lab, 25)
@@ -908,8 +913,11 @@ def _fit(a: np.ndarray, shape, fill) -> np.ndarray:
 
 
 def _window_reach(window: float) -> tuple:
-    """Frames a moving window reaches back and ahead: ``i - w/2 <= j < i +
-    w/2``, as MATLAB places windows of even, odd or fractional length."""
+    """Frames a moving window reaches back and ahead.
+
+    ``i - w/2 <= j < i + w/2``, as MATLAB places windows of even, odd or
+    fractional length.
+    """
     return int(math.floor(window / 2)), int(math.ceil(window / 2)) - 1
 
 
@@ -967,8 +975,10 @@ def _fill_passes(ok: np.ndarray, window: float) -> int:
 
 
 def _start_at_zero(ok: np.ndarray) -> np.ndarray:
-    """Valid samples of rows, a row without any starting from frame 0
-    (MATLAB sets the first frame of such a pixel to 0 before filling)."""
+    """Return the valid samples of rows, a row without any starting from frame 0.
+
+    MATLAB sets the first frame of such a pixel to 0 before filling.
+    """
     ok = ok.copy()
     ok[~ok.any(1), 0] = True
     return ok
@@ -1006,7 +1016,7 @@ def _drop_outliers(part: np.ndarray, common: np.ndarray, window: float):
     return _fill_passes(ok[other], window), not other.all()
 
 
-def _fill_rows(part, finv_part, passes: int, window: float, fill_finv):
+def _fill_rows(part, finv_part, passes: int, window: float, fill_finv) -> None:
     """Fill a block of rows' missing samples, in place.
 
     ``finv_part`` (the rows' variance multiplier, or None for channels
@@ -1031,7 +1041,7 @@ def finish_pixels(
     window: float,
     rows: int = 512,
 ) -> None:
-    """The end of ``loadTrial``, in place: discards, outliers, gap filling.
+    """Run the end of ``loadTrial``, in place: discards, outliers, gap filling.
 
     Discarded frames and samples below minus twice the pixel's standard
     deviation become missing. Missing samples are filled by repeated moving
@@ -1107,7 +1117,7 @@ def finish_pixels(
 def nansvd(
     d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac=0.3
 ):
-    """Truncated SVD of data with gaps (``nansvd.m``).
+    """Compute the truncated SVD of data with gaps (``nansvd.m``).
 
     Rows and columns with at least ``nan_frac`` of their values missing are
     left out, repeatedly, until the choice no longer changes (``nansvd.m``
@@ -1185,7 +1195,7 @@ def nansvd(
 
 
 def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
-    """A user ROI's trace denoised with the SVD, as ``loadTrial`` does.
+    """Denoise a user ROI's trace with the SVD, as ``loadTrial`` does.
 
     Of the three leading components of the ROI's pixels, the one that
     weights the pixels most evenly (times its singular value) is kept; the
@@ -1272,7 +1282,7 @@ class TrialData:
 class _Traces:
     """The global and user-ROI traces, accumulated block by block."""
 
-    def __init__(self, mean_px, labeled, masks, order, n_frames, qpos, dev):
+    def __init__(self, mean_px, labeled, masks, order, n_frames, qpos, dev) -> None:
         """Index the labeled and ROI pixels among the sampled points.
 
         ``mean_px`` is the view's mean image ``(rows, cols, channels)`` in
@@ -1284,7 +1294,7 @@ class _Traces:
             self.sum_f = np.nansum(mean_px.reshape(-1, n_ch), 0)
 
         def tensor(a):
-            """A NumPy array on the device."""
+            """Put a NumPy array on the device."""
             return torch.from_numpy(np.ascontiguousarray(a)).to(dev)
 
         self.q_lab = tensor(qpos[labeled])
@@ -1315,7 +1325,7 @@ class _Traces:
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
 
     def roi_fsvd(self, nan_thresh: float) -> np.ndarray:
-        """The ROI traces denoised by the SVD of their pixels."""
+        """Return the ROI traces denoised by the SVD of their pixels."""
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
             for k in range(px.shape[0]):
@@ -1324,7 +1334,7 @@ class _Traces:
 
 
 def _ratio(t: torch.Tensor, m: torch.Tensor, mean_gaps: bool) -> torch.Tensor:
-    """Summed data over the summed mean image of the same pixels.
+    """Divide the summed data by the summed mean image of the same pixels.
 
     ``t`` is ``(pixels, frames)``, ``m`` the pixels' mean image. Pixels
     whose sample is missing are left out of both sums; a pixel whose mean
@@ -1339,8 +1349,10 @@ def _ratio(t: torch.Tensor, m: torch.Tensor, mean_gaps: bool) -> torch.Tensor:
 
 
 def _continued(view: np.ndarray, n: int) -> np.ndarray:
-    """The view's positions for ``n`` rows or columns of the consensus
-    frame: beyond the trial's registered frame, continued by unit steps."""
+    """Return the view's positions for ``n`` rows or columns of the consensus frame.
+
+    Beyond the trial's registered frame, they are continued by unit steps.
+    """
     extra = np.arange(1, max(0, n - view.size) + 1)
     return np.concatenate([view, view[-1] + extra])[:n]
 
@@ -1391,21 +1403,25 @@ _LAYOUTS_KEPT = 4
 
 
 def _layout_path(dat_path) -> str:
-    """The ``.dat`` path a layout is kept under: its directory resolved
-    (links followed before any ``..``, as the system opens it) and its
-    name as given (the name decides whether the reader opens one file or
-    the CYCLE group)."""
+    """Return the ``.dat`` path a layout is kept under.
+
+    Its directory resolved (links followed before any ``..``, as the system
+    opens it) and its name as given (the name decides whether the reader
+    opens one file or the CYCLE group).
+    """
     folder, name = os.path.split(os.fspath(dat_path))
     return os.path.join(os.path.realpath(folder or os.curdir), name)
 
 
 def _layout_inputs(dat_path) -> tuple:
-    """``(name, size, modification time)`` of every file the reader of
-    ``dat_path`` opens, as ``slap2_utils`` finds them: the ``.dat`` file or,
-    for a CYCLE-split recording, every segment of its group (the ``.dat``
-    files of its directory whose names start with its stem), and the
-    metadata file of each (``<name without -TRIAL and -CYCLE>.meta``); a
-    missing file has size and time None."""
+    """``(name, size, modification time)`` of every file the reader of ``dat_path`` opens.
+
+    The files as ``slap2_utils`` finds them: the ``.dat`` file or, for a
+    CYCLE-split recording, every segment of its group (the ``.dat`` files of
+    its directory whose names start with its stem), and the metadata file
+    of each (``<name without -TRIAL and -CYCLE>.meta``); a missing file has
+    size and time None.
+    """
     import re
 
     from ...io.slap2 import is_cycle_split
@@ -1437,8 +1453,9 @@ def _layout_inputs(dat_path) -> tuple:
 
 
 def recording_layout(dat_path) -> RasterLayout:
-    """:func:`~giant_python.io.slap2_raster.raster_layout` of a recording,
-    read once per recording.
+    """:func:`~giant_python.io.slap2_raster.raster_layout` of a recording.
+
+    Read once per recording.
 
     The trials of a continuous (CYCLE-split) recording are line ranges of
     the same ``.dat`` file, and reading its layout opens every file of the

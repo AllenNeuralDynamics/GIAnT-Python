@@ -32,16 +32,18 @@ def ref():
         return {k: f[k][()] for k in f}
 
 
-def test_islocalmax_matches_matlab(ref):
+def test_islocalmax_matches_matlab(ref) -> None:
     """Maxima, runs of equal values and MinSeparation as MATLAB's."""
     for i, sep in enumerate(ref["seps"]):
         got = islocalmax(ref["Y"], sep)
         np.testing.assert_array_equal(got, ref["M"][i].astype(bool))
 
 
-def test_islocalmax_rules():
-    """Ends are never maxima; a run's centre is marked; a closer, more
-    prominent maximum replaces the last one kept."""
+def test_islocalmax_rules() -> None:
+    """Ends are never maxima; a run's centre is marked.
+
+    A closer, more prominent maximum replaces the last one kept.
+    """
     y = np.array([5.0, 1, 3, 3, 3, 3, 1, 0, 4, 0, 2, 9])
     assert np.flatnonzero(islocalmax(y)).tolist() == [3, 8]
     # 3 (run 2..5) and 8 are 3 apart from the run's end; 8 is more prominent
@@ -52,7 +54,7 @@ def test_islocalmax_rules():
     np.testing.assert_array_equal(islocalmax(two)[1], islocalmax(y[::-1]))
 
 
-def test_kinetics_scores_match_matlab(ref):
+def test_kinetics_scores_match_matlab(ref) -> None:
     """Scores and event counts of sourceKinetics; the sources kept."""
     traces = list(ref["LS"]) + [None]
     score, n_events = source_kinetics(traces, 0.024, 200.0)
@@ -64,7 +66,7 @@ def test_kinetics_scores_match_matlab(ref):
     np.testing.assert_array_equal(test.rejected, np.flatnonzero(~test.keep))
 
 
-def test_movmean_omitnan():
+def test_movmean_omitnan() -> None:
     """Window placement of MATLAB's movmean (even and odd), NaN left out."""
     x = np.array([[1.0, np.nan, 3, 4, 5, 6]])
     np.testing.assert_allclose(
@@ -77,9 +79,11 @@ def test_movmean_omitnan():
     assert np.isnan(movmean_omitnan(np.full((1, 4), np.nan), 3)).all()
 
 
-def test_source_minutes(ref):
-    """Minutes of each source's frames that were not discarded, over the
-    trials with traces; the rate the evidence test compares."""
+def test_source_minutes(ref) -> None:
+    """Minutes of each source's frames that were not discarded, over the trials with traces.
+
+    This gives the rate the evidence test compares.
+    """
     from giant_python.extraction.raster.kinetics import (
         source_minutes,
         weak_sources,
@@ -107,7 +111,7 @@ def test_source_minutes(ref):
     np.testing.assert_allclose(twice, 2 * minutes)
 
 
-def test_kinetics_edge_cases():
+def test_kinetics_edge_cases() -> None:
     """No traces, a short time constant and threshold 0 keep everything."""
     score, n = source_kinetics([None], 0.024, 200.0)
     assert score.size == 0 and n.size == 0
@@ -121,7 +125,7 @@ def test_kinetics_edge_cases():
     assert test.keep.all()
 
 
-def test_weak_sources_and_mean_snr():
+def test_weak_sources_and_mean_snr() -> None:
     """The evidence test's criteria, each off at 0."""
     from giant_python.extraction.raster.kinetics import (
         mean_snr,

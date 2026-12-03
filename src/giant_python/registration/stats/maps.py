@@ -41,7 +41,7 @@ SUMS = (
 
 
 def _np(t: torch.Tensor) -> np.ndarray:
-    """A tensor as a float64 NumPy array."""
+    """Convert a tensor to a float64 NumPy array."""
     return t.detach().double().cpu().numpy()
 
 
@@ -105,7 +105,7 @@ def slow_maps(a: dict, mu, g: dict) -> dict:
     var = np.where(ok, (a["sb2"] - a["sb"] ** 2 / jj) / (jj - 1), np.nan)
 
     def expect(vb, cb):
-        """Expectation of the block-mean variance from its sums."""
+        """Compute the expectation of the block-mean variance from its sums."""
         return np.where(ok, (vb - (vb + 2 * cb) / jj) / (jj - 1), np.nan)
 
     q = expect(a["vb"], a["cb"])
@@ -122,8 +122,10 @@ def slow_maps(a: dict, mu, g: dict) -> dict:
 
 
 def fast_maps(a: dict, mu, g: dict) -> dict:
-    """Second and third central moments of the fast part and their
-    photon-noise expectations (means over the pixel's centres)."""
+    """Second and third central moments of the fast part and their photon-noise expectations.
+
+    Means over the pixel's centres.
+    """
     nf = a["nf"]
     ok = nf >= MIN_FRAMES
     nn = np.maximum(nf, 1)
@@ -193,11 +195,13 @@ def sigma8_map(a: dict, mu, g: dict) -> np.ndarray:
 
 
 def bin_var8(a: dict, mu, g: dict, kappa: float, lam: float) -> np.ndarray:
-    """Each pixel's share of the photon variance of a 2 x 2 sum of 8-frame
-    means: ``mu v8 (g2 kappa + 2 c2 lam) / n8``, with ``kappa`` the
+    """Each pixel's share of the photon variance of a 2 x 2 sum of 8-frame means.
+
+    The share is ``mu v8 (g2 kappa + 2 c2 lam) / n8``, with ``kappa`` the
     trial's :func:`.geometry.spatial_factor` and ``lam`` its
     :func:`.geometry.pair_bin_factor` (all pairs inside the sum, each
-    pixel's own among them)."""
+    pixel's own among them).
+    """
     n8 = np.maximum(a["n8"], 1)
     v = a["v8"] * (g["g2"] * kappa + 2 * g["c2"] * lam)
     with np.errstate(invalid="ignore"):

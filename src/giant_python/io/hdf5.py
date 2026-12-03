@@ -177,7 +177,7 @@ def _write_sequence(grp: h5py.Group, key: str, value) -> None:
 
 
 def _matlab_array(value) -> np.ndarray:
-    """A value as an array in MATLAB ``size()`` orientation (rank >= 2).
+    """Convert a value to an array in MATLAB ``size()`` orientation (rank >= 2).
 
     Python scalars become ``1 x 1`` (``int`` and ``float`` as double, the
     MATLAB default; ``bool`` as int8, as GIAnT-MATLAB writes logicals); 1-D

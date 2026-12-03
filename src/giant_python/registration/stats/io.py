@@ -34,7 +34,7 @@ _REGISTERED = "_REGISTERED_DOWNSAMPLED-"
 
 
 def stats_path(movie_path: Union[str, Path]) -> Path:
-    """The statistics file of a registered movie.
+    """Return the statistics file of a registered movie.
 
     ``<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5`` (or ``.tif``) gives
     ``<stem>_REGSTATS-80Hz.h5`` in the same folder; any other name
@@ -49,8 +49,10 @@ def stats_path(movie_path: Union[str, Path]) -> Path:
 
 
 def alignment_digest(ds_frames, motion_r, motion_c) -> str:
-    """SHA-256 of the frame times and motion (float64), which identify the
-    registration the statistics were made from."""
+    """SHA-256 of the frame times and motion (float64).
+
+    These identify the registration the statistics were made from.
+    """
     h = hashlib.sha256()
     for a in (ds_frames, motion_r, motion_c):
         h.update(np.ascontiguousarray(a, dtype=np.float64).ravel().tobytes())
@@ -104,7 +106,7 @@ def write_stats(path: Union[str, Path], result: dict, attrs: dict) -> None:
 
 
 def _attr(v):
-    """A file attribute as a Python value (JSON decoded where it is)."""
+    """Convert a file attribute to a Python value (JSON decoded where it is)."""
     if isinstance(v, bytes):
         v = v.decode()
     if isinstance(v, str) and v[:1] in "[{":
@@ -118,7 +120,7 @@ def _attr(v):
 
 
 def read_stats(path: Union[str, Path]) -> dict:
-    """A statistics file, with maps as ``(channels, rows, cols)``.
+    """Read a statistics file, with maps as ``(channels, rows, cols)``.
 
     Returns
     -------

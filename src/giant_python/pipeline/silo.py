@@ -60,14 +60,20 @@ from ..models.params import (
 from .silo_session import (
     NO_DATA,
     SiloSession,
-    recording_ids,
-    attr as _attr,
-    file_id as _file_id,
     make_pool,
+    recording_ids,
     run_jobs,
-    stage_hash as _hash,
     skip_hash,
     write_skip,
+)
+from .silo_session import (
+    attr as _attr,
+)
+from .silo_session import (
+    file_id as _file_id,
+)
+from .silo_session import (
+    stage_hash as _hash,
 )
 
 log = logging.getLogger(__name__)
@@ -76,7 +82,7 @@ log = logging.getLogger(__name__)
 
 
 def _localize_hash(session: SiloSession, params: SiloParams, d, t, baseline):
-    """Settings hash of one localization."""
+    """Compute the settings hash of one localization."""
     return _hash(
         {
             "stage": "localize",
@@ -89,7 +95,7 @@ def _localize_hash(session: SiloSession, params: SiloParams, d, t, baseline):
 
 
 def _baseline_file(baseline_dir, movie: Path) -> Optional[Path]:
-    """The network baseline of a registered movie."""
+    """Return the network baseline file of a registered movie."""
     if baseline_dir is None:
         return None
     stem = movie.name[: movie.name.index("_REGISTERED")]
@@ -97,22 +103,28 @@ def _baseline_file(baseline_dir, movie: Path) -> Optional[Path]:
 
 
 def baseline_folder(session: SiloSession, baseline_dir=None) -> Path:
-    """The folder of the network's baselines: ``baseline_dir``, or the
-    session's default (``<work-dir>/baselines``, where ``--f0-ckpt`` puts
-    them)."""
+    """Return the folder of the network's baselines.
+
+    That is ``baseline_dir``, or the session's default (``<work-dir>/baselines``,
+    where ``--f0-ckpt`` puts them).
+    """
     return Path(baseline_dir) if baseline_dir else session.baselines_dir
 
 
 def registered_name(session: SiloSession, d: int, t: int) -> Path:
-    """The registered movie's file name that the trial table records
-    (``fn_reg_ds``), whether or not the movie is here."""
+    """Return the registered movie's file name that the trial table records.
+
+    The name is the table's ``fn_reg_ds``, whether or not the movie is here.
+    """
     return Path(PurePath(str(session.fn_reg_ds[d, t]).replace("\\", "/")).name)
 
 
 def _network_baseline(session, params, d, t, baseline_dir) -> Path:
-    """The baseline file of trial-path ``(d, t)``; it must exist and have
-    been predicted from the movie that SILo reads (and, if it has a record,
-    with this run's settings: ``check_baseline_record``)."""
+    """Return the baseline file of trial-path ``(d, t)``.
+
+    It must exist and have been predicted from the movie that SILo reads
+    (and, if it has a record, with this run's settings: ``check_baseline_record``).
+    """
     from .silo_baseline import check_baseline_record
 
     base = _baseline_file(
@@ -138,8 +150,10 @@ def _network_baseline(session, params, d, t, baseline_dir) -> Path:
 
 
 def _recorded(path, name: str, default: str = "median") -> str:
-    """A stage file's record of the baseline it used (files made before
-    the network baseline was wired in used the moving median)."""
+    """Read a stage file's record of the baseline it used.
+
+    Files made before the network baseline was wired in used the moving median.
+    """
     value = _attr(path, name)
     if isinstance(value, bytes):
         value = value.decode()
@@ -159,8 +173,10 @@ def _check_same(
 
 
 def _needs_halves(params: SiloParams) -> bool:
-    """Whether the plan needs each trial's half images (the patchwise
-    alignment weights its patches with them)."""
+    """Whether the plan needs each trial's half images.
+
+    The patchwise alignment weights its patches with them.
+    """
     return params.inter_trial_alignment == "patchwise"
 
 
@@ -170,9 +186,11 @@ def _has_halves(path) -> bool:
 
 
 def check_plan_alignment(what: str, plan, params: SiloParams) -> None:
-    """Refuse to extract or collect with another across-trial alignment
-    than the plan's: the trials are read through the plan's maps, and the
-    summaries record these settings."""
+    """Refuse to extract or collect with another across-trial alignment than the plan's.
+
+    The trials are read through the plan's maps, and the summaries record these
+    settings.
+    """
     _check_same(
         what,
         plan.params.inter_trial_alignment,
@@ -191,11 +209,13 @@ def check_plan_alignment(what: str, plan, params: SiloParams) -> None:
 
 
 def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
-    """Refuse to collect with another seed threshold or seed acceptance
-    than the plan's: the summary records them, and the evidence test
-    judges the sources by their height above the threshold, or all of
-    them after the null seed thresholds (a folder made with the network's
-    earlier default, 8, is not collected with today's, 3)."""
+    """Refuse to collect with another seed threshold or seed acceptance than the plan's.
+
+    The summary records them, and the evidence test judges the sources by their
+    height above the threshold, or all of them after the null seed thresholds (a
+    folder made with the network's earlier default, 8, is not collected with
+    today's, 3).
+    """
     used, given = float(plan.params.peak_th), float(params.peak_th)
     if used != given:
         raise ValueError(
@@ -215,8 +235,10 @@ def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
 
 
 def check_plan_support(what: str, plan, params: SiloParams) -> None:
-    """Refuse to extract with a footprint support other than the one the
-    plan's zones were made for (``valid_kernel``: one per run)."""
+    """Refuse to extract with a footprint support other than the plan's.
+
+    The plan's zones were made for one support (``valid_kernel``: one per run).
+    """
     _check_same(
         what,
         int(plan.params.valid_kernel),
@@ -227,13 +249,15 @@ def check_plan_support(what: str, plan, params: SiloParams) -> None:
 
 
 def trial_null_seed(base: int, d: int, t: int, draws: int = 1) -> int:
-    """The first null seed of trial-path ``(d, t)`` (zero-based) when the
-    run keeps its null images: ``base`` plus a trial-path offset, so that
-    the trials' null movies are independent draws (with one seed for all
+    """Return the first null seed of trial-path ``(d, t)`` (zero-based).
+
+    Used when the run keeps its null images: ``base`` plus a trial-path offset,
+    so that the trials' null movies are independent draws (with one seed for all
     trials the same random stream recurs in every trial, and the combined
     null keeps much of one trial's spread). A trial-path's ``draws`` seeds
     (``seed .. seed + draws - 1``) never overlap another's: offsets are
-    ``max(1000, draws)`` apart."""
+    ``max(1000, draws)`` apart.
+    """
     width = max(1000, int(draws))
     return int(base) + width * (1 + int(t) + 100000 * int(d))
 
@@ -343,7 +367,7 @@ def localize_jobs(
     fit_peaks: bool = True,
     overwrite: bool = False,
 ) -> list:
-    """The localization tasks still to do (stage ``localize``).
+    """List the localization tasks still to do (stage ``localize``).
 
     Parameters
     ----------
@@ -426,10 +450,12 @@ def localize_jobs(
 
 
 def peaks_jobs(session: SiloSession, params: SiloParams, units=None) -> list:
-    """Peak fits still to do: localization files without peaks (in the
-    file or its ``.peaks.h5`` sidecar, where :func:`_peaks_job` writes
-    them so that the localization file is not written while the plan stage
-    reads it)."""
+    """List the peak fits still to do: localization files without peaks.
+
+    Peaks may be in the file or its ``.peaks.h5`` sidecar, where :func:`_peaks_job`
+    writes them so that the localization file is not written while the plan stage
+    reads it.
+    """
     from ..extraction.raster.stage_files import localization_attrs
 
     if not params.trial_peaks:
@@ -488,8 +514,10 @@ def localize(
 
 
 def _plan_inputs(session: SiloSession, d: int, half_ims: bool = False):
-    """The localization records of path ``d`` (None for trials without);
-    the half images only with ``half_ims``."""
+    """Read the localization records of path ``d`` (None for trials without).
+
+    The half images are read only with ``half_ims``.
+    """
     from ..extraction.raster.stage_files import read_localization
 
     recs = []
@@ -504,7 +532,7 @@ def _plan_inputs(session: SiloSession, d: int, half_ims: bool = False):
 
 
 def _localization_hashes(session, d) -> dict:
-    """The settings hashes of path ``d``'s localization files, by trial."""
+    """Read the settings hashes of path ``d``'s localization files, by trial."""
     locs = {}
     for t in range(session.n_trials):
         if session.keep[d, t]:
@@ -516,10 +544,11 @@ def _localization_hashes(session, d) -> dict:
 
 
 def check_plan_localizations(session, d) -> None:
-    """Refuse a plan whose trials were localized again since it was made
-    (their peaks and baselines would not be the plan's): the plan records
-    its localizations' settings hashes (plans made before that are not
-    checked)."""
+    """Refuse a plan whose trials were localized again since it was made.
+
+    Their peaks and baselines would not be the plan's. The plan records its
+    localizations' settings hashes (plans made before that are not checked).
+    """
     made = _attr(session.plan_file(d), "localization_hashes")
     if not made:
         return
@@ -536,7 +565,7 @@ def check_plan_localizations(session, d) -> None:
 
 
 def _plan_hash(session, params, d, seeds, annotations) -> str:
-    """Settings hash of a path's plan."""
+    """Compute the settings hash of a path's plan."""
     locs = _localization_hashes(session, d)
     return _hash(
         {
@@ -550,9 +579,11 @@ def _plan_hash(session, params, d, seeds, annotations) -> str:
 
 
 def write_user_rois(path: Path, labels: Sequence[str], masks) -> None:
-    """Add the user ROIs in the consensus frame to a plan file
-    (``/user_rois``: ``labels`` JSON attribute, ``masks`` (rois, rows,
-    cols) uint8)."""
+    """Add the user ROIs in the consensus frame to a plan file.
+
+    They go to ``/user_rois``: ``labels`` JSON attribute, ``masks`` (rois, rows,
+    cols) uint8.
+    """
     with h5py.File(path, "a") as f:
         if "user_rois" in f:
             del f["user_rois"]
@@ -567,7 +598,7 @@ def write_user_rois(path: Path, labels: Sequence[str], masks) -> None:
 
 
 def read_user_rois(path: Path) -> tuple[list, list]:
-    """The user ROIs of a plan file: labels and masks."""
+    """Read the user ROIs of a plan file: labels and masks."""
     with h5py.File(path, "r") as f:
         if "user_rois" not in f:
             return [], []
@@ -673,10 +704,12 @@ def plan_one(
     return out
 
 
-def _check_localizations(session: SiloSession, params: SiloParams, d: int):
-    """Refuse to plan path ``d`` from localizations made with another
-    baseline than these settings', or without the half images that a
-    patchwise alignment needs."""
+def _check_localizations(session: SiloSession, params: SiloParams, d: int) -> None:
+    """Refuse to plan path ``d`` from localizations these settings cannot use.
+
+    That is, localizations made with another baseline than these settings', or
+    without the half images that a patchwise alignment needs.
+    """
     for t in np.flatnonzero(session.keep[d]):
         f = session.localize_file(d, int(t))
         if f.exists():
@@ -793,9 +826,12 @@ def _prepare_hash(
     t,
     baseline: Optional[Path] = None,
 ) -> str:
-    """Settings hash of a container: the prepare settings, the plan, the
-    raw recording's files, the trial's lines and its alignment file, and
-    the network baseline file mapped into it (when the solver uses one)."""
+    """Compute the settings hash of a container.
+
+    It covers the prepare settings, the plan, the raw recording's files, the
+    trial's lines and its alignment file, and the network baseline file mapped
+    into it (when the solver uses one).
+    """
     from ..extraction.raster.baseline_map import MIN_WEIGHT
 
     record = {
@@ -819,7 +855,7 @@ def _prepare_hash(
 
 
 def _extraction_baseline(session, params, d, t, baseline_dir):
-    """The baseline file the solver's mode needs for ``(d, t)``, or None.
+    """Return the baseline file the solver's mode needs for ``(d, t)``, or None.
 
     It must be the file the trial was localized with, when it was localized
     with the network's baseline (one baseline per run, whichever folders
@@ -839,9 +875,11 @@ def _extraction_baseline(session, params, d, t, baseline_dir):
 
 
 def baseline_provenance(base: Path) -> dict:
-    """A baseline file's identity and its network: the checkpoint's path
-    and step that slap2-f0 records, and its identity at prediction time
-    from the file's record (when it was predicted here)."""
+    """Return a baseline file's identity and its network.
+
+    The network is the checkpoint's path and step that slap2-f0 records, and its
+    identity at prediction time from the file's record (when it was predicted here).
+    """
     from .silo_baseline import record_path
 
     network = {}
@@ -859,8 +897,10 @@ def baseline_provenance(base: Path) -> dict:
 
 
 def localization_baseline(session: SiloSession, d: int, t: int):
-    """The network baseline trial-path ``(d, t)`` was localized with
-    (:func:`baseline_provenance`), or None."""
+    """Return the network baseline trial-path ``(d, t)`` was localized with, or None.
+
+    The baseline is described as by :func:`baseline_provenance`.
+    """
     v = _attr(session.localize_file(d, t), "network_baseline")
     if isinstance(v, bytes):
         v = v.decode()
@@ -870,7 +910,7 @@ def localization_baseline(session: SiloSession, d: int, t: int):
 def load_trial_baseline(
     session: SiloSession, params: SiloParams, trial, base: Path, d, t
 ):
-    """The network's baseline at a loaded trial's selected pixels.
+    """Read the network's baseline at a loaded trial's selected pixels.
 
     :func:`~giant_python.extraction.raster.baseline_map.read_trial_baseline`,
     with the checkpoint's identity and the prediction's settings added from
@@ -895,7 +935,7 @@ def load_trial_baseline(
 
 
 def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
-    """The plan's subproblems on a loaded trial.
+    """Make the plan's subproblems on a loaded trial.
 
     With a solver mode that uses an external baseline, each gets the
     network's (``baseline``, a
@@ -1032,8 +1072,10 @@ def prepare(
 
 
 def _mark_skipped(session, d, t, reason, prepare_hash, plan_hash) -> None:
-    """Mark a trial-path as without data; remove its earlier container and
-    results files, so that no stage uses them."""
+    """Mark a trial-path as without data.
+
+    Its earlier container and results files are removed, so that no stage uses them.
+    """
     write_skip(session.skip_file(d, t), reason, prepare_hash, plan_hash)
     stale = [session.container_file(d, t)]
     stem = f"path{d + 1}_trial{t + 1:04d}"
@@ -1051,8 +1093,11 @@ def _mark_skipped(session, d, t, reason, prepare_hash, plan_hash) -> None:
 def _container_params(
     params: SiloParams, plan_hash: str, d: int, t: int, baseline=None
 ) -> dict:
-    """What a container records of its settings (with the network: the
-    baseline source, and the identity of the baseline mapped into it)."""
+    """Build what a container records of its settings.
+
+    With the network this includes the baseline source, and the identity of the
+    baseline mapped into it.
+    """
     out = {
         "prepare": params.stage_settings("prepare"),
         "plan": plan_hash,
@@ -1119,8 +1164,10 @@ class _Done:
             self.cond.notify_all()
 
     def last(self, timeout: float = 60.0):
-        """The last completion time once all ``n`` are in (a future's
-        result can be read before its callbacks have run), or None."""
+        """Return the last completion time once all ``n`` are in, or None.
+
+        A future's result can be read before its callbacks have run.
+        """
         with self.cond:
             self.cond.wait_for(lambda: len(self.times) >= self.n, timeout)
             return max(self.times) if self.times else None
@@ -1142,8 +1189,10 @@ def _finish(p: _Pending) -> float:
 
 @dataclass
 class _ContainerView:
-    """What :func:`~.silo_solve.results_attrs` reads of a container, from a
-    loaded trial."""
+    """What :func:`~.silo_solve.results_attrs` reads of a container.
+
+    It is taken from a loaded trial.
+    """
 
     trial: object
     plan: object
@@ -1174,8 +1223,10 @@ class _ContainerView:
 
     @property
     def params(self):
-        """What the container would record: its plan's hash and the
-        baseline's identity."""
+        """What the container would record.
+
+        That is, its plan's hash and the baseline's identity.
+        """
         out = {"plan": self.plan_hash}
         if self.baseline is not None:
             out["baseline"] = self.baseline
@@ -1183,8 +1234,9 @@ class _ContainerView:
 
 
 def _submit(subs, sp, options, pool, done: Optional[_Done] = None):
-    """Solve a trial's subproblems: futures from the pool (largest first),
-    or results solved here.
+    """Solve a trial's subproblems.
+
+    Returns futures from the pool (largest first), or results solved here.
 
     ``done`` gets each future's completion time (its done callback is
     attached as soon as the future exists, so a subproblem solved while the
@@ -1217,7 +1269,7 @@ def _submit(subs, sp, options, pool, done: Optional[_Done] = None):
 
 def _save_container(
     folder, session, params, plan, ph, chash, trial, d, t, baseline=None
-):
+) -> None:
     """Write a loaded trial's container (``--save-subproblems``)."""
     from ..extraction.raster.container import write_container
 
@@ -1240,9 +1292,11 @@ def _save_container(
 
 
 def _held_bytes(subs, record) -> int:
-    """Bytes of the arrays a loaded trial keeps until its results are
-    written: its subproblems' data, variance multipliers and baselines,
-    and its traces."""
+    """Count the bytes of the arrays a loaded trial keeps until its results are written.
+
+    These are its subproblems' data, variance multipliers and baselines, and its
+    traces.
+    """
     total = 0
     for s in subs:
         for a in (s.y, s.finv, s.baseline):
@@ -1255,8 +1309,10 @@ def _held_bytes(subs, record) -> int:
 
 @dataclass
 class _Unit:
-    """A trial-path the streaming driver extracts: where its results go
-    and the hashes they get."""
+    """A trial-path the streaming driver extracts.
+
+    It holds where its results go and the hashes they get.
+    """
 
     d: int
     t: int
@@ -1269,7 +1325,7 @@ class _Unit:
 
 
 def _loaded(units, load, execution: SiloExecution):
-    """``(unit, load(unit))`` in the units' order.
+    """Yield ``(unit, load(unit))`` in the units' order.
 
     ``units`` is an iterable, taken from only when a unit is about to be
     loaded (a generator can check each unit then). With
@@ -1298,9 +1354,11 @@ def _loaded(units, load, execution: SiloExecution):
 
 
 def _fits(queued: list, unit: _Unit, per_line: list, limit) -> bool:
-    """Whether ``unit`` may load while the ``queued`` units wait: always
-    when none waits or without a limit (bytes); otherwise only once a load
-    has given a bytes-per-line estimate and the estimate fits."""
+    """Whether ``unit`` may load while the ``queued`` units wait.
+
+    Always when none waits or without a limit (bytes); otherwise only once a
+    load has given a bytes-per-line estimate and the estimate fits.
+    """
     if not queued or limit is None:
         return True
     if not per_line:
@@ -1310,8 +1368,11 @@ def _fits(queued: list, unit: _Unit, per_line: list, limit) -> bool:
 
 
 def _take(source) -> tuple:
-    """``(unit, None)`` for the source's next unit, ``(None, None)`` at its
-    end, or ``(None, error)`` if taking it raised (its check failed)."""
+    """Take the source's next unit.
+
+    Returns ``(unit, None)`` for the source's next unit, ``(None, None)`` at its
+    end, or ``(None, error)`` if taking it raised (its check failed).
+    """
     try:
         return next(source, None), None
     except Exception as exc:  # handed on after the earlier units
@@ -1319,8 +1380,10 @@ def _take(source) -> tuple:
 
 
 def _loaded_ahead(source, load, workers: int, limit):
-    """:func:`_loaded` with ``workers`` loader threads and a memory
-    ``limit`` in bytes (or None)."""
+    """Run :func:`_loaded` with ``workers`` loader threads and a memory limit.
+
+    The memory ``limit`` is in bytes (or None).
+    """
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1435,9 +1498,11 @@ def stream(  # noqa: C901
             n_sub = len(plan.groups)
 
             def units(d=d, ph=ph, n_sub=n_sub):
-                """The path's trial-paths to extract, each checked (baseline,
-                hashes) when the loader takes it, so that a later trial's
-                missing file does not stop the earlier ones."""
+                """Yield the path's trial-paths to extract.
+
+                Each is checked (baseline, hashes) when the loader takes it, so
+                that a later trial's missing file does not stop the earlier ones.
+                """
                 for t in (int(x) for x in plan.valid_trials):
                     base = _extraction_baseline(
                         session, params, d, t, baseline_dir
@@ -1613,8 +1678,11 @@ def stream(  # noqa: C901
 
 
 def _solve_span(p: _Pending, clock0: float) -> tuple:
-    """When a finished trial went to the solver and when its last
-    subproblem was solved, in seconds since ``clock0``."""
+    """Return when a finished trial went to the solver and when it was solved.
+
+    Both times are in seconds since ``clock0``; the second is when its last
+    subproblem was solved.
+    """
     end = p.done.last() if p.done is not None else None
     if end is None:
         end = time.perf_counter()
@@ -1676,7 +1744,7 @@ def _ready_paths(  # noqa: C901
     planned = {}
     timer["plan_paths"] = {}
 
-    def start(d):
+    def start(d) -> None:
         """Plan path ``d`` and fit its trials' peaks in the background."""
         planned[
             plan_pool.submit(
@@ -1897,10 +1965,12 @@ def run_silo(
 
 
 def default_baseline_source(params, network: bool):
-    """``params`` with ``baseline_source`` 'network' when the network's
-    baselines are given (``network``) and ``params`` (a dict or None)
-    does not set it. A :class:`SiloParams` is returned as it is: its
-    ``baseline_source`` was chosen when it was made."""
+    """Default ``params``' ``baseline_source`` to 'network' when the network's baselines are given.
+
+    This applies when ``network`` is true and ``params`` (a dict or None) does
+    not set it. A :class:`SiloParams` is returned as it is: its
+    ``baseline_source`` was chosen when it was made.
+    """
     if not network or isinstance(params, SiloParams):
         return params
     values = dict(params or {})

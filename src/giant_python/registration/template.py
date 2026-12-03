@@ -149,7 +149,7 @@ class TemplateState:
         Pixels with fewer contributions are NaN in the template.
     """
 
-    def __init__(self, total, count, initial, min_samples: int):
+    def __init__(self, total, count, initial, min_samples: int) -> None:
         """Store the sums and compute the template."""
         self.total = total
         self.count = count

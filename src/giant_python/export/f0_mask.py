@@ -1,5 +1,7 @@
-"""Activity mask of an F0 training trial: where the fine-tuning loss on a
-recording is zeroed because a source may be active.
+"""Activity mask of an F0 training trial.
+
+Where the fine-tuning loss on a recording is zeroed because a source may be
+active.
 
 The mask comes from SILo's source-level fit, not from the pixel's own
 samples (a cut on the samples, such as ``movie > baseline + 2 SD``, keeps
@@ -77,7 +79,7 @@ class MaskRule:
             raise ValueError(f"mask spots must be one of {SPOT_MODES}")
 
     def attrs(self) -> dict:
-        """The rule as trial-file attributes."""
+        """Return the rule as trial-file attributes."""
         return {
             "activityMaskK": float(self.k),
             "activityMaskMarginPx": float(self.margin_px),
@@ -97,15 +99,18 @@ def robust_sd(x: np.ndarray) -> float:
 
 
 def source_noise(ls: np.ndarray, den: np.ndarray, discard) -> np.ndarray:
-    """Each source's noise: the robust SD of ``dF_ls - dF_denoised`` over
-    the kept 200 Hz frames of the path (``(frames, sources)`` inputs)."""
+    """Each source's noise.
+
+    The robust SD of ``dF_ls - dF_denoised`` over the kept 200 Hz frames of
+    the path (``(frames, sources)`` inputs).
+    """
     ok = ~np.asarray(discard, bool)
     r = np.asarray(ls, np.float64)[ok] - np.asarray(den, np.float64)[ok]
     return np.array([robust_sd(r[:, j]) for j in range(r.shape[1])])
 
 
 def nearest_frames(ds_lines, lines200) -> np.ndarray:
-    """The nearest 80 Hz frame of each 200 Hz frame line."""
+    """Find the nearest 80 Hz frame of each 200 Hz frame line."""
     ds = np.asarray(ds_lines, np.float64)
     x = np.asarray(lines200, np.float64)
     if ds.size == 1:
@@ -118,7 +123,7 @@ def nearest_frames(ds_lines, lines200) -> np.ndarray:
 def temporal_mask(
     den, sigma, lines200, discard200, ds_lines, rule: MaskRule, tau200
 ) -> np.ndarray:
-    """``(sources, frames80)`` bool: each source's masked 80 Hz frames.
+    """Mask each source's 80 Hz frames, ``(sources, frames80)`` bool.
 
     Parameters
     ----------
@@ -161,7 +166,7 @@ def temporal_mask(
 
 
 def _disk(r: float) -> np.ndarray:
-    """A disk structuring element of radius ``r`` px."""
+    """Build a disk structuring element of radius ``r`` px."""
     n = int(np.ceil(r))
     y, x = np.mgrid[-n : n + 1, -n : n + 1]
     return (x * x + y * y) <= r * r + 1e-9
@@ -176,8 +181,9 @@ def activity_mask(
     spots_rc: Optional[np.ndarray] = None,
     n_frames: int = 0,
 ) -> np.ndarray:
-    """The trial's activity mask in the crop, ``(frames, rows, cols)``
-    uint8 (1: the loss is zeroed).
+    """Build the trial's activity mask in the crop.
+
+    ``(frames, rows, cols)`` uint8 (1: the loss is zeroed).
 
     Parameters
     ----------

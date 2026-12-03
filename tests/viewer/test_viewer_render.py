@@ -18,8 +18,8 @@ from giant_python.viewer.trial import Session, load_trial, render_dt
 
 from .synthetic import (
     CENTRES,
-    H,
     N_TRIALS,
+    H,
     W,
     gaussian,
     make_warp,
@@ -28,7 +28,7 @@ from .synthetic import (
 
 
 def _exporter_weights(lines200, disc, ds, dt, half):
-    """The exporter's loop (exportF0TrainingData.m), as a dense matrix."""
+    """Run the exporter's loop (exportF0TrainingData.m), as a dense matrix."""
     wk = np.zeros((lines200.size, ds.size))
     share = np.zeros(ds.size)
     for j in range(ds.size):
@@ -42,7 +42,7 @@ def _exporter_weights(lines200, disc, ds, dt, half):
     return wk, share
 
 
-def test_frame_weights_match_the_exporter():
+def test_frame_weights_match_the_exporter() -> None:
     """Weights and discard shares equal the exporter's loop."""
     rng = np.random.default_rng(0)
     lines200 = np.ceil(1 + 53.4 * np.arange(400))
@@ -56,8 +56,8 @@ def test_frame_weights_match_the_exporter():
     assert np.allclose(full[full > 0], 1.0)
 
 
-def test_kernel_dt_and_matched_kernel():
-    """dt from DSframes; the matched kernel removes the 200 Hz part."""
+def test_kernel_dt_and_matched_kernel() -> None:
+    """Dt from DSframes; the matched kernel removes the 200 Hz part."""
     assert kernel_dt(1 + 134 * np.arange(10), None, 2.5) == 134
     assert kernel_dt(np.array([5.0]), np.arange(0, 540, 54.0), 2.5) == 135
     lines = np.ceil(1 + 53.4 * np.arange(100))
@@ -70,7 +70,7 @@ def test_kernel_dt_and_matched_kernel():
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_trial_map_inverse(mode):
+def test_trial_map_inverse(mode) -> None:
     """The map's inverse undoes it (and agrees with TrialWarp's)."""
     warp = make_warp(mode)
     rng = np.random.default_rng(3)
@@ -93,7 +93,7 @@ def test_trial_map_inverse(mode):
         np.testing.assert_allclose(ic, wc, atol=tol)
 
 
-def test_affine_map_inverse_is_exact():
+def test_affine_map_inverse_is_exact() -> None:
     """An affine map's inverse is exact."""
     a = np.array([[1.01, 0.02, 0.4], [-0.015, 0.99, -0.3]])
     m = TrialMap(a)
@@ -105,15 +105,18 @@ def test_affine_map_inverse_is_exact():
 
 
 def _fp_tuple(img, s):
-    """A canvas footprint image as ``(rows, cols, sources, values)``."""
+    """Convert a canvas footprint image to ``(rows, cols, sources, values)``."""
     r, c = np.nonzero(img)
     return r, c, np.full(r.size, s), img[r, c]
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_place_footprints_moves_them_through_the_map(mode):
-    """A placed footprint lands at the mapped centroid; its sum changes
-    only by the map's local area factor (a few percent for this bend)."""
+def test_place_footprints_moves_them_through_the_map(mode) -> None:
+    """A placed footprint lands at the mapped centroid.
+
+    Its sum changes only by the map's local area factor (a few percent for
+    this bend).
+    """
     warp = make_warp(mode)
     parts = [_fp_tuple(gaussian((H, W), c), s) for s, c in enumerate(CENTRES)]
     fp = tuple(np.concatenate(x) for x in zip(*parts))
@@ -134,7 +137,7 @@ def test_place_footprints_moves_them_through_the_map(mode):
             np.testing.assert_allclose(cen, np.ravel(want), atol=0.02)
 
 
-def test_place_footprints_blur_keeps_the_sum():
+def test_place_footprints_blur_keeps_the_sum() -> None:
     """A blurred footprint still sums to (about) 1."""
     m = TrialMap(np.array([[1.0, 0, 0.2], [0, 1.0, -0.1]]))
     fp = _fp_tuple(gaussian((H, W), CENTRES[1]), 0)
@@ -143,12 +146,15 @@ def test_place_footprints_blur_keeps_the_sum():
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_rendered_activity_reproduces_the_movie(tmp_path, mode):
-    """On a synthetic run whose movie is footprints x 80 Hz traces plus a
+def test_rendered_activity_reproduces_the_movie(tmp_path, mode) -> None:
+    """The rendered activity of a synthetic run has the movie's flux and centroids.
+
+    On a synthetic run whose movie is footprints x 80 Hz traces plus a
     baseline, the rendered activity has the movie's flux and centroids at
     every source (rigid and patchwise maps); pixel by pixel it differs by
     the bilinear interpolation of a 1.33 px footprint (up to ~12% at
-    a half-pixel shift)."""
+    a half-pixel shift).
+    """
     syn = write_session(tmp_path, mode)
     run = SiloRun(syn["run"], "net")
     assert run.path(1).alignment == mode
@@ -197,7 +203,7 @@ def test_rendered_activity_reproduces_the_movie(tmp_path, mode):
         assert fm.shape == (5, tr.N) and not np.array_equal(fm[1], fr[1])
 
 
-def test_run_reader(tmp_path):
+def test_run_reader(tmp_path) -> None:
     """Sources, images, traces and per-trial footprints of a run."""
     syn = write_session(tmp_path, "rigid")
     run = SiloRun(syn["run"], "r")
@@ -216,7 +222,7 @@ def test_run_reader(tmp_path):
     assert 1.2 < w < 1.4  # a truncated Gaussian of sigma 1.33
 
 
-def test_movie_found_by_stem(tmp_path):
+def test_movie_found_by_stem(tmp_path) -> None:
     """A table naming a TIFF finds the HDF5 movie, as SILo does."""
     import h5py
 
@@ -235,7 +241,7 @@ def test_movie_found_by_stem(tmp_path):
     assert session.movie_file(0, 0).suffix == ".h5"
 
 
-def test_kernels_follow_each_runs_frame_lines(tmp_path):
+def test_kernels_follow_each_runs_frame_lines(tmp_path) -> None:
     """Each run's matched kernel comes from its own 200 Hz frame lines."""
     syn = write_session(tmp_path, "rigid")
     session = Session(syn["run"] / "trial_table.h5", syn["moco"], syn["base"])
@@ -251,9 +257,11 @@ def test_kernels_follow_each_runs_frame_lines(tmp_path):
 
 
 def _formed(x: np.ndarray, at: np.ndarray, dt: float, reach: float):
-    """Frames formed from a densely sampled signal (one sample per line,
-    line ``i + 1`` holds ``x[i]``) as weighted means with
-    ``exp(-|dline| / dt)`` within ``reach`` lines of each frame's line."""
+    """Frames formed from a densely sampled signal as weighted means.
+
+    One sample per line, line ``i + 1`` holds ``x[i]``; the weights are
+    ``exp(-|dline| / dt)`` within ``reach`` lines of each frame's line.
+    """
     lines = np.arange(1, x.size + 1, dtype=float)
     out = np.empty(at.size)
     for j, a in enumerate(at):
@@ -263,11 +271,12 @@ def _formed(x: np.ndarray, at: np.ndarray, dt: float, reach: float):
     return out
 
 
-def test_exact_kernel_undoes_the_double_smoothing():
-    """On densely sampled data (kernels not truncated) the exact kernel
-    turns 200 Hz frames into the movie's 80 Hz frames to about 1%; the
-    exporter's kernel loses ~10% of a fast event's peak, the matched one
-    ~5%."""
+def test_exact_kernel_undoes_the_double_smoothing() -> None:
+    """The exact kernel turns 200 Hz frames into the movie's 80 Hz frames to about 1%.
+
+    On densely sampled data (kernels not truncated); the exporter's kernel
+    loses ~10% of a fast event's peak, the matched one ~5%.
+    """
     n = 60000
     x = np.zeros(n)
     k = np.exp(-np.arange(1200) / 150.0)  # ~14 ms decay at 10.7 kHz lines
@@ -300,7 +309,7 @@ def test_exact_kernel_undoes_the_double_smoothing():
     assert rms["exact"] < rms["matched"] < rms["exporter"]
 
 
-def test_interp_weights_skip_discarded_frames():
+def test_interp_weights_skip_discarded_frames() -> None:
     """Interpolation uses kept neighbours only, holds at the ends."""
     lines = np.array([10.0, 20, 30, 40, 50])
     keep = np.array([True, True, False, True, True])
@@ -315,9 +324,12 @@ def test_interp_weights_skip_discarded_frames():
     assert (one[3] == 1).all()
 
 
-def test_exact_weights_with_discarded_frames():
-    """Columns sum to 1; discarded frames get no weight; a frame with no
-    kept 200 Hz frame within reach stays empty, as the exporter's."""
+def test_exact_weights_with_discarded_frames() -> None:
+    """Columns sum to 1; discarded frames get no weight.
+
+    A frame with no kept 200 Hz frame within reach stays empty, as the
+    exporter's.
+    """
     rng = np.random.default_rng(4)
     lines200 = np.ceil(1 + 53.4 * np.arange(400))
     disc = rng.random(400) < 0.1
@@ -335,10 +347,12 @@ def test_exact_weights_with_discarded_frames():
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_cubic_placement_keeps_the_shape(mode):
-    """Moved by a fraction of a pixel, a footprint keeps its flux with
-    either interpolation; the cubic spline also keeps its peak, where
-    bilinear interpolation blurs it."""
+def test_cubic_placement_keeps_the_shape(mode) -> None:
+    """Moved by a fraction of a pixel, a footprint keeps its flux with either interpolation.
+
+    The cubic spline also keeps its peak, where bilinear interpolation blurs
+    it.
+    """
     warp = make_warp(mode)
     for t in range(N_TRIALS):
         field = None
@@ -366,9 +380,11 @@ def test_cubic_placement_keeps_the_shape(mode):
         assert max(err[3]) < max(err[1])
 
 
-def test_matched_kernel_with_one_frame():
-    """With one 200 Hz frame the matched kernel keeps the movie's dt (as
-    render_dt) and still renders the frame."""
+def test_matched_kernel_with_one_frame() -> None:
+    """With one 200 Hz frame the matched kernel keeps the movie's dt.
+
+    As render_dt does, and it still renders the frame.
+    """
     w, _, info = kernel_weights(
         "matched", np.array([100.0]), np.zeros(1, bool), np.array([90.0]), 134
     )

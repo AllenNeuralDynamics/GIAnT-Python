@@ -43,9 +43,11 @@ def _blobs(shape, centres, amps, sigma, shift):
 
 
 def _peaks(shape, centres, amp, sigma, shift):
-    """Narrow peaks at ``centres + shift``: Gaussians integrated over each
-    pixel, the model that seeding fits (activity images are sharper than
-    the PSF, and a sampled Gaussian would leave residual peaks)."""
+    """Narrow peaks at ``centres + shift``: Gaussians integrated over each pixel.
+
+    This is the model that seeding fits (activity images are sharper than
+    the PSF, and a sampled Gaussian would leave residual peaks).
+    """
 
     def axis(n, mu):
         """Integral of the Gaussian over each of n pixels."""
@@ -61,8 +63,11 @@ def _peaks(shape, centres, amp, sigma, shift):
 
 
 def _synthetic_trials(shape=(64, 84), seed=0):
-    """Five trials of one scene at SHIFTS, with an imaged region, two
-    channels, and activity images that peak at SOURCES."""
+    """Five trials of one scene at SHIFTS.
+
+    With an imaged region, two channels, and activity images that peak at
+    SOURCES.
+    """
     rng = np.random.default_rng(seed)
     scene_c = rng.uniform([6, 6], [shape[0] - 6, shape[1] - 6], (40, 2))
     scene_a = rng.uniform(50, 150, 40)
@@ -88,7 +93,7 @@ def _synthetic_trials(shape=(64, 84), seed=0):
 
 @pytest.fixture(scope="module")
 def synthetic_plan():
-    """The plan of the synthetic path, and its intermediates."""
+    """Plan the synthetic path, and keep its intermediates."""
     details = {}
     plan = plan_path(
         _synthetic_trials(), params=PlanParams(peak_th=12.0), details=details
@@ -96,11 +101,12 @@ def synthetic_plan():
     return plan, details
 
 
-def test_plan_params():
-    """Radii follow MATLAB (selRadius = ceil(2 dXY); zones of
-    ceil(1.5 sigma + (validKernel - 1) / 2): MATLAB's 3 x 3 gives
-    ceil(1.5 sigma + 1), the default 5 x 5 one more); options are
-    validated."""
+def test_plan_params() -> None:
+    """Radii follow MATLAB; options are validated.
+
+    selRadius = ceil(2 dXY); zones of ceil(1.5 sigma + (validKernel - 1) / 2):
+    MATLAB's 3 x 3 gives ceil(1.5 sigma + 1), the default 5 x 5 one more.
+    """
     p = PlanParams()
     assert p.valid_kernel == 5
     assert p.sel_radius == 6 and p.zone_radius == 4
@@ -115,10 +121,12 @@ def test_plan_params():
         PlanParams(d_xy=0)
 
 
-def test_group_sources_zones_and_order():
-    """Sources whose zones (5 x 5 squares for radius 3) touch form a group;
-    groups come in MATLAB's order, by the first pixel of their zone column
-    by column; pixels are the group's disks within the selected pixels."""
+def test_group_sources_zones_and_order() -> None:
+    """Sources whose zones (5 x 5 squares for radius 3) touch form a group.
+
+    Groups come in MATLAB's order, by the first pixel of their zone column
+    by column; pixels are the group's disks within the selected pixels.
+    """
     sel = np.ones((40, 60), bool)
     sel[:, 30] = False
     # (row, col): b and c touch through adjacent zones (5 columns apart);
@@ -149,9 +157,11 @@ def test_group_sources_zones_and_order():
         group_sources(rows, cols, np.zeros_like(sel), 3, 6)
 
 
-def test_combined_activity_image():
-    """The trials' mean (NaN where any trial is NaN), scaled to a maximum
-    of 10 to 100, minus its 5 x 5 NaN-median."""
+def test_combined_activity_image() -> None:
+    """The trials' mean (NaN where any trial is NaN), scaled and median-subtracted.
+
+    Scaled to a maximum of 10 to 100, minus its 5 x 5 NaN-median.
+    """
     rng = np.random.default_rng(1)
     act = rng.uniform(0.001, 0.002, (3, 12, 14))
     act[:, 6, 7] = 0.04
@@ -167,9 +177,11 @@ def test_combined_activity_image():
     assert all(np.isnan(x).all() for x in empty)
 
 
-def test_plan_of_a_synthetic_path(synthetic_plan):
-    """Shifts, valid trials, sources, selected pixels and groups of a path
-    with known sources."""
+def test_plan_of_a_synthetic_path(synthetic_plan) -> None:
+    """Shifts, valid trials, sources, selected pixels and groups of a path.
+
+    The path has known sources.
+    """
     plan, details = synthetic_plan
     assert plan.shape == (64, 84) and plan.n_trials == 5
     np.testing.assert_array_equal(plan.valid_trials, np.arange(5))
@@ -234,10 +246,12 @@ def test_plan_of_a_synthetic_path(synthetic_plan):
     assert details["med_im"].shape == plan.shape
 
 
-def test_plan_leaves_out_bad_and_missing_trials():
-    """A trial that was not localized, one that is not kept, one without an
-    activity image and one that does not match the others are not valid;
-    sources are seeded from the rest."""
+def test_plan_leaves_out_bad_and_missing_trials() -> None:
+    """Bad and missing trials are not valid; sources are seeded from the rest.
+
+    Not valid: a trial that was not localized, one that is not kept, one
+    without an activity image and one that does not match the others.
+    """
     trials = _synthetic_trials()
     shape = trials[0].act_im.shape
     noise = np.random.default_rng(7).uniform(10, 30, shape)
@@ -262,10 +276,11 @@ def test_plan_leaves_out_bad_and_missing_trials():
         plan_path([None, None])
 
 
-def test_plan_soma_mask_and_given_seeds():
-    """No source is seeded in the soma mask (smaller masks sit top left);
-    given seeds replace the seeding; modes that are not ported are
-    refused."""
+def test_plan_soma_mask_and_given_seeds() -> None:
+    """No source is seeded in the soma mask (smaller masks sit top left).
+
+    Given seeds replace the seeding; modes that are not ported are refused.
+    """
     trials = _synthetic_trials()
     soma = np.zeros((40, 45), bool)
     soma[:25, :30] = True  # covers the source at (14, 16)
@@ -303,9 +318,11 @@ def test_plan_soma_mask_and_given_seeds():
         plan_path(trials, params=PlanParams(peak_method="wmf"))
 
 
-def test_plan_of_trials_of_different_sizes(synthetic_plan):
-    """Trials of different sizes share one canvas (top left, NaN beyond),
-    as in MATLAB; their mean images must have the same channels."""
+def test_plan_of_trials_of_different_sizes(synthetic_plan) -> None:
+    """Trials of different sizes share one canvas (top left, NaN beyond), as in MATLAB.
+
+    Their mean images must have the same channels.
+    """
     plan, _ = synthetic_plan
     trials = _synthetic_trials()
     # nothing is imaged in the rows and columns cut off here
@@ -323,10 +340,12 @@ def test_plan_of_trials_of_different_sizes(synthetic_plan):
         plan_path(trials)
 
 
-def test_plan_with_a_trial_without_images(synthetic_plan):
-    """A kept trial whose images are all NaN (nothing was imaged often
-    enough) does not enter the template, so the other trials are planned
-    as without it; in MATLAB it would leave the path without sources."""
+def test_plan_with_a_trial_without_images(synthetic_plan) -> None:
+    """A kept trial whose images are all NaN does not enter the template.
+
+    Nothing was imaged often enough in it, so the other trials are planned
+    as without it; in MATLAB it would leave the path without sources.
+    """
     plan, _ = synthetic_plan
     trials = _synthetic_trials()
     shape = trials[0].act_im.shape
@@ -347,9 +366,11 @@ def test_plan_with_a_trial_without_images(synthetic_plan):
         plan_path([blank, blank])
 
 
-def test_plan_without_sources():
-    """A path whose activity images hold nothing above threshold has no
-    sources, pixels or groups, and still writes and reads."""
+def test_plan_without_sources() -> None:
+    """A path whose activity images hold nothing above threshold has no sources.
+
+    It has no sources, pixels or groups, and still writes and reads.
+    """
     trials = _synthetic_trials()
     plan = plan_path(trials, params=PlanParams(peak_th=1e6))
     assert plan.n_sources == 0 and plan.n_pixels == 0 and plan.groups == []
@@ -404,9 +425,11 @@ def _assert_plans_equal(a: ExtractionPlan, b: ExtractionPlan) -> None:
             np.testing.assert_array_equal(x, y)
 
 
-def test_write_and_read_plan(tmp_path, synthetic_plan):
-    """A plan survives the file; several paths share a file by group; a
-    file that is not a plan, or a newer version, is refused."""
+def test_write_and_read_plan(tmp_path, synthetic_plan) -> None:
+    """A plan survives the file; several paths share a file by group.
+
+    A file that is not a plan, or a newer version, is refused.
+    """
     plan, _ = synthetic_plan
     fn = tmp_path / "extraction_plan.h5"
     write_plan(fn, plan)
@@ -432,7 +455,7 @@ def test_write_and_read_plan(tmp_path, synthetic_plan):
 
 
 def _matlab_case(case):
-    """The inputs of one fixture case and MATLAB's results on them.
+    """Read the inputs of one fixture case and MATLAB's results on them.
 
     The fixture holds a 72 x 96 window of five trials of one imaging path
     (780125) and what ``SILo.m`` and ``extractTrial.m`` (GIAnT-MATLAB main
@@ -473,11 +496,13 @@ def _lists(ref, name):
 
 
 @pytest.mark.parametrize("case", ["all_trials", "one_trial_out"])
-def test_plan_matches_matlab(case):
-    """Every step but the Gaussian fit of the seeds reproduces MATLAB: the
-    template, shifts, valid trials, aligned and combined images to rounding
-    error; given MATLAB's seeds, the sources, their pixels and the
-    subproblems exactly."""
+def test_plan_matches_matlab(case) -> None:
+    """Every step but the Gaussian fit of the seeds reproduces MATLAB.
+
+    The template, shifts, valid trials, aligned and combined images to
+    rounding error; given MATLAB's seeds, the sources, their pixels and the
+    subproblems exactly.
+    """
     trials, params, ref = _matlab_case(case)
     details = {}
     plan = plan_path(
@@ -533,13 +558,15 @@ def test_plan_matches_matlab(case):
 @pytest.mark.parametrize(
     "case, same_pixel", [("all_trials", 0.85), ("one_trial_out", 1.0)]
 )
-def test_own_seeds_are_close_to_matlabs(case, same_pixel):
-    """Seeding MATLAB's combined activity image with this package's fit
-    gives nearly MATLAB's sources. They are not identical: the Gaussian fit
-    is ill-conditioned for peaks narrower than a pixel and MATLAB's
-    lsqcurvefit stops on a tolerance or on its evaluation limit, so where
-    it ends depends on the optimizer (at a threshold of 3 SDs MATLAB finds
-    21 sources in this window and this package 20)."""
+def test_own_seeds_are_close_to_matlabs(case, same_pixel) -> None:
+    """Seeding with this package's fit gives nearly MATLAB's sources.
+
+    The seeds are fit on MATLAB's combined activity image. They are not
+    identical: the Gaussian fit is ill-conditioned for peaks narrower than a
+    pixel and MATLAB's lsqcurvefit stops on a tolerance or on its evaluation
+    limit, so where it ends depends on the optimizer (at a threshold of 3 SDs
+    MATLAB finds 21 sources in this window and this package 20).
+    """
     trials, params, ref = _matlab_case(case)
     plan = plan_path(trials, params=params)
     matlab = np.column_stack([ref["source_rows"], ref["source_cols"]])
@@ -551,12 +578,15 @@ def test_own_seeds_are_close_to_matlabs(case, same_pixel):
 
 
 @pytest.mark.parametrize("case", ["all_trials", "one_trial_out"])
-def test_default_seeding_on_matlabs_window(case):
-    """The default seeding (local fits, merging residual peaks within
-    1.5 px) on MATLAB's combined activity image: every MATLAB source is
-    within 1 px of a source here, and every source here within 1 px of a
-    MATLAB source; only sources next to another are merged (all trials: 16
-    of MATLAB's 21). Without merging the local fit gives MATLAB's count."""
+def test_default_seeding_on_matlabs_window(case) -> None:
+    """The default seeding on MATLAB's combined activity image is close to MATLAB's.
+
+    The default seeding uses local fits, merging residual peaks within
+    1.5 px: every MATLAB source is within 1 px of a source here, and every
+    source here within 1 px of a MATLAB source; only sources next to another
+    are merged (all trials: 16 of MATLAB's 21). Without merging the local fit
+    gives MATLAB's count.
+    """
     import dataclasses
 
     trials, params, ref = _matlab_case(case)
@@ -582,10 +612,13 @@ def test_default_seeding_on_matlabs_window(case):
 
 def test_plans_written_before_the_seed_options_read_as_matlabs(
     tmp_path, synthetic_plan
-):
-    """A plan file without the seed fields (written before they existed)
-    reads back with MATLAB's seed fit and no merging, the settings it was
-    made with; a current plan keeps its own."""
+) -> None:
+    """A plan file without the seed fields reads back with MATLAB's seed fit.
+
+    Such a file was written before the fields existed; it reads back with
+    MATLAB's seed fit and no merging, the settings it was made with; a
+    current plan keeps its own.
+    """
     import json
 
     import h5py

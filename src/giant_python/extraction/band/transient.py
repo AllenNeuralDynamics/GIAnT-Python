@@ -62,7 +62,7 @@ class TransientResult:
 class TransientOperator:
     """Causal convolution and exact adjoint without a dense temporal matrix."""
 
-    def __init__(self, analyze_hz, tau_s, kernel=None):
+    def __init__(self, analyze_hz, tau_s, kernel=None) -> None:
         """Use a unit-peak exponential or a nonnegative causal kernel."""
         _positive("analyze_hz", analyze_hz)
         _positive("tau_s", tau_s)

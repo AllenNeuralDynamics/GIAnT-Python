@@ -49,7 +49,7 @@ _MAD_NORMAL = 0.6741891400433162
 
 
 def _decode(v):
-    """A string attribute as str."""
+    """Convert a string attribute to str."""
     return v.decode() if isinstance(v, bytes) else str(v)
 
 
@@ -63,8 +63,10 @@ def _nanmean(a: np.ndarray, axis=0) -> np.ndarray:
 
 
 def blur_nan(img: np.ndarray, sigma: float = BLUR_SIGMA) -> np.ndarray:
-    """Gaussian blur that ignores NaN (normalized convolution), with
-    MATLAB ``imgaussfilt``'s radius ``ceil(2 sigma)``; NaN stays NaN."""
+    """Gaussian blur that ignores NaN (normalized convolution).
+
+    With MATLAB ``imgaussfilt``'s radius ``ceil(2 sigma)``; NaN stays NaN.
+    """
     from scipy.ndimage import gaussian_filter
 
     m = np.isfinite(img)
@@ -91,8 +93,11 @@ def robust_z(img: np.ndarray) -> np.ndarray:
 
 
 def late_trials(blocks: np.ndarray) -> np.ndarray:
-    """The 'late' trials of the mean's change view: the last block of
-    consecutive acquisition numbers, or with one block the second half."""
+    """Select the 'late' trials of the mean's change view.
+
+    The last block of consecutive acquisition numbers, or with one block the
+    second half.
+    """
     blocks = np.asarray(blocks)
     if blocks.size and blocks.max() > blocks.min():
         return blocks == blocks.max()
@@ -116,12 +121,14 @@ def _nbytes(val) -> int:
 
 
 class _Lru:
-    """A least-recently-used cache bounded by the bytes of its arrays; a
-    value being made is made once, and concurrent requests for it wait for
-    it. The newest value is always kept, even when it alone exceeds the
-    budget."""
+    """A least-recently-used cache bounded by the bytes of its arrays.
 
-    def __init__(self, max_bytes: int):
+    A value being made is made once, and concurrent requests for it wait for
+    it. The newest value is always kept, even when it alone exceeds the
+    budget.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
         """Keep values up to ``max_bytes`` in total."""
         self.max_bytes = int(max_bytes)
         self.d: OrderedDict = OrderedDict()
@@ -130,14 +137,14 @@ class _Lru:
         self.making: dict = {}
 
     def _hit(self, key):
-        """``(True, value)`` if ``key`` is cached (call with the lock)."""
+        """Return ``(True, value)`` if ``key`` is cached (call with the lock)."""
         if key in self.d:
             self.d.move_to_end(key)
             return True, self.d[key]
         return False, None
 
     def get(self, key, make):
-        """The value of ``key``, made with ``make()`` if absent."""
+        """Return the value of ``key``, made with ``make()`` if absent."""
         with self.lock:
             hit, val = self._hit(key)
             if hit:
@@ -172,7 +179,7 @@ class _Lru:
                 if entry[1] == 0 and self.making.get(key) is entry:
                     del self.making[key]
 
-    def clear(self):
+    def clear(self) -> None:
         """Forget everything."""
         with self.lock:
             self.d.clear()
@@ -188,7 +195,7 @@ class SpineProduct:
 
     def __init__(
         self, path, name: str | None = None, cache_bytes: int = 2 * 1024**3
-    ):
+    ) -> None:
         """Open ``path`` (checked for the format)."""
         self.file = Path(path)
         self.name = name or self.file.stem
@@ -204,7 +211,7 @@ class SpineProduct:
         self.small()
 
     def small(self) -> dict:
-        """The product without its images, re-read if the file changed."""
+        """Return the product without its images, re-read if the file changed."""
         mt = self.file.stat().st_mtime_ns
         with self._lock:
             if mt != self._mtime:
@@ -285,7 +292,7 @@ class SpineProduct:
 
     # ---- images and what the views derive from them ----
     def _stack(self, n: int, image: str) -> np.ndarray:
-        """A per-trial image stack (float32)."""
+        """Read a per-trial image stack (float32)."""
         with h5py.File(self.file, "r") as f:
             key = f"Path{n}/images/{image}"
             if key not in f:
@@ -293,10 +300,12 @@ class SpineProduct:
             return f[key][()].astype(np.float32)
 
     def normalized(self, n: int, image: str) -> dict:
-        """Path ``n``'s image stack, each trial divided by its median over
-        the pixels with a value in every trial that has values, and the
-        mean of those trials (``stack``, ``mean``, ``medians``,
-        ``trials``)."""
+        """Path ``n``'s image stack, each trial divided by its median, and their mean.
+
+        The median is over the pixels with a value in every trial that has
+        values, and the mean is of those trials (``stack``, ``mean``,
+        ``medians``, ``trials``).
+        """
 
         def make():
             """Read and normalize."""
@@ -333,9 +342,11 @@ class SpineProduct:
         return self._cache.get((self._gen, "norm", n, image), make)
 
     def change_prep(self, n: int, image: str) -> dict:
-        """The change views' inputs: the blurred normalized trials, their
-        mean, the brightness and the trials with values (``blurred``,
-        ``mean``, ``brightness``, ``trials``)."""
+        """Return the change views' inputs.
+
+        The blurred normalized trials, their mean, the brightness and the
+        trials with values (``blurred``, ``mean``, ``brightness``, ``trials``).
+        """
 
         def make():
             """Blur and set the brightness."""
@@ -390,9 +401,11 @@ class SpineProduct:
         return trial_blocks_of(self.path(n)["trials"]["acquisition"])
 
     def change(self, n: int, image: str, trial: int, vs: str) -> np.ndarray:
-        """``(2, rows, cols)``: the relative change (NaN where there is
-        none) and the brightness. ``trial`` -1: the late trials against
-        the earlier ones; ``vs`` 'average' or 'previous'."""
+        """``(2, rows, cols)``: the relative change and the brightness.
+
+        The change is NaN where there is none. ``trial`` -1: the late trials
+        against the earlier ones; ``vs`` 'average' or 'previous'.
+        """
         cp = self.change_prep(n, image)
         bl = cp["blurred"]
         trials = cp["trials"]
@@ -415,7 +428,7 @@ class SpineProduct:
         return np.stack([c, cp["brightness"]]).astype(np.float32)
 
     def field(self, n: int, image: str, trial: int, view: str, vs: str):
-        """The field image of a view: ``(layers, rows, cols)`` float32.
+        """Return the field image of a view: ``(layers, rows, cols)`` float32.
 
         ``view`` 'image' (one layer: the normalized trial, or their mean
         for ``trial`` -1), 'change' (two layers, :meth:`change`) or
@@ -437,9 +450,11 @@ class SpineProduct:
 class SpineStore:
     """The products and marks behind the viewer's API."""
 
-    def __init__(self, products, marks=None, crop_half: int = CROP_HALF):
-        """``products``: (name or None, file) pairs; ``marks``: the marks
-        CSV (created on the first mark; None: no marks)."""
+    def __init__(self, products, marks=None, crop_half: int = CROP_HALF) -> None:
+        """``products``: (name or None, file) pairs; ``marks``: the marks CSV.
+
+        The marks CSV is created on the first mark; None: no marks.
+        """
         self.products = [SpineProduct(f, name) for name, f in products]
         names = [p.name for p in self.products]
         if len(set(names)) != len(names):
@@ -450,7 +465,7 @@ class SpineStore:
         self._marks_lock = threading.Lock()
 
     def product(self, i: int) -> SpineProduct:
-        """The ``i``-th product."""
+        """Return the ``i``-th product."""
         if not 0 <= i < len(self.products):
             raise LookupError(f"no product {i}")
         return self.products[i]
@@ -511,9 +526,11 @@ class SpineStore:
         }
 
     def sources(self, i: int, n: int) -> dict:
-        """Path ``n``'s sources: positions, normalized sizes per image,
-        trend tests, activity and marks (JSON, (trials, sources) arrays as
-        lists of rows)."""
+        """Path ``n``'s sources.
+
+        Positions, normalized sizes per image, trend tests, activity and marks
+        (JSON, (trials, sources) arrays as lists of rows).
+        """
         p = self.product(i).path(n)
         rs = p["rois"].get("sources")
         if rs is None:
@@ -570,10 +587,12 @@ class SpineStore:
         }
 
     def roi(self, i: int, n: int, k: int) -> dict:
-        """Source ``k``'s window around its centre: weights and the pixels
-        the windows are restricted to, on a ``2 h + 1`` square grid whose
-        top-left pixel is ``origin`` (pixels outside the frame: weight 0,
-        not valid)."""
+        """Source ``k``'s window around its centre.
+
+        Weights and the pixels the windows are restricted to, on a ``2 h + 1``
+        square grid whose top-left pixel is ``origin`` (pixels outside the
+        frame: weight 0, not valid).
+        """
         p = self.product(i).path(n)
         rs = p["rois"]["sources"]
         if not 0 <= k < len(rs):
@@ -594,9 +613,11 @@ class SpineStore:
         }
 
     def crops(self, i, n, k, image, view, vs) -> np.ndarray:
-        """Source ``k``'s crops of an image: ``(layers, 1 + trials, s, s)``,
-        the mean first (for the change view the late against the early
-        trials), then each trial (NaN where it has no value)."""
+        """Source ``k``'s crops of an image: ``(layers, 1 + trials, s, s)``.
+
+        The mean first (for the change view the late against the early
+        trials), then each trial (NaN where it has no value).
+        """
         pr = self.product(i)
         p = pr.path(n)
         rs = p["rois"]["sources"]
@@ -626,9 +647,11 @@ class SpineStore:
         return read_marks(self.marks_path)
 
     def marks_for(self, i: int, n: int) -> dict:
-        """Path ``n``'s marks, attached to the product's sources: per
-        source index the label, note and time (the newest mark wins when
-        two land on one source), and the marks with no source here."""
+        """Path ``n``'s marks, attached to the product's sources.
+
+        Per source index the label, note and time (the newest mark wins when
+        two land on one source), and the marks with no source here.
+        """
         p = self.product(i).path(n)
         rs = p["rois"].get("sources")
         mine = [m for m in self._read_marks() if m["Path"] == n]
@@ -658,9 +681,10 @@ class SpineStore:
     def set_mark(
         self, i: int, n: int, k: int, label, note: str, row=None, col=None
     ):
-        """Mark source ``k`` (``label`` '' clears its marks; None keeps the
-        label the source has, Unsure if none, and sets the note), keyed by
-        its position; returns the path's marks.
+        """Mark source ``k``, keyed by its position; returns the path's marks.
+
+        ``label`` '' clears its marks; None keeps the label the source has,
+        Unsure if none, and sets the note.
 
         ``row`` and ``col``, when given, are the source's position as the
         caller has it: if source ``k`` is no longer there (the summary was
@@ -710,8 +734,11 @@ class SpineStore:
 
 
 def _check_position(rs, k: int, row, col) -> None:
-    """Refuse (ValueError) a mark whose caller sees source ``k`` at another
-    position than the summary has it (the summary was rewritten)."""
+    """Refuse (ValueError) a mark whose caller sees source ``k`` at another position.
+
+    That is, at another position than the summary has it (the summary was
+    rewritten).
+    """
     if row is None or col is None:
         return
     moved = np.hypot(
@@ -725,8 +752,11 @@ def _check_position(rs, k: int, row, col) -> None:
 
 
 def _kept_label(marks: list) -> str:
-    """The label a note alone keeps: the newest of a source's marks (the
-    later row on equal times), Unsure without one."""
+    """Return the label a note alone keeps.
+
+    The newest of a source's marks (the later row on equal times), Unsure
+    without one.
+    """
     label, best = "Unsure", None
     for m in marks:
         if best is None or m.get("Updated", "") >= best:
@@ -735,13 +765,15 @@ def _kept_label(marks: list) -> str:
 
 
 def _centre(r, c) -> tuple:
-    """The integer pixel nearest a centroid."""
+    """Return the integer pixel nearest a centroid."""
     return int(np.floor(r + 0.5)), int(np.floor(c + 0.5))
 
 
 def _crop(img: np.ndarray, r0: int, c0: int, hw: int, fill) -> np.ndarray:
-    """The ``2 hw + 1`` square of ``img`` centred on ``(r0, c0)``, with
-    ``fill`` outside the frame."""
+    """Crop the ``2 hw + 1`` square of ``img`` centred on ``(r0, c0)``.
+
+    ``fill`` is used outside the frame.
+    """
     s = 2 * hw + 1
     out = np.full((s, s), fill, dtype=np.float64)
     h, w = img.shape

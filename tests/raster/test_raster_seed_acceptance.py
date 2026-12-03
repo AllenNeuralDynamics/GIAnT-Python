@@ -1,6 +1,8 @@
-"""Tests of the seed threshold set from the combined image's null
-(``seed_acceptance='null'``, GIAnT-Python#51) and the null images that
-carry it from the localize stage to the plan stage."""
+"""Tests of the seed threshold set from the combined image's null.
+
+That is ``seed_acceptance='null'`` (GIAnT-Python#51); also tests of the null
+images that carry it from the localize stage to the plan stage.
+"""
 
 import numpy as np
 import pytest
@@ -32,9 +34,11 @@ def _noise_field(rng, shape=(120, 140), sigma=1.3):
     return ndimage.gaussian_filter(rng.standard_normal(shape), sigma)
 
 
-def test_candidate_statistic_is_the_seeding_rule():
-    """Maxima whose second-largest neighbour exceeds a threshold are exactly
-    get_act_im_peaks' candidates."""
+def test_candidate_statistic_is_the_seeding_rule() -> None:
+    """Maxima whose second-largest neighbour exceeds a threshold are the candidates.
+
+    They are exactly get_act_im_peaks' candidates.
+    """
     rng = np.random.default_rng(0)
     im = _noise_field(rng)
     im[:3] = np.nan
@@ -53,10 +57,13 @@ def test_candidate_statistic_is_the_seeding_rule():
     assert not excl[tuple(rc.T)].any()
 
 
-def test_null_threshold_gives_the_expected_false_seeds():
-    """A threshold set on one null field for 2 false candidates per field
-    is crossed about twice per field on independent fields of the same
-    noise; a lax target is read off the null, a strict one extrapolated."""
+def test_null_threshold_gives_the_expected_false_seeds() -> None:
+    """A null threshold gives about the requested false candidates per field.
+
+    A threshold set on one null field for 2 false candidates per field is
+    crossed about twice per field on independent fields of the same noise; a
+    lax target is read off the null, a strict one extrapolated.
+    """
     rng = np.random.default_rng(1)
     fields = [_noise_field(rng) for _ in range(41)]
     (mu, sd), th, info = null_threshold(np.stack(fields[:4]), 2.0)
@@ -78,9 +85,11 @@ def test_null_threshold_gives_the_expected_false_seeds():
         null_threshold(np.zeros((20, 20)), 1.0)
 
 
-def test_background_override():
-    """The image's own median and robust SD as the background reproduce
-    MATLAB's threshold; a doubled scale with half the threshold too."""
+def test_background_override() -> None:
+    """The image's own median and robust SD as the background reproduce MATLAB's threshold.
+
+    A doubled scale with half the threshold does too.
+    """
     rng = np.random.default_rng(2)
     im = _noise_field(rng, (60, 60)) * 0.2
     for r, c in ((15, 15), (30, 44), (45, 20)):
@@ -100,9 +109,11 @@ def test_background_override():
         get_act_im_peaks(im, 5.0, background=(0.0, 0.0))
 
 
-def test_seed_sources_with_the_null():
-    """acceptance='null' seeds at the null's threshold and reports it; it
-    needs the null image."""
+def test_seed_sources_with_the_null() -> None:
+    """acceptance='null' seeds at the null's threshold and reports it.
+
+    It needs the null image.
+    """
     rng = np.random.default_rng(3)
     im = _noise_field(rng, (80, 80))
     g = np.exp(-np.add.outer(np.arange(-3, 4) ** 2, np.arange(-3, 4) ** 2) / 4)
@@ -133,9 +144,11 @@ def test_seed_sources_with_the_null():
     assert info == {"peak_th": 3.0, "background": None}
 
 
-def test_combined_null_is_combined_like_the_image():
-    """Null images equal to the activity images combine to the combined
-    activity image (same scale, mask and median subtraction)."""
+def test_combined_null_is_combined_like_the_image() -> None:
+    """Null images equal to the activity images combine to the combined activity image.
+
+    Same scale, mask and median subtraction.
+    """
     rng = np.random.default_rng(4)
     act = np.stack(
         [np.abs(_noise_field(rng, (30, 40))) * 50 for _ in range(4)]
@@ -163,9 +176,11 @@ def _trials(rng, n=3, shape=(48, 52), null=True):
     return out
 
 
-def test_plan_with_null_acceptance():
-    """The plan seeds with the trials' null images and reports the
-    threshold; without null images it refuses."""
+def test_plan_with_null_acceptance() -> None:
+    """The plan seeds with the trials' null images and reports the threshold.
+
+    Without null images it refuses.
+    """
     rng = np.random.default_rng(5)
     trials = _trials(rng)
     det = {}
@@ -190,7 +205,7 @@ def test_plan_with_null_acceptance():
         PlanParams(seed_false_per_field=0)
 
 
-def test_null_images_round_trip(tmp_path):
+def test_null_images_round_trip(tmp_path) -> None:
     """Localization files keep the null images when given."""
     rng = np.random.default_rng(6)
     act = rng.random((6, 7))
@@ -217,10 +232,12 @@ def test_null_images_round_trip(tmp_path):
     assert read_localization(path).null_im is None
 
 
-def test_silo_params_null_acceptance():
-    """The localization keeps null images exactly when the seeding needs
-    them (unless set); both need the bootstrap null; defaults leave the
-    stage hashes and MATLAB's fields alone."""
+def test_silo_params_null_acceptance() -> None:
+    """The localization keeps null images exactly when the seeding needs them (unless set).
+
+    Both need the bootstrap null; defaults leave the stage hashes and MATLAB's
+    fields alone.
+    """
     default = SiloParams()
     assert default.seed_acceptance == "image"
     assert default.localization_keep_null is False
@@ -251,10 +268,12 @@ def test_silo_params_null_acceptance():
             SiloParams(**bad)
 
 
-def test_silo_params_evidence_test():
-    """The evidence test is off by default with MATLAB's baseline (on with
-    the network's: min_source_event_rate 2 per minute) and reaches only the
-    collect stage's settings when on."""
+def test_silo_params_evidence_test() -> None:
+    """The evidence test is off by default with MATLAB's baseline.
+
+    It is on with the network's (min_source_event_rate 2 per minute) and
+    reaches only the collect stage's settings when on.
+    """
     default = SiloParams()
     assert default.min_source_snr == 0 and default.min_source_event_rate == 0
     assert "min_source_snr" not in default.stage_settings("collect")
@@ -272,9 +291,11 @@ def test_silo_params_evidence_test():
             SiloParams(**bad)
 
 
-def test_seed_heights():
-    """A source's seed height: the second-largest 3 x 3 value around its
-    pixel, in robust SDs above the image's median (NaN left out)."""
+def test_seed_heights() -> None:
+    """A source's seed height: the second-largest 3 x 3 value around its pixel.
+
+    In robust SDs above the image's median (NaN left out).
+    """
     from giant_python.extraction.raster.peaks import _MAD_SCALE
     from giant_python.extraction.raster.seeding import seed_heights
 
@@ -298,10 +319,12 @@ def test_seed_heights():
     assert np.isnan(seed_heights(np.ones((5, 5)), [2], [2])).all()
 
 
-def test_silo_params_evidence_margin():
-    """The evidence test judges sources seeded below peak_th + 2 by
-    default; the margin enters the collect hash and the params struct only
-    when the test is on, so MATLAB's settings keep both."""
+def test_silo_params_evidence_margin() -> None:
+    """The evidence test judges sources seeded below peak_th + 2 by default.
+
+    The margin enters the collect hash and the params struct only when the
+    test is on, so MATLAB's settings keep both.
+    """
     m = SiloParams()
     assert m.evidence_margin == 2.0 and not m.evidence_test
     assert "evidence_margin" not in m.stage_settings("collect")
@@ -323,9 +346,11 @@ def test_silo_params_evidence_margin():
         assert p.evidence_test and p.evidence_judge_below is None
 
 
-def test_null_sd_acceptance():
-    """acceptance='null_sd' counts peak_th in robust SDs of the null; the
-    plan and SiloParams accept it with the null images."""
+def test_null_sd_acceptance() -> None:
+    """acceptance='null_sd' counts peak_th in robust SDs of the null.
+
+    The plan and SiloParams accept it with the null images.
+    """
     rng = np.random.default_rng(7)
     im = _noise_field(rng, (80, 80))
     g = np.exp(-np.add.outer(np.arange(-3, 4) ** 2, np.arange(-3, 4) ** 2) / 4)
@@ -357,10 +382,13 @@ def test_null_sd_acceptance():
     )
 
 
-def test_amplitude_rule_pixel_keeps_sharp_peaks():
-    """MATLAB's final test (a 2 x 2 pixel mean of the Gaussian) drops a
-    sharp peak whose own pixel is well above the threshold; 'pixel' keeps
-    it, and drops a peak whose own pixel is below."""
+def test_amplitude_rule_pixel_keeps_sharp_peaks() -> None:
+    """The 'pixel' amplitude rule keeps sharp peaks that MATLAB's test drops.
+
+    MATLAB's final test (a 2 x 2 pixel mean of the Gaussian) drops a sharp
+    peak whose own pixel is well above the threshold; 'pixel' keeps it, and
+    drops a peak whose own pixel is below.
+    """
     from giant_python.extraction.raster.peaks import _finish
 
     theta = np.array([[0.9, 10.0, 10.0, 0.3], [0.1, 20.0, 20.0, 0.3]])
@@ -378,9 +406,11 @@ def test_amplitude_rule_pixel_keeps_sharp_peaks():
     assert "seed_amplitude_rule" not in SiloParams().stage_settings("plan")
 
 
-def test_null_images_from_localization_and_empty_plans():
-    """The in-memory adapter carries the localization's null images; a
-    plan without valid trials has no seeds in the null modes too."""
+def test_null_images_from_localization_and_empty_plans() -> None:
+    """The in-memory adapter carries the localization's null images.
+
+    A plan without valid trials has no seeds in the null modes too.
+    """
     from types import SimpleNamespace
 
     rng = np.random.default_rng(9)
@@ -411,10 +441,12 @@ def test_null_images_from_localization_and_empty_plans():
     assert plan.valid_trials.size == 0 and plan.seeds.shape == (0, 4)
 
 
-def test_trial_null_seeds_are_independent():
-    """With kept null images every trial-path draws its own null movies
-    (distinct seeds, apart by more than a trial's draws); the default
-    calibration's seed is not used for them."""
+def test_trial_null_seeds_are_independent() -> None:
+    """With kept null images every trial-path draws its own null movies.
+
+    Distinct seeds, apart by more than a trial's draws; the default
+    calibration's seed is not used for them.
+    """
     from giant_python.pipeline.silo import trial_null_seed
 
     seeds = {trial_null_seed(0, d, t) for d in range(3) for t in range(200)}
@@ -424,9 +456,11 @@ def test_trial_null_seeds_are_independent():
     assert trial_null_seed(7, 0, 0) == trial_null_seed(0, 0, 0) + 7
 
 
-def test_pixel_rule_uses_the_fits_pixel_edges():
-    """Beside a gap in the imaged columns the fits' pixel is wider, and the
-    'pixel' rule integrates the same wider pixel."""
+def test_pixel_rule_uses_the_fits_pixel_edges() -> None:
+    """Beside a gap in the imaged columns the fits' pixel is wider.
+
+    The 'pixel' rule integrates the same wider pixel.
+    """
     from giant_python.extraction.raster.peaks import _finish, _pixel_bounds
 
     finite = np.ones((20, 20), bool)
@@ -443,9 +477,11 @@ def test_pixel_rule_uses_the_fits_pixel_edges():
     assert unit.shape[0] == 0 and wide.shape[0] == 1
 
 
-def test_trial_null_seeds_leave_room_for_many_draws():
-    """With more draws than the default block, blocks widen so that no two
-    trial-paths share a seed."""
+def test_trial_null_seeds_leave_room_for_many_draws() -> None:
+    """With more draws than the default block, blocks widen.
+
+    So no two trial-paths share a seed.
+    """
     from giant_python.pipeline.silo import trial_null_seed
 
     draws = 2500

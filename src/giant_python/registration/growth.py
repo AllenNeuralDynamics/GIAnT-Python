@@ -73,7 +73,7 @@ class FrameCache:
 
     def __init__(
         self, source, ds, chunk: int = 64, max_device_bytes: float = 3e9
-    ):
+    ) -> None:
         """Form and store all frames."""
         self.window = source.window
         self.device = source.former.device
@@ -91,7 +91,7 @@ class FrameCache:
             self.freshness[a:b] = f.to(store)
 
     def __len__(self) -> int:
-        """Number of frames."""
+        """Return the number of frames."""
         return self.freshness.shape[0]
 
     def present(self) -> np.ndarray:
@@ -113,12 +113,12 @@ class FrameCache:
         )
 
     def moving(self, idx):
-        """Matching image ``sqrt(sum of channels)`` and freshness."""
+        """Return the matching image ``sqrt(sum of channels)`` and freshness."""
         vals, fresh = self.batch(idx)
         return torch.sqrt(vals.sum(0)), fresh
 
     def registered(self, k: int, motion, margin: int):
-        """Registered channels and variance factor of frame ``k``."""
+        """Register the channels and variance factor of frame ``k``."""
         vals, fresh = self.batch([k])
         fimg = self.window.image(fresh[0], 0.0)
         out = []
@@ -179,7 +179,7 @@ class GrowthQC:
     seeds_accepted: int = 0
 
     def fields(self) -> dict:
-        """The record as alignment-file fields (MATLAB-style names)."""
+        """Return the record as alignment-file fields (MATLAB-style names)."""
         return {
             "peakCorr": self.peak,
             "peakMargin": self.margin,
@@ -194,7 +194,7 @@ class GrowthQC:
 
     @classmethod
     def missing(cls, n: int) -> "GrowthQC":
-        """The record of ``n`` frames none of which has samples."""
+        """Build the record of ``n`` frames none of which has samples."""
         return cls(
             peak=np.full(n, np.nan),
             margin=np.full(n, np.nan),
@@ -205,7 +205,7 @@ class GrowthQC:
         )
 
     def expanded(self, present: np.ndarray) -> "GrowthQC":
-        """This record of the ``present`` frames, over all frames.
+        """Expand this record of the ``present`` frames over all frames.
 
         Frame indices (anchors, junctions) are mapped back; the other
         frames are ``MISSING``.
@@ -264,7 +264,7 @@ class Grower:
         candidates,
         dtype=torch.float32,
         independent=None,
-    ):
+    ) -> None:
         """Set up per-frame state."""
         self.cache = cache
         self.state = state
@@ -337,13 +337,13 @@ class Grower:
         return motion, peak, margin, edge
 
     def _init_of(self, motion):
-        """Rounded, clamped starting shift from a motion estimate."""
+        """Round and clamp a motion estimate to a starting shift."""
         r = int(np.clip(matlab_round(motion[0]), -self.m, self.m))
         c = int(np.clip(matlab_round(motion[1]), -self.m, self.m))
         return r, c
 
     # ---------------------------------------------------------- accepting
-    def _accept(self, ks, motions, peaks, margins, anchors, kinds, roots):
+    def _accept(self, ks, motions, peaks, margins, anchors, kinds, roots) -> None:
         """Record aligned frames and add them to the template."""
         ks = np.asarray(ks, dtype=np.int64)
         if ks.size == 0:
@@ -364,7 +364,7 @@ class Grower:
         imgs = self.cache.registered_sum(ks, motions, self.m)
         self.state.update(imgs)
 
-    def _withdraw(self, ks):
+    def _withdraw(self, ks) -> None:
         """Remove aligned frames from the template and mark them unaligned."""
         ks = np.asarray(ks, dtype=np.int64)
         imgs = self.cache.registered_sum(ks, self.motion[ks], self.m)
@@ -372,7 +372,7 @@ class Grower:
         self.aligned[ks] = False
 
     # -------------------------------------------------------------- seeds
-    def _seed_round(self):
+    def _seed_round(self) -> None:
         """Match the consensus seeds (sub-round 0)."""
         items = [(k, r, c, self.p.clip_shift) for k, r, c in self.seeds]
         self._run_items(
@@ -399,7 +399,7 @@ class Grower:
                     return False
         return True
 
-    def try_seeds(self, ks):
+    def try_seeds(self, ks) -> None:
         """Wide-search seed candidates; accept those passing the checks."""
         # each frame once: a frame matched twice would be added twice
         ks = list(
@@ -540,7 +540,7 @@ class Grower:
         )
         return [items[i][0] for i in acc]
 
-    def _sub_round(self):
+    def _sub_round(self) -> None:
         """One wavefront step: retries plus one frame per front."""
         self.sub_round += 1
         fronts = self._fronts()
@@ -592,7 +592,7 @@ class Grower:
             return float(self.p.junction_jump_px)
         return max(1.0, self._step_limit())
 
-    def _check_junctions(self, ks):
+    def _check_junctions(self, ks) -> None:
         """Resolve junctions formed by newly aligned frames."""
         limit = self._jump_limit()
         for k in ks:
@@ -627,7 +627,7 @@ class Grower:
             prev = mot[0]
         return motion, peak, margin
 
-    def _resolve(self, k: int, g: int, jump: float):
+    def _resolve(self, k: int, g: int, jump: float) -> None:
         """Realign the weaker of the islands meeting at ``(k, g)``.
 
         The weaker island (lower median peak correlation) is withdrawn from

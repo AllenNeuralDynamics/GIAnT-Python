@@ -28,7 +28,7 @@ import torch.nn.functional as tnf
 
 
 def variance_loss(z, t, w, s0=None, order: int = 2):
-    """The solver's loss and its derivatives in the model T.
+    """Compute the solver's loss and its derivatives in the model T.
 
     Parameters
     ----------
@@ -76,7 +76,7 @@ def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool):
     """
 
     def shifted_add(y, z, m, c):
-        """y + c * (z shifted by m frames, zero-filled)."""
+        """Y + c * (z shifted by m frames, zero-filled)."""
         if m >= y.shape[-1]:
             return y
         if y.requires_grad or z.requires_grad:
@@ -235,7 +235,7 @@ class ActivityProblem:
         return self.h @ self.kernel.conv(s) + self.b
 
     def value(self, s: torch.Tensor) -> torch.Tensor:
-        """The loss at S, per batch member."""
+        """Return the loss at S, per batch member."""
         f, _, _ = variance_loss(self.z, self.model(s), self.w, self.s0, 0)
         return f + self.lam * s.sum((-2, -1), dtype=torch.float64)
 
@@ -258,7 +258,7 @@ class ActivityProblem:
         return self.kernel.conv_adj(y)
 
     def hess_diag(self) -> torch.Tensor:
-        """The Hessian's diagonal, in S's layout."""
+        """Return the Hessian's diagonal, in S's layout."""
         return self.kernel_sq.conv_adj(self.q[:, self.pairs.self_idx])
 
     def _tail_curvature(self):
@@ -285,7 +285,7 @@ class ActivityProblem:
         return self._tail
 
     def preconditioner(self, free: torch.Tensor, diag: torch.Tensor):
-        """An approximate inverse of the Hessian on the free events.
+        """Build an approximate inverse of the Hessian on the free events.
 
         With an exponential kernel the activity follows a first-order
         recursion, x[t] = decay x[t-1] + gain s[t]. Between two free
@@ -370,7 +370,7 @@ class FootprintProblem:
         return self.g @ hs
 
     def value(self, hs: torch.Tensor) -> torch.Tensor:
-        """The loss at Hs, per batch member."""
+        """Return the loss at Hs, per batch member."""
         t = (self.g @ hs) @ self.x + self.b
         return variance_loss(self.z, t, self.w, self.s0, 0)[0]
 
@@ -387,11 +387,11 @@ class FootprintProblem:
         return self.gt @ self.pairs.apply(self.p, self.g @ v)
 
     def hess_diag(self) -> torch.Tensor:
-        """The Hessian's diagonal, in Hs's layout."""
+        """Return the Hessian's diagonal, in Hs's layout."""
         return self.g2t @ self.p[:, :, self.pairs.self_idx]
 
     def preconditioner(self, free: torch.Tensor, diag: torch.Tensor):
-        """The inverse of the Hessian's diagonal on the free entries."""
+        """Build the inverse of the Hessian's diagonal on the free entries."""
         minv = free.to(diag.dtype) / diag
         return lambda r: minv * r
 
@@ -437,7 +437,7 @@ def _dot(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 def _per_member(v: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
-    """A per-member vector shaped to broadcast against ``like``."""
+    """Reshape a per-member vector to broadcast against ``like``."""
     return v.reshape(-1, *([1] * (like.dim() - 1)))
 
 
@@ -508,7 +508,7 @@ def _arc_search(problem, g, d, hd, q, delta, t, lo, hi, search):
 
 
 def _model_step(problem, g, diag, lo, hi, alive, tol, cg_iter, rounds):
-    """A step that lowers the quadratic model within the bounds.
+    """Compute a step that lowers the quadratic model within the bounds.
 
     Minimizes ``q(d) = g.d + d.Hd / 2`` over ``lo <= d <= hi``
     approximately, as trust-region Newton methods for bound constraints

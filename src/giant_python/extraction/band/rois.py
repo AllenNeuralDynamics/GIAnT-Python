@@ -82,7 +82,7 @@ def _read_roi_records(grp: dict, expected: tuple) -> tuple:
         record = grp.get(f"roi_{i:03d}")
         if record is None:
             continue
-        label = str(record.get("label", f"ROI{i+1}"))
+        label = str(record.get("label", f"ROI{i + 1}"))
         roi_type = str(record.get("type", "polygon"))
         if "mask" in record:
             mask = np.asarray(record["mask"])

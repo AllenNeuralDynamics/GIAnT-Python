@@ -1,7 +1,6 @@
 """Tests of the getActImPeaks port (raster SiLo seeds)."""
 
 import numpy as np
-
 import pytest
 
 from giant_python.extraction.raster.peaks import (
@@ -13,7 +12,7 @@ from giant_python.extraction.raster.peaks import (
 )
 
 
-def test_ordfilt_matches_matlab():
+def test_ordfilt_matches_matlab() -> None:
     """MATLAB ordfilt2(A, 9 or 8, ones(3)): zero padding, NaN windows."""
     a = np.array([[np.nan, 1, -2], [2, 3, -1], [-5, np.nan, 4]])
     nan = np.nan
@@ -28,7 +27,7 @@ def test_ordfilt_matches_matlab():
     )
 
 
-def test_jacobian_matches_finite_differences():
+def test_jacobian_matches_finite_differences() -> None:
     """The analytical Jacobian of the integrated Gaussians is right."""
     yy, xx = np.mgrid[1:12, 1:14]
     model = _IntegratedGaussians(yy.ravel() + 0.0, xx.ravel() + 0.0)
@@ -48,7 +47,7 @@ def test_jacobian_matches_finite_differences():
     np.testing.assert_array_equal(model.value(theta), (vy * vx) @ a)
 
 
-def test_finds_separated_gaussians():
+def test_finds_separated_gaussians() -> None:
     """Two blobs on noise are found at their centres (0-based)."""
     rng = np.random.default_rng(0)
     yy, xx = np.mgrid[:40, :50]
@@ -64,7 +63,7 @@ def test_finds_separated_gaussians():
     )
 
 
-def test_fit_falls_back_when_svd_fails(monkeypatch):
+def test_fit_falls_back_when_svd_fails(monkeypatch) -> None:
     """A LAPACK SVD failure in the default solver retries with lsmr."""
     import giant_python.extraction.raster.peaks as peaks
 
@@ -94,7 +93,7 @@ def test_fit_falls_back_when_svd_fails(monkeypatch):
     np.testing.assert_allclose(theta[0], [3.0, 7.4, 8.2, 1.2], atol=1e-3)
 
 
-def test_exclusion_mask_and_empty():
+def test_exclusion_mask_and_empty() -> None:
     """No seeds inside the exclusion mask; none in pure noise."""
     rng = np.random.default_rng(1)
     yy, xx = np.mgrid[:30, :30]
@@ -106,10 +105,12 @@ def test_exclusion_mask_and_empty():
     assert get_act_im_peaks(rng.standard_normal((30, 30)), 8).shape == (0, 4)
 
 
-def test_no_fitted_centre_inside_the_exclusion_mask():
-    """A source whose centre is just inside the mask seeds on its unmasked
-    flank, and its fit moves back into the mask: it is dropped. A source
-    clear of the mask is kept."""
+def test_no_fitted_centre_inside_the_exclusion_mask() -> None:
+    """A source whose centre is just inside the mask is dropped.
+
+    It seeds on its unmasked flank, and its fit moves back into the mask: it
+    is dropped. A source clear of the mask is kept.
+    """
     rng = np.random.default_rng(2)
     yy, xx = np.mgrid[:30, :40]
     img = 0.05 * rng.standard_normal((30, 40))
@@ -124,19 +125,23 @@ def test_no_fitted_centre_inside_the_exclusion_mask():
     assert unmasked.shape[0] == 2
 
 
-def test_eval_budget_matches_matlab_iterations():
-    """MATLAB's 5000 evaluations with finite differences allow
-    (5000 - 1) // (n + 1) iterations; the budget here allows as many steps
-    (one evaluation each, plus the start), down to one step at n = 2500."""
+def test_eval_budget_matches_matlab_iterations() -> None:
+    """MATLAB's 5000 evaluations with finite differences allow (5000 - 1) // (n + 1) iterations.
+
+    The budget here allows as many steps (one evaluation each, plus the
+    start), down to one step at n = 2500.
+    """
     for n in (4, 40, 400, 2500, 4998):
         assert _eval_budget(n) - 1 == (5000 - 1) // (n + 1)
     assert _eval_budget(2500) == 2  # one step (was 1: none)
     assert _eval_budget(5000) == 1  # MATLAB cannot take a step either
 
 
-def test_rounding_is_matlabs():
-    """Halves round away from zero as in MATLAB (numpy rounds them to even),
-    so a centre at exactly k + 0.5 lands on MATLAB's pixel."""
+def test_rounding_is_matlabs() -> None:
+    """Halves round away from zero as in MATLAB (numpy rounds them to even).
+
+    So a centre at exactly k + 0.5 lands on MATLAB's pixel.
+    """
     from giant_python.extraction.raster.peaks import _rounded_index
 
     theta = np.array([[1.0, 4.5, 2.5, 0.35], [1.0, 3.5, 7.49, 0.35]])
@@ -146,7 +151,7 @@ def test_rounding_is_matlabs():
 
 
 def _windowed(shape, starts, window, rows=None):
-    """A windowed model on a gap-free image, and the edges it uses."""
+    """Build a windowed model on a gap-free image, and the edges it uses."""
     cols, rws = np.nonzero(np.ones(shape, bool).T)
     idx = np.full(shape, -1, np.int64)
     idx[rws, cols] = np.arange(rws.size)
@@ -156,10 +161,12 @@ def _windowed(shape, starts, window, rows=None):
     return model, rws[rows] + 1.0, cols[rows] + 1.0
 
 
-def test_windowed_model_is_the_integrated_model_within_its_window():
-    """With windows covering the image, the windowed model is the dense one
-    (positions as offsets from the start pixels); its Jacobian, dense and
-    sparse, matches finite differences."""
+def test_windowed_model_is_the_integrated_model_within_its_window() -> None:
+    """With windows covering the image, the windowed model is the dense one.
+
+    Positions are offsets from the start pixels; its Jacobian, dense and
+    sparse, matches finite differences.
+    """
     starts = np.array([[4, 6], [9, 3]])  # 0-based start pixels
     theta = np.array([[3.0, 5.4, 7.2, 0.7], [1.5, 9.8, 4.1, 1.1]])
     model, ys, xs = _windowed((12, 14), starts, 20)
@@ -192,10 +199,12 @@ def test_windowed_model_is_the_integrated_model_within_its_window():
 
 @pytest.mark.parametrize("dense_max", [400, 0])
 @pytest.mark.parametrize("merge_px", [0.0, 1.5])
-def test_local_fit_finds_separated_gaussians(merge_px, dense_max, monkeypatch):
-    """The local fit finds the blobs the MATLAB fit finds, at their
-    centres, with the dense (SVD) solver of small fits and with the sparse
-    (lsmr) one of large fits."""
+def test_local_fit_finds_separated_gaussians(merge_px, dense_max, monkeypatch) -> None:
+    """The local fit finds the blobs the MATLAB fit finds, at their centres.
+
+    With the dense (SVD) solver of small fits and with the sparse (lsmr) one
+    of large fits.
+    """
     import giant_python.extraction.raster.peaks as peaks
 
     monkeypatch.setattr(peaks, "_LOCAL_DENSE_MAX", dense_max)
@@ -214,8 +223,10 @@ def test_local_fit_finds_separated_gaussians(merge_px, dense_max, monkeypatch):
 
 
 def _split_prone_image():
-    """Two sources as activity images show them: a peak narrower than a
-    pixel on a wider base, on unit noise."""
+    """Two sources as activity images show them.
+
+    A peak narrower than a pixel on a wider base, on unit noise.
+    """
     rng = np.random.default_rng(0)
     yy, xx = np.mgrid[:30, :30]
     img = rng.standard_normal((30, 30))
@@ -225,9 +236,11 @@ def _split_prone_image():
     return img
 
 
-def test_local_fit_falls_back_when_svd_fails(monkeypatch):
-    """A LAPACK SVD failure in a local fit's dense solver retries with the
-    sparse one, and the seeds are found."""
+def test_local_fit_falls_back_when_svd_fails(monkeypatch) -> None:
+    """A LAPACK SVD failure in a local fit's dense solver retries with the sparse one.
+
+    And the seeds are found.
+    """
     import giant_python.extraction.raster.peaks as peaks
 
     calls = []
@@ -247,9 +260,11 @@ def test_local_fit_falls_back_when_svd_fails(monkeypatch):
 
 
 @pytest.mark.parametrize("fit", ["matlab", "local"])
-def test_merge_keeps_one_seed_per_split_peak(fit):
-    """MATLAB's rule fits each source as several peaks less than 1.5 px
-    apart; merge_px 1.5 keeps one per source, at the source."""
+def test_merge_keeps_one_seed_per_split_peak(fit) -> None:
+    """MATLAB's rule fits each source as several peaks less than 1.5 px apart.
+
+    merge_px 1.5 keeps one per source, at the source.
+    """
     img = _split_prone_image()
     assert get_act_im_peaks(img, 3, fit=fit).shape[0] > 2
     pk = get_act_im_peaks(img, 3, fit=fit, merge_px=1.5)
@@ -260,7 +275,7 @@ def test_merge_keeps_one_seed_per_split_peak(fit):
     )
 
 
-def test_seed_fit_options_are_checked():
+def test_seed_fit_options_are_checked() -> None:
     """Unknown fits and negative merge distances raise."""
     img = _split_prone_image()
     with pytest.raises(ValueError):

@@ -36,19 +36,19 @@ FRAMES_PER_READ = 64
 
 
 def _scalar(f: h5py.File, name: str, default=None):
-    """A scalar of a MATLAB-layout file (``default`` if absent)."""
+    """Read a scalar of a MATLAB-layout file (``default`` if absent)."""
     if name not in f:
         return default
     return np.asarray(f[name][()]).ravel()[0]
 
 
 def _vector(f: h5py.File, name: str) -> np.ndarray:
-    """A vector of a MATLAB-layout file, flattened."""
+    """Read a vector of a MATLAB-layout file, flattened."""
     return np.asarray(f[name][()], dtype=np.float64).ravel()
 
 
 def read_alignment(path: Union[str, Path]) -> dict:
-    """What the statistics need from an alignment file.
+    """Read what the statistics need from an alignment file.
 
     Returns
     -------
@@ -95,22 +95,26 @@ def read_alignment(path: Union[str, Path]) -> dict:
 
 
 def _matlab_2d(ds: h5py.Dataset, row_major: bool) -> np.ndarray:
-    """A 2-D dataset in MATLAB's orientation."""
+    """Read a 2-D dataset in MATLAB's orientation."""
     a = np.asarray(ds[()], dtype=np.float64)
     return a if row_major else a.T
 
 
 def _out_shape(grp: h5py.Group, row_major: bool) -> tuple:
-    """``(rows, cols)`` of the registered frame, from ``viewR`` and
-    ``viewC`` (as the SILo loader reads them)."""
+    """``(rows, cols)`` of the registered frame, from ``viewR`` and ``viewC``.
+
+    As the SILo loader reads them.
+    """
     rows = _matlab_2d(grp["viewR"], row_major)[:, 0]
     cols = _matlab_2d(grp["viewC"], row_major)[0, :]
     return rows.size, cols.size
 
 
 def _compensation_record(grp: h5py.Group, row_major: bool) -> dict:
-    """The fields of a saved ``onlineCompensation`` record that decide
-    where samples are placed."""
+    """Read the fields of a saved ``onlineCompensation`` record.
+
+    These are the fields that decide where samples are placed.
+    """
     return {
         "refOffset": _vector(grp, "refOffset"),
         "frameRefX": _vector(grp, "frameRefX"),
@@ -121,9 +125,11 @@ def _compensation_record(grp: h5py.Group, row_major: bool) -> dict:
 
 
 def _check_compensation(dat, source, ds, saved: Optional[dict]) -> None:
-    """Refuse a trial whose online compensation, rebuilt from the raw
-    recording, is not the one its registration saved (other offsets,
-    references, mapping or y lead would place the samples elsewhere)."""
+    """Refuse a trial whose online compensation differs from the one its registration saved.
+
+    The compensation is rebuilt from the raw recording; other offsets,
+    references, mapping or y lead would place the samples elsewhere.
+    """
     from ..registration.compensation import compensation_record
 
     if source.compensation is None:
@@ -139,7 +145,7 @@ def _check_compensation(dat, source, ds, saved: Optional[dict]) -> None:
 
 
 def registration_params(alignment: dict, table_settings: Optional[dict]):
-    """The settings that formed the trial's frames.
+    """Build the settings that formed the trial's frames.
 
     The alignment file's own record (GIAnT-Python), else the trial table's
     ``align_params``, else the defaults; online compensation always as the
@@ -161,7 +167,7 @@ def registration_params(alignment: dict, table_settings: Optional[dict]):
 
 
 def _source(dat, first, last, alignment, params, device):
-    """The trial's frame source, checked against the alignment file."""
+    """Open the trial's frame source, checked against the alignment file."""
     from ..registration.multiroi import open_trial
     from ..registration.sources import make_source
 
@@ -189,8 +195,10 @@ def _source(dat, first, last, alignment, params, device):
 
 
 def _movie_reader(path: Path, n_channels: int):
-    """Iterator over ``(frame, (channels, rows, cols))`` float32 frames of
-    a registered movie (HDF5 ``/data`` or TIFF pages)."""
+    """Iterate over the ``(frame, (channels, rows, cols))`` float32 frames of a registered movie.
+
+    The movie is HDF5 ``/data`` or TIFF pages.
+    """
     if path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             data = f[next(iter(f.keys()))]
@@ -216,7 +224,7 @@ def _movie_reader(path: Path, n_channels: int):
 
 
 def _var_factor_reader(path: Path):
-    """Iterator over each frame's ``(rows, cols)`` ``varFacDS``."""
+    """Iterate over each frame's ``(rows, cols)`` ``varFacDS``."""
     with h5py.File(path, "r") as f:
         vf = f["slap2/varFacDS"]
         n = vf.shape[0]
@@ -310,8 +318,10 @@ def trial_stats(
 
 
 def _up_to_date(out: Path, adata: Path, movie: Path) -> bool:
-    """Whether ``out`` holds this version's statistics of ``adata`` and
-    ``movie`` (same frame times and motion, same movie size)."""
+    """Whether ``out`` holds this version's statistics of ``adata`` and ``movie``.
+
+    That is, the same frame times and motion, and the same movie size.
+    """
     from ..registration.stats import STATS_VERSION, alignment_digest
 
     if not (out.exists() and adata.exists() and movie.exists()):
@@ -358,7 +368,7 @@ def _stats_job(job: dict) -> dict:
 
 
 def _table_settings(path: Path) -> Optional[dict]:
-    """The trial table's ``motion_correction/align_params`` (or None)."""
+    """Read the trial table's ``motion_correction/align_params`` (or None)."""
     from ..io.hdf5 import load_struct_h5
 
     try:
@@ -370,7 +380,7 @@ def _table_settings(path: Path) -> Optional[dict]:
 
 
 def _grid(value, shape) -> np.ndarray:
-    """A trial-table field as an object grid of ``shape``."""
+    """Reshape a trial-table field as an object grid of ``shape``."""
     return np.asarray(value, dtype=object).reshape(shape)
 
 
@@ -385,8 +395,11 @@ def _selected(shape, paths, trials) -> np.ndarray:
 
 
 def _jobs(tt, files, opts: dict):
-    """One job per registered trial-path that needs statistics, and the
-    results of those whose movie or alignment file is missing (failed)."""
+    """One job per registered trial-path that needs statistics.
+
+    Also the results of those whose movie or alignment file is missing
+    (failed).
+    """
     from ..registration.stats import stats_path
 
     shape = files.shape

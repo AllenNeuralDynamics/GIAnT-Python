@@ -55,7 +55,7 @@ _SHA_CACHE: dict = {}
 
 
 def file_sha256(path) -> str:
-    """A file's SHA-256 (cached per path, size and modification time)."""
+    """Compute a file's SHA-256 (cached per path, size and modification time)."""
     path = Path(path)
     st = path.stat()
     key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
@@ -69,22 +69,24 @@ def file_sha256(path) -> str:
 
 
 def checkpoint_identity(path) -> dict:
-    """A checkpoint's name, size and SHA-256 (cached per path, size and
-    modification time)."""
+    """Return a checkpoint's name, size and SHA-256.
+
+    The SHA-256 is cached per path, size and modification time.
+    """
     path = Path(path)
     sha = file_sha256(path)
     return {"name": path.name, "size": path.stat().st_size, "sha256": sha}
 
 
 def baseline_path(baseline_dir, movie: Path) -> Path:
-    """The network baseline file of a registered movie."""
+    """Return the network baseline file of a registered movie."""
     from ..extraction.raster.baseline_map import baseline_file
 
     return baseline_file(baseline_dir, Path(movie).name)
 
 
 def f0_command(command: Optional[str] = None) -> str:
-    """The slap2-f0 executable: ``command`` or ``slap2-f0`` on the PATH.
+    """Find the slap2-f0 executable: ``command`` or ``slap2-f0`` on the PATH.
 
     Raises
     ------
@@ -102,20 +104,22 @@ def f0_command(command: Optional[str] = None) -> str:
 
 
 def record_path(baseline: Path) -> Path:
-    """The record of a baseline file (``<trial>_BASELINE-80Hz.json``)."""
+    """Return the record of a baseline file (``<trial>_BASELINE-80Hz.json``)."""
     return Path(baseline).with_suffix(".json")
 
 
 def _file_id(path: Path) -> dict:
-    """A file's identity (name, size, modification time)."""
+    """Return a file's identity (name, size, modification time)."""
     from .silo_session import file_id
 
     return file_id(Path(path))
 
 
 def _identity(path: Path, digest: bool) -> dict:
-    """A file's identity for a record: :func:`_file_id`, with its SHA-256
-    when ``digest``."""
+    """Return a file's identity for a record.
+
+    That is :func:`_file_id`, with its SHA-256 when ``digest``.
+    """
     out = _file_id(path)
     if digest:
         out["sha256"] = file_sha256(path)
@@ -123,10 +127,12 @@ def _identity(path: Path, digest: bool) -> dict:
 
 
 def same_file(recorded: Optional[dict], path: Path) -> bool:
-    """Whether a recorded identity is ``path``'s: the same name and size,
-    and the same modification time, or (a file moved or copied since, e.g.
-    into a data asset, whose files carry their upload times) the same
-    SHA-256 when the record has one."""
+    """Whether a recorded identity is ``path``'s.
+
+    That is, the same name and size, and the same modification time, or (a file
+    moved or copied since, e.g. into a data asset, whose files carry their upload
+    times) the same SHA-256 when the record has one.
+    """
     if not recorded:
         return False
     now = _file_id(path)
@@ -142,7 +148,7 @@ def same_file(recorded: Optional[dict], path: Path) -> bool:
 
 
 def prediction_settings(params: SiloParams) -> dict:
-    """The run's settings that a baseline's prediction depends on."""
+    """Return the run's settings that a baseline's prediction depends on."""
     return {n: getattr(params, n) for n in _PREDICTION_SETTINGS}
 
 
@@ -183,7 +189,7 @@ def write_baseline_record(
 def check_baseline_record(
     baseline: Path, movie: Optional[Path], alignment: Path, params
 ) -> Optional[dict]:
-    """The record of a baseline file, checked against the run.
+    """Read the record of a baseline file, checked against the run.
 
     Returns
     -------
@@ -246,9 +252,11 @@ def missing_baselines(session: SiloSession, baseline_dir, units=None) -> list:
 
 
 def f0_movie(moco_dir, stem: str) -> Optional[Path]:
-    """The registered movie of a trial that ``predict-registered`` reads:
-    ``.tif`` or ``.h5``, the newer where both exist (slap2-f0's
-    ``registered_movies``)."""
+    """Return the registered movie of a trial that ``predict-registered`` reads.
+
+    That is ``.tif`` or ``.h5``, the newer where both exist (slap2-f0's
+    ``registered_movies``).
+    """
     chosen = None
     for ext in (".tif", ".h5"):
         p = Path(moco_dir) / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz{ext}"
@@ -260,8 +268,11 @@ def f0_movie(moco_dir, stem: str) -> Optional[Path]:
 
 
 def _check_movies(session: SiloSession, todo: list) -> None:
-    """Refuse to predict from another movie than SILo reads (a trial with
-    both a TIFF and an HDF5 movie whose newer one is not SILo's)."""
+    """Refuse to predict from another movie than SILo reads.
+
+    That is, a trial with both a TIFF and an HDF5 movie whose newer one is not
+    SILo's.
+    """
     for _, _, movie in todo:
         stem = movie.name[: movie.name.index("_REGISTERED")]
         other = f0_movie(session.moco_dir, stem)
@@ -272,11 +283,13 @@ def _check_movies(session: SiloSession, todo: list) -> None:
             )
 
 
-def _check_kept(session, params, baseline_dir, units, todo, identity):
-    """The baseline files that are kept must fit the run: their records
-    (:func:`check_baseline_record`), and the checkpoint they were predicted
-    with must be this one (by its SHA-256), so that one run does not mix
-    the predictions of two models."""
+def _check_kept(session, params, baseline_dir, units, todo, identity) -> None:
+    """Check that the baseline files that are kept fit the run.
+
+    Their records must pass :func:`check_baseline_record`, and the checkpoint
+    they were predicted with must be this one (by its SHA-256), so that one run
+    does not mix the predictions of two models.
+    """
     for d, t in _units(session, units):
         if (d, t) in todo:
             continue
@@ -334,8 +347,10 @@ def _run(args: list, log: Path, verbose: bool):
 def _predict_args(
     exe, session, params, ckpt, baseline_dir, todo, device, out_frames
 ) -> list:
-    """The ``predict-registered`` command line for the trial-paths
-    ``todo`` (the run's trial preparation settings)."""
+    """Build the ``predict-registered`` command line for the trial-paths ``todo``.
+
+    It uses the run's trial preparation settings.
+    """
     keys = sorted({m.name[: m.name.index("_REGISTERED")] for _, _, m in todo})
     args = [
         exe,

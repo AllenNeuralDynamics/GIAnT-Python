@@ -72,17 +72,20 @@ def subproblem_work(n_pixels, n_sources, n_frames) -> np.ndarray:
 
 
 def effective_batch(options) -> Optional[float]:
-    """The batch size the solver uses: ``batch_bytes``, or on a GPU its
-    default of 2e8 (``solve_subproblems``); None (one subproblem at a time)
-    on the CPU. Subproblems are batched exactly when this is not None,
-    whatever the number of processes."""
+    """Return the batch size the solver uses.
+
+    That is ``batch_bytes``, or on a GPU its default of 2e8
+    (``solve_subproblems``); None (one subproblem at a time) on the CPU.
+    Subproblems are batched exactly when this is not None, whatever the number
+    of processes.
+    """
     if options.batch_bytes is not None:
         return float(options.batch_bytes)
     return None if str(options.device).split(":")[0] == "cpu" else 2e8
 
 
 def _solve_record(params: SiloParams, options) -> dict:
-    """What a results file depends on besides its container and range."""
+    """Collect what a results file depends on besides its container and range."""
     return {
         "stage": "solve",
         "settings": params.stage_settings("solve"),
@@ -99,14 +102,19 @@ def _solve_record(params: SiloParams, options) -> dict:
 
 
 def solve_settings(params: SiloParams, options) -> str:
-    """Hash of how subproblems are solved (the same for every results file
-    of one run; recorded as ``solve_settings``)."""
+    """Hash of how subproblems are solved.
+
+    The same for every results file of one run; recorded as
+    ``solve_settings``.
+    """
     return stage_hash(_solve_record(params, options))
 
 
 def solve_hash(params: SiloParams, options, container_hash: str, span) -> str:
-    """Settings hash of a results file: how, which container, which
-    subproblems."""
+    """Hash the settings of a results file.
+
+    How, which container, which subproblems.
+    """
     return stage_hash(
         {
             **_solve_record(params, options),
@@ -117,9 +125,11 @@ def solve_hash(params: SiloParams, options, container_hash: str, span) -> str:
 
 
 def with_f0_frames(subs: list, discard, params: SiloParams) -> list:
-    """Give a trial's subproblems the frames their F0 images average
-    (:func:`~giant_python.extraction.raster.solver_setup.f0_image_frames`),
-    when the run makes F0 images (``params.f0_im_trim_s``)."""
+    """Give a trial's subproblems the frames their F0 images average.
+
+    See :func:`~giant_python.extraction.raster.solver_setup.f0_image_frames`;
+    only when the run makes F0 images (``params.f0_im_trim_s``).
+    """
     from ..extraction.raster.solver_setup import f0_image_frames
 
     if params.f0_im_trim_s is None or not subs:
@@ -163,8 +173,10 @@ def solve_subproblem_list(subs, params, options, pool=None) -> list:
 
 
 def solve_science(params: SiloParams) -> str:
-    """Hash of the scientific solve settings alone (recorded as
-    ``solve_science``; the collect stage checks it against its own)."""
+    """Hash of the scientific solve settings alone.
+
+    Recorded as ``solve_science``; the collect stage checks it against its own.
+    """
     return stage_hash({"solve": params.stage_settings("solve")})
 
 
@@ -217,9 +229,11 @@ def results_attrs(
 
 
 def check_container(container, params: SiloParams, name: str) -> None:
-    """Refuse to solve a container with other baseline settings or another
-    footprint support than it was prepared for, or without the baseline
-    the solver's mode needs."""
+    """Refuse to solve a container with other settings than it was prepared for.
+
+    That is, other baseline settings or another footprint support, or without
+    the baseline the solver's mode needs.
+    """
     used = (container.params or {}).get("baseline_source", "median")
     if used != params.baseline_source:
         raise ValueError(
@@ -351,8 +365,10 @@ def _containers(session: SiloSession) -> list:
 
 
 def _partition(costs: np.ndarray, n: int) -> list:
-    """Cut a sequence into at most ``n`` contiguous parts of about equal
-    total cost; returns the parts' ``[start, stop)``."""
+    """Cut a sequence into at most ``n`` contiguous parts of about equal total cost.
+
+    Returns the parts' ``[start, stop)``.
+    """
     total = float(costs.sum())
     if costs.size == 0:
         return []
@@ -591,9 +607,11 @@ def solve_containers(
 
 
 def _pool(ex: SiloExecution, options):
-    """A pool of solver processes, or None to solve here (one process
-    asked for, or batches), with this process's threads set to
-    ``solver_threads`` then."""
+    """Make a pool of solver processes, or None to solve here.
+
+    None when one process is asked for, or with batches; this process's
+    threads are then set to ``solver_threads``.
+    """
     if ex.solver_workers > 1 and effective_batch(options) is None:
         return make_pool(ex.solver_workers, ex.solver_threads)
     thread_env(ex.solver_threads)

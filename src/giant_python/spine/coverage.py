@@ -83,7 +83,7 @@ def unimaged_pixels(
     skipped: list = []
 
     def result():
-        """The mask, and the skipped trials if asked for."""
+        """Return the mask, and the skipped trials if asked for."""
         if with_skipped:
             return out, np.asarray(skipped, np.int64)
         return out
@@ -156,9 +156,12 @@ def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
 
 
 def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int):
-    """One trial's dark pixels connected (8 neighbours) to its missing
-    pixels or to the frame's border, and ``dilate`` pixels around them,
-    without the missing pixels."""
+    """One trial's dark pixels at the scan's edge, dilated.
+
+    The dark pixels connected (8 neighbours) to its missing pixels or to the
+    frame's border, and ``dilate`` pixels around them, without the missing
+    pixels.
+    """
     from scipy import ndimage
 
     # the frame's border counts as the scan's edge too
@@ -175,8 +178,10 @@ def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int):
 
 
 def window_weight_kept(rois: RoiSet, valid: np.ndarray) -> np.ndarray:
-    """Share of each window's weight on the ``valid`` pixels (0 for a
-    window without weight)."""
+    """Share of each window's weight on the ``valid`` pixels.
+
+    The share is 0 for a window without weight.
+    """
     vflat = np.asarray(valid, bool).ravel()
     out = np.zeros(len(rois))
     for k in range(len(rois)):

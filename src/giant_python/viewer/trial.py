@@ -54,7 +54,7 @@ class Session:
         table's ``datadr``; without them the kernel reaches 3 dt).
     """
 
-    def __init__(self, table, moco_dir=None, baseline_dir=None, data_dir=None):
+    def __init__(self, table, moco_dir=None, baseline_dir=None, data_dir=None) -> None:
         """Read the table's file names."""
         table = Path(table)
         if table.is_dir():
@@ -88,13 +88,15 @@ class Session:
 
     @staticmethod
     def _name(value) -> str:
-        """A table file name without its folder."""
+        """Return a table file name without its folder."""
         return PurePath(str(value).replace("\\", "/")).name
 
     def movie_file(self, d: int, t: int) -> Path:
-        """The registered movie of path ``d``, trial ``t`` (zero-based):
-        found by its stem as ``.tif`` or ``.h5``, as SILo finds it
-        (:meth:`SiloSession.movie`); the table's name if neither exists."""
+        """Find the registered movie of path ``d``, trial ``t`` (zero-based).
+
+        It is found by its stem as ``.tif`` or ``.h5``, as SILo finds it
+        (:meth:`SiloSession.movie`); the table's name if neither exists.
+        """
         name = self._name(self.fn_reg_ds[d, t])
         stem = PurePath(name).stem
         for ext in (".tif", ".h5"):
@@ -104,7 +106,7 @@ class Session:
         return self.moco_dir / name
 
     def alignment_file(self, d: int, t: int) -> Path:
-        """The alignment file of path ``d``, trial ``t`` (zero-based)."""
+        """Return the alignment file of path ``d``, trial ``t`` (zero-based)."""
         return self.moco_dir / self._name(self.fn_adata[d, t])
 
     def has_movie(self, d: int, t: int) -> bool:
@@ -117,7 +119,7 @@ class Session:
         )
 
     def baseline_file(self, d: int, t: int) -> Optional[Path]:
-        """The trial's network baseline, if there is one."""
+        """Find the trial's network baseline, if there is one."""
         if self.baseline_dir is None:
             return None
         name = self._name(self.fn_reg_ds[d, t])
@@ -128,7 +130,7 @@ class Session:
         return p if p.exists() else None
 
     def ds_lines(self, d: int, t: int) -> np.ndarray:
-        """The registered frames' lines (``DSframes``) of a trial."""
+        """Read the registered frames' lines (``DSframes``) of a trial."""
         key = (d, t)
         if key not in self._ds:
             with h5py.File(self.alignment_file(d, t), "r") as f:
@@ -152,8 +154,10 @@ class Session:
 
 
 def read_channel(path: Path, num_channels: int, channel: int) -> np.ndarray:
-    """One channel of a registered movie as ``(frames, rows, cols)``
-    float32 (zero-based channel; channels interleaved by frame)."""
+    """One channel of a registered movie as ``(frames, rows, cols)`` float32.
+
+    Zero-based channel; channels interleaved by frame.
+    """
     if path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             ds = f[next(iter(f.keys()))]  # (pages, MATLAB cols, rows)
@@ -257,13 +261,15 @@ class TrialMovie:
         return out
 
     def span(self, t: int, avg: int) -> tuple:
-        """The frames ``[lo, hi)`` a mean of ``avg`` frames at ``t`` uses."""
+        """Return the frames ``[lo, hi)`` a mean of ``avg`` frames at ``t`` uses."""
         lo = min(max(t - (avg - 1) // 2, 0), self.T - 1)
         return lo, min(max(lo + avg, lo + 1), self.T)
 
     def _stack(self, frames, pixels, kernel=None) -> list:
-        """Every layer's values ``(frames, pixels)`` at the given frames
-        (a slice) and pixels (an index array or a slice)."""
+        """Every layer's values ``(frames, pixels)`` at the given frames and pixels.
+
+        The frames are a slice; the pixels an index array or a slice.
+        """
         kernel = kernel or self.kernel
         if kernel not in KERNELS:
             raise KeyError(f"kernel {kernel}")
@@ -288,8 +294,10 @@ class TrialMovie:
         return out
 
     def frame(self, t: int, avg: int, kernel=None) -> np.ndarray:
-        """Each layer's mean over ``avg`` frames at ``t``: ``(layers,
-        valid pixels)`` float32, NaN-aware."""
+        """Each layer's mean over ``avg`` frames at ``t``.
+
+        ``(layers, valid pixels)`` float32, NaN-aware.
+        """
         lo, hi = self.span(t, avg)
         blocks = self._stack(slice(lo, hi), slice(None), kernel)
         out = np.empty((len(blocks), self.N), np.float32)
@@ -299,9 +307,10 @@ class TrialMovie:
         return out
 
     def trace(self, r: int, c: int, rad: int, kernel=None) -> tuple:
-        """Each layer's mean over the valid pixels within ``rad`` rows and
-        columns of ``(r, c)``: ``(layers, frames)`` float32, and the
-        number of pixels."""
+        """Each layer's mean over the valid pixels within ``rad`` rows and columns of ``(r, c)``.
+
+        Returns ``(layers, frames)`` float32, and the number of pixels.
+        """
         near = (np.abs(self.rows - r) <= rad) & (np.abs(self.cols - c) <= rad)
         k = np.flatnonzero(near)
         out = np.full((len(self.layers), self.T), np.nan, np.float32)
@@ -312,7 +321,7 @@ class TrialMovie:
         return out, int(k.size)
 
     def busiest_frame(self, run: int = 0) -> int:
-        """The frame with the most rendered activity of a run."""
+        """Find the frame with the most rendered activity of a run."""
         r = self.runs[run]
         x = r.x80[self.kernel]
         if not r.rendered or x.size == 0:
@@ -350,12 +359,14 @@ def _marker_rc(tmap, rc: np.ndarray) -> np.ndarray:
 
 
 def run_layer(run: SiloRun, session: Session, d: int, t: int, ctx: dict):
-    """One run's activity in trial ``t`` of path ``d`` (one-based path,
-    zero-based trial). ``ctx`` holds the trial's ``shape``, valid flat
-    pixel indices ``flat``, ``ds_lines``, the movie's kernel ``dt``, the
-    lines per cycle ``lpc`` and ``blur``; the time kernels come from the
-    run's own 200 Hz frame lines (:func:`render_dt`), and the run's 80 Hz
-    discard share under the exporter's kernel is added to ``ctx``."""
+    """One run's activity in trial ``t`` of path ``d`` (one-based path, zero-based trial).
+
+    ``ctx`` holds the trial's ``shape``, valid flat pixel indices ``flat``,
+    ``ds_lines``, the movie's kernel ``dt``, the lines per cycle ``lpc`` and
+    ``blur``; the time kernels come from the run's own 200 Hz frame lines
+    (:func:`render_dt`), and the run's 80 Hz discard share under the
+    exporter's kernel is added to ``ctx``.
+    """
     p = run.path(d)
     n = p.sources.n
     tmap = p.maps[t] if t < len(p.maps) else None
@@ -425,7 +436,7 @@ def _read_alignment(path: Path, n_frames: int):
 
 
 def render_dt(kernel: str, dt80: int, lines200: np.ndarray) -> float:
-    """The time constant (lines) the 200 Hz traces are averaged with.
+    """Return the time constant (lines) the 200 Hz traces are averaged with.
 
     ``exporter``: the movie's own ``dt``, as the exporter does. The 200 Hz
     frames are already averaged with their own kernel (``dt200 =
@@ -454,8 +465,7 @@ def load_trial(
     blur: float = 0.0,
     kernel: str = "matched",
 ) -> TrialMovie:
-    """Load trial ``t`` (zero-based) of path ``d`` (one-based) with every
-    run's activity.
+    """Load trial ``t`` (zero-based) of path ``d`` (one-based) with every run's activity.
 
     The movie is NaN at SILo's motion discards (``recNegErr``, as
     ``loadAndProcessTrialAsync``) and at the frames whose kernel weight
@@ -538,7 +548,7 @@ def load_trial(
 
 
 def _read_baseline(path: Optional[Path], shape: tuple, flat: np.ndarray):
-    """A network baseline at the valid pixels, float16 ``(frames, N)``."""
+    """Read a network baseline at the valid pixels, float16 ``(frames, N)``."""
     if path is None:
         return None
     T, R, C = shape
@@ -551,8 +561,10 @@ def _read_baseline(path: Optional[Path], shape: tuple, flat: np.ndarray):
 
 
 def largest_events(x: np.ndarray, n: int, gap: int) -> np.ndarray:
-    """Indices of the ``n`` largest local maxima of ``x`` at least ``gap``
-    samples apart (largest first)."""
+    """Return indices of the ``n`` largest local maxima of ``x`` at least ``gap`` samples apart.
+
+    The indices are ordered largest first.
+    """
     x = np.nan_to_num(np.asarray(x, np.float64), nan=-np.inf)
     if x.size < 3:
         return np.zeros(0, int)
@@ -569,8 +581,10 @@ def largest_events(x: np.ndarray, n: int, gap: int) -> np.ndarray:
 
 
 def source_events(run: SiloRun, session: Session, d: int, s: int, n=30):
-    """A source's largest denoised events over all trials, as movie
-    frames: list of ``{trial, frame, line, value}`` (largest first)."""
+    """Find a source's largest denoised events over all trials, as movie frames.
+
+    Returns a list of ``{trial, frame, line, value}`` (largest first).
+    """
     p = run.path(d)
     x = run.traces(d)["dF_denoised"][:, s]
     hz = float(run.param("analyzeHz", 200.0))

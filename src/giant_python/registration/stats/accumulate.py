@@ -75,10 +75,12 @@ def _widen(buf: torch.Tensor, cap: int, fill) -> torch.Tensor:
 
 
 class _Accumulators:
-    """Per-pixel float64 sums ``(channels, n_idx)``, extended on growth
-    (stored with spare pixel capacity)."""
+    """Per-pixel float64 sums ``(channels, n_idx)``, extended on growth.
 
-    def __init__(self, n_channels: int, device):
+    Stored with spare pixel capacity.
+    """
+
+    def __init__(self, n_channels: int, device) -> None:
         """No sums yet."""
         self.c = n_channels
         self.device = device
@@ -87,7 +89,7 @@ class _Accumulators:
         self.data = {}
 
     def __getitem__(self, name: str) -> torch.Tensor:
-        """The sums ``name`` (zeros on first use), a view of ``n`` pixels."""
+        """Return the sums ``name`` (zeros on first use), a view of ``n`` pixels."""
         if name not in self.data:
             self.data[name] = torch.zeros(
                 (self.c, self.cap), dtype=torch.float64, device=self.device
@@ -104,11 +106,13 @@ class _Accumulators:
 
 
 class _Ring:
-    """Per-frame arrays ``(..., frames, n_idx)``; frame ``t`` is row
-    ``t % frames``. Extended with each field's fill value on growth (stored
-    with spare pixel capacity)."""
+    """Per-frame arrays ``(..., frames, n_idx)``; frame ``t`` is row ``t % frames``.
 
-    def __init__(self, frames: int):
+    Extended with each field's fill value on growth (stored with spare pixel
+    capacity).
+    """
+
+    def __init__(self, frames: int) -> None:
         """Empty fields."""
         self.frames = frames
         self.n = 0
@@ -151,8 +155,10 @@ class _Ring:
 
 
 def _window(cs: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor):
-    """Sums of rows ``lo .. hi`` (inclusive) from a cumulative sum with a
-    leading zero row; ``lo`` and ``hi`` are row indices per centre."""
+    """Sum rows ``lo .. hi`` (inclusive) from a cumulative sum with a leading zero row.
+
+    ``lo`` and ``hi`` are row indices per centre.
+    """
     return cs[hi + 1] - cs[lo]
 
 
@@ -162,8 +168,10 @@ def _cumsum0(x: torch.Tensor) -> torch.Tensor:
 
 
 def _timed(fn):
-    """Time a method into ``self.timing`` when ``self.profile`` is set
-    (synchronizing the device; for measuring the cost only)."""
+    """Time a method into ``self.timing`` when ``self.profile`` is set.
+
+    Synchronizes the device; for measuring the cost only.
+    """
 
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
@@ -200,7 +208,7 @@ class TrialStatsAccumulator:
         Channels per frame.
     """
 
-    def __init__(self, geometry, gains, n_channels: int):
+    def __init__(self, geometry, gains, n_channels: int) -> None:
         """Empty sums for ``geometry.ds.size`` frames."""
         self.geo = geometry
         self.gains = list(gains)
@@ -356,10 +364,12 @@ class TrialStatsAccumulator:
             self.ring.put(name, frames, per[name], 0.0)
 
     def _lag_history(self, out: dict, g0: int):
-        """Per-lag ``A2`` and ``A3(t, t + l, t + l)`` of the ``n_lags``
-        frames before ``g0`` and of the chunk: ``(n_lags, lag + n, n_idx)``
-        each (zero rows before frame 0); keeps the last rows for the next
-        chunk."""
+        """Per-lag ``A2`` and ``A3(t, t + l, t + l)`` of recent frames and the chunk.
+
+        The frames are the ``n_lags`` before ``g0`` and those of the chunk:
+        ``(n_lags, lag + n, n_idx)`` each (zero rows before frame 0); keeps
+        the last rows for the next chunk.
+        """
         lag = self.n_lags
         g_new, rp_new = out["G"][1:], out["Rp"]
         if self.lagbuf is None or g0 == 0:
@@ -371,8 +381,10 @@ class TrialStatsAccumulator:
         return g_all, rp_all
 
     def _per_channel(self, g0: int, g1: int, f_ext: int, out: dict) -> dict:
-        """``F``, ``B``, ``C`` and ``K`` of frames ``[g0, g1)`` per channel
-        ``(channels, g1 - g0, n_idx)`` (see the module text)."""
+        """``F``, ``B``, ``C`` and ``K`` of frames ``[g0, g1)`` per channel.
+
+        Each is ``(channels, g1 - g0, n_idx)`` (see the module text).
+        """
         lag, n = self.n_lags, g1 - g0
         n_idx = self.index.numel()
         v = self.ring.rows("v", range(max(0, g0 - lag), f_ext)).float()
@@ -407,8 +419,7 @@ class TrialStatsAccumulator:
         return res
 
     def _spatial_factor(self, g0: int, g1: int) -> None:
-        """Add frames' bilinear and pair factors (2 x 2 sums) to the trial
-        mean."""
+        """Add frames' bilinear and pair factors (2 x 2 sums) to the trial mean."""
         from .geometry import pair_bin_factor, spatial_factor
 
         _, _, frac = self.geo.corners(self.motion[g0:g1], self.present[g0:g1])
@@ -441,8 +452,10 @@ class TrialStatsAccumulator:
     # -------------------------------------------------------------- finish
 
     def finish(self) -> dict:
-        """Process the remaining frames and return the trial's statistics
-        (see :func:`.maps.finish_maps`)."""
+        """Process the remaining frames and return the trial's statistics.
+
+        See :func:`.maps.finish_maps`.
+        """
         if self.n_added != self.n_frames:
             raise ValueError(
                 f"{self.n_added} of {self.n_frames} frames were added"
@@ -459,7 +472,7 @@ class TrialStatsAccumulator:
 class _BlockChannel:
     """One channel's sums over one block (frames ``[b0, b1)``)."""
 
-    def __init__(self, owner, ch, rows: dict, span):
+    def __init__(self, owner, ch, rows: dict, span) -> None:
         """Rows of the span ``[s0, ...)`` for channel ``ch``."""
         self.o = owner
         self.ch = ch
@@ -512,8 +525,10 @@ class _BlockChannel:
         self._add("sq", self.qa2[rows].sum(0).double())
 
     def _slow(self) -> None:
-        """The mean of the block, its photon-noise variance and its
-        covariance with the mean of the previous block."""
+        """Add the mean of the block, its photon-noise variance and covariance.
+
+        The covariance is with the mean of the previous block.
+        """
         a, b = self.rows.start, self.rows.stop
         nj = self.v[a:b].sum(0)
         okj = nj >= BLOCK_MIN
@@ -537,9 +552,11 @@ class _BlockChannel:
         self.acc["slow_prev_n"][self.ch] = nj
 
     def _bins(self) -> torch.Tensor:
-        """Means of the full 8-frame bins of the block (NaN where fewer
-        than :data:`BIN_T_MIN` frames are valid); adds their photon-noise
-        variances."""
+        """Means of the full 8-frame bins of the block; adds their photon-noise variances.
+
+        A bin's mean is NaN where fewer than :data:`BIN_T_MIN` frames are
+        valid.
+        """
         a = self.rows.start
         nb = (self.b1 - self.b0) // BIN_T
         n = self.v.shape[1]
@@ -592,8 +609,9 @@ class _BlockChannel:
             self._add(name, torch.where(ok, v.double(), zero).sum(0))
 
     def _fast_photon(self, rc, lo, hi, n):
-        """Photon-noise variance and third cumulant of the fast part of
-        each centre, per unit ``g2 mu`` and ``g3 mu`` (see the docs).
+        """Photon-noise variance and third cumulant of the fast part of each centre.
+
+        Both are per unit ``g2 mu`` and ``g3 mu`` (see the docs).
 
         ``Var(Z_t) = A2(t, t) - 2 L_t / n + P_t / n^2`` with ``L_t`` the
         sum of ``A2(t, u)`` over the window and ``P_t`` the sum over pairs
@@ -626,9 +644,11 @@ class _BlockChannel:
         }
 
     def _zeros(self) -> None:
-        """Add ``exp(-nu N_eff)`` of every valid frame at the rates
-        :data:`ZERO_NU`, with ``N_eff = N0 - shared M0`` (pairs of
-        consecutive samples share zero events)."""
+        """Add ``exp(-nu N_eff)`` of every valid frame at the rates :data:`ZERO_NU`.
+
+        Here ``N_eff = N0 - shared M0`` (pairs of consecutive samples share
+        zero events).
+        """
         o = self.o
         rows = self.rows
         n = self.v.shape[1]

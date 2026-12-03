@@ -52,15 +52,16 @@ _THREAD_VARS = (
 
 
 def stage_hash(record: dict) -> str:
-    """Settings hash of a stage's unit."""
+    """Compute the settings hash of a stage's unit."""
     from ..extraction.raster.container import settings_hash
 
     return settings_hash({"stage_version": STAGE_VERSION, **record})
 
 
 def file_id(path: Path) -> dict:
-    """A file's identity for a settings hash: name, size and modification
-    time (nanoseconds).
+    """Return a file's identity for a settings hash.
+
+    The identity is the file's name, size and modification time (nanoseconds).
 
     A changed or replaced input gets a new identity; so does a copied one
     (a copy has a new modification time), which only costs a rerun.
@@ -75,8 +76,9 @@ def file_id(path: Path) -> dict:
 
 
 def recording_ids(dat: Path) -> list:
-    """Identities (:func:`file_id`) of the files a raw recording is read
-    from: its ``.dat`` file (all files of a CYCLE-split recording) and the
+    """Identities (:func:`file_id`) of the files a raw recording is read from.
+
+    These are its ``.dat`` file (all files of a CYCLE-split recording) and the
     ``.meta`` files whose names begin its name.
 
     Raises
@@ -107,12 +109,12 @@ def recording_ids(dat: Path) -> list:
 
 
 def now() -> str:
-    """The time as MATLAB's SILo records it."""
+    """Return the time as MATLAB's SILo records it."""
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 def attr(path: Path, name: str):
-    """An attribute of an HDF5 file, or None if absent or unreadable."""
+    """Read an attribute of an HDF5 file, or None if absent or unreadable."""
     try:
         with h5py.File(path, "r") as f:
             v = f.attrs.get(name)
@@ -134,13 +136,13 @@ def _worker_init(threads: int) -> None:
 
 
 def _warm(_):
-    """A first task, so that the pool starts all its workers at once."""
+    """Run a first task, so that the pool starts all its workers at once."""
     time.sleep(0.5)
     return os.getpid()
 
 
 def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
-    """A process pool whose workers use ``threads`` threads each.
+    """Make a process pool whose workers use ``threads`` threads each.
 
     The thread variables are set while the workers start, so that the
     numerical libraries see them when they load. The workers are spawned
@@ -179,14 +181,14 @@ def run_jobs(func, jobs: list, workers: int, threads: int) -> list:
 
 
 def _decode(value) -> str:
-    """A string element of an HDF5 dataset."""
+    """Decode a string element of an HDF5 dataset."""
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
     return str(value)
 
 
 def _read(f: h5py.File, name: str, row_major: bool):
-    """A dataset in MATLAB orientation (strings decoded), or None."""
+    """Read a dataset in MATLAB orientation (strings decoded), or None."""
     if name not in f:
         return None
     ds = f[name]
@@ -200,7 +202,7 @@ def _read(f: h5py.File, name: str, row_major: bool):
 
 
 def _grid(value, shape) -> np.ndarray:
-    """A per-path, per-trial grid of the table's shape."""
+    """Reshape a value to a per-path, per-trial grid of the table's shape."""
     a = np.asarray(value)
     if a.size == shape[0] * shape[1]:
         return a.reshape(shape)
@@ -368,8 +370,7 @@ class SiloSession:
         return session
 
     def movie(self, d: int, t: int) -> Optional[Path]:
-        """Trial-path ``(d, t)``'s registered movie (``.tif`` or ``.h5``),
-        if it exists."""
+        """Trial-path ``(d, t)``'s registered movie (``.tif`` or ``.h5``), if it exists."""
         name = str(self.fn_reg_ds[d, t] or "")
         if not name:
             return None
@@ -390,9 +391,11 @@ class SiloSession:
         return self.datadr / str(self.filename[d, t])
 
     def verify(self, inputs: str = "all") -> None:
-        """Set :attr:`keep` as ``verifyFiles.m``: the registered movie, the
-        alignment file and the raw file exist, and registration did not
-        fail; read the channels and frame rate of the first kept trial.
+        """Set :attr:`keep` as ``verifyFiles.m`` does.
+
+        A trial-path is kept if the registered movie, the alignment file and
+        the raw file exist, and registration did not fail; read the channels
+        and frame rate of the first kept trial.
 
         With ``inputs='collect'`` only the alignment files are required
         (and registration must not have failed): the dispatch and collect
@@ -450,8 +453,10 @@ class SiloSession:
         return self.container_file(d, t).with_suffix(".skip.json")
 
     def results_file(self, d: int, t: int, span=None) -> Path:
-        """Results file of trial-path ``(d, t)`` (or of subproblems
-        ``span = (a, b)``, ``a`` to ``b - 1``)."""
+        """Results file of trial-path ``(d, t)``.
+
+        Or of subproblems ``span = (a, b)``, ``a`` to ``b - 1``.
+        """
         stem = f"path{d + 1}_trial{t + 1:04d}"
         if span is not None:
             stem += f"_s{span[0]:04d}-{span[1] - 1:04d}"
@@ -469,16 +474,21 @@ class SiloSession:
 
     @property
     def baselines_dir(self) -> Path:
-        """Default folder of the network's baselines (where ``--f0-ckpt``
-        writes them when no ``--baseline-dir`` is given)."""
+        """Default folder of the network's baselines.
+
+        This is where ``--f0-ckpt`` writes them when no ``--baseline-dir`` is given.
+        """
         return self.work_dir / "baselines"
 
 
 def write_skip(
     path: Path, reason: str, settings_hash: str, plan_hash: str = ""
 ) -> None:
-    """Mark a trial-path as not extracted (``*.skip.json``: the reason, the
-    settings hash of the prepare stage and the plan's hash)."""
+    """Mark a trial-path as not extracted.
+
+    Writes ``*.skip.json``: the reason, the settings hash of the prepare stage
+    and the plan's hash.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.partial")
     record = {
@@ -491,8 +501,10 @@ def write_skip(
 
 
 def skip_hash(path: Path, key: str = "settings_hash") -> Optional[str]:
-    """A hash recorded in a skip marker (``settings_hash`` or
-    ``plan_hash``; None if there is no marker)."""
+    """Read a hash recorded in a skip marker.
+
+    The hash is ``settings_hash`` or ``plan_hash``; None if there is no marker.
+    """
     try:
         return json.loads(path.read_text(encoding="utf-8"))[key]
     except (OSError, ValueError, KeyError, TypeError):

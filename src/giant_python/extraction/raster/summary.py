@@ -47,8 +47,9 @@ TrialSource = Union[None, TrialOutcome, Callable[[], TrialOutcome]]
 
 @dataclass
 class AlignmentRecord:
-    """The registration's per-frame motion of one trial (MATLAB's
-    ``aData``), as the experiment summary's ``frame_info`` uses it.
+    """The registration's per-frame motion of one trial (MATLAB's ``aData``).
+
+    It is held as the experiment summary's ``frame_info`` uses it.
 
     Attributes
     ----------
@@ -89,7 +90,7 @@ def read_alignment_record(path) -> AlignmentRecord:
     """
 
     def vec(f, name):
-        """A dataset as a flat float64 vector, or None."""
+        """Read a dataset as a flat float64 vector, or None."""
         if name not in f:
             return None
         return np.asarray(f[name][()], dtype=np.float64).ravel()
@@ -218,8 +219,10 @@ def _ordered(num_channels: int, activity_channel: int) -> np.ndarray:
 
 
 def _nearest(ds: np.ndarray, values: np.ndarray, lines) -> np.ndarray:
-    """MATLAB ``interp1(ds, values, lines, 'nearest', 'extrap')`` (ties to
-    the right); one registered frame: its value throughout."""
+    """MATLAB ``interp1(ds, values, lines, 'nearest', 'extrap')`` (ties to the right).
+
+    With one registered frame: its value throughout.
+    """
     lines = np.asarray(lines, dtype=np.float64)
     if ds.size == 1:
         return np.full(lines.shape, float(values[0]))
@@ -242,8 +245,10 @@ class _Writer:
         self.f = f
 
     def put(self, path: str, value) -> None:
-        """Write a value (MATLAB orientation) at ``/a/b/name``; empty values
-        are skipped and groups exist only above datasets, as in MATLAB."""
+        """Write a value (MATLAB orientation) at ``/a/b/name``.
+
+        Empty values are skipped and groups exist only above datasets, as in MATLAB.
+        """
         parent, name = path.rsplit("/", 1)
         if np.ndim(value) and np.size(value) == 0:
             return
@@ -251,15 +256,16 @@ class _Writer:
         write_matlab_value(grp, name, value)
 
     def create(self, path: str, size: tuple, dtype) -> h5py.Dataset:
-        """An empty contiguous dataset of MATLAB size ``size``."""
+        """Create an empty contiguous dataset of MATLAB size ``size``."""
         parent, name = path.rsplit("/", 1)
         grp = self.f.require_group(parent) if parent else self.f
         return grp.create_dataset(name, shape=tuple(size[::-1]), dtype=dtype)
 
 
 def _profile_blocks(ds, images, cols_per_block: int = 64) -> None:
-    """Write images ``(..., rows, cols)`` as MATLAB's ``(..., rows, cols)``
-    array (h5py: reversed) in blocks of columns.
+    """Write images ``(..., rows, cols)`` in blocks of columns.
+
+    They are written as MATLAB's ``(..., rows, cols)`` array (h5py: reversed).
 
     ``images(c0, c1)`` returns the block's array in MATLAB orientation,
     ``(lead..., rows, c1 - c0)``.
@@ -279,8 +285,10 @@ def _footprint_images(
     c0: int,
     c1: int,
 ) -> np.ndarray:
-    """Footprints ``(pixels, sources)`` as images ``(sources, rows, c1 -
-    c0)`` of columns ``c0:c1`` (zero elsewhere)."""
+    """Footprints ``(pixels, sources)`` as images ``(sources, rows, c1 - c0)``.
+
+    The images are of columns ``c0:c1`` (zero elsewhere).
+    """
     sel = (cols >= c0) & (cols < c1)
     out = np.zeros((footprints.shape[1], shape[0], c1 - c0), np.float32)
     out[:, rows[sel], cols[sel] - c0] = footprints[sel].T
@@ -583,9 +591,11 @@ def _write_path(  # noqa: C901
 def _centroids(
     fp: np.ndarray, rows: np.ndarray, cols: np.ndarray, zero_if_empty: bool
 ) -> np.ndarray:
-    """Zero-based ``[0, row, col]`` centroid of each footprint
-    ``(pixels, sources)``; 0 (experiment summary) or NaN (per trial) where a
-    footprint sums to 0 or less."""
+    """Zero-based ``[0, row, col]`` centroid of each footprint ``(pixels, sources)``.
+
+    0 (experiment summary) or NaN (per trial) where a footprint sums to 0 or
+    less.
+    """
     fp = np.where(np.isnan(fp), 0.0, np.asarray(fp, dtype=np.float64))
     wsum = fp.sum(axis=0)
     out = np.zeros((fp.shape[1], 3))
@@ -598,9 +608,11 @@ def _centroids(
 
 
 def _peaks_to_consensus(plan, t: int, peaks: np.ndarray) -> np.ndarray:
-    """A trial's own peaks (found in its registered image) in the consensus
-    frame, ``(n, 2)`` rows and columns: through the inverse of the trial's
-    map, or minus its shift (MATLAB's ``savePerTrialSummaryH5``)."""
+    """Map a trial's own peaks (found in its registered image) to the consensus frame.
+
+    Returns ``(n, 2)`` rows and columns: through the inverse of the trial's
+    map, or minus its shift (MATLAB's ``savePerTrialSummaryH5``).
+    """
     warp = plan.warp
     if t < warp.n_trials and warp.aligned[t] and not warp.is_shift(t):
         rows, cols = warp.inverse(t, peaks[:, 1], peaks[:, 2])
@@ -610,12 +622,14 @@ def _peaks_to_consensus(plan, t: int, peaks: np.ndarray) -> np.ndarray:
 
 
 def _f0_values(f0_trials, n_trials, n_pixels, num_channels, ordered):
-    """The trials' F0 values at the selected pixels ``(trials, channels,
-    pixels)`` (float32, file channel order) from each trial's ``f0_image``
-    (analyzed channels in analysis order x selected pixels); NaN for
-    channels not analyzed and trials without one. None when no trial has
+    """Gather the trials' F0 values at the selected pixels ``(trials, channels, pixels)``.
+
+    The values are float32, in file channel order, from each trial's
+    ``f0_image`` (analyzed channels in analysis order x selected pixels); NaN
+    for channels not analyzed and trials without one. None when no trial has
     one. Only the selected pixels are kept, so the images are written in
-    blocks (:func:`_write_f0`)."""
+    blocks (:func:`_write_f0`).
+    """
     if not f0_trials:
         return None
     vals = np.full((n_trials, num_channels, n_pixels), np.nan, np.float32)
@@ -632,12 +646,14 @@ def _f0_values(f0_trials, n_trials, n_pixels, num_channels, ordered):
 
 
 def _user_roi_f0(masks, f0_vals, pixels, shape, activity_index):
-    """Each user ROI's mean F0 over its mask per channel and trial
-    ``(rois, channels, trials)`` and the share of its mask pixels with an
-    F0 value in the activity channel ``(rois, trials)``
-    (GIAnT-MATLAB's ``user_rois/per_trial_F0`` and
+    """Each user ROI's mean F0 and the share of its mask pixels with an F0 value.
+
+    The mean is over its mask per channel and trial ``(rois, channels,
+    trials)``; the share is of its mask pixels with an F0 value in the activity
+    channel ``(rois, trials)`` (GIAnT-MATLAB's ``user_rois/per_trial_F0`` and
     ``per_trial_F0_coverage``); mask pixels that are not selected have no
-    value."""
+    value.
+    """
     n_trials, n_ch, _ = f0_vals.shape
     rows, cols = pixels
     h, w = shape
@@ -659,9 +675,11 @@ def _user_roi_f0(masks, f0_vals, pixels, shape, activity_index):
     return mean, coverage
 
 
-def _write_f0(pw: _Writer, name, masks, f0_vals, pixels, shape, activity):
-    """The per-trial summary's F0 images, written in blocks of columns, and
-    the user ROIs' F0 (nothing without F0 images)."""
+def _write_f0(pw: _Writer, name, masks, f0_vals, pixels, shape, activity) -> None:
+    """Write the per-trial summary's F0 images and the user ROIs' F0.
+
+    The images are written in blocks of columns (nothing without F0 images).
+    """
     if f0_vals is None:
         return
     n_trials, n_ch, _ = f0_vals.shape
@@ -701,10 +719,12 @@ def _write_per_trial(
     f0_vals: Optional[np.ndarray] = None,
     activity_index: int = 0,
 ) -> None:
-    """Write one path's group of the per-trial summary (with the trials'
-    F0 images and the user ROIs' F0 when ``f0_vals`` is given, see
-    :func:`_f0_values`; ``activity_index`` is the zero-based file channel
-    of the activity)."""
+    """Write one path's group of the per-trial summary.
+
+    With the trials' F0 images and the user ROIs' F0 when ``f0_vals`` is
+    given, see :func:`_f0_values`; ``activity_index`` is the zero-based file
+    channel of the activity.
+    """
     plan = result.plan
     h, w = plan.shape
     act_aligned = np.full((n_trials, h, w), np.nan)

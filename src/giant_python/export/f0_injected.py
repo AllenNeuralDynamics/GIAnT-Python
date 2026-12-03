@@ -1,5 +1,7 @@
-"""GFP kind of the F0 network's training data: trials of a copy with
-injected events, whose ``activity`` is the injected photons as drawn.
+"""GFP kind of the F0 network's training data.
+
+Trials of a copy with injected events, whose ``activity`` is the injected
+photons as drawn.
 
 A copy made by :func:`giant_python.simulation.injection.inject_session`
 and registered (``giant register``) holds the original recording plus
@@ -66,8 +68,7 @@ KIND = "gfp_injected"
 
 
 def _injection_settings(truth: dict):
-    """The truth's :class:`~giant_python.simulation.injection.
-    InjectionSettings`."""
+    """Build the truth's :class:`~giant_python.simulation.injection.InjectionSettings`."""
     from ..simulation import injection as inj
 
     return inj.InjectionSettings(
@@ -79,9 +80,11 @@ def _injection_settings(truth: dict):
 
 
 def injected_footprints(truth_path: dict, need_model: bool):
-    """Each injected source's footprint, rebuilt from the truth's recorded
-    parameters (Gaussians); with ``need_model`` an image footprint, which
-    the truth keeps only as a sampled patch, is refused."""
+    """Each injected source's footprint, rebuilt from the truth's recorded parameters (Gaussians).
+
+    With ``need_model`` an image footprint, which the truth keeps only as a
+    sampled patch, is refused.
+    """
     from ..simulation import injection as inj
 
     out = []
@@ -107,8 +110,11 @@ def injected_footprints(truth_path: dict, need_model: bool):
 
 
 def kernel_lines(layout, align_hz: float) -> int:
-    """The registration's frame kernel in lines, ``ceil(line rate /
-    alignHz)`` (:func:`giant_python.registration.multiroi.open_trial`)."""
+    """Return the registration's frame kernel in lines.
+
+    The kernel is ``ceil(line rate / alignHz)``
+    (:func:`giant_python.registration.multiroi.open_trial`).
+    """
     return int(math.ceil((1.0 / layout.line_period_s) / float(align_hz)))
 
 
@@ -125,15 +131,17 @@ def injected_frames(
     expected: bool = False,
     copy_raw=None,
 ):
-    """The injected photons of path ``d``, original trial ``t``, as drawn
-    (copy minus original raw samples) and, with ``expected``, their
-    noiseless expectation (this trial's events), formed into the copy's
-    registered frames as registration forms the movie (kernel
+    """Return the injected photons of path ``d``, original trial ``t``, as drawn.
+
+    The photons as drawn (copy minus original raw samples) and, with
+    ``expected``, their noiseless expectation (this trial's events), formed
+    into the copy's registered frames as registration forms the movie (kernel
     :func:`kernel_lines`, resampling weights from channel 0's valid
     samples) at the frame lines ``ds_lines``, read at full-frame pixels
     ``flat``. Returns ``(drawn, expected or None, grid, dt)``: ``(frames,
     pixels)`` float32 arrays, the frame grid ``(rows, cols)`` and the
-    kernel in lines."""
+    kernel in lines.
+    """
     from ..io.slap2_raster import (
         INVALID_SAMPLE,
         raster_layout,
@@ -229,9 +237,11 @@ def injected_frames(
 
 
 def _settings(settings, alignment_file) -> dict:
-    """The exporter's frame settings for a copy (SILo's SLAP2 defaults;
-    channels and frame rate from the trial's alignment file; the activity
-    channel is the injected one)."""
+    """Return the exporter's frame settings for a copy.
+
+    SILo's SLAP2 defaults; channels and frame rate from the trial's
+    alignment file; the activity channel is the injected one.
+    """
     import h5py
 
     with h5py.File(alignment_file, "r") as f:
@@ -250,9 +260,11 @@ def _settings(settings, alignment_file) -> dict:
 
 
 def peak_positions(truth_path: dict, pos) -> np.ndarray:
-    """Each injected footprint's peak on the copy's grid ``(sources, 2)``:
-    its position ``pos`` plus the recorded peak pixel's offset from the
-    source (zero for Gaussians; image footprints may peak off centre)."""
+    """Each injected footprint's peak on the copy's grid ``(sources, 2)``.
+
+    The peak is its position ``pos`` plus the recorded peak pixel's offset
+    from the source (zero for Gaussians; image footprints may peak off centre).
+    """
     pos = np.asarray(pos, np.float64).reshape(-1, 2)
     off = np.asarray(truth_path["peak_pixel_rc"], np.float64).reshape(
         -1, 2
@@ -362,9 +374,11 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
     return q
 
 
-def _reconcile(out_dir: Path, d: int, present, summary, label, log):
-    """Remove the path's earlier trial files a default export does not
-    write (the reader finds files, not summaries); record them."""
+def _reconcile(out_dir: Path, d: int, present, summary, label, log) -> None:
+    """Remove the path's earlier trial files a default export does not write.
+
+    The reader finds files, not summaries; record them.
+    """
     jobs = [
         SimpleNamespace(out_file=out_dir / f"Path{d}" / f"trial_{k:03d}.h5")
         for k in present
@@ -379,8 +393,11 @@ def _reconcile(out_dir: Path, d: int, present, summary, label, log):
 
 
 def _run_trial(job, truth, settings, t_orig, device, expected) -> dict:
-    """One trial's record (``error`` instead when it was not exported; a
-    failed trial loses its earlier file)."""
+    """One trial's record.
+
+    The record has ``error`` instead when the trial was not exported; a
+    failed trial loses its earlier file.
+    """
     t0 = time.time()
     try:
         q = _export_trial(job, truth, settings, t_orig, device, expected)
@@ -394,8 +411,10 @@ def _run_trial(job, truth, settings, t_orig, device, expected) -> dict:
 
 
 def _selection(options, truth: dict, originals: list) -> tuple:
-    """The copy's paths and trial columns to export, each once; refuses
-    numbers the copy does not have."""
+    """Return the copy's paths and trial columns to export, each once.
+
+    Refuses numbers the copy does not have.
+    """
     paths = sorted(int(d) for d in truth["paths"])
     if options.paths:
         bad = sorted(set(options.paths) - set(paths))
@@ -419,8 +438,9 @@ def export_injected(
     expected: bool = False,
     log=print,
 ) -> dict:
-    """Export a registered injected copy as the GFP kind of F0 training
-    data (see the module's description).
+    """Export a registered injected copy as the GFP kind of F0 training data.
+
+    See the module's description.
 
     Parameters
     ----------

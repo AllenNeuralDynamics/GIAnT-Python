@@ -192,7 +192,7 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_session(parser: argparse.ArgumentParser) -> None:
-    """The trial table and folder overrides."""
+    """Add the trial table and folder overrides."""
     parser.add_argument(
         "trial_table", help="trial_table.h5 (or the folder holding it)."
     )
@@ -224,9 +224,11 @@ def _add_session(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_baseline_files(parser: argparse.ArgumentParser, predict: bool):
-    """The network's baselines: their folder and, if ``predict``, the
-    prediction of missing ones."""
+def _add_baseline_files(parser: argparse.ArgumentParser, predict: bool) -> None:
+    """Add the network's baselines options.
+
+    Their folder and, if ``predict``, the prediction of missing ones.
+    """
     g = parser.add_argument_group("the F0 network's baselines")
     g.add_argument(
         "--baseline-dir",
@@ -267,8 +269,10 @@ def _add_baseline_files(parser: argparse.ArgumentParser, predict: bool):
 def _add_execution(
     parser: argparse.ArgumentParser, solver: bool, fits: bool = True
 ) -> None:
-    """How to run (SiloExecution); ``fits``: the solver's device,
-    precision and batches (a job file brings its own)."""
+    """Add parameters to run SiloExecution.
+
+    ``fits``: the solver's device, precision and batches (a job file brings its own).
+    """
     d = SiloExecution
     g = parser.add_argument_group("execution (results do not depend on it)")
     g.add_argument(
@@ -338,7 +342,7 @@ def _add_execution(
 
 
 def add_silo_commands(subparsers) -> None:
-    """Add ``silo`` and the staged commands to ``giant``'s subparsers."""
+    """Add SILo and the staged commands for the GIAnT subparsers."""
     run = subparsers.add_parser(
         "silo",
         help="SILo source extraction of SLAP2 raster recordings on one "
@@ -464,7 +468,7 @@ def add_silo_commands(subparsers) -> None:
 
 
 def _add_units(parser: argparse.ArgumentParser) -> None:
-    """Selection of trial-paths."""
+    """Add the selection of trial-paths."""
     parser.add_argument(
         "--paths", default=None, help="Paths, e.g. 1,2 (default: all)."
     )
@@ -476,7 +480,7 @@ def _add_units(parser: argparse.ArgumentParser) -> None:
 
 
 def _value(text: str):
-    """A ``--set`` value: JSON if it parses, else the text."""
+    """Parse a parameter value as JSON, otherwise return the text."""
     try:
         return json.loads(text)
     except ValueError:
@@ -556,8 +560,10 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
 
 
 def _session(args: argparse.Namespace):
-    """The session of the command's trial table and folders (dispatch and
-    collect need neither registered movies nor raw data)."""
+    """Open the session of the command's trial table and folders.
+
+    Dispatch and collect need neither registered movies nor raw data.
+    """
     from .pipeline.silo_session import SiloSession
 
     inputs = (

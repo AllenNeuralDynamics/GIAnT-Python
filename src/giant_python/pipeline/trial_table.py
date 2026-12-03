@@ -129,8 +129,10 @@ def _later_cycle_file(name: str) -> bool:
 
 
 def _recording_mtime(dat_dir: Path, name: str, all_names) -> float:
-    """Modification datenum of a recording: of its file, or for a CYCLE-split
-    recording of its last file, written when the recording ended.
+    """Modification datenum of a recording.
+
+    Of its file, or for a CYCLE-split recording of its last file, written when
+    the recording ended.
 
     MATLAB uses the first file's time for a CYCLE-split recording, which puts
     file-time trial times too early by the length of the later files; only
@@ -266,7 +268,7 @@ def matlab_linspace(d1: float, d2: float, n: int) -> np.ndarray:
 
 
 def _find_reference(dat_dir: Path, dmd: int) -> Path:
-    """The reference stack TIFF of one path, searched under ``dat_dir``."""
+    """Find the reference stack TIFF of one path, searched under ``dat_dir``."""
 
     def find(pattern):
         """Files below ``dat_dir`` matching a pattern, sorted."""
@@ -295,7 +297,7 @@ def _find_reference(dat_dir: Path, dmd: int) -> Path:
 
 
 def _json_array(value) -> np.ndarray:
-    """A JSON number or array as MATLAB's ``jsondecode`` gives it."""
+    """Convert a JSON number or array as MATLAB's ``jsondecode`` gives it."""
     arr = np.asarray(value, dtype=np.float64)
     if arr.ndim == 0:
         return arr.reshape(1, 1)
@@ -305,7 +307,7 @@ def _json_array(value) -> np.ndarray:
 
 
 def read_reference_stack(path: Union[str, Path]) -> dict:
-    """A SLAP2 reference stack, as ``buildTrialTableSLAP2`` stores it.
+    """Read a SLAP2 reference stack, as ``buildTrialTableSLAP2`` stores it.
 
     Parameters
     ----------
@@ -379,7 +381,7 @@ class _Trials:
     start: list = field(default_factory=list)
     end: list = field(default_factory=list)
 
-    def add(self, files, first, last, start, end):
+    def add(self, files, first, last, start, end) -> None:
         """Append one trial."""
         self.files.append(files)
         self.first.append(first)
@@ -678,7 +680,7 @@ def trim_trial_table(
         last[:, k] = np.minimum(last[:, k], first[:, k] + keep_lines - 1)
 
     def cols(value):
-        """The kept trials (columns) of a per-path, per-trial array."""
+        """Select the kept trials (columns) of a per-path, per-trial array."""
         arr = np.asarray(value)
         return arr.reshape(2, -1)[:, keep] if arr.size == 2 * n_in else arr
 

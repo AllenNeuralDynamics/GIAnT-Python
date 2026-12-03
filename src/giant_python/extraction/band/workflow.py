@@ -28,10 +28,9 @@ from ...models.trial_table import TrialTable
 from ...numerics.peaks import get_act_im_peaks
 from ...parallel import map_trials
 from ...progress import log, progress
-from . import activity
+from . import activity, inputs, motion_binning, operators
 from . import background as bg
 from . import geometry as geo
-from . import inputs, motion_binning, operators
 from . import summary_images as si
 from . import trial_data as td
 from .annotation import (

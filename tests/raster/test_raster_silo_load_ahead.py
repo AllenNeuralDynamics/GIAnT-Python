@@ -1,5 +1,7 @@
-"""Loading trials ahead of the solver in the streamed run
-(``SiloExecution.load_workers``, ``load_memory_gb``)."""
+"""Loading trials ahead of the solver in the streamed run.
+
+Options ``SiloExecution.load_workers`` and ``load_memory_gb``.
+"""
 
 import threading
 import time
@@ -32,15 +34,17 @@ def _units(n, lines=100.0):
     ]
 
 
-def test_loaded_keeps_order_and_limits(monkeypatch):
-    """Units come back in order whatever finishes first; at most
-    ``load_workers`` load at once; with a memory limit only one loads until
-    a load has measured the bytes per line, then as many as fit."""
+def test_loaded_keeps_order_and_limits(monkeypatch) -> None:
+    """Units come back in order whatever finishes first.
+
+    At most ``load_workers`` load at once; with a memory limit only one loads
+    until a load has measured the bytes per line, then as many as fit.
+    """
     active, most, started = [0], [0], []
     lock = threading.Lock()
 
     def load(u):
-        """A load that takes longer for earlier units."""
+        """Simulate a load that takes longer for earlier units."""
         with lock:
             active[0] += 1
             most[0] = max(most[0], active[0])
@@ -67,16 +71,18 @@ def test_loaded_keeps_order_and_limits(monkeypatch):
     assert started == [0]
 
 
-def test_loaded_waits_for_a_measured_load_and_takes_units_lazily():
-    """A load without ``nbytes`` (a trial too short to extract) gives no
-    estimate: with a memory limit the loads stay one at a time until a load
-    reports its bytes. Units are taken from the iterable only when they are
-    about to be loaded."""
+def test_loaded_waits_for_a_measured_load_and_takes_units_lazily() -> None:
+    """A load without ``nbytes`` (a trial too short to extract) gives no estimate.
+
+    With a memory limit the loads stay one at a time until a load reports
+    its bytes. Units are taken from the iterable only when they are about to
+    be loaded.
+    """
     active, most, taken = [0], [0], []
     lock = threading.Lock()
 
     def load(u):
-        """The first unit is short (no subproblems, no bytes)."""
+        """Load a unit; the first unit is short (no subproblems, no bytes)."""
         with lock:
             active[0] += 1
             most[0] = max(most[0], active[0])
@@ -88,7 +94,7 @@ def test_loaded_waits_for_a_measured_load_and_takes_units_lazily():
             return {"nbytes": 1000}
 
     def lazy(units):
-        """The units, noting when each is taken."""
+        """Yield the units, noting when each is taken."""
         for u in units:
             taken.append(u.t)
             yield u
@@ -108,9 +114,11 @@ def test_loaded_waits_for_a_measured_load_and_takes_units_lazily():
     assert taken == [0]
 
 
-def test_loaded_hands_on_earlier_units_before_a_failed_check():
-    """With several loaders, an error raised while taking a unit (its
-    check) reaches the caller after the units taken before it."""
+def test_loaded_hands_on_earlier_units_before_a_failed_check() -> None:
+    """With several loaders, an error raised while taking a unit (its check) is deferred.
+
+    It reaches the caller after the units taken before it.
+    """
 
     def units():
         """Two units, then a failing check."""
@@ -130,11 +138,13 @@ def test_loaded_hands_on_earlier_units_before_a_failed_check():
 @pytest.mark.parametrize("load_workers", [1, 3])
 def test_streamed_run_checks_later_trials_when_it_reaches_them(
     tmp_path, fake, monkeypatch, load_workers  # noqa: F811
-):
-    """A later trial whose check fails (here its baseline) does not stop
-    the earlier trials from being extracted and written, with one loader
-    or several (the trial waiting for its results is written before the
-    error is raised)."""
+) -> None:
+    """A later trial whose check fails (here its baseline) does not stop the earlier trials.
+
+    The earlier trials are extracted and written, with one loader or several
+    (the trial waiting for its results is written before the error is
+    raised).
+    """
     s = make_session(tmp_path / "s")
     real = silo._extraction_baseline
     calls = []
@@ -158,9 +168,11 @@ def test_streamed_run_checks_later_trials_when_it_reaches_them(
     assert written == list(range(session.n_trials - 1))
 
 
-def test_loaded_passes_on_errors():
-    """A load's error reaches the caller at its unit; later loads are not
-    waited for beyond the running ones."""
+def test_loaded_passes_on_errors() -> None:
+    """A load's error reaches the caller at its unit.
+
+    Later loads are not waited for beyond the running ones.
+    """
 
     def load(u):
         """Fails on the second unit."""
@@ -174,9 +186,12 @@ def test_loaded_passes_on_errors():
         next(gen)
 
 
-def test_options_are_checked():
-    """Worker counts are positive integers, the limit positive; the loader
-    options come after the earlier fields, which keep their positions."""
+def test_options_are_checked() -> None:
+    """Worker counts are positive integers, the limit positive.
+
+    The loader options come after the earlier fields, which keep their
+    positions.
+    """
     with pytest.raises(ValueError):
         SiloExecution(load_workers=0)
     with pytest.raises(ValueError):
@@ -191,9 +206,8 @@ def test_options_are_checked():
 @pytest.mark.parametrize("memory", [None, 1e-9])
 def test_streamed_run_loading_ahead_is_the_same(
     tmp_path, fake, memory  # noqa: F811
-):
-    """Loading three trials ahead gives the results files and summaries of
-    loading one at a time."""
+) -> None:
+    """Loading three trials ahead gives the results files and summaries of loading one at a time."""
     one = make_session(tmp_path / "one")
     r1 = silo.run_silo(one, PARAMS, replace(EX, load_workers=1))
     ahead = make_session(tmp_path / "ahead")
@@ -201,7 +215,7 @@ def test_streamed_run_loading_ahead_is_the_same(
     r2 = silo.run_silo(ahead, PARAMS, ex)
 
     def loaded(report):
-        """The units the run loaded."""
+        """Return the units the run loaded."""
         return [tuple(e["unit"]) for e in report["trials"] if "load" in e]
 
     assert loaded(r1) == loaded(r2) and loaded(r1)
@@ -219,10 +233,12 @@ def test_streamed_run_loading_ahead_is_the_same(
     )
 
 
-def test_held_bytes_count_what_a_loaded_trial_keeps():
-    """The memory of a loaded trial waiting for the solver: its
-    subproblems' data, variance multipliers and baselines, and its
-    traces."""
+def test_held_bytes_count_what_a_loaded_trial_keeps() -> None:
+    """The memory of a loaded trial waiting for the solver.
+
+    That is its subproblems' data, variance multipliers and baselines, and
+    its traces.
+    """
     from types import SimpleNamespace
 
     y = np.zeros((2, 10, 50), np.float32)

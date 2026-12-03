@@ -35,14 +35,15 @@ ALIGNMENT_SUFFIX = "_ALIGNMENTDATA.h5"
 
 
 def trim_frames(trim_s: float, align_hz: float) -> int:
-    """Frames left out at each end of a trial: ``round(trim_s *
-    align_hz)``."""
+    """Frames left out at each end of a trial: ``round(trim_s * align_hz)``."""
     return int(math.floor(trim_s * align_hz + 0.5))
 
 
 def trim_dropped(keep: np.ndarray, n_trim: int) -> bool:
-    """Whether :func:`kept_frames` dropped the trim (a trial too short to
-    trim): a kept frame lies within ``n_trim`` frames of either end."""
+    """Whether :func:`kept_frames` dropped the trim (a trial too short to trim).
+
+    That is, a kept frame lies within ``n_trim`` frames of either end.
+    """
     keep = np.asarray(keep, bool).ravel()
     if n_trim <= 0:
         return False
@@ -57,7 +58,7 @@ def kept_frames(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
 ) -> np.ndarray:
-    """A trial's registered frames that enter its F0 image.
+    """Select a trial's registered frames that enter its F0 image.
 
     Frames that SiLo discards for motion (:func:`~giant_python.extraction.
     raster.trial.discard_frames`) are left out, and so are the first and last
@@ -175,8 +176,9 @@ def to_consensus(
 
 
 def file_identity(path) -> dict:
-    """Resolved path, name, size and modification time of a file (its
-    identity for caching).
+    """Return the resolved path, name, size and modification time of a file.
+
+    These are its identity for caching.
 
     The path keeps files of other folders apart, such as copies that kept
     their modification times.
@@ -302,7 +304,7 @@ def network_f0_stack(
 
 
 def stack_key(*parts) -> str:
-    """A short hash of JSON-serializable parts and arrays (cache keys)."""
+    """Hash JSON-serializable parts and arrays into a short cache key."""
     h = hashlib.sha1()
     for p in parts:
         if isinstance(p, np.ndarray):

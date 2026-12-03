@@ -549,7 +549,7 @@ def _refine_residual_peaks(
     act_sel_pix: np.ndarray,
     fit_im: np.ndarray,
 ) -> np.ndarray:
-    """Iteratively add residual peaks, one per connected component per round.
+    """Add residual peaks iteratively, one per connected component per round.
 
     Each round finds the strongest normalized-residual pixel in every component
     and, for those above ``peak_th``, adds and fits a new Gaussian (see

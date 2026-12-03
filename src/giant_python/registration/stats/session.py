@@ -51,8 +51,10 @@ NORMALISED = {
 
 
 def _normalised(m: dict) -> dict:
-    """The normalised maps from averaged moments and expectations (those
-    whose inputs are there)."""
+    """Form the normalised maps from averaged moments and expectations.
+
+    Only those whose inputs are there.
+    """
     out = {}
     with np.errstate(invalid="ignore", divide="ignore"):
         for name, (inputs, fn) in NORMALISED.items():
@@ -64,12 +66,14 @@ def _normalised(m: dict) -> dict:
 def _resample(
     img: np.ndarray, warp, trial: int, shape, coords=None
 ) -> np.ndarray:
-    """A trial's ``(channels, rows, cols)`` map in the consensus frame,
-    placed at the top left of the ``shape`` canvas first (NaN elsewhere),
-    as SILo places trials of different sizes. ``coords``: the map's
-    positions of the canvas (``warp.grid_coords(trial, shape)``), computed
-    once per trial by the caller (a patchwise field costs a blend over the
-    patch centres per pixel)."""
+    """Resample a trial's ``(channels, rows, cols)`` map in the consensus frame.
+
+    The map is placed at the top left of the ``shape`` canvas first (NaN
+    elsewhere), as SILo places trials of different sizes. ``coords``: the
+    map's positions of the canvas (``warp.grid_coords(trial, shape)``),
+    computed once per trial by the caller (a patchwise field costs a blend
+    over the patch centres per pixel).
+    """
     from ...extraction.raster.alignment import warp_trial_image
 
     canvas = np.full((img.shape[0],) + tuple(shape), np.nan)

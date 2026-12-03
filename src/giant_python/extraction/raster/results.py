@@ -86,8 +86,10 @@ class TrialRecord:
 
     @classmethod
     def from_trial(cls, trial) -> "TrialRecord":
-        """From a loaded trial or a container (``TrialData``,
-        ``Container``)."""
+        """From a loaded trial or a container.
+
+        Either a ``TrialData`` or a ``Container``.
+        """
         return cls(
             frame_lines=np.asarray(trial.frame_lines),
             discard=np.asarray(trial.discard, dtype=bool),
@@ -133,8 +135,10 @@ class ResultsFile:
 
 
 def _json_default(value):
-    """NumPy values in a solver's info as JSON types (the baseline modes'
-    per-pixel gains are arrays)."""
+    """NumPy values in a solver's info as JSON types.
+
+    The baseline modes' per-pixel gains are arrays.
+    """
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
@@ -213,7 +217,7 @@ def write_results(
 
 
 def _attr(value):
-    """An HDF5 attribute as a Python value."""
+    """Convert an HDF5 attribute to a Python value."""
     if isinstance(value, bytes):
         return value.decode()
     if isinstance(value, np.generic):
@@ -339,7 +343,7 @@ def trial_outcome(
 
 
 def _merge(files: Sequence[ResultsFile]) -> dict:
-    """The subproblems of one container's results files, checked."""
+    """Merge the subproblems of one container's results files, checked."""
     first = files[0].attrs
     for f in files[1:]:
         for key in ("container", "container_hash", "n_subproblems"):
@@ -371,22 +375,29 @@ def _merge(files: Sequence[ResultsFile]) -> dict:
 
 @dataclass
 class _Placement:
-    """Where a subproblem's results go (what ``assemble_results`` reads of
-    a :class:`Subproblem`)."""
+    """Where a subproblem's results go.
+
+    This is what ``assemble_results`` reads of a :class:`Subproblem`.
+    """
 
     pixels: np.ndarray
     sources: np.ndarray
 
 
 def _solve_settings(attrs: dict):
-    """The hash of how a results file was solved, without its subproblem
-    range (``solve_settings``; None if the file does not record it)."""
+    """Return the hash of how a results file was solved.
+
+    The hash excludes its subproblem range (``solve_settings``; None if the
+    file does not record it).
+    """
     return attrs.get("solve_settings")
 
 
 def _same(a: tuple, b: tuple) -> bool:
-    """Whether two entries ``(pixels, sources, result)`` of one subproblem
-    are equal: placement and results (NaN equal)."""
+    """Whether two entries ``(pixels, sources, result)`` of one subproblem are equal.
+
+    Equal means same placement and results (NaN equal).
+    """
     if not (np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])):
         return False
     fa, fb = a[2].f0_image, b[2].f0_image

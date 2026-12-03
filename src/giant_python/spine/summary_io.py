@@ -32,7 +32,7 @@ def _row_major(f: h5py.File) -> bool:
 
 
 def read_array(ds: h5py.Dataset, row_major: bool, index=()) -> np.ndarray:
-    """A dataset in MATLAB's dimension order.
+    """Read a dataset in MATLAB's dimension order.
 
     Parameters
     ----------
@@ -59,10 +59,12 @@ def read_array(ds: h5py.Dataset, row_major: bool, index=()) -> np.ndarray:
 
 
 def _per_trial(read, edges, n_sources: int, mean: bool) -> np.ndarray:
-    """Per-trial mean (``mean``) or number of positive frames of a
-    ``(sources, frames)`` trace, reading each trial's frames with
+    """Per-trial mean (``mean``) or number of positive frames of a trace.
+
+    The trace is ``(sources, frames)``, each trial's frames read with
     ``read(start, stop)``; ``(trials, sources)``, NaN for a trial without
-    frames and for a source without any value in a trial."""
+    frames and for a source without any value in a trial.
+    """
     res = np.full((len(edges) - 1, n_sources), np.nan)
     for t in range(len(edges) - 1):
         if edges[t + 1] == edges[t]:
@@ -80,7 +82,7 @@ def _per_trial(read, edges, n_sources: int, mean: bool) -> np.ndarray:
 
 
 def _strings(ds: h5py.Dataset) -> list:
-    """A cell array or array of strings as a list of str."""
+    """Read a cell array or array of strings as a list of str."""
     data = np.asarray(ds[()]).ravel()
     out = []
     for v in data:
@@ -120,8 +122,9 @@ class TrialMap:
 
     @property
     def aligned(self) -> np.ndarray:
-        """Which trials have a map (bool per trial), as
-        :attr:`~giant_python.extraction.raster.alignment.TrialWarp.aligned`.
+        """Which trials have a map (bool per trial).
+
+        As :attr:`~giant_python.extraction.raster.alignment.TrialWarp.aligned`.
         """
         if self.displacement is not None:
             d = self.displacement.reshape(self.displacement.shape[0], -1)
@@ -131,8 +134,10 @@ class TrialMap:
     def grid_coords(
         self, trial: int, shape: tuple[int, int]
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Positions in the trial's registered image of every pixel of the
-        ``(rows, cols)`` consensus grid (zero-based)."""
+        """Positions in the trial's registered image of every consensus pixel.
+
+        One per pixel of the ``(rows, cols)`` consensus grid (zero-based).
+        """
         rr = np.arange(shape[0], dtype=np.float64)[:, None]
         cc = np.arange(shape[1], dtype=np.float64)[None, :]
         rr, cc = np.broadcast_arrays(rr, cc)
@@ -152,8 +157,10 @@ class TrialMap:
 
 
 class RunSummary:
-    """One SILo run's summaries (``experiment_summary.h5`` and, when there,
-    ``per_trial_summary.h5``).
+    """One SILo run's summaries.
+
+    These are ``experiment_summary.h5`` and, when there,
+    ``per_trial_summary.h5``.
 
     Parameters
     ----------
@@ -162,8 +169,7 @@ class RunSummary:
     """
 
     def __init__(self, run_dir) -> None:
-        """Open a run folder; raise ValueError without an experiment
-        summary."""
+        """Open a run folder; raise ValueError without an experiment summary."""
         self.run_dir = Path(run_dir)
         self.experiment_path = self.run_dir / EXPERIMENT_SUMMARY
         self.per_trial_path = self.run_dir / PER_TRIAL_SUMMARY
@@ -178,11 +184,11 @@ class RunSummary:
             )
 
     def _exp(self) -> h5py.File:
-        """The experiment summary, open for reading."""
+        """Open the experiment summary for reading."""
         return h5py.File(self.experiment_path, "r")
 
     def _per_trial(self) -> h5py.File:
-        """The per-trial summary, open for reading."""
+        """Open the per-trial summary for reading."""
         if not self.per_trial_path.is_file():
             raise ValueError(f"no {PER_TRIAL_SUMMARY} in {self.run_dir}")
         return h5py.File(self.per_trial_path, "r")
@@ -200,14 +206,12 @@ class RunSummary:
             return f"Path{path}/{name}" in f
 
     def array(self, path: int, name: str, index=()) -> np.ndarray:
-        """``Path<path>/<name>`` of the experiment summary, in MATLAB's
-        dimension order."""
+        """``Path<path>/<name>`` of the experiment summary, in MATLAB's dimension order."""
         with self._exp() as f:
             return read_array(f[f"Path{path}/{name}"], self._row_major, index)
 
     def per_trial_array(self, path: int, name: str, index=()) -> np.ndarray:
-        """``Path<path>/<name>`` of the per-trial summary, in MATLAB's
-        dimension order."""
+        """``Path<path>/<name>`` of the per-trial summary, in MATLAB's dimension order."""
         with self._per_trial() as f:
             row_major = _row_major(f)
             return read_array(f[f"Path{path}/{name}"], row_major, index)
@@ -218,28 +222,30 @@ class RunSummary:
         return int(m.shape[-2]), int(m.shape[-1])
 
     def n_channels(self, path: int) -> int:
-        """Number of channels of a path's images."""
+        """Return the number of channels of a path's images."""
         return int(self.array(path, "visualizations/mean_im").shape[0])
 
     def trial_num_frames(self, path: int) -> np.ndarray:
-        """Each trial's number of extraction frames (0 for trials that were
-        not extracted)."""
+        """Each trial's number of extraction frames.
+
+        0 for trials that were not extracted.
+        """
         return self.array(path, "frame_info/trial_num_frames").ravel()
 
     def n_trials(self, path: int) -> int:
-        """Number of trials of a path."""
+        """Return the number of trials of a path."""
         return int(self.trial_num_frames(path).size)
 
     def mean_im(self, path: int) -> np.ndarray:
-        """The path's mean image, ``(channels, rows, cols)``."""
+        """Return the path's mean image, ``(channels, rows, cols)``."""
         return self.array(path, "visualizations/mean_im")[:, 0]
 
     def act_im(self, path: int) -> np.ndarray:
-        """The path's activity image, ``(rows, cols)``."""
+        """Return the path's activity image, ``(rows, cols)``."""
         return self.array(path, "visualizations/act_im")[0]
 
     def per_trial_images(self, path: int, name: str, channel=None):
-        """A per-trial image stack, ``(trials, rows, cols)``.
+        """Read a per-trial image stack, ``(trials, rows, cols)``.
 
         Parameters
         ----------
@@ -257,13 +263,15 @@ class RunSummary:
         return self.per_trial_array(path, key, (slice(None), int(channel), 0))
 
     def profiles(self, path: int) -> np.ndarray:
-        """The sources' mean footprints, ``(sources, rows, cols)``."""
+        """Return the sources' mean footprints, ``(sources, rows, cols)``."""
         p = self.array(path, "sources/spatial/profiles")
         return np.asarray(p[:, 0], dtype=np.float32)
 
     def user_rois(self, path: int) -> tuple[list, np.ndarray]:
-        """User ROIs: labels and masks ``(rois, rows, cols)`` in the
-        consensus frame (empty when the run has none)."""
+        """User ROIs: labels and masks ``(rois, rows, cols)`` in the consensus frame.
+
+        Empty when the run has none.
+        """
         if not self.has(path, "user_rois/mask"):
             return [], np.zeros((0,) + self.shape(path), bool)
         with self._exp() as f:
@@ -272,8 +280,9 @@ class RunSummary:
         return labels, masks
 
     def trial_map(self, path: int, affine_base: int | None = None) -> TrialMap:
-        """Each trial's map from the consensus frame to its registered
-        image (from ``frame_info``).
+        """Each trial's map from the consensus frame to its registered image.
+
+        Read from ``frame_info``.
 
         Parameters
         ----------
@@ -311,8 +320,10 @@ class RunSummary:
         return TrialMap(affine, None)
 
     def param(self, name: str, default=None):
-        """A scalar setting of the run (the summary's ``params/<name>``),
-        or ``default`` if it is not recorded."""
+        """Return a scalar setting of the run, or ``default`` if it is not recorded.
+
+        The setting is the summary's ``params/<name>``.
+        """
         with self._exp() as f:
             key = f"params/{name}"
             if key not in f:
@@ -321,14 +332,17 @@ class RunSummary:
             return float(v[0]) if v.size else default
 
     def activity_channel(self) -> int:
-        """The run's activity channel (one-based file channel, the
-        summary's ``params/activityChannel``; 1 if it is not recorded)."""
+        """Return the run's activity channel (one-based file channel).
+
+        The summary's ``params/activityChannel``; 1 if it is not recorded.
+        """
         return int(self.param("activityChannel", 1))
 
     def activity(self, path: int) -> dict:
-        """Per-trial activity of each source: the mean of ``dF_ls`` and the
-        number of frames with an event, in the run's activity channel,
-        ``(trials, sources)``.
+        """Per-trial activity of each source, ``(trials, sources)``.
+
+        The mean of ``dF_ls`` and the number of frames with an event, in the
+        run's activity channel.
 
         The summaries keep the temporal traces in file-channel order, so the
         channel is :meth:`activity_channel`. NaN for trials that were not

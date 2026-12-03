@@ -59,14 +59,18 @@ _DISK_LINES = {
 
 
 def _dilate_full(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Dilation of one binary shape by another, grown to hold the result
-    (MATLAB's ``imdilate(..., 'full')``)."""
+    """Dilation of one binary shape by another, grown to hold the result.
+
+    As MATLAB's ``imdilate(..., 'full')``.
+    """
     return convolve2d(a.astype(np.int64), b.astype(np.int64)) > 0
 
 
 def _periodic_line(reps: int, offset: tuple[int, int]) -> np.ndarray:
-    """MATLAB's ``strel('periodicline', reps, offset)``: the points
-    ``k * offset`` for ``k`` in ``-reps .. reps``."""
+    """MATLAB's ``strel('periodicline', reps, offset)``.
+
+    The points ``k * offset`` for ``k`` in ``-reps .. reps``.
+    """
     dr, dc = offset
     line = np.zeros((2 * reps * abs(dr) + 1, 2 * reps * abs(dc) + 1), bool)
     for k in range(-reps, reps + 1):
@@ -121,7 +125,7 @@ def disk_strel(radius: int, n: int = 4) -> np.ndarray:
 def candidate_statistic(
     act_im: np.ndarray, exclusion: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The seeding's candidate statistic at an image's local maxima.
+    """Compute the seeding's candidate statistic at an image's local maxima.
 
     A pixel is a candidate of
     :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks` when it
@@ -194,8 +198,7 @@ def seed_heights(
 
 
 def null_background(null_ims: np.ndarray) -> tuple[float, float]:
-    """Median and robust SD (MATLAB's MAD scale) of null images' finite
-    pixels."""
+    """Median and robust SD (MATLAB's MAD scale) of null images' finite pixels."""
     vals = np.asarray(null_ims, dtype=np.float64)
     vals = vals[np.isfinite(vals)]
     if vals.size < 10:
@@ -388,8 +391,10 @@ def _check_acceptance(acceptance: str, null_im) -> None:
 
 
 def _threshold(acceptance, peak_th, null_im, false_per_field, mask, info):
-    """The background (None: the image's own) and threshold of a seeding;
-    recorded in ``info`` when given."""
+    """Return the background (None: the image's own) and threshold of a seeding.
+
+    Recorded in ``info`` when given.
+    """
     background = None
     if acceptance == "null":
         background, peak_th, tail = null_threshold(
@@ -407,7 +412,7 @@ def _threshold(acceptance, peak_th, null_im, false_per_field, mask, info):
 def sources_from_seeds(
     seeds: np.ndarray, shape: tuple[int, int]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sources at the seeds' rounded positions, without duplicates.
+    """Place sources at the seeds' rounded positions, without duplicates.
 
     Positions are rounded as MATLAB's ``round`` (halves up) and the first
     seed of each pixel is kept, in the seeds' order (``unique(..., 'rows',

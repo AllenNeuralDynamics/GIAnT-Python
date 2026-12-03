@@ -43,13 +43,15 @@ def make_warp(mode: str) -> TrialWarp:
 
 
 def gaussian(shape, centre, sigma=SIGMA, at=None):
-    """A Gaussian image summing to 1 on the canvas grid (zero beyond 3
-    sigma); with ``at = (rows, cols)``, the same function evaluated at
-    those canvas positions instead of the grid."""
+    """Build a Gaussian image summing to 1 on the canvas grid (zero beyond 3 sigma).
+
+    With ``at = (rows, cols)``, the same function evaluated at those canvas
+    positions instead of the grid.
+    """
     rr, cc = np.mgrid[: shape[0], : shape[1]]
 
     def f(r, c):
-        """The truncated, unnormalized Gaussian."""
+        """Evaluate the truncated, unnormalized Gaussian."""
         d2 = (r - centre[0]) ** 2 + (c - centre[1]) ** 2
         return np.where(
             d2 > (3 * sigma) ** 2, 0.0, np.exp(-d2 / (2 * sigma**2))
@@ -80,13 +82,16 @@ def _put(g, name: str, a) -> None:
 
 
 def _strings(a) -> np.ndarray:
-    """A string array for the trial table."""
+    """Convert to a string array for the trial table."""
     return np.asarray(a, dtype=object).astype(h5py.string_dtype())
 
 
 def write_session(root: Path, mode: str = "rigid", n80: int = 120):
-    """Write the synthetic session under ``root``; returns a dict of its
-    folders, the warp and the true trial-frame footprints and traces."""
+    """Write the synthetic session under ``root``.
+
+    Returns a dict of its folders, the warp and the true trial-frame
+    footprints and traces.
+    """
     root = Path(root)
     moco, base, run = (root / x for x in ("moco", "base", "run"))
     for d in (moco, base, run / "source_extraction"):
@@ -134,7 +139,7 @@ def write_session(root: Path, mode: str = "rigid", n80: int = 120):
 
 
 def _write_table(path: Path, savedr: Path, moco: Path) -> None:
-    """A one-path, two-trial trial table (row-major)."""
+    """Write a one-path, two-trial trial table (row-major)."""
     names = [f"E1T{t + 1}DMD1" for t in range(N_TRIALS)]
     with h5py.File(path, "w") as f:
         f["row_major"] = np.array([[1]], np.uint8)

@@ -20,14 +20,16 @@ NAN = np.nan
 
 
 def _scene(shape=(60, 80), n_blobs=25, seed=0):
-    """A smooth image of Gaussian blobs, with a function to shift it."""
+    """Build a smooth image of Gaussian blobs, with a function to shift it."""
     rng = np.random.default_rng(seed)
     centres = rng.uniform([8, 8], [shape[0] - 8, shape[1] - 8], (n_blobs, 2))
     amps = rng.uniform(1, 3, n_blobs)
 
     def render(shift=(0.0, 0.0)):
-        """The scene moved by ``shift``: pixel p shows scene point
-        p - shift."""
+        """Render the scene moved by ``shift``.
+
+        Pixel p shows scene point p - shift.
+        """
         rr, cc = np.mgrid[: shape[0], : shape[1]].astype(float)
         im = np.full(shape, 0.2)
         for (r0, c0), a in zip(centres, amps):
@@ -40,19 +42,23 @@ def _scene(shape=(60, 80), n_blobs=25, seed=0):
     return render
 
 
-def test_matlab_round_halves_away_from_zero():
-    """MATLAB rounds 2.5 to 3 and -2.5 to -3; the largest double below a
-    half rounds down."""
+def test_matlab_round_halves_away_from_zero() -> None:
+    """MATLAB rounds 2.5 to 3 and -2.5 to -3.
+
+    The largest double below a half rounds down.
+    """
     np.testing.assert_array_equal(
         matlab_round([2.5, -2.5, 3.5, 0.5, 0.49999999999999994, -0.2]),
         [3, -3, 4, 1, 0, 0],
     )
 
 
-def test_interp2_linear_is_matlabs():
-    """Values from MATLAB R2024b's interp2 on the same image: a point on a
-    grid row or column ignores the next one (so a NaN there does not
-    spread), fractional points next to a NaN are NaN, outside is NaN."""
+def test_interp2_linear_is_matlabs() -> None:
+    """Values from MATLAB R2024b's interp2 on the same image.
+
+    A point on a grid row or column ignores the next one (so a NaN there does
+    not spread), fractional points next to a NaN are NaN, outside is NaN.
+    """
     v = np.array(
         [[1, 2, 3], [4, NAN, 6], [7, 8, 9], [10, 11, 12]], dtype=float
     )
@@ -84,10 +90,12 @@ def test_interp2_linear_is_matlabs():
     assert np.isnan(interp2_linear(v, NAN, 1.0))
 
 
-def test_xcorr2_nans_finds_shifts():
-    """A frame moved by a known amount against the template: the motion is
-    the frame's shift, to a fraction of a pixel, and the correlation is
-    near 1. NaN borders and a NaN hole do not matter."""
+def test_xcorr2_nans_finds_shifts() -> None:
+    """A frame moved by a known amount against the template.
+
+    The motion is the frame's shift, to a fraction of a pixel, and the
+    correlation is near 1. NaN borders and a NaN hole do not matter.
+    """
     render = _scene()
     template = render()
     template[:3] = NAN
@@ -104,9 +112,11 @@ def test_xcorr2_nans_finds_shifts():
     np.testing.assert_allclose(motion, (2.0, -3.0), atol=0.05)
 
 
-def test_xcorr2_nans_edge_of_search_and_errors():
-    """A maximum on the edge of the search is returned whole (no parabola);
-    shapes must agree."""
+def test_xcorr2_nans_edge_of_search_and_errors() -> None:
+    """A maximum on the edge of the search is returned whole (no parabola).
+
+    Shapes must agree.
+    """
     render = _scene()
     motion, _ = xcorr2_nans(render((3.0, 0.0)), render(), (0, 0), 2)
     np.testing.assert_array_equal(motion, [2.0, 0.0])
@@ -114,10 +124,12 @@ def test_xcorr2_nans_edge_of_search_and_errors():
         xcorr2_nans(np.zeros((4, 5)), np.zeros((5, 4)), (0, 0), 1)
 
 
-def test_xcorr2_nans_wrapping_matches_the_rolled_masks():
-    """Where shifted pixels leave the image the mask is rolled as MATLAB's
-    circshift (the general path); it must agree with the index lookup on
-    an image where nothing wraps, and run where it does."""
+def test_xcorr2_nans_wrapping_matches_the_rolled_masks() -> None:
+    """Where shifted pixels leave the image the mask is rolled as MATLAB's circshift.
+
+    This is the general path; it must agree with the index lookup on an image
+    where nothing wraps, and run where it does.
+    """
     render = _scene((30, 40), 12, seed=3)
     template, frame = render(), render((1.0, -1.0))
     motion, r = xcorr2_nans(frame, template, (1, -1), 2)
@@ -127,9 +139,11 @@ def test_xcorr2_nans_wrapping_matches_the_rolled_masks():
     assert np.isfinite(wrapped).all()
 
 
-def test_dftregistration_clipped_whole_shifts():
-    """A circularly shifted image is registered by minus its shift, and a
-    shift outside the clip window is not found."""
+def test_dftregistration_clipped_whole_shifts() -> None:
+    """A circularly shifted image is registered by minus its shift.
+
+    A shift outside the clip window is not found.
+    """
     rng = np.random.default_rng(1)
     ref = rng.normal(size=(64, 48))
     moved = np.roll(ref, (5, -7), axis=(0, 1))
@@ -141,11 +155,13 @@ def test_dftregistration_clipped_whole_shifts():
     assert abs(out[2]) <= 5 and abs(out[3]) <= 5
 
 
-def test_dftregistration_clipped_odd_sizes_as_matlab():
-    """On an odd axis MATLAB's midpoint test (``rloc > fix(m/2)`` on the
-    one-based index) returns a shift of half the axis as its negative alias:
-    values of dftregistration_clipped.m (R2024b) for a 5 x 7 and a 6 x 8
-    image moved circularly."""
+def test_dftregistration_clipped_odd_sizes_as_matlab() -> None:
+    """On an odd axis MATLAB returns a shift of half the axis as its negative alias.
+
+    MATLAB's midpoint test (``rloc > fix(m/2)`` on the one-based index) does
+    this: values of dftregistration_clipped.m (R2024b) for a 5 x 7 and a 6 x 8
+    image moved circularly.
+    """
     rng = np.random.default_rng(4)
     matlab = {
         (5, 7): {
@@ -172,9 +188,8 @@ def test_dftregistration_clipped_odd_sizes_as_matlab():
             assert out[2:] == expect, (shape, moved_by)
 
 
-def test_template_samples():
-    """Up to 20 kept trials, evenly spaced as MATLAB's
-    round(linspace(1, n, 20))."""
+def test_template_samples() -> None:
+    """Up to 20 kept trials, evenly spaced as MATLAB's round(linspace(1, n, 20))."""
     keep = np.array([True, False, True, True])
     np.testing.assert_array_equal(template_samples(keep), [0, 2, 3])
     many = template_samples(np.ones(50, bool))
@@ -183,9 +198,11 @@ def test_template_samples():
     np.testing.assert_array_equal(many[:5] + 1, [1, 4, 6, 9, 11])
 
 
-def test_consensus_template_of_shifted_copies():
-    """Copies of one scene are averaged on the reference; one image gives
-    itself on the larger canvas."""
+def test_consensus_template_of_shifted_copies() -> None:
+    """Copies of one scene are averaged on the reference.
+
+    One image gives itself on the larger canvas.
+    """
     render = _scene()
     shifts = [(0, 0), (1, 0), (0, -2), (1, 1), (-1, 2)]
     stack = np.stack([render(s) for s in shifts])
@@ -204,7 +221,7 @@ def test_consensus_template_of_shifted_copies():
     assert np.isnan(alone[:3]).all() and np.isnan(alone[:, -3:]).all()
 
 
-def test_consensus_template_without_overlap_is_nan():
+def test_consensus_template_without_overlap_is_nan() -> None:
     """Images that share no pixels give no template."""
     a = np.full((20, 20), NAN)
     b = a.copy()
@@ -213,7 +230,7 @@ def test_consensus_template_without_overlap_is_nan():
     assert np.isnan(make_consensus_template(np.stack([a, b]), 2)).all()
 
 
-def test_trial_warp_coordinates():
+def test_trial_warp_coordinates() -> None:
     """Shifts and affine maps; MATLAB's one-based affine round-trips."""
     warp = TrialWarp.from_shifts([[0.5, -1.25], [NAN, NAN]])
     np.testing.assert_array_equal(warp.aligned, [True, False])
@@ -239,9 +256,11 @@ def test_trial_warp_coordinates():
     )
 
 
-def test_patchwise_warp_is_not_a_shift():
-    """A warp with patch centres is not a shift, whatever its affine part,
-    and maps through its field (zero displacements: the identity)."""
+def test_patchwise_warp_is_not_a_shift() -> None:
+    """A warp with patch centres is not a shift, whatever its affine part.
+
+    It maps through its field (zero displacements: the identity).
+    """
     nodes = np.array([[0, 0], [5, 1], [2, 9.0]])
     warp = TrialWarp(np.eye(2, 3)[None], nodes=nodes, sigma=3.0)
     assert not warp.is_shift(0) and warp.is_patchwise
@@ -250,10 +269,11 @@ def test_patchwise_warp_is_not_a_shift():
     np.testing.assert_allclose(c, [2.0, 7.0], atol=1e-12)
 
 
-def test_warp_trial_image():
-    """A whole shift moves the image exactly (NaN where it leaves the
-    trial's image); channels are resampled alike; fractional shifts
-    interpolate."""
+def test_warp_trial_image() -> None:
+    """A whole shift moves the image exactly (NaN where it leaves the trial's image).
+
+    Channels are resampled alike; fractional shifts interpolate.
+    """
     rng = np.random.default_rng(2)
     im = rng.normal(size=(6, 7))
     warp = TrialWarp.from_shifts([[1.0, -2.0], [0.5, 0.0]])
@@ -269,10 +289,12 @@ def test_warp_trial_image():
         warp_trial_image(im, warp, 0, method="nearest")
 
 
-def test_align_trials_recovers_shifts():
-    """Trials that show one scene at known offsets are aligned to within a
-    tenth of a pixel of each other; trials that are not kept, or without an
-    activity image, are left out."""
+def test_align_trials_recovers_shifts() -> None:
+    """Trials that show one scene at known offsets are aligned to each other.
+
+    They agree to within a tenth of a pixel; trials that are not kept, or
+    without an activity image, are left out.
+    """
     render = _scene((70, 90), 30, seed=5)
     true = np.array(
         [[0.0, 0.0], [1.3, -0.6], [-2.2, 1.9], [0.4, 3.1], [0, 0], [0, 0]]
@@ -294,11 +316,14 @@ def test_align_trials_recovers_shifts():
         align_trials(m, act, np.zeros(6, bool))
 
 
-def test_mask_to_consensus():
-    """A mask drawn on a trial moves by minus the trial's shift, rounded as
-    MATLAB's shiftRoiData (halves away from zero); pixels leaving the frame
-    are dropped; an unknown or unaligned trial only crops or pads; an
-    affine map takes the nearest trial pixel (roisToConsensusFrame)."""
+def test_mask_to_consensus() -> None:
+    """A mask drawn on a trial moves by minus the trial's shift.
+
+    The shift is rounded as MATLAB's shiftRoiData (halves away from zero);
+    pixels leaving the frame are dropped; an unknown or unaligned trial only
+    crops or pads; an affine map takes the nearest trial pixel
+    (roisToConsensusFrame).
+    """
     mask = np.zeros((6, 8), bool)
     mask[2, 3] = mask[5, 7] = True
     warp = TrialWarp.from_shifts(

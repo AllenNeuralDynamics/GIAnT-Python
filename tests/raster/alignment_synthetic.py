@@ -1,8 +1,10 @@
-"""Synthetic trials for the across-trial alignment tests (a port of the
-scenario of GIAnT-MATLAB's ``TestTrialAlignment.m``, with numpy's random
-numbers): a labeled neuron (dendrites with spines, an unscanned band and a
+"""Synthetic trials for the across-trial alignment tests.
+
+A port of the scenario of GIAnT-MATLAB's ``TestTrialAlignment.m``, with numpy's
+random numbers: a labeled neuron (dendrites with spines, an unscanned band and a
 hole) seen through known affine maps and, optionally, smooth bends, with
-shot-like noise in two halves per trial."""
+shot-like noise in two halves per trial.
+"""
 
 from __future__ import annotations
 
@@ -16,8 +18,7 @@ N_TRIALS = 6
 
 
 def neuron(rng: np.random.Generator, size=SIZE):
-    """Mean image of a labeled neuron and its scanned pixels (NaN outside
-    them)."""
+    """Mean image of a labeled neuron and its scanned pixels (NaN outside them)."""
     h, w = size
     rr, cc = np.mgrid[0:h, 0:w].astype(np.float64)
     truth = np.full(size, 5.0)
@@ -59,10 +60,12 @@ def trials(
     bend_px: float = 0.25,
     affine_sd: float = 0.003,
 ):
-    """Trial mean images ``(trials, rows, cols)``, their halves ``(trials, 2,
-    rows, cols)``, the true fields ``(trials, 2, rows, cols)`` (consensus
-    pixel ``x`` is at ``x + U(x)`` in the trial) and the rigid starting maps
-    ``(trials, 2, 3)``."""
+    """Trial mean images, their halves, the true fields and the rigid starting maps.
+
+    Mean images ``(trials, rows, cols)``, halves ``(trials, 2, rows, cols)``,
+    true fields ``(trials, 2, rows, cols)`` (consensus pixel ``x`` is at
+    ``x + U(x)`` in the trial) and rigid starting maps ``(trials, 2, 3)``.
+    """
     h, w = truth.shape
     rr, cc = np.mgrid[0:h, 0:w].astype(np.float64)
     filled = np.where(np.isnan(truth), 5.0, truth)
@@ -108,9 +111,11 @@ def trials(
 
 
 def field_error(coords, u, a0, truth, scan):
-    """RMS error of fitted maps relative to the trials' mean map, weighted by
-    image structure; and the same for the rigid start. ``coords(t, r, c)``
-    gives the fitted positions."""
+    """RMS error of fitted maps relative to the trials' mean map.
+
+    Weighted by image structure; and the same for the rigid start.
+    ``coords(t, r, c)`` gives the fitted positions.
+    """
     n_trials = u.shape[0]
     sel = ndimage.binary_erosion(scan, np.ones((5, 5)), border_value=0)
     rows, cols = np.nonzero(sel)

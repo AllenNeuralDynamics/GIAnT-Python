@@ -186,9 +186,11 @@ def _stack_optional_arrays(
 def _empty_geometry(
     path: PathSummary, field: str
 ) -> tuple[tuple[int, ...], np.ndarray]:
-    """Infer empty tensor dimensions from the saved images and global trace
-    (without a global trace, as for a raster path without frames: channels
-    from ``mean_im``, frames from ``trial_num_frames``)."""
+    """Infer empty tensor dimensions from the saved images and global trace.
+
+    Without a global trace, as for a raster path without frames: channels
+    from ``mean_im``, frames from ``trial_num_frames``.
+    """
     mean = np.asarray(path.visualizations.mean_im)
     counts = path.frame_info.trial_num_frames
     if path.global_f is None and mean.ndim == 4 and counts is not None:
@@ -204,8 +206,11 @@ def _empty_geometry(
 
 
 def _source_scalars(path: PathSummary) -> dict:
-    """Raster SILo's per-source scalars as ``(sources, 1)`` arrays, for the
-    fields every source has; a field only some sources have is an error."""
+    """Raster SILo's per-source scalars as ``(sources, 1)`` arrays.
+
+    Only the fields every source has; a field only some sources have is an
+    error.
+    """
     out = {}
     for name, _, key, dtype in _RASTER_SOURCE_FIELDS:
         values = [getattr(s, name) for s in path.sources]
@@ -221,7 +226,7 @@ def _source_scalars(path: PathSummary) -> dict:
 
 
 def _source_arrays(path: PathSummary) -> dict:
-    """The populated sources' stacked arrays (and raster SILo's fields)."""
+    """Stack the populated sources' arrays (and raster SILo's fields)."""
     out = {
         "profiles": _stack_required_arrays(
             (s.profile for s in path.sources), "Source.profile"
@@ -255,9 +260,12 @@ def _source_arrays(path: PathSummary) -> dict:
 
 
 def _roi_arrays(rois: list) -> dict:
-    """The ROIs' stacked arrays. Without any trace (raster SILo's path
-    without frames writes labels and masks only) ``F`` and ``Fsvd`` are
-    left out; a trace missing for only some ROIs is an error."""
+    """Stack the ROIs' arrays.
+
+    Without any trace (raster SILo's path without frames writes labels and
+    masks only) ``F`` and ``Fsvd`` are left out; a trace missing for only
+    some ROIs is an error.
+    """
     out = {
         "mask": _stack_required_arrays(
             (roi.mask for roi in rois), "UserRoi.mask"
@@ -336,8 +344,11 @@ def _encode_path(path: PathSummary) -> dict:
 
 
 def _write_spots(sources: h5py.Group, spots: dict) -> None:
-    """The spot annotation: its arrays, and ``labels`` and ``settings`` as
-    JSON attributes."""
+    """Write the spot annotation.
+
+    Its arrays as datasets, and ``labels`` and ``settings`` as JSON
+    attributes.
+    """
     group = sources.create_group("spots")
     for key, value in spots.items():
         if key in _SPOT_ATTRS:
@@ -349,8 +360,11 @@ def _write_spots(sources: h5py.Group, spots: dict) -> None:
 
 
 def _write_sources(group: h5py.Group, assembled: dict, path) -> None:
-    """A path's ``sources`` group: the band schema's datasets, then raster
-    SILo's fields that the model has."""
+    """Write a path's ``sources`` group.
+
+    First the band schema's datasets, then raster SILo's fields that the
+    model has.
+    """
     sources = group.create_group("sources")
     spatial = sources.create_group("spatial")
     for key in ("profiles", "coords"):
@@ -452,15 +466,18 @@ def write_summary(summary: ExperimentSummary, path: Union[str, Path]) -> None:
 
 
 def _decoded(value):
-    """An HDF5 attribute as a plain value (bytes decoded)."""
+    """Convert an HDF5 attribute to a plain value (bytes decoded)."""
     if isinstance(value, (bytes, np.bytes_)):
         return value.decode("utf-8", "replace")
     return value
 
 
 def _spots(arrays: Optional[dict], attrs: Optional[dict]) -> Optional[dict]:
-    """The spot annotation: its arrays, plus ``labels`` (list) and
-    ``settings`` (dict) from its JSON attributes; None without it."""
+    """Read the spot annotation; None without it.
+
+    Its arrays, plus ``labels`` (list) and ``settings`` (dict) from its JSON
+    attributes.
+    """
     if arrays is None:
         return None
     out = dict(arrays)

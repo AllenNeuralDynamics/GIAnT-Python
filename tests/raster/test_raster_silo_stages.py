@@ -90,7 +90,7 @@ def fake_load(
     device="cpu",
     dtype=np.float32,
 ):
-    """A trial at the selected pixels: baseline plus sources with events."""
+    """Make a trial at the selected pixels: baseline plus sources with events."""
     name = Path(dat_path).name
     t = int(name.split("TRIAL")[1][:6]) - 1
     d = int(name.split("DMD")[1][0]) - 1
@@ -175,7 +175,7 @@ def make_session(root: Path) -> Path:
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch) -> None:
     """Synthetic localization and loading, in this process."""
     monkeypatch.setattr(trial_mod, "localize_trial", fake_localize)
     monkeypatch.setattr(trial_data_mod, "load_trial", fake_load)
@@ -186,8 +186,10 @@ PARAMS = SiloParams(min_kinetic_score=0.0)
 
 
 def seeds_file(root: Path) -> Path:
-    """The sources as seeds of both paths (zero-based); the plan's own
-    seeding is tested with the plan stage."""
+    """Write the sources as seeds of both paths (zero-based).
+
+    The plan's own seeding is tested with the plan stage.
+    """
     from giant_python.extraction.raster.stage_files import write_seeds
 
     seeds = np.column_stack(
@@ -199,14 +201,14 @@ def seeds_file(root: Path) -> Path:
 
 
 def _seeds(session, root):
-    """The seeds of :func:`seeds_file` per path."""
+    """Read the seeds of :func:`seeds_file` per path."""
     from giant_python.extraction.raster.stage_files import read_seeds
 
     return read_seeds(seeds_file(root), session.n_paths)
 
 
 def _data(path):
-    """The solved arrays of a results file, by subproblem."""
+    """Read the solved arrays of a results file, by subproblem."""
     r = read_results(path)
     return {
         k: {
@@ -228,13 +230,13 @@ def _all_results(session):
 
 
 def _summary(path):
-    """A summary file's datasets (params' times left out)."""
+    """Read a summary file's datasets (params' times left out)."""
     s = load_struct_h5(path)
     s.pop("params", None)
     return s
 
 
-def _equal(a, b):
+def _equal(a, b) -> None:
     """Nested dicts of arrays are equal (NaN equal)."""
     assert a.keys() == b.keys()
     for k in a:
@@ -244,9 +246,11 @@ def _equal(a, b):
             np.testing.assert_array_equal(a[k], b[k])
 
 
-def test_streamed_and_staged_runs_agree(tmp_path, fake):
-    """The streaming driver, one job and three jobs give the same results
-    and summaries; reruns keep finished units."""
+def test_streamed_and_staged_runs_agree(tmp_path, fake) -> None:
+    """The streaming driver, one job and three jobs give the same results and summaries.
+
+    Reruns keep finished units.
+    """
     table = make_session(tmp_path / "streamed")
     seeds = seeds_file(tmp_path)
     report = silo.run_silo(table, PARAMS, EX, seeds_file=seeds)
@@ -325,10 +329,13 @@ def test_streamed_and_staged_runs_agree(tmp_path, fake):
     assert many, "three jobs split a container into ranges"
 
 
-def test_valid_kernel_through_the_run(tmp_path, fake):
-    """One footprint support for the whole run: streamed and staged runs
-    at 5 agree, differ from 3, and record it; a changed support redoes the
-    plan; the stages after the plan refuse files made with another one."""
+def test_valid_kernel_through_the_run(tmp_path, fake) -> None:
+    """One footprint support for the whole run.
+
+    Streamed and staged runs at 5 agree, differ from 3, and record it; a
+    changed support redoes the plan; the stages after the plan refuse files
+    made with another one.
+    """
     import json
     from dataclasses import replace
 
@@ -384,7 +391,7 @@ def test_valid_kernel_through_the_run(tmp_path, fake):
     )
 
 
-def test_settings_change_redoes_units(tmp_path, fake):
+def test_settings_change_redoes_units(tmp_path, fake) -> None:
     """A changed solver setting redoes the solve stage only."""
     s = SiloSession.open(make_session(tmp_path))
     silo.localize(s, PARAMS, EX)
@@ -401,10 +408,12 @@ def test_settings_change_redoes_units(tmp_path, fake):
     assert all(v is not None for v in done.values())
 
 
-def test_inputs_and_stale_results(tmp_path, fake, monkeypatch):
-    """A changed raw file redoes prepare; collect uses only results of the
-    current plan and solve settings; a trial found without data loses its
-    earlier container and results."""
+def test_inputs_and_stale_results(tmp_path, fake, monkeypatch) -> None:
+    """A changed raw file redoes prepare.
+
+    Collect uses only results of the current plan and solve settings; a trial
+    found without data loses its earlier container and results.
+    """
     import os
 
     from giant_python.pipeline.silo_session import NO_DATA
@@ -462,9 +471,11 @@ def test_inputs_and_stale_results(tmp_path, fake, monkeypatch):
             silo_collect.collect(s, other, EX)
 
 
-def test_collect_and_dispatch_without_raw_data(tmp_path, fake):
-    """Dispatch and collect need neither the raw data nor the movies; a
-    short trial is one item of no work."""
+def test_collect_and_dispatch_without_raw_data(tmp_path, fake) -> None:
+    """Dispatch and collect need neither the raw data nor the movies.
+
+    A short trial is one item of no work.
+    """
     import json
     import shutil
 
@@ -495,9 +506,11 @@ def test_collect_and_dispatch_without_raw_data(tmp_path, fake):
     assert frames.tolist() == [FRAMES[0], FRAMES[1], FRAMES[2]]
 
 
-def test_localize_fits_missing_peaks(tmp_path, fake):
-    """Localization files without their peaks (a streaming run stopped
-    before its background fits) get them from silo-localize."""
+def test_localize_fits_missing_peaks(tmp_path, fake) -> None:
+    """Localization files without their peaks get them from silo-localize.
+
+    Such files come from a streaming run stopped before its background fits.
+    """
     from giant_python.extraction.raster.stage_files import localization_attrs
 
     s = SiloSession.open(make_session(tmp_path))
@@ -512,7 +525,7 @@ def test_localize_fits_missing_peaks(tmp_path, fake):
     assert silo.localize(s, PARAMS, EX) == []
 
 
-def test_job_needs_its_container(tmp_path, fake):
+def test_job_needs_its_container(tmp_path, fake) -> None:
     """A job refuses a container other than the one it was made for."""
     s = SiloSession.open(make_session(tmp_path))
     silo.localize(s, PARAMS, EX)
@@ -525,10 +538,12 @@ def test_job_needs_its_container(tmp_path, fake):
         silo_solve.solve_job(job, execution=EX)
 
 
-def test_job_without_valid_kernel_is_matlabs(tmp_path, fake):
-    """A job file written before valid_kernel existed (its params lack the
-    field) solves its containers at MATLAB's 3 x 3, which they were
-    prepared for, not at today's default."""
+def test_job_without_valid_kernel_is_matlabs(tmp_path, fake) -> None:
+    """A job file written before valid_kernel existed solves at MATLAB's 3 x 3.
+
+    Its params lack the field; its containers are solved at MATLAB's 3 x 3,
+    which they were prepared for, not at today's default.
+    """
     import json
     from dataclasses import replace
 
@@ -547,9 +562,11 @@ def test_job_without_valid_kernel_is_matlabs(tmp_path, fake):
     assert results.results
 
 
-def test_trial_without_data_is_skipped(tmp_path, fake, monkeypatch):
-    """A trial whose selected pixels have no sample is marked and left out
-    of the summaries, streamed and staged alike."""
+def test_trial_without_data_is_skipped(tmp_path, fake, monkeypatch) -> None:
+    """A trial whose selected pixels have no sample is marked and left out of the summaries.
+
+    Streamed and staged alike.
+    """
     from giant_python.pipeline.silo_session import NO_DATA
 
     def no_data(dat_path, *args, **kw):
@@ -580,9 +597,8 @@ def test_trial_without_data_is_skipped(tmp_path, fake, monkeypatch):
         assert silo.prepare(s, PARAMS, EX, units=[(1, 1)]) == []
 
 
-def test_seeds_file_replaces_seeding(tmp_path, fake):
-    """Seeds from a file (one-based, MATLAB's thetaf) give the plan's
-    sources."""
+def test_seeds_file_replaces_seeding(tmp_path, fake) -> None:
+    """Seeds from a file (one-based, MATLAB's thetaf) give the plan's sources."""
     from giant_python.extraction.raster.plan import read_plan
     from giant_python.extraction.raster.stage_files import (
         read_seeds,
@@ -602,7 +618,7 @@ def test_seeds_file_replaces_seeding(tmp_path, fake):
     np.testing.assert_array_equal(p.source_cols, [7, 20])
 
 
-def test_cli(tmp_path, fake, capsys):
+def test_cli(tmp_path, fake, capsys) -> None:
     """The commands parse their options and run the stages."""
     assert parse_numbers("1,3-4") == [1, 3, 4]
     assert parse_numbers(None) is None
@@ -680,13 +696,15 @@ def test_cli(tmp_path, fake, capsys):
 class _FakePool:
     """A pool whose tasks finish at a set time on a controlled clock."""
 
-    def __init__(self, now, finish_at):
+    def __init__(self, now, finish_at) -> None:
         """Take the clock and each task's finish time."""
         self.now, self.finish_at, self.futures = now, list(finish_at), []
 
     def submit(self, *args, **kwargs):
-        """A future; finished at once (before the next submit) when its
-        time is None."""
+        """Return a future.
+
+        It is finished at once (before the next submit) when its time is None.
+        """
         import concurrent.futures as cf
 
         f = cf.Future()
@@ -697,11 +715,13 @@ class _FakePool:
         return f
 
 
-def test_solve_span_is_the_last_subproblem_solved(monkeypatch):
-    """A trial's solve span ends when its last subproblem is done: a
-    subproblem solved while the rest are still submitted keeps its own
+def test_solve_span_is_the_last_subproblem_solved(monkeypatch) -> None:
+    """A trial's solve span ends when its last subproblem is done.
+
+    A subproblem solved while the rest are still submitted keeps its own
     time, a trial collected later still ends then, and a trial solved here
-    ends when that solve returns. Controlled clock, set completion order."""
+    ends when that solve returns. Controlled clock, set completion order.
+    """
     import types
 
     from giant_python.extraction.raster import solver as solver_mod
@@ -737,9 +757,11 @@ def test_solve_span_is_the_last_subproblem_solved(monkeypatch):
     assert silo._solve_span(q, 0.0) == (0.7, 0.9)
 
 
-def test_pool_workers_are_spawned_with_their_thread_counts():
-    """Pool workers start a fresh interpreter (not a fork of this one), so
-    the thread variables are set before numpy loads its BLAS."""
+def test_pool_workers_are_spawned_with_their_thread_counts() -> None:
+    """Pool workers start a fresh interpreter (not a fork of this one).
+
+    So the thread variables are set before numpy loads its BLAS.
+    """
     import os
 
     from giant_python.pipeline.silo_session import make_pool

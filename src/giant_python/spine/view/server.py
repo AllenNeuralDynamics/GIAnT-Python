@@ -81,8 +81,7 @@ def route(store: SpineStore, path: str, q: dict):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """Serves the page and the API of ``store`` (set by
-    :func:`make_handler`).
+    """Serves the page and the API of ``store`` (set by :func:`make_handler`).
 
     Every request must name a trusted host (``allowed``, set by
     :func:`make_server`: the loopback names and the bound host at the
@@ -94,10 +93,10 @@ class _Handler(BaseHTTPRequestHandler):
     store: SpineStore
     allowed: frozenset = frozenset()
 
-    def log_message(self, *a):
+    def log_message(self, *a) -> None:
         """Quiet."""
 
-    def _send(self, code: int, body: bytes, ctype: str, headers=None):
+    def _send(self, code: int, body: bytes, ctype: str, headers=None) -> None:
         """Send one response."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -108,12 +107,12 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code: int = 200, headers=None):
+    def _json(self, obj, code: int = 200, headers=None) -> None:
         """Send JSON (non-finite floats as null)."""
         body = json.dumps(json_safe(obj), allow_nan=False).encode()
         self._send(code, body, "application/json", headers)
 
-    def _guard(self, fn):
+    def _guard(self, fn) -> None:
         """Run ``fn`` and answer errors as JSON."""
         try:
             fn()
@@ -127,19 +126,21 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
     def _untrusted_host(self) -> bool:
-        """Whether the request's ``Host`` is not one of ``allowed`` (an
-        empty ``allowed`` trusts every host: a server bound to all
-        interfaces)."""
+        """Whether the request's ``Host`` is not one of ``allowed``.
+
+        An empty ``allowed`` trusts every host: a server bound to all
+        interfaces.
+        """
         if not self.allowed:
             return False
         return self.headers.get("Host", "").lower() not in self.allowed
 
-    def do_GET(self):
+    def do_GET(self) -> None:
         """Route a GET request."""
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
 
-        def go():
+        def go() -> None:
             """Answer it."""
             if self._untrusted_host():
                 self._json({"error": "untrusted Host"}, 403)
@@ -157,9 +158,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._guard(go)
 
     def _cross_origin(self) -> bool:
-        """Whether the request comes from a page of another origin: its
-        ``Origin`` (or ``Referer``) is not ``http://`` and a trusted host
-        (with ``allowed`` empty, not the request's own ``Host``)."""
+        """Whether the request comes from a page of another origin.
+
+        That is, its ``Origin`` (or ``Referer``) is not ``http://`` and a
+        trusted host (with ``allowed`` empty, not the request's own ``Host``).
+        """
         src = self.headers.get("Origin") or self.headers.get("Referer")
         if not src:
             return False
@@ -170,13 +173,15 @@ class _Handler(BaseHTTPRequestHandler):
             return o.netloc.lower() not in self.allowed
         return o.netloc.lower() != self.headers.get("Host", "").lower()
 
-    def do_POST(self):
-        """Set a mark (JSON from a page of this server only: a page of
-        another origin cannot send JSON without a preflight, which this
-        server does not answer, and its Origin is refused)."""
+    def do_POST(self) -> None:
+        """Set a mark (JSON from a page of this server only).
+
+        A page of another origin cannot send JSON without a preflight, which
+        this server does not answer, and its Origin is refused.
+        """
         u = urlparse(self.path)
 
-        def go():
+        def go() -> None:
             """Answer it."""
             if self._untrusted_host():
                 self._json({"error": "untrusted Host"}, 403)
@@ -213,7 +218,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def make_handler(store: SpineStore):
-    """The request handler class serving ``store``."""
+    """Build the request handler class serving ``store``."""
     return type("Handler", (_Handler,), {"store": store})
 
 
@@ -221,7 +226,7 @@ _LOOPBACK = ("127.0.0.1", "localhost", "[::1]")
 
 
 def make_server(store: SpineStore, host="127.0.0.1", port=DEFAULT_PORT):
-    """An HTTP server for ``store`` (not started).
+    """Create an HTTP server for ``store`` (not started).
 
     It answers only requests whose ``Host`` is a loopback name or ``host``
     at the bound port; bound to all interfaces (``0.0.0.0``, ``::``), it
@@ -235,10 +240,12 @@ def make_server(store: SpineStore, host="127.0.0.1", port=DEFAULT_PORT):
 
 
 def allowed_hosts(host: str, port: int) -> frozenset:
-    """The ``Host`` values a server bound to ``host`` and ``port``
-    trusts: the loopback names and ``host``, with the port (and without
+    """Return the ``Host`` values a server bound to ``host`` and ``port`` trusts.
+
+    These are the loopback names and ``host``, with the port (and without
     it at port 80, which browsers leave out); empty (every name) when
-    bound to all interfaces."""
+    bound to all interfaces.
+    """
     if host in ("0.0.0.0", "::", "[::]", ""):
         return frozenset()
     names = {_bracket(h) for h in set(_LOOPBACK) | {host.lower()}}
@@ -255,7 +262,7 @@ class _Server6(ThreadingHTTPServer):
 
 
 def _bracket(host: str) -> str:
-    """An IPv6 literal in brackets, as URLs and Host headers write it."""
+    """Put an IPv6 literal in brackets, as URLs and Host headers write it."""
     host = host.strip("[]")
     return f"[{host}]" if ":" in host else host
 

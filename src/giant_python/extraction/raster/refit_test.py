@@ -257,11 +257,11 @@ def summarize(sources: list[dict], events: list[dict]) -> dict:
     """Medians and quartiles over sources, and the pooled recovery."""
 
     def col(name):
-        """A column of the sources' rows."""
+        """Return a column of the sources' rows."""
         return np.array([s[name] for s in sources], dtype=np.float64)
 
     def q(name, pct):
-        """A percentile of a column, NaN left out."""
+        """Compute a percentile of a column, NaN left out."""
         v = col(name)
         v = v[np.isfinite(v)]
         return float(np.percentile(v, pct)) if v.size else float("nan")
@@ -406,8 +406,10 @@ def refit_test(
 
 
 def fit_baseline_given(truth: RefitTruth, sub: Subproblem, rng) -> np.ndarray:
-    """``given_baseline``: the fit's baseline, before ``truth_baseline``
-    changed it (the true baseline when nothing changed it)."""
+    """``given_baseline``: the fit's baseline, before ``truth_baseline`` changed it.
+
+    It is the true baseline when nothing changed it.
+    """
     return truth.b if truth.b_fit is None else truth.b_fit
 
 
@@ -415,19 +417,21 @@ def scale_error(scale: float):
     """``given_baseline``: the true baseline times ``1 + scale``."""
 
     def given(truth, sub, rng):
-        """The scaled true baseline."""
+        """Return the scaled true baseline."""
         return truth.b * (1 + scale)
 
     return given
 
 
 def drift_error(drift: float):
-    """``given_baseline``: the true baseline times a linear drift from
-    ``1 - drift / 2`` at the first frame to ``1 + drift / 2`` at the
-    last."""
+    """``given_baseline``: the true baseline times a linear drift.
+
+    The drift goes from ``1 - drift / 2`` at the first frame to ``1 + drift / 2``
+    at the last.
+    """
 
     def given(truth, sub, rng):
-        """The drifting true baseline."""
+        """Return the drifting true baseline."""
         n = truth.b.shape[1]
         ramp = np.linspace(-0.5, 0.5, n) if n > 1 else np.zeros(1)
         return truth.b * (1 + drift * ramp)[None, :]
@@ -436,12 +440,14 @@ def drift_error(drift: float):
 
 
 def edge_error(error: float, frames: int):
-    """``given_baseline``: the true baseline times ``1 + error`` in the
-    first and last ``frames`` frames (a trial-edge error; frames in both
-    windows of a short trial are scaled once)."""
+    """``given_baseline``: the true baseline times ``1 + error`` at the trial's edges.
+
+    The edges are the first and last ``frames`` frames (a trial-edge error;
+    frames in both windows of a short trial are scaled once).
+    """
 
     def given(truth, sub, rng):
-        """The true baseline with its ends scaled."""
+        """Return the true baseline with its ends scaled."""
         b = truth.b.copy()
         n = b.shape[1]
         ends = np.zeros(n, dtype=bool)
@@ -462,7 +468,7 @@ def blur_error(sigma: float):
     """
 
     def given(truth, sub, rng):
-        """The blurred true baseline."""
+        """Return the blurred true baseline."""
         rows, cols = sel_coords(sub.sel)
         mask = np.zeros(sub.sel.shape)
         mask[rows, cols] = 1
@@ -488,7 +494,7 @@ def shared_component(rms: float, smooth_frames: int = 5):
     """
 
     def changed(b, sub, rng):
-        """The baseline with the shared component."""
+        """Return the baseline with the shared component."""
         n = b.shape[1]
         noise = rng.standard_normal(n + smooth_frames - 1)
         kern = np.ones(smooth_frames) / smooth_frames

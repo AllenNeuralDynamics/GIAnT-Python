@@ -33,7 +33,7 @@ SOURCES = [(8.0, 9.0), (15.0, 20.0), (12.0, 14.0)]
 
 
 def scene(path: int) -> np.ndarray:
-    """The consensus F0 scene of a path: smooth and positive."""
+    """Build the consensus F0 scene of a path: smooth and positive."""
     rr, cc = np.mgrid[0:H, 0:W].astype(float)
     return 50 + 10 * path + 2 * rr + 0.5 * cc
 
@@ -44,7 +44,7 @@ def trial_scale(t: int) -> float:
 
 
 def footprints() -> np.ndarray:
-    """The sources' footprints ``(sources, rows, cols)``."""
+    """Build the sources' footprints ``(sources, rows, cols)``."""
     rr, cc = np.mgrid[0:H, 0:W].astype(float)
     out = np.zeros((len(SOURCES), H, W))
     for k, (r0, c0) in enumerate(SOURCES):
@@ -55,8 +55,7 @@ def footprints() -> np.ndarray:
 
 
 def trial_image(path: int, t: int) -> np.ndarray:
-    """A trial's registered F0 image (NaN where the shift leaves no
-    data)."""
+    """Build a trial's registered F0 image (NaN where the shift leaves no data)."""
     s = scene(path) * trial_scale(t)
     dr, dc = SHIFTS[t]
     out = np.full((H, W), np.nan)
@@ -70,7 +69,7 @@ def trial_image(path: int, t: int) -> np.ndarray:
 
 
 def consensus_trial(path: int, t: int) -> np.ndarray:
-    """What a trial's image looks like in the consensus frame."""
+    """Show what a trial's image looks like in the consensus frame."""
     out = scene(path) * trial_scale(t)
     dr, dc = SHIFTS[t]
     rr, cc = np.mgrid[0:H, 0:W]
@@ -79,9 +78,11 @@ def consensus_trial(path: int, t: int) -> np.ndarray:
 
 
 def _trial_maps(affine, displacement: bool) -> dict:
-    """The ``frame_info`` trial maps: ``affine`` (default: the shifts
-    ``SHIFTS``), or with ``displacement`` the shifts as a displacement field
-    beside identity affine maps."""
+    """Build the ``frame_info`` trial maps.
+
+    ``affine`` (default: the shifts ``SHIFTS``), or with ``displacement`` the
+    shifts as a displacement field beside identity affine maps.
+    """
     if displacement:
         disp = np.broadcast_to(
             np.asarray(SHIFTS, float)[:, :, None, None], (N_TRIALS, 2, H, W)
@@ -100,8 +101,10 @@ def _trial_maps(affine, displacement: bool) -> dict:
 
 
 def _in_box(images: np.ndarray, box) -> np.ndarray:
-    """``images`` (``(..., H, W)``) with NaN outside ``box`` (rows, cols
-    slices; None keeps every pixel)."""
+    """``images`` (``(..., H, W)``) with NaN outside ``box``.
+
+    ``box`` is rows, cols slices; None keeps every pixel.
+    """
     if box is None:
         return images
     keep = np.zeros((H, W), bool)
@@ -250,7 +253,7 @@ RESULT_ATTRS = {"plan_hash": PLAN_HASH, "solve_science": "science-a"}
 
 
 def write_results(path: Path, subproblems: dict, **attrs) -> None:
-    """A results file with ``subproblems`` (index -> (pixels, info))."""
+    """Write a results file with ``subproblems`` (index -> (pixels, info))."""
     with h5py.File(path, "w") as f:
         for k, v in {**RESULT_ATTRS, "container_hash": "c", **attrs}.items():
             f.attrs[k] = v
@@ -262,8 +265,10 @@ def write_results(path: Path, subproblems: dict, **attrs) -> None:
 
 
 def baseline_record(path: Path) -> str:
-    """The ``network_baseline`` attribute SILo's results record for a
-    baseline file (its identity and network)."""
+    """Build the ``network_baseline`` attribute SILo's results record for a baseline file.
+
+    The attribute holds the file's identity and network.
+    """
     st = Path(path).stat()
     return json.dumps(
         {
@@ -279,9 +284,11 @@ def baseline_record(path: Path) -> str:
 
 
 def make_gain_work(root: Path, gain_of_trial, baselines=None) -> Path:
-    """A minimal 'gain'-mode work folder: a plan per path with the selected
-    pixels, and per trial-path one results file with two overlapping
-    subproblems whose gains are ``gain_of_trial(t)`` and twice that.
+    """Write a minimal 'gain'-mode work folder.
+
+    A plan per path with the selected pixels, and per trial-path one results
+    file with two overlapping subproblems whose gains are ``gain_of_trial(t)``
+    and twice that.
 
     With ``baselines`` (the session's folder) the results record its files
     as the baselines the gains were fitted against.

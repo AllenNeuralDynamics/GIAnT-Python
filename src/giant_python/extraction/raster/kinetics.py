@@ -335,9 +335,10 @@ def mean_snr(
 def source_minutes(
     traces: Sequence[Optional[np.ndarray]], n_sources: int, analyze_hz: float
 ) -> np.ndarray:
-    """Minutes of each source's trace in which the kinetics test looks for
-    events: its frames that were not discarded (not NaN) in the trials with
-    traces (as for :func:`source_kinetics`), at ``analyze_hz``.
+    """Minutes of each source's trace in which the kinetics test looks for events.
+
+    Its frames that were not discarded (not NaN) in the trials with traces (as
+    for :func:`source_kinetics`), at ``analyze_hz``.
 
     Returns
     -------
@@ -358,7 +359,7 @@ def weak_sources(
     min_snr: float = 0.0,
     min_event_rate: float = 0.0,
 ) -> np.ndarray:
-    """Sources whose extracted activity is too weak (the evidence test).
+    """Find sources whose extracted activity is too weak (the evidence test).
 
     A source is weak when its SNR averaged over trials (:func:`mean_snr`) is
     below ``min_snr`` or when the kinetics test found fewer than

@@ -93,7 +93,7 @@ class FrameFormer:
         device="cpu",
         exclusive: bool = False,
         band: int = 256,
-    ):
+    ) -> None:
         """Build the pixel-major slot table and move samples to device."""
         self.layout = layout
         self.device = torch.device(device)
@@ -196,7 +196,7 @@ class FrameFormer:
             )
         return num, den
 
-    def _accumulate_band(self, local, w, used, channels, group, num, den):
+    def _accumulate_band(self, local, w, used, channels, group, num, den) -> None:
         """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
         dev = self.device
         if not used.any():
@@ -262,7 +262,7 @@ class FrameFormer:
         return list(channels)
 
     def shifted_sums(self, times, dt: int, shift_fn, channels=None):
-        """Sums of frames whose samples move by a per-line displacement.
+        """Yield sums of frames whose samples move by a per-line displacement.
 
         Each frame's samples are grouped by the integer displacement
         ``shift_fn`` assigns to their line (as ``slap2FrameSums`` does with
@@ -329,7 +329,7 @@ class PixelFormer(FrameFormer):
     sums, whose fixed order of additions registration keeps.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, **kwargs) -> None:
         """Map every place of the padded line layout to its pixel."""
         super().__init__(*args, **kwargs)
         has = self._pix_flat >= 0
@@ -349,7 +349,7 @@ class PixelFormer(FrameFormer):
         )
 
     def pixel_sums(self, times, dt: int, channels=None, shift_fn=None):
-        """Sums of frames, grouped by the displacement of their samples.
+        """Yield sums of frames, grouped by the displacement of their samples.
 
         Parameters
         ----------
@@ -417,7 +417,7 @@ class PixelFormer(FrameFormer):
         else:
             total.index_add_(1, torch.from_numpy(group).to(self.device), part)
 
-    def _pixel_band(self, local, w, used, channels, group, num, den):
+    def _pixel_band(self, local, w, used, channels, group, num, den) -> None:
         """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
         if not used.any() or self._slot_pix.numel() == 0:
             return

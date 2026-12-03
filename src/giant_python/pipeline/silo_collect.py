@@ -34,7 +34,7 @@ from .silo_solve import solve_science
 
 
 def _results_files(session: SiloSession, d: int, t: int) -> list:
-    """The results files of trial-path ``(d, t)``."""
+    """List the results files of trial-path ``(d, t)``."""
     stem = f"path{d + 1}_trial{t + 1:04d}"
     folder = session.results_dir
     if not folder.exists():
@@ -49,10 +49,12 @@ def _results_files(session: SiloSession, d: int, t: int) -> list:
 def _container_hash(
     session, params, plan_hash, d, t, baseline_dir=None
 ) -> Optional[str]:
-    """The prepare hash of trial-path ``(d, t)`` from its current inputs;
-    None if its raw recording or its network baseline is not here (a
-    collect machine without them: results are then checked against plan
-    and settings only)."""
+    """Compute the prepare hash of trial-path ``(d, t)`` from its current inputs.
+
+    None if its raw recording or its network baseline is not here (a collect
+    machine without them: results are then checked against plan and settings
+    only).
+    """
     from .silo import (
         _baseline_file,
         _prepare_hash,
@@ -81,10 +83,13 @@ def _current(
     science: str,
     container_hash: Optional[str] = None,
 ) -> list:
-    """The results files made from the plan ``plan_hash`` (and, when
-    given, the container ``container_hash``: the trial's current raw data,
-    lines and alignment) with the scientific solve settings ``science``;
-    others are left out, with a warning (they are from earlier runs)."""
+    """Keep the results files made from the plan ``plan_hash``.
+
+    And, when given, from the container ``container_hash`` (the trial's current
+    raw data, lines and alignment), with the scientific solve settings
+    ``science``; others are left out, with a warning (they are from earlier
+    runs).
+    """
     keep, stale = [], []
     for f in files:
         ok = (
@@ -105,7 +110,7 @@ def _current(
 
 
 def _outcome_loader(files: list, solver_params):
-    """A function that assembles a trial from its results files."""
+    """Make a function that assembles a trial from its results files."""
 
     def load():
         """Read the files and assemble the trial."""
@@ -218,9 +223,11 @@ def path_result(
 
 
 def update_trial_table(session: SiloSession, params_matlab: dict) -> None:
-    """Write the trial table's ``source_extraction`` fields as SILo does
-    (``analysis_params``, ``fn_raw``); the rest of the table is left as it
-    is."""
+    """Write the trial table's ``source_extraction`` fields as SILo does.
+
+    The fields are ``analysis_params`` and ``fn_raw``; the rest of the table is
+    left as it is.
+    """
     from .register import _update_trial_table
 
     fn_raw = np.array(
@@ -361,9 +368,11 @@ def collect(
 
 
 def localization_baselines(session: SiloSession) -> dict:
-    """The network baselines the planned paths' trials were localized with
-    (which decided the seeds), keyed ``path<d>_trial<tttt>``; empty with
-    the moving median."""
+    """Collect the network baselines the planned paths' trials were localized with.
+
+    These decided the seeds. Keyed ``path<d>_trial<tttt>``; empty with the
+    moving median.
+    """
     from .silo import check_plan_localizations, localization_baseline
 
     out = {}
@@ -380,8 +389,10 @@ def localization_baselines(session: SiloSession) -> dict:
 
 
 def _baseline_identity(files: list) -> Optional[dict]:
-    """The network baseline recorded in a trial's results files (they are
-    of one container, so they record the same), or None."""
+    """Read the network baseline recorded in a trial's results files, or None.
+
+    The files are of one container, so they record the same.
+    """
     for f in files:
         value = attr(f, "network_baseline")
         if value:
@@ -392,7 +403,7 @@ def _baseline_identity(files: list) -> Optional[dict]:
 
 
 def read_kept(path) -> dict:
-    """Sources per path in an experiment summary (debugging aid)."""
+    """Count sources per path in an experiment summary (debugging aid)."""
     out = {}
     with h5py.File(path, "r") as f:
         for name in f:
