@@ -470,32 +470,48 @@ def test_local_stages_reject_the_results_directory_as_an_archive(
     assert not session.results_dir.exists()
 
 
-@pytest.mark.parametrize("archive", [False, True])
-def test_local_resume_cleans_containers_with_current_results(
-    tmp_path, fake, prepare_in_threads, archive
+def test_local_stages_reject_stage_directories_as_archives(
+    tmp_path, fake, prepare_in_threads, monkeypatch
 ):
-    """Resume removes or archives matching leftovers without solving,
-    and leaves a different container beside a current result alone."""
+    """Aliases of stage directories are rejected before either pool starts."""
     session = _planned(tmp_path / "s")
-    silo.prepare(session, PARAMS, EX)
-    silo_solve.solve_containers(session, PARAMS, EX)
-    result = session.results_file(0, 0)
-    before = result.stat().st_mtime_ns
-    leftover = session.container_file(0, 0)
-    other = session.container_file(0, 1)
-    with h5py.File(other, "a") as f:
-        f.attrs["settings_hash"] = "other"
-    dest = tmp_path / "archive" if archive else None
-    report = silo.stream_local(
-        session, PARAMS, replace(EX, trial_workers=2), save_subproblems=dest
-    )
-    assert len(report) == N_UNITS
-    assert all(r["skipped"] == "up to date" for r in report)
-    assert result.stat().st_mtime_ns == before
+    trial_pool = Mock(side_effect=AssertionError("solver pool started"))
+    monkeypatch.setattr(silo_solve, "trial_pool", trial_pool)
+    ex = replace(EX, trial_workers=2)
+    for folder in (
+        session.results_dir,
+        session.localize_file(0, 0).parent,
+        session.plan_file(0).parent,
+        session.jobs_dir,
+    ):
+        alias = folder / ".." / folder.name
+        with pytest.raises(ValueError, match=rf"{folder.name} directory"):
+            silo.stream_local(session, PARAMS, ex, save_subproblems=alias)
     assert not prepare_in_threads
-    assert not leftover.exists() and other.exists()
-    if dest is not None:
-        assert (dest / leftover.name).is_file()
+    trial_pool.assert_not_called()
+
+
+def test_local_resume_preserves_standalone_containers(
+    tmp_path, fake, prepare_in_threads
+):
+    """A local rerun keeps prepared containers referenced by a solved job."""
+    session = _planned(tmp_path / "s")
+    prepared = silo.prepare(session, PARAMS, EX)
+    (job,) = silo_solve.dispatch(session, PARAMS, 1, EX)
+    silo_solve.solve_job(job, execution=EX)
+    report = silo.run_silo(
+        session.table_path,
+        PARAMS,
+        replace(EX, trial_workers=2),
+        work_dir=session.work_dir,
+        seeds_file=tmp_path / "seeds.h5",
+    )
+    assert len(prepared) == len(report["trials"]) == N_UNITS
+    assert all(r["skipped"] == "up to date" for r in report["trials"])
+    assert not prepare_in_threads
+    assert all(unit["file"].is_file() for unit in prepared)
+    again = silo_solve.solve_job(job, execution=EX)
+    assert all(item is None for item in again["items"].values())
 
 
 def test_local_stages_archive_to_a_directory_named_remove(

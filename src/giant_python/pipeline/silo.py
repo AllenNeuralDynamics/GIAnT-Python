@@ -1857,14 +1857,12 @@ def plan_subproblems(path) -> int:
         return int(f["groups/origin"].shape[0])
 
 
-def _local_units(
-    session, params, execution, paths, baseline_dir, report, archive
-):
+def _local_units(session, params, execution, paths, baseline_dir, report):
     """The trial-paths the local staged run still has to extract, as
     ``(d, t, container hash)`` in path and trial order; those up to date
-    are reported as skipped after any leftover solved container is cleaned up.
+    are reported as skipped.
     """
-    from .silo_solve import _dispose, solve_hash
+    from .silo_solve import solve_hash
 
     options = execution.solver_options()
     units = []
@@ -1887,20 +1885,12 @@ def _local_units(
             base = _extraction_baseline(session, params, d, t, baseline_dir)
             chash = _prepare_hash(session, params, ph, d, t, base)
             rhash = solve_hash(params, options, chash, (0, n_sub))
-            if not execution.overwrite:
-                current = (
-                    _attr(session.results_file(d, t), "settings_hash") == rhash
-                )
-                if current:
-                    container = session.container_file(d, t)
-                    if (
-                        container.is_file()
-                        and _attr(container, "settings_hash") == chash
-                    ):
-                        _dispose(container, archive, remove=archive is None)
-                if current or skip_hash(session.skip_file(d, t)) == chash:
-                    report.append({"unit": (d, t), "skipped": "up to date"})
-                    continue
+            if not execution.overwrite and (
+                _attr(session.results_file(d, t), "settings_hash") == rhash
+                or skip_hash(session.skip_file(d, t)) == chash
+            ):
+                report.append({"unit": (d, t), "skipped": "up to date"})
+                continue
             units.append((d, t, chash))
     return units
 
@@ -1967,13 +1957,27 @@ def stream_local(  # noqa: C901
     archive = (
         None if save_subproblems is None else Path(save_subproblems).resolve()
     )
-    if archive is not None and archive == session.results_dir.resolve():
-        raise ValueError("--save-subproblems cannot use the results directory")
+    if archive is not None:
+        # a container has the name of its trial's results and localization
+        # files: moved into one of the stages' folders it would replace
+        # them (the containers' own folder is fine: they stay where they
+        # are)
+        for folder in (
+            session.results_dir,
+            session.localize_file(0, 0).parent,
+            session.plan_file(0).parent,
+            session.jobs_dir,
+        ):
+            if archive == folder.resolve():
+                raise ValueError(
+                    "--save-subproblems cannot use the "
+                    f"{folder.name} directory"
+                )
     report: list = []
     if paths is None:
         paths = range(session.n_paths)
     todo = _local_units(
-        session, params, execution, list(paths), baseline_dir, report, archive
+        session, params, execution, list(paths), baseline_dir, report
     )
     if not todo:
         return report
