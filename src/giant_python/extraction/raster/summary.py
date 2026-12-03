@@ -510,6 +510,7 @@ def _write_path(  # noqa: C901
     # first pass: frame counts and which trials have sources
     counts = np.zeros(n_trials, dtype=np.int64)
     has_sources = np.zeros(n_trials, bool)
+    has_core = False
     n_analyzed = 0
     n_global = 0
     for t in range(n_trials):
@@ -522,6 +523,7 @@ def _write_path(  # noqa: C901
             if size.trace_shape[-1] != counts[t]:
                 raise ValueError(f"trial {t}: traces and frames differ")
             has_sources[t] = True
+            has_core = has_core or bool(getattr(size, "has_core", False))
             n_analyzed = n_analyzed or size.trace_shape[0]
     total = int(counts.sum())
     n_kept = kept.size
@@ -576,7 +578,10 @@ def _write_path(  # noqa: C901
     rfs = np.full((n_rois, num_channels, total), np.nan)
     temporal = {}
     if write_sources and total and n_analyzed:
-        for key in ("dF_ls", "dF_denoised", "events", "F0"):
+        # F0_core (not in MATLAB's schema): when the trials' results have
+        # core baselines; NaN in a trial whose results have none
+        keys = ("dF_ls", "dF_denoised", "events", "F0")
+        for key in keys + (("F0_core",) if has_core else ()):
             temporal[key] = ew.create(
                 f"{name}/sources/temporal/{key}",
                 (n_kept, num_channels, total),
@@ -641,10 +646,14 @@ def _write_path(  # noqa: C901
                     ("dF_denoised", act.denoised),
                     ("events", act.events),
                     ("F0", act.f0),
+                    ("F0_core", act.f0_core),
                 ):
+                    if key not in temporal:
+                        continue
                     slab = np.full((n, num_channels, n_kept), np.nan)
-                    for c, ch in enumerate(analyzed):
-                        slab[:, ch, :] = arr[c][kept].T
+                    if arr is not None:
+                        for c, ch in enumerate(analyzed):
+                            slab[:, ch, :] = arr[c][kept].T
                     temporal[key][idx] = slab
             if np.size(act.snr) == n_src_all:
                 snr[:, t] = np.asarray(act.snr, dtype=np.float64)[kept]

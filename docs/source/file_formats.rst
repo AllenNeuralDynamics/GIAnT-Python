@@ -261,6 +261,7 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``.
        │   │   ├── dF_denoised              (sources x channels x total frames)
        │   │   ├── events                   (sources x channels x total frames)
        │   │   ├── F0                       (sources x channels x total frames)
+       │   │   ├── F0_core                  (sources x channels x total frames; raster)
        │   │   ├── SNR                      (sources x 1)
        │   │   ├── kinetic_score            (sources x 1; raster)
        │   │   └── kinetic_n_events         (sources x 1; raster)
@@ -1044,6 +1045,17 @@ or Z shifts when unavailable.
      - Baseline estimate used for normalization. BandSILo: based on QR, not the
        transient model. Raster SILo: the source's baseline under its footprint,
        not blanked at discarded frames.
+   * - ``Path{n}/sources/temporal/F0_core``
+     - sources x channels x total frames
+     - numeric
+     - *Raster.* Baseline of the source's core, the 3 x 3 pixels around its
+       footprint's peak pixel in each trial, in footprint units: the baseline
+       summed over the core divided by the footprint's share of it. A trace
+       divided by it is the core's dF/F, which does not depend on the
+       footprint's support (see :doc:`silo`, "dF/F and the footprint's
+       support"); dividing by ``F0`` weights the pixels by the footprint.
+       Not blanked at discarded frames. Absent from summaries of results
+       written before it existed.
    * - ``Path{n}/sources/temporal/SNR``
      - sources x 1
      - numeric

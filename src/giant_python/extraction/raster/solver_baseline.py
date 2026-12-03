@@ -1201,3 +1201,92 @@ def fit_network_gain(
 def source_f0(h: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Footprint-weighted baseline of each source (sources x frames)."""
     return (h.T @ b) / (h * h).sum(0)[:, None]
+
+
+CORE_HALF = 1
+"""Half-width of a source's core (:func:`core_mask`): 1, the 3 x 3 pixels
+around the footprint's peak pixel."""
+
+
+def core_mask(
+    h: np.ndarray, rows: np.ndarray, cols: np.ndarray, half: int = CORE_HALF
+) -> np.ndarray:
+    """Each source's core: the pixels within ``half`` pixels (in row and in
+    column) of its footprint's peak pixel.
+
+    Parameters
+    ----------
+    h : ndarray of shape (pixels, sources)
+        Footprints.
+    rows, cols : ndarray of int, shape (pixels,)
+        The pixels' positions (any common frame).
+    half : int
+        Half-width of the core: 0 is the peak pixel alone, 1 the 3 x 3
+        around it (pixels that are not among ``rows``, ``cols`` are not in
+        it).
+
+    Returns
+    -------
+    ndarray of bool, shape (pixels, sources)
+        No pixel for a source whose footprint is 0 everywhere.
+    """
+    h = np.asarray(h, dtype=np.float64)
+    rows = np.asarray(rows).ravel()
+    cols = np.asarray(cols).ravel()
+    if h.shape[0] != rows.size or rows.size != cols.size:
+        raise ValueError(
+            f"{h.shape[0]} footprint pixels and {rows.size} rows, "
+            f"{cols.size} columns"
+        )
+    if half < 0:
+        raise ValueError("half must not be negative")
+    if h.shape[0] == 0:
+        return np.zeros(h.shape, dtype=bool)
+    peak = np.argmax(h, axis=0)
+    live = h[peak, np.arange(h.shape[1])] > 0
+    near = (np.abs(rows[:, None] - rows[peak][None, :]) <= half) & (
+        np.abs(cols[:, None] - cols[peak][None, :]) <= half
+    )
+    return near & live[None, :]
+
+
+def source_core_f0(
+    h: np.ndarray,
+    b: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    half: int = CORE_HALF,
+) -> np.ndarray:
+    """Baseline of each source's core in footprint units (sources x frames).
+
+    The baseline summed over the core (:func:`core_mask`) divided by the
+    share of the footprint in it, ``sum_C b / sum_C h``. A source's dF in
+    footprint units divided by this is the dF/F of its core, ``sum_C (h dF)
+    / sum_C b``: the flux of the source's activity in the core over the
+    baseline there. Unlike :func:`source_f0`, whose weights are the
+    footprint itself, it does not depend on how far the footprint reaches
+    beyond the core. NaN for a source without a footprint.
+
+    Parameters
+    ----------
+    h : ndarray of shape (pixels, sources)
+        Footprints.
+    b : ndarray of shape (pixels, frames)
+        Baseline.
+    rows, cols : ndarray of int, shape (pixels,)
+        The pixels' positions.
+    half : int
+        Half-width of the core (default 1: 3 x 3 pixels).
+
+    Returns
+    -------
+    ndarray of shape (sources, frames)
+    """
+    m = core_mask(h, rows, cols, half)
+    h = np.asarray(h, dtype=np.float64)
+    w = np.where(m, h, 0.0).sum(0)
+    num = m.T.astype(np.float64) @ np.asarray(b, dtype=np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = num / w[:, None]
+    out[~(w > 0)] = np.nan
+    return out

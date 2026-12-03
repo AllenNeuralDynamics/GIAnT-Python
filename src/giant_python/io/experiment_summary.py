@@ -41,7 +41,7 @@ from ..models.experiment_summary import (
 )
 from .hdf5 import load_struct_h5, write_dict_to_h5group
 
-_TEMPORAL_KEYS = ("dF_ls", "dF_denoised", "events", "F0", "SNR")
+_TEMPORAL_KEYS = ("dF_ls", "dF_denoised", "events", "F0", "F0_core", "SNR")
 _SOURCE_KEYS = ("profiles", "coords", *_TEMPORAL_KEYS)
 # raster SILo's per-source scalars: (model field, group, dataset, dtype)
 _RASTER_SOURCE_FIELDS = (
@@ -86,6 +86,7 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
             df_denoised=_row(assembled, "dF_denoised", j),
             events=_row(assembled, "events", j),
             f0=_row(assembled, "F0", j),
+            f0_core=_row(assembled, "F0_core", j),
             snr=assembled["SNR"][j, 0] if "SNR" in assembled else None,
             kinetic_score=_scalar(assembled, "kinetic_score", j, float),
             kinetic_n_events=_scalar(assembled, "kinetic_n_events", j, int),
@@ -250,6 +251,16 @@ def _source_arrays(path: PathSummary) -> dict:
             (getattr(s, field) for s in path.sources),
             out["dF_ls"],
             f"Source.{field}",
+        )
+    # raster SILo's core baseline: for every source or none
+    cores = [s.f0_core for s in path.sources]
+    if any(c is not None for c in cores):
+        if not all(c is not None for c in cores):
+            raise ValueError(
+                "Source.f0_core must be set for every source or none"
+            )
+        out["F0_core"] = _stack_optional_arrays(
+            cores, out["F0"], "Source.f0_core"
         )
     return out
 
@@ -481,7 +492,8 @@ def read_summary(path: Union[str, Path]) -> ExperimentSummary:
     axial motion estimate), ``user_rois`` (no annotations), the sources and
     ``act_im_peaks`` (no kept source), ``SNR``, ``global_f`` (no frames).
     Raster SILo's own fields are read into the model's optional attributes
-    (``Source.kinetic_score``, ``kinetic_n_events``, ``spot_id``;
+    (``Source.f0_core``, ``kinetic_score``, ``kinetic_n_events``,
+    ``spot_id``;
     ``PathSummary.rejected`` and ``spots``; ``Visualizations.f0_im``; the
     ``trial_alignment_*`` maps in ``FrameInfo``; the root attributes in
     ``ExperimentSummary.attrs``).

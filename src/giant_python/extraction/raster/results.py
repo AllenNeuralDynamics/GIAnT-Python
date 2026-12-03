@@ -31,6 +31,10 @@ File layout (HDF5, row-major, zero-based indices)::
     /subproblems/<k>/f0_image   (channels, pixels) the final baseline
                             averaged over the trial's kept frames, when
                             the run makes F0 images (``f0_im_trim_s``)
+    /subproblems/<k>/f0_core    (channels, sources, frames) each source's
+                            core baseline in footprint units
+                            (``SubproblemResult.f0_core``); absent in
+                            files written before it existed
     /subproblems/<k>        attribute info (JSON: each fit's iterations,
                             loss, convergence and seconds)
 """
@@ -205,6 +209,8 @@ def write_results(
                 g["snr"] = np.asarray(r.snr)
                 if r.f0_image is not None:
                     g["f0_image"] = np.asarray(r.f0_image, np.float64)
+                if r.f0_core is not None:
+                    g["f0_core"] = np.asarray(r.f0_core)
                 g.attrs["info"] = json.dumps(
                     r.info, sort_keys=True, default=_json_default
                 )
@@ -286,6 +292,7 @@ def read_results(path, data: bool = True) -> ResultsFile:
                     snr=g["snr"][()],
                     info=json.loads(g.attrs["info"]),
                     f0_image=(g["f0_image"][()] if "f0_image" in g else None),
+                    f0_core=(g["f0_core"][()] if "f0_core" in g else None),
                 ),
             )
         return ResultsFile(record=record, results=results, attrs=attrs)
@@ -406,11 +413,15 @@ class TrialShape:
         ``(channels, frames)`` of its sources' traces; None when the trial
         has no activity (not extracted, or no subproblems), as
         :func:`trial_outcome`'s ``activity``.
+    has_core : bool
+        Whether its activity has core baselines (``f0_core``; results
+        written before they existed have none).
     """
 
     n_frames: int
     n_global: int
     trace_shape: Optional[tuple] = None
+    has_core: bool = False
 
     @classmethod
     def of(cls, outcome: TrialOutcome) -> "TrialShape":
@@ -424,6 +435,7 @@ class TrialShape:
                 if act is None
                 else (int(act.ls.shape[0]), int(act.ls.shape[-1]))
             ),
+            has_core=act is not None and act.f0_core is not None,
         )
 
 
@@ -431,7 +443,7 @@ _RECORD = ("frame_lines", "discard", "global_f", "roi_f", "roi_fsvd")
 """The record's datasets (``/trial``) that :func:`read_results` reads."""
 _RESULT = ("footprints", "events", "ls", "f0", "snr")
 """A subproblem's datasets that :func:`read_results` reads, besides its
-placement and its optional ``f0_image``."""
+placement and its optional ``f0_image`` and ``f0_core``."""
 
 
 @dataclass
@@ -454,6 +466,8 @@ class _Layout:
     channels_frames : tuple or None
         ``(channels, frames)`` of the trial's traces; None when the trial
         has no activity.
+    has_core : bool
+        Whether every subproblem has core baselines (``f0_core``).
     """
 
     attrs: dict
@@ -461,6 +475,7 @@ class _Layout:
     files: list
     sources: dict
     channels_frames: Optional[tuple] = None
+    has_core: bool = False
 
 
 def _scan_file(f) -> Optional[tuple]:
@@ -477,9 +492,8 @@ def _scan_file(f) -> Optional[tuple]:
         for k in f["subproblems/index"][()]:
             g = f[f"subproblems/{int(k)}"]
             shapes = {n: g[n].shape for n in _RESULT}
-            shapes["f0_image"] = (
-                g["f0_image"].shape if "f0_image" in g else None
-            )
+            for opt in ("f0_image", "f0_core"):
+                shapes[opt] = g[opt].shape if opt in g else None
             json.loads(g.attrs["info"])
             subs[int(k)] = (g["pixels"][()], g["sources"][()], shapes)
     except (KeyError, TypeError, ValueError):
@@ -547,6 +561,7 @@ def _layout(paths: Sequence, stack: ExitStack) -> Optional[_Layout]:
     out.channels_frames = _check_entries(first, entries, out.record)
     if out.channels_frames is None:
         return None
+    out.has_core = all(e[2]["f0_core"] is not None for e in entries)
     for i, f in enumerate(handles):
         out.files.append((f, [k for k in range(n_sub) if where[k] == i]))
     out.sources = {k: entries[k][1] for k in range(n_sub)}
@@ -587,9 +602,12 @@ def _check_entries(first: dict, entries: list, record: dict):
     if any(len(shapes["footprints"]) != 2 for _, _, shapes in entries):
         return None
     with_image = all(e[2]["f0_image"] is not None for e in entries)
+    with_core = all(e[2]["f0_core"] is not None for e in entries)
     for pixels, sources, shapes in entries:
         if not (_integers(pixels) and _integers(sources)):
             return None
+        if not with_core:  # assemble_results checks core baselines only
+            shapes = {**shapes, "f0_core": None}  # when every one has them
         check_result(pixels, sources, shapes, n_pixels, n_sources, (n_ch, n_t))
         if with_image:
             check_f0_image(shapes["f0_image"], n_ch, shapes["footprints"][0])
@@ -650,6 +668,7 @@ def trial_shape(
         n_frames=int(np.prod(rec["frame_lines"])),
         n_global=int(rec["global_f"][0]),
         trace_shape=layout.channels_frames,
+        has_core=layout.channels_frames is not None and layout.has_core,
     )
 
 
@@ -750,11 +769,12 @@ def _same(a: tuple, b: tuple) -> bool:
     are equal: placement and results (NaN equal)."""
     if not (np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])):
         return False
-    fa, fb = a[2].f0_image, b[2].f0_image
-    if (fa is None) != (fb is None) or (
-        fa is not None and not np.array_equal(fa, fb, equal_nan=True)
-    ):
-        return False
+    for name in ("f0_image", "f0_core"):
+        fa, fb = getattr(a[2], name), getattr(b[2], name)
+        if (fa is None) != (fb is None) or (
+            fa is not None and not np.array_equal(fa, fb, equal_nan=True)
+        ):
+            return False
     return all(
         np.array_equal(getattr(a[2], n), getattr(b[2], n), equal_nan=True)
         for n in ("footprints", "events", "ls", "f0", "snr")
