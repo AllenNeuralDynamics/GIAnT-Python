@@ -423,7 +423,8 @@ def sources_from_seeds(
     Parameters
     ----------
     seeds : ndarray of shape (n, 4)
-        ``[amplitude, row, col, sigma]`` (zero-based).
+        ``[amplitude, row, col, sigma]`` (zero-based); for WMF seeds the
+        first column is the matched-filter score and the last is NaN.
     shape : tuple of int
         ``(rows, cols)`` of the consensus frame.
 

@@ -767,7 +767,9 @@ def _valid_trials(corr, act_aligned, max_corr_thresh):
 def combined_activity_image(
     act_aligned: np.ndarray, nan_thresh: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The image sources are seeded in, from aligned activity images.
+    """The combined activity image, from aligned activity images (the
+    image the Gaussian seeding works in; WMF seeds from the aligned trials
+    themselves).
 
     The mean over the trials (NaN where any is NaN), scaled so that its
     maximum is between 10 and 100, minus its 5 x 5 NaN-median.

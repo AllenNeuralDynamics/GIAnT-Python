@@ -75,6 +75,17 @@ def find_sources_wmf(
     act_t = np.asarray(act_t)
     if act_t.ndim != 3:
         raise ValueError("act_t must have shape (trials, rows, columns)")
+    # a NaN threshold compares false everywhere and would silently switch
+    # a test off; only wmf_deblend_th may be infinite (no deblending)
+    given = dict(
+        wmf_peak_th=wmf_peak_th,
+        wmf_dip=wmf_dip,
+        wmf_deblend_th=wmf_deblend_th,
+        nan_thresh=nan_thresh,
+    )
+    for name, value in given.items():
+        if not value >= 0:
+            raise ValueError(f"{name} must be nonnegative, not {value!r}")
     shape = act_t.shape[1:]
     mask = (
         np.zeros(shape, dtype=bool)

@@ -354,6 +354,22 @@ def test_matches_matlab_reference(case):
             )
 
 
+@pytest.mark.parametrize(
+    "name", ["wmf_peak_th", "wmf_dip", "wmf_deblend_th", "nan_thresh"]
+)
+def test_nan_thresholds_are_refused(name):
+    """A NaN threshold would silently switch its test off (every
+    comparison with it is false); it is refused, and an infinite
+    deblending threshold is still taken."""
+    kw = dict(
+        wmf_peak_th=3.0, wmf_dip=3.0, wmf_deblend_th=np.inf, nan_thresh=0.33
+    )
+    act = np.random.default_rng(0).normal(size=(4, 16, 16))
+    find_sources_wmf(act, **kw)
+    with pytest.raises(ValueError, match=name):
+        find_sources_wmf(act, **dict(kw, **{name: np.nan}))
+
+
 def test_checkpoint_comparator_explains_compact_fixture():
     """The full audit tells callers how to obtain missing checkpoints."""
     with h5py.File(_FIXTURE) as f:
