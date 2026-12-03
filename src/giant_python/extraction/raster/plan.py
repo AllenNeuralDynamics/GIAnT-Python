@@ -11,7 +11,8 @@ and of the grouping at the top of ``extractTrial.m``:
 2. valid trials are those whose mean image matches the template and whose
    activity image covers enough pixels; their aligned activity images are
    averaged into the combined activity image, minus its local median;
-3. sources are seeded in it and each gets a disk of selected pixels
+3. sources are seeded in the combined image or by whitened matched
+   filtering of the aligned trials, and each gets a disk of selected pixels
    (:mod:`~giant_python.extraction.raster.seeding`);
 4. sources whose zones touch are grouped into subproblems
    (:func:`group_sources`), which are the same in every trial.
@@ -48,6 +49,7 @@ from .alignment import (
     align_trials_affine,
     align_trials_patchwise,
     mask_to_consensus,
+    matlab_round,
     warp_trial_image,
 )
 from .localization import nanmedfilt2
@@ -62,6 +64,7 @@ from .seeding import (
 )
 from .solver_setup import Subproblem
 from .trial_data import RigidShift
+from .wmf import find_sources_wmf
 
 ALIGNMENT_MODES = ("rigid", "affine", "patchwise")
 PLAN_FORMAT = "giant-python extraction plan"
@@ -94,7 +97,13 @@ class PlanParams:
     align_patch_px : float
         Imaged pixels per patch of the patchwise field (``alignPatchPx``).
     peak_method : str
-        ``"getactimpeaks"``; ``"wmf"`` is not ported yet (``peakMethod``).
+        ``"getactimpeaks"`` fits Gaussian peaks in the combined image.
+        ``"wmf"`` uses whitened matched filtering of the aligned activity
+        images when at least four valid trials have data (``peakMethod``).
+    wmf_peak_th, wmf_dip, wmf_deblend_th : float
+        Minimum matched-filter peak, intervening dip and residual peak in
+        robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Positive
+        infinity skips the deblending fit.
     seed_fit : str
         ``"local"`` (the default: local Gaussian fits run to convergence,
         seconds per path) or ``"matlab"`` (MATLAB's capped joint fits). See
@@ -155,6 +164,9 @@ class PlanParams:
     valid_kernel: int = 5
     min_source_pixels: int = 5
     warp_interp: str = "linear"
+    wmf_peak_th: float = 3.0
+    wmf_dip: float = 3.0
+    wmf_deblend_th: float = 8.0
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -196,6 +208,13 @@ class PlanParams:
 
     def _check_acceptance(self) -> None:
         """Validate the seed threshold's settings."""
+        for name in ("wmf_peak_th", "wmf_dip"):
+            if not 0 <= getattr(self, name) < math.inf:
+                raise ValueError(f"{name} must be finite and nonnegative")
+            object.__setattr__(self, name, float(getattr(self, name)))
+        if not self.wmf_deblend_th >= 0:
+            raise ValueError("wmf_deblend_th must be nonnegative")
+        object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
         if self.seed_acceptance not in SEED_ACCEPTANCE:
             raise ValueError(
                 f"seed_acceptance must be one of {SEED_ACCEPTANCE}, "
@@ -511,18 +530,22 @@ class ExtractionPlan:
     mean_im : ndarray of shape (H, W, C)
         Mean of the valid trials' aligned mean images, NaN ignored.
     act_im : ndarray of shape (H, W)
-        The combined activity image the sources were seeded in: the valid
-        trials' mean, scaled, minus its 5 x 5 NaN-median.
+        The combined activity image (the scaled mean of the valid trials'
+        activity images, minus its 5 x 5 NaN-median). Gaussian seeding uses
+        this image, including on WMF fallback. WMF filters the aligned trials.
     soma_mask : ndarray of bool, shape (H, W)
         Pixels in which no source was seeded.
     px_always_valid : ndarray of bool, shape (H, W)
         Pixels imaged in enough of the valid trials.
     seeds : ndarray of shape (n_seeds, 4)
-        ``[amplitude, row, col, sigma]`` of every seed (MATLAB's ``thetaf``).
+        ``[value, row, col, sigma]`` of every seed. WMF stores the filtered
+        peak value and NaN for the Gaussian width.
     source_rows, source_cols : ndarray of int, shape (N,)
         The sources' pixels.
     source_values : ndarray of shape (N,)
-        The sources' seed amplitudes (``sources.V``).
+        The sources' seed values (``sources.V``). Gaussian seeding stores
+        fitted amplitudes, including on fallback. WMF stores matched-filter
+        scores of the peaks or deblending residual peaks.
     sel : ndarray of bool, shape (H, W)
         The selected pixels (the union over the sources).
     source_pixels : list of ndarray of int
@@ -744,7 +767,9 @@ def _valid_trials(corr, act_aligned, max_corr_thresh):
 def combined_activity_image(
     act_aligned: np.ndarray, nan_thresh: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The image sources are seeded in, from aligned activity images.
+    """The combined activity image, from aligned activity images (the
+    image the Gaussian seeding works in; WMF seeds from the aligned trials
+    themselves).
 
     The mean over the trials (NaN where any is NaN), scaled so that its
     maximum is between 10 and 100, minus its 5 x 5 NaN-median.
@@ -993,6 +1018,33 @@ def _nanmean0(stack: np.ndarray) -> np.ndarray:
         return np.where(count > 0, total / count, np.nan)
 
 
+def _wmf_plan_seeds(act_valid, p, soma, seed_info):
+    """Seed the imaged trials with WMF or return None for the fallback."""
+    imaged = np.isfinite(act_valid).any(axis=(1, 2))
+    fallback = np.count_nonzero(imaged) < 4
+    if seed_info is not None:
+        seed_info["wmf_fallback"] = fallback
+    if fallback:
+        return None
+    rc, info = find_sources_wmf(
+        act_valid,
+        p.wmf_peak_th,
+        p.wmf_dip,
+        p.wmf_deblend_th,
+        p.nan_thresh,
+        exclude_mask=soma,
+    )
+    # SILo checks the rounded fitted positions against somaMask once more.
+    rows, cols = (matlab_round(rc + 1).astype(np.intp) - 1).T
+    keep = ~soma[rows, cols]
+    rc = rc[keep]
+    for name in ("value", "n_trials", "added"):
+        info[name] = info[name][keep]
+    if seed_info is not None:
+        seed_info.update(info)
+    return np.column_stack((info["value"], rc, np.full(len(rc), np.nan)))
+
+
 def plan_path(  # noqa: C901
     trials: Sequence[TrialImages | None],
     soma_mask: np.ndarray | None = None,
@@ -1031,8 +1083,10 @@ def plan_path(  # noqa: C901
         If given, it receives the intermediates that the plan does not
         keep: ``med_im``, ``nan_frac``, the sources before pruning
         (``rows``, ``cols``, ``values``, ``pixels``, ``keep_sources``), the
-        seeding's threshold (``seed_info``; with ``seed_acceptance="null"``
-        also the combined null, ``null_im``) and, for a refined alignment,
+        seeding diagnostics (``seed_info``; WMF records ``wmf_fallback`` and
+        the images and per-seed diagnostics of :func:`find_sources_wmf`
+        when used), the combined null (``null_im``) when used, and, for a
+        refined alignment,
         ``alignment_info``
         (:class:`~giant_python.extraction.raster.alignment.AlignmentInfo`).
     seeds : ndarray of shape (n, 4), optional
@@ -1056,15 +1110,9 @@ def plan_path(  # noqa: C901
     ------
     ValueError
         If no trial is kept.
-    NotImplementedError
-        For WMF seeding (not ported).
     """
     p = params or PlanParams()
     workers = check_workers(workers)
-    if seeds is None and p.peak_method != "getactimpeaks":
-        raise NotImplementedError(
-            "WMF seeding (findSourcesWMF) is not ported yet"
-        )
     keep = np.array([t is not None for t in trials], dtype=bool)
     if keep_trials is not None:
         keep &= np.asarray(keep_trials, dtype=bool).ravel()
@@ -1125,33 +1173,33 @@ def plan_path(  # noqa: C901
         )
         del grid
 
-    act_im, med_im, nan_frac = combined_activity_image(
-        act_aligned[valid], p.nan_thresh
-    )
+    act_valid = act_aligned[valid]
+    act_im, med_im, nan_frac = combined_activity_image(act_valid, p.nan_thresh)
     soma = _soma_canvas(soma_mask, shape, warp, soma_mask_trial)
-    seed_info: dict = {}
+    seed_info = {} if details is not None else None
+    if seeds is None and p.peak_method == "wmf":
+        seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
     if seeds is None and valid.size == 0:
         # no valid trial: the combined image is empty, so are the seeds
         # (the image threshold's result, without a null to combine)
         seeds = np.zeros((0, 4))
+    null_im = None
+    if seeds is None and p.seed_acceptance != "image":
+        null_im = combined_null_image(
+            _aligned_nulls(trials, valid, warp, shape, refined, p.warp_interp),
+            act_valid,
+            p.nan_thresh,
+        )
+        if details is not None:
+            details["null_im"] = null_im
+    del act_valid
     if seeds is None:
-        null_im = None
-        if p.seed_acceptance != "image":
-            null_im = combined_null_image(
-                _aligned_nulls(
-                    trials, valid, warp, shape, refined, p.warp_interp
-                ),
-                act_aligned[valid],
-                p.nan_thresh,
-            )
-            if details is not None:
-                details["null_im"] = null_im
         seeds = seed_sources(
             act_im,
             p.peak_th,
             soma,
             p.min_peak_distance,
-            p.peak_method,
+            "getactimpeaks",
             p.seed_fit,
             p.seed_merge_px,
             acceptance=p.seed_acceptance,
@@ -1299,7 +1347,12 @@ def write_plan(
         g = f if mode == "w" else f.create_group(group)
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
-        g.attrs["params"] = json.dumps(asdict(plan.params))
+        params = asdict(plan.params)
+        if plan.params.peak_method != "wmf":
+            del params["wmf_peak_th"]
+            del params["wmf_dip"]
+            del params["wmf_deblend_th"]
+        g.attrs["params"] = json.dumps(params)
         g.attrs["corr_thresh"] = plan.corr_thresh
         a = g.create_group("alignment")
         a["keep_trials"] = plan.keep_trials.astype(np.uint8)

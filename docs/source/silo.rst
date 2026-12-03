@@ -8,8 +8,10 @@ same files: ``source_extraction/experiment_summary.h5``,
 ``source_extraction`` group, in MATLAB's schema (names, sizes as MATLAB's
 ``h5read`` sees them, classes, ``/row_major = 0``). MATLAB's algorithm is the
 default (moving-median localization, the fitted baseline,
-``getActImPeaks`` seeding, the kinetics test), with these differences: the
-trials are aligned with patchwise displacement fields
+``getActImPeaks`` seeding, the kinetics test). The alternative
+``peak_method='wmf'`` seeds sources from the aligned trial images with
+MATLAB's whitened matched filter. By default the trials are aligned with
+patchwise displacement fields
 (``inter_trial_alignment='patchwise'``, an option of GIAnT-MATLAB main whose
 default is ``'rigid'``); the solver's fits run to convergence, and by default
 the footprint fit holds its variance term at its start (the solver's
@@ -80,8 +82,21 @@ and ``interTrialAlignment = 'patchwise'``), and a run with ``--set footprint_var
 --set variance_mode=freshness --set snr_mode=diagonal --set warp_interp=linear
 --valid-kernel 3 --alignment rigid`` has MATLAB's fields exactly.
 
-Two seeding options are not MATLAB's (both on by default since the user's
-decision of 2026-11-26):
+With ``--set peak_method=wmf``, the plan uses GIAnT-MATLAB's
+``findSourcesWMF`` when at least four valid trials have imaged activity
+pixels. It estimates a source shape and noise autocorrelation from the
+aligned activity images, then finds whitened matched-filter maxima above
+``wmf_peak_th`` (default 3). Nearby maxima need a dip of ``wmf_dip``
+(3) in the full image and of that value divided by √2 in both alternating
+trial halves. Residual peaks can add seeds when they reach the larger of
+``wmf_deblend_th`` (8) and ``wmf_peak_th`` and reproduce in both halves.
+Positive infinity skips the deblending fit.
+WMF accepts pixels missing from at most ``nan_thresh`` of valid trials and
+excludes somata. With fewer than four imaged valid trials, the plan uses
+``getactimpeaks`` and its configured Gaussian seed settings.
+
+Two Gaussian seeding options are not MATLAB's (both on by default since
+the user's decision of 2026-11-26):
 
 * ``seed_fit='local'`` runs the Gaussian fits of the seeding and of the
   per-trial peaks locally: each Gaussian only within 10 pixels of where it
@@ -158,8 +173,9 @@ are off with either baseline:
   3 x 3 neighbourhood of its pixel in the combined image, in the robust
   SDs the threshold counts
   (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
-  seeds are kept whatever their evidence. The null seed thresholds do not
-  count in those units: with them the test judges every source. ``min_source_event_rate`` is 2
+  seeds are kept whatever their evidence. With the null seed thresholds or
+  ``peak_method='wmf'``, the test judges every source, including on a path
+  that used the four-trial fallback. ``min_source_event_rate`` is 2
   by default with the network baseline (0, off, with the moving median);
   ``min_source_snr`` is off with both.
 
@@ -656,7 +672,7 @@ Differences from MATLAB
 * The patchwise alignment's patches are k-means clusters drawn with numpy's
   generator, not MATLAB's, so they differ from MATLAB's; given MATLAB's
   patches the fit agrees with MATLAB's to rounding (1e-12 px on 780125).
-* Not ported: WMF seeding, recordings other
+* Not ported: recordings other
   than SLAP2, the ROI-drawing GUI and the import of post-acquisition
   annotations (an existing ``annotations.h5`` is read).
 
