@@ -183,7 +183,7 @@ def _shorth_center(vals: np.ndarray) -> float | None:
         return None
     s = np.sort(vals)
     m = max(n // 2, 1)
-    idx = int(np.argmin(s[m:] - s[:-m]))
+    idx = int(np.argmin(s[m - 1 :] - s[: n - m + 1]))
     return float(np.median(s[idx : idx + m]))
 
 

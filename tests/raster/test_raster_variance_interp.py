@@ -497,3 +497,22 @@ def test_apply_trial_sd_finv_and_discard_masked_read_varfac(tmp_path):
     np.testing.assert_allclose(
         trial_spike.finv[0] / trial_spike.finv[0, 0], [1.0, 2.0, 1.5]
     )
+
+
+def test_shorth_center_exact_m_window_and_final_window():
+    """_shorth_center scores exact m-element windows including the final
+    window."""
+    from giant_python.extraction.raster.solver_baseline import _shorth_center
+
+    low = np.array(
+        [0.0 + 0.01 * k for k in range(8)]
+        + [100.0 + 0.001 * k for k in range(7)]
+        + [101.0]
+    )
+    assert np.isclose(_shorth_center(low), 0.035)
+    high = np.array(
+        [0.0]
+        + [0.5 + 0.001 * k for k in range(7)]
+        + [200.0 + 0.0001 * k for k in range(8)]
+    )
+    assert np.isclose(_shorth_center(high), 200.00035)
