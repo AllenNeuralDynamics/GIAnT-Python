@@ -520,7 +520,7 @@ function mutate(fn) {
 }
 function changed() {
   rev++;
-  pendingState = JSON.stringify({ state, session_id: M.session_id });
+  pendingState = structuredClone(state);
   setStatus('saving…');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 350);
@@ -532,14 +532,17 @@ function save(keepalive = false) {
   if (savedRev === rev) return Promise.resolve(true);
   const sent = rev;
   saving = getJSON('/api/state', { method: 'POST', keepalive, headers: { 'Content-Type': 'application/json' },
-    body: pendingState }).then((r) => {
+    body: JSON.stringify({ state: pendingState, session_id: M.session_id, state_revision: M.state_revision }) }).then((r) => {
+    M.state_revision = r.state_revision;
     savedRev = sent;
     if (sent !== rev) return true;
     r.soma.forEach((s, d) => { M.paths[d].soma = s; });
-    // labels may have been made unique or fitted to their kind
-    r.state.paths.forEach((pp, d) => pp.rois.forEach((roi, i) => { if (state.paths[d].rois[i]) state.paths[d].rois[i].label = roi.label; }));
+    r.state.paths.forEach((pp, d) => pp.rois.forEach(({label, kind}, i) => {
+      const roi = state.paths[d].rois[i];
+      if (roi) Object.assign(roi, {label, kind});
+    }));
     setStatus(`saved ${r.saved} · ${r.file}`);
-    renderRois(); drawTimeline(); renderTrial();
+    renderRois(); drawTimeline(); renderTrial(); paint();
     return true;
   }).catch((e) => {
     if (sent === rev) setStatus(`not saved: ${e.message || e}`, true);

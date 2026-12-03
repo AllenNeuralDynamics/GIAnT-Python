@@ -23,10 +23,10 @@ at those pixels, shape in ``X-Shape``; ``path`` and trials one-based);
 image's trials that imaged it, 255 = all); ``/api/traces?path=&trial=``
 (JSON); ``/api/browse?dir=&find=1`` (a
 folder's subfolders and trial tables, for the Open dialog); POST
-``/api/state`` (JSON ``{"state": ...}``; answers the cleaned state and each
-path's soma brightness), ``/api/open`` (``{"table": path}``; answers the
-new session's meta) and ``/api/close``. Each POST includes the session ID
-from ``/api/meta``.
+``/api/state`` (JSON state and its revision; answers the new revision,
+cleaned state and each path's soma brightness), ``/api/open``
+(``{"table": path}``; answers the new session's meta) and ``/api/close``.
+Each POST includes the session ID from ``/api/meta``.
 
 ``giant annotate-raster`` without a table starts with the Open dialog, and
 the page's Open button switches sessions, so that several acquisitions can
@@ -214,6 +214,7 @@ class AnnotatorStore:
         self.state, self.reserved_labels = _read_state_and_labels(
             self.file, session
         )
+        self.state_revision = 0
         self.saved = ""
         self._lock = threading.Lock()
 
@@ -266,6 +267,7 @@ class AnnotatorStore:
             "paths": paths,
             "reserved_labels": self.reserved_labels,
             "state": self.state,
+            "state_revision": self.state_revision,
         }
 
     def image(self, d: int, kind: str, q: dict) -> np.ndarray:
@@ -357,7 +359,7 @@ class AnnotatorStore:
         Returns
         -------
         dict
-            ``state`` (cleaned), ``saved`` (time) and ``soma`` per path.
+            The cleaned state, its revision, save time and soma brightness.
         """
         s = self.session
         state = clean_state(
@@ -369,9 +371,11 @@ class AnnotatorStore:
         with self._lock:
             write_annotations(self.file, s, state)
             self.state = state
+            self.state_revision += 1
             self.saved = time.strftime("%H:%M:%S")
         return {
             "state": state,
+            "state_revision": self.state_revision,
             "saved": self.saved,
             "file": str(self.file),
             "soma": [self.soma(d) for d in range(s.n_paths)],
@@ -575,7 +579,16 @@ class _Handler(_BaseHandler):
                 elif u.path == "/api/close":
                     result = self.hub.close()
                 else:
-                    result = self.hub.need().set_state(body.get("state"))
+                    store = self.hub.need()
+                    if body.get("state_revision") != store.state_revision:
+                        code = 409
+                        result = {
+                            "error": "Another tab changed this session. "
+                            "Reload this page.",
+                            "state_revision": store.state_revision,
+                        }
+                    else:
+                        result = store.set_state(body.get("state"))
             self._json(result, code)
 
         self._guard(go)

@@ -404,7 +404,11 @@ def test_server_serves_the_page_and_saves(session):
         assert len(traces["motion_r"]) == 160
         code, saved = _post(
             base + "/api/state",
-            {"state": STATE, "session_id": meta["session_id"]},
+            {
+                "state": STATE,
+                "session_id": meta["session_id"],
+                "state_revision": meta["state_revision"],
+            },
         )
         assert code == 200 and store.file.exists()
         assert saved["state"]["paths"][0]["rois"][0]["label"] == "soma1"
@@ -483,7 +487,11 @@ def test_server_opens_and_switches_sessions(tmp_path):
         assert (
             _post(
                 base + "/api/state",
-                {"state": STATE, "session_id": meta["session_id"]},
+                {
+                    "state": STATE,
+                    "session_id": meta["session_id"],
+                    "state_revision": meta["state_revision"],
+                },
             )[0]
             == 200
         )
@@ -556,7 +564,11 @@ def test_stale_tab_cannot_write_after_a_switch(tmp_path):
         assert (
             _post(
                 base + "/api/state",
-                {"state": STATE, "session_id": tab_b["session_id"]},
+                {
+                    "state": STATE,
+                    "session_id": tab_b["session_id"],
+                    "state_revision": tab_b["state_revision"],
+                },
             )[0]
             == 200
         )
@@ -575,6 +587,46 @@ def test_stale_tab_cannot_write_after_a_switch(tmp_path):
         assert _post(base + "/api/state", {"state": STATE})[0] == 409
         assert _get(base + "/api/meta")["table"] == str(b)
         assert path.read_bytes() == before
+
+
+def test_stale_tab_cannot_overwrite_a_save_in_the_same_session(session):
+    """A second tab's old snapshot cannot erase an ROI the first tab added."""
+    store = AnnotatorStore(session)
+    store.set_state({"paths": [{"rois": STATE["paths"][0]["rois"][:1]}]})
+    with _serve(store) as base:
+        tab_a = _get(base + "/api/meta")
+        tab_b = _get(base + "/api/meta")
+        assert tab_a["session_id"] == tab_b["session_id"]
+        assert tab_a["state_revision"] == tab_b["state_revision"]
+        code, saved = _post(
+            base + "/api/state",
+            {
+                "state": STATE,
+                "session_id": tab_a["session_id"],
+                "state_revision": tab_a["state_revision"],
+            },
+        )
+        assert code == 200
+        assert saved["state_revision"] == tab_a["state_revision"] + 1
+        assert len(saved["state"]["paths"][0]["rois"]) == 2
+        before = store.file.read_bytes()
+        tab_b["state"]["paths"][0]["rois"][0]["label"] = "soma renamed"
+        code, reply = _post(
+            base + "/api/state",
+            {
+                "state": tab_b["state"],
+                "session_id": tab_b["session_id"],
+                "state_revision": tab_b["state_revision"],
+            },
+        )
+        assert code == 409
+        assert reply["state_revision"] == saved["state_revision"]
+        assert "Another tab changed this session" in reply["error"]
+        assert "Reload" in reply["error"]
+        latest = _get(base + "/api/meta")
+        assert latest["state_revision"] == saved["state_revision"]
+        assert latest["state"] == saved["state"]
+        assert store.file.read_bytes() == before
 
 
 def test_wider_trial_roi_cannot_silently_clip(tmp_path):
@@ -781,7 +833,7 @@ getJSON = (url, opts) => new Promise((resolve, reject) => {
   requests.push({url, body: JSON.parse(opts.body), resolve, reject});
 });
 (async () => {
-  M = {session_id: 'session-a', paths: [{}]};
+  M = {session_id: 'session-a', state_revision: 0, paths: [{}]};
   state = {paths: [{rois: [{label: 'A'}, {label: 'B'}]}]};
   changed();
   const first = save();
@@ -789,16 +841,43 @@ getJSON = (url, opts) => new Promise((resolve, reject) => {
   changed();
   assert.equal(save(), first);
   assert.equal(requests.length, 1);
-  requests[0].resolve({soma: [{}], state: requests[0].body.state});
+  assert.equal(requests[0].body.state_revision, 0);
+  requests[0].resolve({soma: [{}], state: requests[0].body.state,
+    state_revision: 1});
   await first;
   assert.equal(state.paths[0].rois[0].label, 'B');
   const opening = openTable('other-table');
   assert.equal(requests[1].body.session_id, 'session-a');
+  assert.equal(requests[1].body.state_revision, 1);
   assert.equal(requests[1].body.state.paths[0].rois[0].label, 'B');
   requests[1].reject(new Error('disk full'));
   await opening;
   assert.deepEqual(requests.map(r => r.url), ['/api/state', '/api/state']);
   assert.match(pickerError, /disk full/);
+})();
+""")
+
+
+def test_autosave_repaints_an_roi_reclassified_as_soma():
+    """The list and overlay use the kind the server saved for a renamed ROI."""
+    _run_page_script("""
+const assert = require('node:assert/strict');
+setTimeout = () => 1;
+clearTimeout = () => {};
+setStatus = renderTrial = drawTimeline = () => {};
+let listedKind, paintedKind;
+renderRois = () => { listedKind = rois()[0].kind; };
+paint = () => { paintedKind = rois()[0].kind; };
+getJSON = async () => ({soma: [{}], state_revision: 1,
+  state: {paths: [{rois: [{label: 'near soma 2', kind: 'soma'}]}]}});
+(async () => {
+  M = {session_id: 'session-a', state_revision: 0, paths: [{}]};
+  state = {paths: [{rois: [{label: 'near soma', kind: 'roi'}]}]};
+  changed();
+  assert.equal(await save(), true);
+  assert.equal(rois()[0].label, 'near soma 2');
+  assert.equal(listedKind, 'soma');
+  assert.equal(paintedKind, 'soma');
 })();
 """)
 
