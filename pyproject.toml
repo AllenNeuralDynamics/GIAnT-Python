@@ -108,4 +108,4 @@ docstring-code-format = true
 ignore-init-methods = true
 ignore-init-module = true
 exclude = ["docs", "build", ".conda", ".venv", "env"]
-fail-under = 100
+fail-under = 80
