@@ -401,7 +401,7 @@ Source finding and extraction take about as long as in GIAnT-MATLAB on sparse re
 - **Two effects of the settings**, described above: dF/F depends on the footprint size, and a weaker source within about 1.5 pixels of a stronger one is usually not seeded separately.
 - **Source positions vary more between trials** with the network baseline (about 0.2 pixels against 0.12 to 0.19), for reasons we have not identified.
 - **Trial edges.** Baselines are least certain in the first and last two seconds of a trial, where less of the surrounding recording is available.
-- **Scope.** Recordings other than SLAP2 raster and Band Scan, registration of Band Scan recordings, drawing of regions of interest on raster recordings, and a few raster registration options (`refStackTemplate`, `isReVolt`, integration ROIs) still require GIAnT-MATLAB.
+- **Scope.** Use `giant annotate-raster` to draw soma and plain ROIs on raster recordings. Recordings other than SLAP2 raster and Band Scan, registration of Band Scan recordings, and a few raster registration options (`refStackTemplate`, `isReVolt`, integration ROIs) still require GIAnT-MATLAB.
 
 ### Changes since v0.1.12 (28 to 30 November 2026)
 

@@ -45,7 +45,7 @@ from scipy import ndimage
 from ..extraction.raster.trial import discard_frames
 from ..pipeline.silo_session import _grid, _read
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 #: Statistics of every trial, in the order the page shows them.
 STAT_NAMES = (
     "bright_ch1",
@@ -321,10 +321,15 @@ class PathData:
         return self.to_canvas(self.mean_values(trials))
 
     def mean_values(self, trials: Optional[np.ndarray] = None) -> np.ndarray:
-        """:meth:`mean_image` at the imaged pixels, ``(pixels, channels)``."""
+        """:meth:`mean_image` at the imaged pixels, ``(pixels, channels)``.
+
+        An explicit selection with no present trials yields only NaNs.
+        """
         sel = self.good if trials is None else np.asarray(trials, bool)
         sel = sel & self.present
         if not sel.any():
+            if trials is not None:
+                return _nan(self.vals.shape[1:], np.float32)
             sel = self.present.copy()
         w = np.nan_to_num(self.stats["n_frames"][sel], nan=1.0)
         w = np.maximum(w, 1.0).astype(np.float32)[:, None, None]
@@ -401,7 +406,7 @@ def build_path(  # noqa: C901
     anchor_stem: str = "",
     max_shift: int = 15,
     workers: int = 8,
-) -> PathData:
+) -> Optional[PathData]:
     """Read one path's alignment files and put its trials on a canvas.
 
     Parameters
@@ -425,12 +430,8 @@ def build_path(  # noqa: C901
 
     Returns
     -------
-    PathData
-
-    Raises
-    ------
-    ValueError
-        If no trial of the path has a readable alignment file.
+    PathData or None
+        None if no trial of the path has a readable alignment file.
     """
     n = len(files)
 
@@ -448,7 +449,7 @@ def build_path(  # noqa: C901
         raw = list(pool.map(load, files))
         present = np.array([r is not None for r in raw])
         if not present.any():
-            raise ValueError(f"path {path}: no readable alignment file")
+            return None
         failed = np.array([bool(r is not None and r.failed) for r in raw])
         if table_failed is not None and len(table_failed) == n:
             failed = np.asarray(table_failed, bool) & present | failed
@@ -501,15 +502,6 @@ def build_path(  # noqa: C901
             shifts[present] = np.array(list(got), int).reshape(-1, 2)
         del stack
 
-        # the union of imaged pixels, to choose the anchor and the canvas
-        def finite_any(t):
-            """Pixels trial ``t`` imaged in any channel, aligned."""
-            img = np.zeros((h0, w0), bool)
-            r, c = place[t]
-            m = np.isfinite(raw[t].mean).any(2)
-            img[r : r + m.shape[0], c : c + m.shape[1]] = m
-            return shift_image(img.astype(np.float32), *shifts[t]) > 0.5
-
         def template_vec(sh):
             """Template and trials' sums at the common pixels, for shifts
             ``sh`` (dense, for the samples and one trial at a time)."""
@@ -540,20 +532,26 @@ def build_path(  # noqa: C901
             anchor = int(np.argmax(score))
         shifts[present] -= shifts[anchor]
 
-        union = np.zeros((h0, w0), bool)
+        aligned = place - shifts
+        lower = aligned[present].min(0)
+        h, w = (aligned + fshape)[present].max(0) - lower
+        union = np.zeros((h, w), bool)
         for t in np.flatnonzero(present):
-            union |= finite_any(t)
+            r, c = aligned[t] - lower
+            nh, nw = fshape[t]
+            union[r : r + nh, c : c + nw] |= np.isfinite(raw[t].mean).any(2)
         rows, cols = np.flatnonzero(union.any(1)), np.flatnonzero(union.any(0))
-        r0, r1 = max(0, rows[0] - MARGIN), min(h0, rows[-1] + 1 + MARGIN)
-        c0, c1 = max(0, cols[0] - MARGIN), min(w0, cols[-1] + 1 + MARGIN)
+        r0, r1 = 0, h
+        c0, c1 = 0, w
+        if rows.size:
+            r0, r1 = max(0, rows[0] - MARGIN), min(h, rows[-1] + 1 + MARGIN)
+            c0, c1 = max(0, cols[0] - MARGIN), min(w, cols[-1] + 1 + MARGIN)
         shape = (int(r1 - r0), int(c1 - c0))
         sub = union[r0:r1, c0:c1]
         idx = np.flatnonzero(sub).astype(np.int64)
         pr, pc = np.unravel_index(idx, shape)
 
-        offset = np.zeros((n, 2), int)
-        offset[:, 0] = r0 + shifts[:, 0] - place[:, 0]
-        offset[:, 1] = c0 + shifts[:, 1] - place[:, 1]
+        offset = lower + [r0, c0] - aligned
         vals = _nan((n, idx.size, n_ch), np.float32)
         for t in np.flatnonzero(present):
             m = raw[t].mean
@@ -872,7 +870,7 @@ class AnnotatorSession:
                 start = t
         return out
 
-    def path(self, d: int, anchor_stem: str = "") -> PathData:
+    def path(self, d: int, anchor_stem: str = "") -> Optional[PathData]:
         """Zero-based path ``d``'s data, built (or read from the cache) on
         first use.
 
@@ -885,7 +883,8 @@ class AnnotatorSession:
 
         Returns
         -------
-        PathData
+        PathData or None
+            None if this path has no readable alignment file.
         """
         if d in self._paths:
             return self._paths[d]
@@ -911,7 +910,7 @@ class AnnotatorSession:
                 self.max_shift,
                 self.workers,
             )
-            if cache is not None:
+            if data is not None and cache is not None:
                 try:
                     save_cache(data, cache, sig)
                 except OSError as e:

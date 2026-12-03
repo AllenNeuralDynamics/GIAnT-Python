@@ -263,8 +263,8 @@ details { margin-top: 10px; color: var(--text-secondary); } details p, details l
       nothing is done with them.</li>
     <li><b>Keys.</b> <kbd>←</kbd> <kbd>→</kbd> trial, <kbd>[</kbd> <kbd>]</kbd> acquisition, <kbd>N</kbd> next unusual, <kbd>V</kbd> session / trial, <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> channel,
       <kbd>D</kbd> other path, <kbd>S</kbd> <kbd>R</kbd> draw, <kbd>F</kbd> fit, <kbd>H</kbd> hide or show the ROIs, <kbd>G</kbd> shading, <kbd>O</kbd> open another session, <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo.</li>
-    <li><b>Several sessions.</b> Nothing needs saving or closing: every change is already in the session's file. <i>Open…</i> lists folders and
-      the trial tables in them (or below them), marks the sessions that already have annotations, and switches to the one you pick.</li>
+    <li><b>Several sessions.</b> Edits save automatically. <i>Open…</i> lists folders and trial tables, marks the sessions that already have
+      annotations, and saves any pending edit before switching to the session you pick.</li>
   </ul>
 </details>
 </main>
@@ -291,7 +291,8 @@ let drag = null;              // {type: 'pan'|'vertex'|'move'|'draw', ...}
 let cursor = null;            // image coordinates under the mouse
 let rev = 0;                  // bumps when the session image may change
 const undoStack = [];
-let saveTimer = null, saveSeq = 0;
+let saveTimer = null, saving = null, savedRev = 0, pendingState = null;
+let switching = false;
 const images = new Map();     // key -> {data: Float32Array (channels x pixels), c, n} | Promise
 const pix = [];               // per path: {idx: Uint32Array of imaged canvas pixels, map: Int32Array canvas pixel -> index or -1}
 const traces = new Map();     // 'path|trial' -> motion traces | Promise
@@ -334,7 +335,7 @@ function getImage(kind, t, quiet) {
       const im = { data: new Float32Array(await r.arrayBuffer()), c, n };
       images.set(key, im);
       if (images.size > 120) images.delete(images.keys().next().value);
-      if (!quiet) paint();
+      if (!quiet || (S.view !== 'session' && key === imageKey('trial'))) paint();
       return im;
     }).catch((e) => { images.delete(key); if (!quiet) setStatus(String(e.message || e), true); });
     images.set(key, p);
@@ -359,12 +360,13 @@ function prefetch() {          // the neighbours, so that stepping through trial
 }
 async function loadPixels() {
   for (let d = 0; d < M.paths.length; d++) {
+    if (M.paths[d].unavailable) continue;
     const r = await fetch(`/api/pixels?path=${d + 1}`);
     if (!r.ok) throw new Error('could not read the imaged pixels');
     const idx = new Uint32Array(await r.arrayBuffer());
     const map = new Int32Array(M.paths[d].rows * M.paths[d].cols).fill(-1);
     for (let i = 0; i < idx.length; i++) map[idx[i]] = i;
-    pix.push({ idx, map });
+    pix[d] = { idx, map };
   }
 }
 
@@ -446,22 +448,28 @@ function paint() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#121211'; ctx.fillRect(0, 0, W, H);
   const key = [imageKey('trial'), imageKey('session'), S.view, S.ch, S.gain, S.gamma, S.auto, shade].join('/');
-  let ok = true;
-  if (key !== offKey) { ok = renderOff(); offKey = ok ? key : ''; }
+  const p = P();
+  const emptyRange = S.useRange && S.view !== 'trial' && !p.present.slice(S.first - 1, S.last).includes(1);
+  let ok = !emptyRange;
+  if (ok && key !== offKey) { ok = renderOff(); offKey = ok ? key : ''; }
   if (ok) {
     ctx.imageSmoothingEnabled = view.k < 1;
     ctx.setTransform(dpr * view.k, 0, 0, dpr * view.k, dpr * view.tx, dpr * view.ty);
     ctx.drawImage(off, 0, 0);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  } else {
+  } else if (!emptyRange) {
     ctx.fillStyle = '#c3c2b7'; ctx.font = '13px system-ui'; ctx.fillText('loading image…', 12, 22);
   }
+  const [x, y, w, h] = p.edit_bounds;
+  const [sx, sy] = toScreen([x, y]);
+  ctx.strokeStyle = '#c3c2b7'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
+  ctx.strokeRect(sx, sy, w * view.k, h * view.k); ctx.setLineDash([]);
   drawRois(ctx);
-  const p = P();
   const what = S.view === 'session'
     ? (S.useRange ? `session image, trials ${S.first} to ${S.last}` : 'session image')
     : `trial ${S.t}` + (S.view === 'ratio' ? ' relative to the session image' : '');
-  $('viewtag').textContent = `path ${p.path} · ${what}` + (showRois ? '' : ' · ROIs hidden (H)');
+  $('viewtag').textContent = `path ${p.path} · ${what}` + (emptyRange ? ' · no registered trials in range' : '')
+    + ' · dashed outline: anchor frame' + (showRois ? '' : ' · ROIs hidden (H)');
 }
 const toScreen = (pt) => [pt[0] * view.k + view.tx, pt[1] * view.k + view.ty];
 function drawRois(ctx) {
@@ -512,23 +520,35 @@ function mutate(fn) {
 }
 function changed() {
   rev++;
+  pendingState = JSON.stringify({ state, session_id: M.session_id });
   setStatus('saving…');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(save, 350);
   renderRois(); renderTrial(); paint(); drawTimeline();
 }
-async function save() {
-  const seq = ++saveSeq;
-  try {
-    const r = await getJSON('/api/state', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state }) });
-    if (seq !== saveSeq) return;             // a newer change is on its way
+function save(keepalive = false) {
+  clearTimeout(saveTimer); saveTimer = null;
+  if (saving) return saving;
+  if (savedRev === rev) return Promise.resolve(true);
+  const sent = rev;
+  saving = getJSON('/api/state', { method: 'POST', keepalive, headers: { 'Content-Type': 'application/json' },
+    body: pendingState }).then((r) => {
+    savedRev = sent;
+    if (sent !== rev) return true;
     r.soma.forEach((s, d) => { M.paths[d].soma = s; });
     // labels may have been made unique or fitted to their kind
     r.state.paths.forEach((pp, d) => pp.rois.forEach((roi, i) => { if (state.paths[d].rois[i]) state.paths[d].rois[i].label = roi.label; }));
     setStatus(`saved ${r.saved} · ${r.file}`);
     renderRois(); drawTimeline(); renderTrial();
-  } catch (e) { setStatus(`not saved: ${e.message || e}`, true); }
+    return true;
+  }).catch((e) => {
+    if (sent === rev) setStatus(`not saved: ${e.message || e}`, true);
+    return false;
+  }).finally(() => {
+    saving = null;
+    if (sent !== rev && !saveTimer) saveTimer = setTimeout(save, 0);
+  });
+  return saving;
 }
 function undo() {
   if (!undoStack.length) return;
@@ -540,7 +560,7 @@ function undo() {
 // ----------------------------------------------------------------- ROIs
 function nextLabel(kind) {
   const prefix = { soma: 'soma', roi: 'roi' }[kind];
-  const taken = new Set();        // of every path: no two ROIs of a session share a label
+  const taken = new Set(M.reserved_labels.map((label) => label.toLowerCase()));
   for (const pp of state.paths) for (const r of pp.rois) taken.add(r.label.toLowerCase());
   let k = 1; while (taken.has(prefix + k)) k++;
   return prefix + k;
@@ -941,15 +961,24 @@ async function browseTo(dir, find) {
     pickMsg('');
   } catch (e) { pickMsg(e.message || String(e), true); }
 }
-async function flushSave() { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; await save(); } }
+async function flushSave() {
+  while (savedRev !== rev) {
+    const at = rev, inFlight = saving;
+    if (inFlight) await inFlight;
+    else if (!await save() && at === rev) throw new Error($('status').textContent);
+  }
+}
 async function openTable(path) {
+  if (switching) return;
+  switching = true;
   pickMsg('reading the session (a first opening reads every trial; large sessions take a few seconds)…');
   try {
     if (M && !M.empty) await flushSave();
-    await getJSON('/api/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ table: path }) });
+    await getJSON('/api/open', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ table: path, session_id: M.session_id }) });
     const r = recent().filter((x) => x !== path); r.unshift(path); localStorage.setItem(RECENT_KEY, JSON.stringify(r.slice(0, 8)));
     location.reload();
-  } catch (e) { pickMsg(e.message || String(e), true); }
+  } catch (e) { switching = false; pickMsg(e.message || String(e), true); }
 }
 function showPicker() {
   const hasSession = M && !M.empty;
@@ -965,14 +994,19 @@ function showPicker() {
 }
 function wirePicker() {
   $('open').onclick = showPicker;
-  $('p-cancel').onclick = () => { $('picker').hidden = true; };
+  $('p-cancel').onclick = () => { if (!switching) $('picker').hidden = true; };
   $('p-go').onclick = () => { const v = $('p-dir').value.trim(); if (/\.h5$/.test(v)) openTable(v); else browseTo(v); };
   $('p-dir').onkeydown = (e) => { if (e.key === 'Enter') $('p-go').onclick(); e.stopPropagation(); };
   $('p-find').onclick = () => browseTo($('p-dir').value.trim(), true);
   $('p-closeSession').onclick = async () => {
-    await flushSave();
-    await getJSON('/api/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    location.reload();
+    if (switching) return;
+    switching = true;
+    try {
+      await flushSave();
+      await getJSON('/api/close', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: M.session_id }) });
+      location.reload();
+    } catch (e) { switching = false; pickMsg(e.message || String(e), true); }
   };
 }
 
@@ -981,7 +1015,7 @@ function segOn(id, v) { [...$(id).children].forEach((b) => b.classList.toggle('o
 function setView(v, quiet) { S.view = v; segOn('seg-view', v); if (!quiet) { renderTrial(); paint(); } }
 function setChannel(c) { S.ch = c; segOn('seg-ch', c); paint(); }
 function setPath(d) {
-  if (d < 0 || d >= M.paths.length) return;
+  if (!M.paths[d] || M.paths[d].unavailable) return;
   S.d = d; sel = -1; drawing = null; segOn('seg-path', d);
   $('seg-ch').style.display = P().channels > 1 ? '' : 'none';
   renderRois(); renderTrial(); fitView(); drawTimeline(); prefetch();
@@ -989,7 +1023,7 @@ function setPath(d) {
 function onKey(e) {
   const tag = (e.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'select' || tag === 'textarea') { if (e.key === 'Escape') e.target.blur(); return; }
-  if (!$('picker').hidden) { if (e.key === 'Escape' && M && !M.empty) $('picker').hidden = true; return; }
+  if (!$('picker').hidden) { if (e.key === 'Escape' && M && !M.empty && !switching) $('picker').hidden = true; return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { undo(); e.preventDefault(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
@@ -1007,7 +1041,10 @@ function onKey(e) {
   const u = k.toLowerCase();
   if (u === 'n') nextSuggested();
   else if (u === 'v') setView(S.view === 'session' ? 'trial' : 'session');
-  else if (u === 'd') setPath((S.d + 1) % M.paths.length);
+  else if (u === 'd') {
+    const paths = M.paths.filter((p) => !p.unavailable);
+    setPath(paths[(paths.indexOf(P()) + 1) % paths.length].path - 1);
+  }
   else if (u === 's') setTool('soma');
   else if (u === 'r') setTool('roi');
   else if (u === 'f') fitView();
@@ -1018,7 +1055,7 @@ function onKey(e) {
   else if (k === '3') setChannel('b');
 }
 function wire() {
-  $('seg-path').innerHTML = M.paths.map((p, d) => `<button data-v="${d}">Path ${p.path}</button>`).join('');
+  $('seg-path').innerHTML = M.paths.map((p, d) => `<button data-v="${d}"${p.unavailable ? ' disabled' : ''}>Path ${p.path}${p.unavailable ? ' (unavailable)' : ''}</button>`).join('');
   $('seg-path').onclick = (e) => { if (e.target.dataset.v != null) setPath(+e.target.dataset.v); };
   $('seg-view').onclick = (e) => { const b = e.target.closest('button'); if (b) setView(b.dataset.v); };
   $('seg-ch').onclick = (e) => { const b = e.target.closest('button'); if (b) setChannel(b.dataset.v); };
@@ -1047,10 +1084,11 @@ function wire() {
   tl.addEventListener('mousemove', tlHover); tl.addEventListener('mouseleave', () => { $('tip').style.display = 'none'; });
   tl.addEventListener('click', (e) => { if (tlGeom) selectTrial(nearestTrial(e)); });
   window.addEventListener('keydown', onKey);
-  window.addEventListener('pagehide', () => {      // a change made in the last moment is still saved
-    if (!saveTimer) return;
-    clearTimeout(saveTimer); saveTimer = null;
-    fetch('/api/state', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state }) });
+  window.addEventListener('beforeunload', (e) => {
+    if (savedRev !== rev) { e.preventDefault(); e.returnValue = true; }
+  });
+  window.addEventListener('pagehide', () => {
+    if (!saving && savedRev !== rev) save(true);
   });
   new ResizeObserver(() => { if (view.auto) fitView(); else paint(); drawTimeline(); }).observe($('stage'));
   window.addEventListener('resize', drawTimeline);
@@ -1064,12 +1102,13 @@ async function start() {
     document.title = `${M.label} · raster annotator`;
     $('title').textContent = M.label; $('title').title = M.table;
     $('r-last').value = M.n_trials; S.last = M.n_trials; $('r-first').max = $('r-last').max = M.n_trials;
-    S.t = M.paths[0].anchor;
+    S.d = M.paths.findIndex((p) => !p.unavailable);
+    S.t = P().anchor;
     await loadPixels();
     $('loading').hidden = true; $('main').hidden = false;
     wire();
     segOn('seg-view', S.view); segOn('seg-ch', S.ch); segOn('seg-x', S.x); setTool('select');
-    setPath(0); prefetch();
+    setPath(S.d); prefetch();
     setStatus(M.had_file ? `opened ${M.file}` : `nothing saved yet · ${M.file}`);
   } catch (e) { $('loading').textContent = `Could not load the session: ${e.message || e}`; setStatus('error', true); }
 }

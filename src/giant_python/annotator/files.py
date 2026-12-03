@@ -13,7 +13,8 @@ ignore (both look only at root groups named ``Path<n>`` or ``DMD<n>``):
 * ``/annotator/state_json``: the whole state (:mod:`.state`) with the
   polygons in each path's anchor-trial coordinates and the anchor's stem,
   so that a later session restores it exactly;
-* ``/annotator/Path<n>/fn``: the anchor trial's stem.
+* ``/annotator/Path<n>/fn``: the anchor trial's stem, including for paths
+  that have yet to be annotated (``Path<n>/fn`` is empty).
 
 Arrays are stored column-major and strings as UTF-16 code units, as
 MATLAB's ``h5write`` does. A file that was not written by the annotator
@@ -27,6 +28,7 @@ import os
 import shutil
 import time
 import warnings
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Optional
 
@@ -39,11 +41,12 @@ from ..extraction.raster.annotations import (
     read_annotations,
 )
 from .session import AnnotatorSession, PathData
-from .state import clean_state, empty_state, mask_outline, polygon_mask
+from .state import KINDS, _points, clean_state, empty_state
+from .state import mask_outline, polygon_mask
 
 SCHEMA_VERSION = 2  # GIAnT-MATLAB's annotationsSchemaVersion
 GROUP = "annotator"
-FILE_VERSION = 1
+FILE_VERSION = 2
 
 
 def _chars(text: str) -> np.ndarray:
@@ -82,15 +85,15 @@ def anchor_stems(path, n_paths: int) -> list:
     if path is None or not Path(path).exists():
         return out
     with h5py.File(path, "r") as f:
-        saved = _saved_state(f)
+        entries = (_saved_state(f) or {}).get("paths") or []
         for d in range(n_paths):
-            if saved is not None:
-                entries = saved.get("paths") or []
-                if d < len(entries) and entries[d].get("anchor_fn"):
-                    out[d] = str(entries[d]["anchor_fn"])
-                    continue
-            if f"Path{d + 1}/fn" in f:
-                out[d] = _text(f, f"Path{d + 1}/fn")
+            entry = (entries[d] or {}) if d < len(entries) else {}
+            group = _path_group(f, d)
+            out[d] = (
+                entry.get("anchor_fn")
+                or _text(f, f"{GROUP}/Path{d + 1}/fn")
+                or (_text(group, "fn") if group is not None else "")
+            )
     return out
 
 
@@ -106,6 +109,11 @@ def _saved_state(f: h5py.File) -> Optional[dict]:
     except ValueError:
         return None
     return obj if isinstance(obj, dict) else None
+
+
+def _path_group(f: h5py.File, d: int):
+    """The public HDF5 group for a zero-based path, including legacy names."""
+    return f.get(f"Path{d + 1}", f.get(f"DMD{d + 1}"))
 
 
 def _anchor_points(points, data: PathData, stem: str) -> list:
@@ -142,59 +150,109 @@ def read_state(path, session: AnnotatorSession) -> dict:
     dict
         A cleaned state (:func:`~giant_python.annotator.state.clean_state`).
     """
-    n_paths = session.n_paths
+    return _read_state_and_labels(path, session)[0]
+
+
+def _read_state_and_labels(path, session):
+    """Read the editable state and reserve labels of undisplayed ROIs."""
     if path is None or not Path(path).exists():
-        return empty_state(n_paths)
+        return empty_state(session.n_paths), []
     with h5py.File(path, "r") as f:
-        saved = _saved_state(f)
+        state, _, hidden = _read_existing(f, session, _saved_state(f))
+        return state, _reserved_labels(hidden)
+
+
+def _reserved_labels(hidden):
+    """Labels already used by the ROIs kept outside the editor."""
+    return [_text(roi, "label") for rois in hidden.values() for roi in rois]
+
+
+def _read_existing(f, session, saved):  # noqa: C901
+    """Read editable polygons and references to their original HDF5 ROIs."""
+    n_paths = session.n_paths
     state = empty_state(n_paths)
-    if saved is not None:
-        entries = saved.get("paths") or []
-        for d in range(min(n_paths, len(entries))):
-            data = session.path(d)
-            stem = str(entries[d].get("anchor_fn") or "")
-            for roi in entries[d].get("rois") or []:
+    sources, hidden = {}, {}
+    if f is None:
+        return state, sources, hidden
+    entries = (saved or {}).get("paths") or []
+    legacy = saved is not None and f[GROUP].attrs.get("file_version", 1) < 2
+    foreign = None
+    for d in range(n_paths):
+        data = session.path(d)
+        group = _path_group(f, d)
+        if group is None:
+            continue
+        n = int(group["n_rois"][()].item()) if "n_rois" in group else 0
+        original = [group.get(f"roi_{i:03d}") for i in range(1, n + 1)]
+        if data is None:
+            hidden[d] = [g for g in original if g is not None]
+            continue
+        rois = state["paths"][d]["rois"]
+        hidden[d] = []
+        entry = entries[d] if d < len(entries) else None
+        if entry is not None:
+            stem = str(entry.get("anchor_fn") or "")
+            polygons = [
+                r
+                for r in entry.get("rois") or []
+                if r.get("kind", "roi") in KINDS
+            ]
+            for i, roi in enumerate(polygons):
                 moved = dict(roi)
                 moved["points"] = _anchor_points(
                     roi.get("points") or [], data, stem
                 )
-                state["paths"][d]["rois"].append(moved)
-        return clean_state(state, n_paths)
-    for entry in read_annotations(path):
-        d = entry.path - 1
-        if not 0 <= d < n_paths:
+                if legacy and i < n:
+                    moved["mask_id"] = i + 1
+                mask_id = moved.get("mask_id")
+                if mask_id is not None and i < n and original[i] is not None:
+                    sources[d, mask_id] = original[i]
+                rois.append(moved)
+            hidden[d] = [g for g in original[len(polygons) :] if g is not None]
             continue
-        data = session.path(d)
-        for roi in entry.rois:
+        if foreign is None:
+            foreign = {e.path: e for e in read_annotations(f.filename)}
+        entry = foreign.get(d + 1)
+        if entry is None:
+            continue
+        for i, roi in enumerate(entry.rois):
+            pts = None
             if roi.position is not None and np.size(roi.position) >= 6:
                 # images.roi [x, y], one-based pixel centres
-                pts = np.asarray(roi.position, np.float64).reshape(-1, 2)
-                pts = pts - 0.5
-            else:
+                pts = _points(np.asarray(roi.position) - 0.5)
+            if pts is None:
                 pts = mask_outline(roi.mask)
             if pts is None:
+                if original[i] is not None:
+                    hidden[d].append(original[i])
                 continue
-            state["paths"][d]["rois"].append(
+            rois.append(
                 {
                     "kind": "soma" if roi.is_soma else "roi",
                     "label": roi.label,
                     "points": _anchor_points(pts, data, entry.fn),
+                    "mask_id": i + 1,
                 }
             )
-    return clean_state(state, n_paths)
+            if original[i] is not None:
+                sources[d, i + 1] = original[i]
+    state = clean_state(
+        state, n_paths, reserved_labels=_reserved_labels(hidden)
+    )
+    return state, sources, hidden
 
 
-def _write_roi(group: h5py.Group, label: str, pts, shape) -> None:
+def _write_roi(
+    group: h5py.Group, label: str, pts, shape, mask=None, zero_indexed=True
+) -> None:
     """One polygon in MATLAB's ROI layout: ``pts`` are ``[x, y]`` image
     coordinates of the anchor trial, ``shape`` its frame size."""
     pts = np.asarray(pts, np.float64).reshape(-1, 2)
     group["type"] = _chars("polygon")
     group["label"] = _chars(label)
-    _mask(group, "mask", polygon_mask(pts, shape))
-    # zero-based [row, col] of pixel centres (coords_zero_indexed = 1)
-    group["position"] = _matlab(
-        np.column_stack([pts[:, 1] - 0.5, pts[:, 0] - 0.5])
-    )
+    _mask(group, "mask", polygon_mask(pts, shape) if mask is None else mask)
+    pos = pts[:, ::-1] - 0.5 if zero_indexed else pts + 0.5
+    group["position"] = _matlab(pos)
 
 
 def write_annotations(path, session: AnnotatorSession, state: dict) -> Path:
@@ -217,54 +275,127 @@ def write_annotations(path, session: AnnotatorSession, state: dict) -> Path:
     """
     path = Path(path)
     n_paths = session.n_paths
-    state = clean_state(state, n_paths)
+    anchors = anchor_stems(path, n_paths)
+    for d, stem in enumerate(anchors):
+        session.path(d, stem)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _backup_foreign(path)
-    saved = {"version": state["version"], "paths": []}
     tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    with h5py.File(tmp, "w") as f:
+    try:
+        _write_file(tmp, path, session, state, anchors)
+        _backup_foreign(path)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+
+def _write_file(tmp, path, session, state, anchors):  # noqa: C901
+    """Build the replacement file, preserving masks in their original frame."""
+    previous = h5py.File(path, "r") if path.exists() else nullcontext()
+    with previous as old, h5py.File(tmp, "w") as f:
+        old_saved = _saved_state(old) if old is not None else None
+        old_state, sources, hidden = _read_existing(old, session, old_saved)
+        state = clean_state(
+            state, session.n_paths, reserved_labels=_reserved_labels(hidden)
+        )
+        saved = {"version": state["version"], "paths": []}
+        legacy = (
+            old_saved is not None
+            and old[GROUP].attrs.get("file_version", 1) < 2
+        )
+        zero = old is None or (
+            "coords_zero_indexed" in old
+            and bool(old["coords_zero_indexed"][()].item())
+        )
         f["row_major"] = _scalar(0, np.uint8)
-        f["coords_zero_indexed"] = _scalar(1, np.uint8)
+        f["coords_zero_indexed"] = _scalar(zero, np.uint8)
         f["schema_version"] = _scalar(SCHEMA_VERSION, np.uint32)
         extra = f.create_group(GROUP)
         extra.attrs["file_version"] = FILE_VERSION
         extra.attrs["written"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        for d in range(n_paths):
+        for d in range(session.n_paths):
             data = session.path(d)
-            stem = data.stems[data.anchor]
-            shape = tuple(int(s) for s in data.frame_shape[data.anchor])
-            g = f.create_group(f"Path{d + 1}")
-            g["dr"] = _chars(str(session.moco_dir))
-            g["fn"] = _chars(stem)
-            x = extra.create_group(f"Path{d + 1}")
+            prior = _path_group(old, d) if old is not None else None
+            name = f"Path{d + 1}"
+            x = extra.create_group(name)
+            before = old_state["paths"][d]["rois"]
+            current = state["paths"][d]["rois"]
+            uneditable = hidden.get(d, [])
+            fn = _text(prior, "fn") if prior is not None else ""
+            trial = annotation_trial(fn, data.stems) if data and fn else None
+            missing_anchor = fn and (trial is None or not data.present[trial])
+            if data is None or ((before or uneditable) and missing_anchor):
+                if data is not None and current != before:
+                    raise ValueError(
+                        f"path {d + 1}: annotation trial {fn!r} is unavailable"
+                    )
+                if prior is not None:
+                    old.copy(prior, f, name=name)
+                    if (
+                        legacy
+                        and not (before or uneditable)
+                        and "fn" in f[name]
+                    ):
+                        del f[name]["fn"]
+                else:
+                    f.create_group(name)["n_rois"] = _scalar(0, np.uint32)
+                x["fn"] = _chars(anchors[d])
+                saved["paths"].append(None)
+                continue
+            trial = data.anchor if trial is None or missing_anchor else trial
+            stem = data.stems[trial]
+            shape = data.frame_shape[trial]
             x["fn"] = _chars(stem)
-            n_roi = 0
+            g = f.create_group(name)
+            g["dr"] = _chars(str(session.moco_dir))
+            annotated = bool(
+                current or uneditable or (fn and (before or not legacy))
+            )
+            g["fn"] = _chars(stem if annotated else "")
+            old_points = {r.get("mask_id"): r["points"] for r in before}
             rois = []
-            for roi in state["paths"][d]["rois"]:
-                pts = data.canvas_to_trial(roi["points"], data.anchor)
-                rois.append(
-                    {
-                        "kind": roi["kind"],
-                        "label": roi["label"],
-                        "points": np.round(pts, 3).tolist(),
-                    }
-                )
-                n_roi += 1
-                _write_roi(
-                    g.create_group(f"roi_{n_roi:03d}"),
-                    roi["label"],
-                    pts,
-                    shape,
-                )
-            g["n_rois"] = _scalar(n_roi, np.uint32)
+            for i, roi in enumerate(current, 1):
+                pts = data.canvas_to_trial(roi["points"], trial)
+                mask_id = roi.get("mask_id")
+                source = sources.get((d, mask_id))
+                key = f"roi_{i:03d}"
+                if (
+                    source is not None
+                    and old_points.get(mask_id) == roi["points"]
+                ):
+                    old.copy(source, g, name=key)
+                    if _text(g[key], "label") != roi["label"]:
+                        if "label" in g[key]:
+                            del g[key]["label"]
+                        g[key]["label"] = _chars(roi["label"])
+                else:
+                    label = f"path {d + 1}: ROI {roi['label']!r}"
+                    if (pts < 0).any() or (pts > shape[::-1]).any():
+                        raise ValueError(
+                            f"{label} crosses the anchor frame. "
+                            "Move it inside the dashed outline."
+                        )
+                    mask = polygon_mask(pts, shape)
+                    if not mask.any():
+                        raise ValueError(f"{label} covers no pixels.")
+                    _write_roi(
+                        g.create_group(key),
+                        roi["label"],
+                        pts,
+                        shape,
+                        mask,
+                        zero,
+                    )
+                rois.append(dict(roi, points=np.round(pts, 3).tolist()))
+            for i, roi_group in enumerate(uneditable, len(rois) + 1):
+                old.copy(roi_group, g, name=f"roi_{i:03d}")
+            g["n_rois"] = _scalar(len(rois) + len(uneditable), np.uint32)
             saved["paths"].append({"anchor_fn": stem, "rois": rois})
         extra.create_dataset(
             "state_json",
             data=json.dumps(saved),
             dtype=h5py.string_dtype("utf-8"),
         )
-    os.replace(tmp, path)
-    return path
 
 
 def _backup_foreign(path: Path) -> None:

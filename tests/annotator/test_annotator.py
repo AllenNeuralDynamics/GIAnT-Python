@@ -2,9 +2,12 @@
 the annotation file, and the server."""
 
 import json
+import shutil
+import subprocess
 import threading
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 
 import h5py
 import numpy as np
@@ -12,8 +15,10 @@ import pytest
 
 from giant_python.annotator import files
 from giant_python.annotator.server import (
+    PAGE,
     AnnotatorStore,
     browse,
+    make_hub,
     make_server,
     session_label,
 )
@@ -242,7 +247,10 @@ def test_the_file_is_what_silo_reads(session, tmp_path):
     entries = read_annotations(out)
     assert [e.path for e in entries] == [1, 2]
     assert entries[0].fn == p.stems[p.anchor]
-    assert entries[1].fn == session.path(1).stems[session.path(1).anchor]
+    assert (
+        files.anchor_stems(out, 2)[1]
+        == session.path(1).stems[session.path(1).anchor]
+    )
     assert [(r.label, r.is_soma) for r in entries[0].rois] == [
         ("soma1", True),
         ("dendrite", False),
@@ -394,7 +402,10 @@ def test_server_serves_the_page_and_saves(session):
         assert np.allclose(vals, want, equal_nan=True, atol=1e-5)
         traces = _get(base + "/api/traces?path=1&trial=1")
         assert len(traces["motion_r"]) == 160
-        code, saved = _post(base + "/api/state", {"state": STATE})
+        code, saved = _post(
+            base + "/api/state",
+            {"state": STATE, "session_id": meta["session_id"]},
+        )
         assert code == 200 and store.file.exists()
         assert saved["state"]["paths"][0]["rois"][0]["label"] == "soma1"
         cov = np.frombuffer(_get(base + "/api/coverage?path=1")[0], np.uint8)
@@ -461,23 +472,44 @@ def test_server_opens_and_switches_sessions(tmp_path):
             "a/out/trial_table.h5",
             "b/out/trial_table.h5",
         ]
-        code, meta = _post(base + "/api/open", {"table": str(first)})
+        code, meta = _post(
+            base + "/api/open",
+            {"table": str(first), "session_id": meta["session_id"]},
+        )
         assert code == 200 and meta["n_trials"] == 3
         assert meta["label"] == "a/out" and meta["browse"] == str(
             first.parent.parent
         )
-        assert _post(base + "/api/state", {"state": STATE})[0] == 200
-        code, meta = _post(base + "/api/open", {"table": str(second.parent)})
+        assert (
+            _post(
+                base + "/api/state",
+                {"state": STATE, "session_id": meta["session_id"]},
+            )[0]
+            == 200
+        )
+        code, meta = _post(
+            base + "/api/open",
+            {"table": str(second.parent), "session_id": meta["session_id"]},
+        )
         assert code == 200 and meta["n_trials"] == 2
         assert _get(base + "/api/meta")["state"]["paths"][0]["rois"] == []
         code, err = _post(
-            base + "/api/open", {"table": str(tmp_path / "x.h5")}
+            base + "/api/open",
+            {
+                "table": str(tmp_path / "x.h5"),
+                "session_id": meta["session_id"],
+            },
         )
         assert code == 400 and "no trial table" in err["error"]
         assert _get(base + "/api/meta")["n_trials"] == 2
-        code, meta = _post(base + "/api/close", {})
+        code, meta = _post(
+            base + "/api/close", {"session_id": meta["session_id"]}
+        )
         assert code == 200 and meta["empty"]
-        code, meta = _post(base + "/api/open", {"table": str(first)})
+        code, meta = _post(
+            base + "/api/open",
+            {"table": str(first), "session_id": meta["session_id"]},
+        )
         assert len(meta["state"]["paths"][0]["rois"]) == 2
     finally:
         srv.shutdown()
@@ -494,3 +526,310 @@ def test_cli_has_the_command():
     assert args.max_shift == 15 and args.annotations is None
     bare = build_parser().parse_args(["annotate-raster", "--root", "/data"])
     assert bare.trial_table is None and bare.root == "/data"
+
+
+@contextmanager
+def _serve(store):
+    """Run a loopback annotator server for the duration of a test."""
+    srv = make_server(store, port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_address[1]}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_stale_tab_cannot_write_after_a_switch(tmp_path):
+    """Switching one tab invalidates the other tab's save, Open and Close."""
+    a = syn.make_session(tmp_path / "a", [{}, {}])
+    b = syn.make_session(tmp_path / "b", [{}, {}])
+    with _serve(AnnotatorStore(AnnotatorSession.open(a))) as base:
+        tab_a = _get(base + "/api/meta")
+        tab_b = _get(base + "/api/meta")
+        assert tab_a["session_id"] == tab_b["session_id"]
+        code, tab_b = _post(
+            base + "/api/open",
+            {"table": str(b), "session_id": tab_b["session_id"]},
+        )
+        assert code == 200 and tab_b["session_id"] != tab_a["session_id"]
+        assert (
+            _post(
+                base + "/api/state",
+                {"state": STATE, "session_id": tab_b["session_id"]},
+            )[0]
+            == 200
+        )
+        path = b.parent / "annotations" / "annotations.h5"
+        before = path.read_bytes()
+        for route, body in (
+            ("state", {"state": {"paths": []}}),
+            ("close", {}),
+            ("open", {"table": str(a)}),
+        ):
+            code, reply = _post(
+                base + f"/api/{route}",
+                dict(body, session_id=tab_a["session_id"]),
+            )
+            assert code == 409 and "Reload" in reply["error"]
+        assert _post(base + "/api/state", {"state": STATE})[0] == 409
+        assert _get(base + "/api/meta")["table"] == str(b)
+        assert path.read_bytes() == before
+
+
+def test_wider_trial_roi_cannot_silently_clip(tmp_path):
+    """A visible ROI outside the anchor is rejected and SILo keeps its mask."""
+    table = syn.make_session(tmp_path, [{"shape": (60, 48)}, {}])
+    session = AnnotatorSession.open(table, cache=False)
+    p = session.path(0, session.stem(0, 0))
+    store = AnnotatorStore(session)
+    inside = [[24, 20], [30, 20], [30, 26], [24, 26]]
+    outside = [[52, 20], [58, 20], [58, 26], [52, 26]]
+    roi = {"kind": "soma", "label": "soma1"}
+    pts = p.trial_to_canvas(inside, 0).tolist()
+    store.set_state({"paths": [{"rois": [dict(roi, points=pts)]}]})
+    before = store.file.read_bytes()
+    pts = p.trial_to_canvas(outside, 1)
+    visible = polygon_mask(pts, p.shape) & np.isfinite(p.trial_image(1)[0])
+    assert visible.sum() == 36
+    with pytest.raises(ValueError, match="crosses the anchor frame"):
+        store.set_state(
+            {"paths": [{"rois": [dict(roi, points=pts.tolist())]}]}
+        )
+    assert store.meta()["paths"][0]["edit_bounds"][2:] == [48, 60]
+    entry = read_annotations(store.file)[0]
+    assert entry.fn == p.stems[0] and store.file.read_bytes() == before
+    assert np.array_equal(
+        entry.rois[0].mask, polygon_mask(inside, p.frame_shape[0])
+    )
+
+
+def test_edit_preserves_an_untouched_matlab_mask(session, tmp_path):
+    """Editing a different ROI keeps the imported soma's hole and island."""
+    p = session.path(0)
+    out = tmp_path / "annotations.h5"
+    mask = np.zeros(syn.FRAME, bool)
+    mask[16:32, 18:34] = True
+    mask[20:28, 22:31] = False
+    mask[39:44, 50:56] = True
+    with h5py.File(out, "w") as f:
+        g = f.create_group("Path1")
+        g["fn"] = files._chars(p.stems[p.anchor])
+        g["n_rois"] = [[2]]
+        for i, m in enumerate([mask, np.roll(mask, 8, axis=1)], 1):
+            r = g.create_group(f"roi_{i:03d}")
+            r["label"] = files._chars(f"soma{i}")
+            r["mask"] = m.T
+    state = files.read_state(out, session)
+    rois = state["paths"][0]["rois"]
+    rois[1]["points"][0][0] += 1
+    rois.reverse()
+    files.write_annotations(out, session, state)
+    changed, original = read_annotations(out)[0].rois
+    assert changed.label == "soma2" and original.label == "soma1"
+    assert np.array_equal(
+        changed.mask,
+        polygon_mask(
+            p.canvas_to_trial(rois[0]["points"], p.anchor), mask.shape
+        ),
+    )
+    assert np.array_equal(original.mask, mask)
+    state = files.read_state(out, session)
+    state["paths"][0]["rois"][1]["label"] = "soma original"
+    files.write_annotations(out, session, state)
+    original = read_annotations(out)[0].rois[1]
+    assert original.label == "soma original"
+    assert np.array_equal(original.mask, mask)
+
+
+def test_shifted_edges_survive_and_legacy_points_stay_in_the_trial(tmp_path):
+    """A shifted trial retains all pixels and old points keep their frame."""
+    table = syn.make_session(tmp_path, [{}, {}, {}])
+    session = AnnotatorSession.open(table, cache=False, max_shift=5)
+    img = np.random.default_rng(3).random((30, 40, 2), dtype=np.float32)
+    moved = np.roll(img, 3, axis=1)
+    for i, mean in enumerate([img, img, moved]):
+        syn.write_alignment(session.alignment(0, i), mean)
+    p = session.path(0, session.stem(0, 0))
+    assert (p.frame_offset[2] - p.frame_offset[0]).tolist() == [0, 3]
+    r, c = -p.frame_offset[2]
+    actual = p.trial_image(2)
+    assert np.isfinite(actual[0]).sum() == 1200
+    assert np.array_equal(
+        actual[:, r : r + 30, c : c + 40], np.moveaxis(moved, -1, 0)
+    )
+
+    path = tmp_path / "legacy.h5"
+    pts = [[5, 4], [10, 4], [10, 9], [5, 9]]
+    stem = p.stems[0]
+    old_state = {
+        "paths": [
+            {
+                "anchor_fn": stem,
+                "rois": [{"kind": "roi", "label": "roi1", "points": pts}],
+            }
+        ]
+    }
+    with h5py.File(path, "w") as f:
+        f["Path1/fn"] = files._chars(stem)
+        f["annotator/state_json"] = json.dumps(old_state)
+    got = files.read_state(path, session)["paths"][0]["rois"][0]
+    assert np.array_equal(p.canvas_to_trial(got["points"], 0), pts)
+
+
+def test_unavailable_path_is_disabled_and_its_annotations_survive(tmp_path):
+    """A usable path can save while an unavailable MATLAB path is copied."""
+    table = syn.make_session(tmp_path, [{}, {}], n_paths=2)
+    session = AnnotatorSession.open(table, cache=False)
+    path = tmp_path / "annotations.h5"
+    mask = np.zeros(syn.FRAME, bool)
+    mask[12:15, 20:25] = True
+    stem = session.stem(0, 0)
+    with h5py.File(path, "w") as f:
+        f["DMD1/fn"] = files._chars(stem)
+        f["DMD1/n_rois"] = [[1]]
+        f["DMD1/roi_001/label"] = files._chars("soma1")
+        f["DMD1/roi_001/mask"] = mask.T
+        f["DMD1/roi_001/position"] = [[21.0, 26.0, 26.0], [13.0, 13.0, 16.0]]
+        f["DMD1/alignment_ncc"] = [[0.8]]
+    before = read_annotations(path)[0]
+    for i in range(session.n_trials):
+        session.alignment(0, i).unlink()
+    store = AnnotatorStore(session, path)
+    assert store.meta()["paths"][0]["unavailable"]
+    with pytest.raises(ValueError, match="no readable alignment file"):
+        store.image(0, "session", {})
+    assert np.isfinite(store.image(1, "session", {})).any()
+    assert store.meta()["reserved_labels"] == ["soma1"]
+    saved = store.set_state({"paths": [{"rois": []}, STATE["paths"][0]]})
+    a, b = read_annotations(path)
+    assert a.fn == before.fn and len(b.rois) == 2
+    assert [r.label for r in a.rois] == ["soma1"]
+    assert b.rois[0].label == saved["state"]["paths"][1]["rois"][0]["label"]
+    assert b.rois[0].label == "soma2"
+    assert np.array_equal(a.rois[0].mask, before.rois[0].mask)
+    assert np.array_equal(a.rois[0].position, before.rois[0].position)
+    with h5py.File(path) as f:
+        assert f["Path1/alignment_ncc"][()].item() == 0.8
+
+
+def test_empty_trial_range_returns_no_other_trials(tmp_path):
+    """An empty selected range returns NaNs while the session still loads."""
+    table = syn.make_session(tmp_path, [{}, None, {}], failed=[0, 2])
+    store = AnnotatorStore(AnnotatorSession.open(table))
+    with _serve(store) as base:
+        url = base + "/api/image?path=1&"
+        body, _ = _get(url + "kind=range&first=2&last=2")
+        assert np.isnan(np.frombuffer(body, np.float32)).all()
+        body, _ = _get(url + "kind=session")
+        assert np.isfinite(np.frombuffer(body, np.float32)).any()
+
+
+def test_matlab_completion_is_separate_from_the_editor_anchor(session):
+    """An editor anchor leaves an untouched path unannotated in MATLAB."""
+    store = AnnotatorStore(session)
+    store.set_state(STATE)
+    a, b = read_annotations(store.file)
+    assert a.fn and not b.fn
+    assert files.anchor_stems(store.file, 2)[1]
+    store.set_state({"paths": [{"rois": []}, {"rois": []}]})
+    a, b = read_annotations(store.file)
+    assert a.fn and not a.rois and not b.fn
+
+
+def test_cli_overrides_require_a_table():
+    """File overrides fail at launch instead of being ignored by the picker."""
+    parser = build_parser()
+    for flag in ("--annotations", "--moco-dir"):
+        args = parser.parse_args(["annotate-raster", flag, "scratch"])
+        with pytest.raises(ValueError, match="require a trial table"):
+            make_hub(args)
+
+
+def _run_page_script(code):
+    """Run the shipped page's functions in Node with minimal DOM stubs."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is needed for this page regression")
+    script = PAGE.read_text().split("<script>", 1)[1].split("</script>", 1)[0]
+    assert script.rstrip().endswith("start();")
+    subprocess.run(
+        [node, "--unhandled-rejections=strict", "-"],
+        input="'use strict';\n"
+        + "globalThis.document = {createElement: () => ({})};\n"
+        + script.rstrip().removesuffix("start();")
+        + code,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+
+
+def test_autosave_serializes_edits_and_blocks_switch_on_failure():
+    """A delayed save cannot relabel a survivor or let a failed edit switch."""
+    _run_page_script("""
+const assert = require('node:assert/strict');
+const status = {textContent: ''};
+document.getElementById = () => status;
+setTimeout = () => 1;
+clearTimeout = () => {};
+renderRois = renderTrial = paint = drawTimeline = () => {};
+setStatus = (s) => { status.textContent = s; };
+let pickerError, requests = [];
+pickMsg = (s, err) => { if (err) pickerError = s; };
+getJSON = (url, opts) => new Promise((resolve, reject) => {
+  requests.push({url, body: JSON.parse(opts.body), resolve, reject});
+});
+(async () => {
+  M = {session_id: 'session-a', paths: [{}]};
+  state = {paths: [{rois: [{label: 'A'}, {label: 'B'}]}]};
+  changed();
+  const first = save();
+  state.paths[0].rois.shift();
+  changed();
+  assert.equal(save(), first);
+  assert.equal(requests.length, 1);
+  requests[0].resolve({soma: [{}], state: requests[0].body.state});
+  await first;
+  assert.equal(state.paths[0].rois[0].label, 'B');
+  const opening = openTable('other-table');
+  assert.equal(requests[1].body.session_id, 'session-a');
+  assert.equal(requests[1].body.state.paths[0].rois[0].label, 'B');
+  requests[1].reject(new Error('disk full'));
+  await opening;
+  assert.deepEqual(requests.map(r => r.url), ['/api/state', '/api/state']);
+  assert.match(pickerError, /disk full/);
+})();
+""")
+
+
+def test_prefetched_trial_repaints_when_it_becomes_visible():
+    """A pending background request repaints when its trial is selected."""
+    _run_page_script("""
+const assert = require('node:assert/strict');
+let repaints = 0;
+paint = () => { repaints++; };
+globalThis.fetch = async () => ({
+  ok: true, headers: {get: () => '1,1'},
+  arrayBuffer: async () => new Float32Array([5]).buffer,
+});
+(async () => {
+  S.view = 'trial';
+  getImage('trial', 3, true);
+  await images.get(imageKey('trial', 3));
+  assert.equal(repaints, 0);
+  getImage('trial', 2, true);
+  S.t = 2;
+  assert.equal(getImage('trial'), null);
+  await images.get(imageKey('trial'));
+  assert.equal(getImage('trial').data[0], 5);
+  assert.equal(repaints, 1);
+})();
+""")
+
+
+def test_readme_scope_points_raster_roi_users_to_annotate_raster():
+    """The README scope points raster ROI users to the Python command."""
+    readme = (PAGE.parents[3] / "README.md").read_text()
+    scope = next(line for line in readme.splitlines() if "**Scope.**" in line)
+    assert "`giant annotate-raster` to draw soma and plain ROIs" in scope

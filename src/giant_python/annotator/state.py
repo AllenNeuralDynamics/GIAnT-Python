@@ -17,6 +17,9 @@ anchor trial's (:mod:`.files`). ``kind`` is
   contains ``soma`` in any case, which is how SILo recognizes a soma);
 * ``'roi'``: SILo extracts a trace.
 
+An optional ``mask_id`` associates a restored polygon with its original
+ROI on the same path, even if the editor renames or reorders it.
+
 Earlier versions also kept exclusion zones (ROIs of kind ``'exclude'``)
 and marks of bad trials (``trials``). They did not improve source finding
 and were removed; :func:`clean_state` drops them from an old state.
@@ -86,7 +89,7 @@ def _points(raw) -> Optional[list]:
     return [[round(float(x), 3), round(float(y), 3)] for x, y in pts]
 
 
-def clean_state(obj, n_paths: int) -> dict:
+def clean_state(obj, n_paths: int, *, reserved_labels=()) -> dict:
     """A state made valid: unknown fields dropped (among them the
     exclusion zones and trial marks of earlier versions), labels fitted to
     their kind and made unique over the whole session (so that a soma of
@@ -98,6 +101,8 @@ def clean_state(obj, n_paths: int) -> dict:
         A state as the page sends it or as a file holds it.
     n_paths : int
         The session's paths.
+    reserved_labels : iterable of str
+        Labels of stored ROIs that the editor cannot display.
 
     Returns
     -------
@@ -113,8 +118,9 @@ def clean_state(obj, n_paths: int) -> dict:
         raise ValueError("the annotation state must be an object")
     out = empty_state(n_paths)
     paths = obj.get("paths") or []
-    taken: set = set()  # of the whole session: no two ROIs share a label
+    taken = {label.lower() for label in reserved_labels}
     for d in range(min(n_paths, len(paths))):
+        mask_ids = set()
         for roi in (paths[d] or {}).get("rois") or []:
             kind = str(roi.get("kind", "roi"))
             if kind in _REMOVED_KINDS:
@@ -129,9 +135,16 @@ def clean_state(obj, n_paths: int) -> dict:
                 kind = "soma"  # SILo would treat it as one
             label = _label(kind, label, taken)
             taken.add(label.lower())
-            out["paths"][d]["rois"].append(
-                {"kind": kind, "label": label, "points": pts}
-            )
+            entry = {"kind": kind, "label": label, "points": pts}
+            mask_id = roi.get("mask_id")
+            if (
+                type(mask_id) is int
+                and mask_id > 0
+                and mask_id not in mask_ids
+            ):
+                entry["mask_id"] = mask_id
+                mask_ids.add(mask_id)
+            out["paths"][d]["rois"].append(entry)
     return out
 
 
