@@ -54,7 +54,7 @@ def test_trial_gains_needs_a_gain_record(tmp_path: Path) -> None:
 
 
 def test_readout_adds_the_gain_image(tmp_path: Path) -> None:
-    """``f0_gain`` is the gain times the network's image, at the selected pixels."""
+    """f0_gain is the gain times the network's image, at the selected pixels."""
     s = syn.make_session(tmp_path)
     work = syn.make_gain_work(tmp_path, lambda t: 1.0, s["baselines"])
     rep = make_spine_summary(

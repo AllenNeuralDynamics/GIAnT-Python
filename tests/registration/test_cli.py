@@ -1,4 +1,4 @@
-"""The ``giant register`` command's summary and exit code."""
+"""The giant register command's summary and exit code."""
 
 import numpy as np
 import pytest
@@ -58,7 +58,7 @@ def test_register_reports_failed_trials(
 def test_register_movie_format(
     monkeypatch: pytest.MonkeyPatch, flags: list[str], save_tif: bool
 ) -> None:
-    """Registered movies are HDF5 unless ``--tif`` asks for TIFF."""
+    """Registered movies are HDF5 unless --tif asks for TIFF."""
     from types import SimpleNamespace
 
     from giant_python.io import trial_table
@@ -67,7 +67,14 @@ def test_register_movie_format(
     seen = {}
 
     def fake(table: str, params: MultiRoiRegistrationParams, **kwargs: object) -> dict[str, object]:
-        """Fake a registration that records its parameters and writes nothing."""
+        """Fake a registration that records its parameters and writes nothing.
+
+        Returns
+        -------
+        dict[str, object]
+            A registration result for one trial: registration_failed (False),
+            fn_reg_ds, fn_adata and empty align_params.
+        """
         seen["params"] = params
         return {
             "registration_failed": np.array([[False]]),
@@ -84,6 +91,6 @@ def test_register_movie_format(
 
 
 def test_register_movie_formats_exclusive() -> None:
-    """``--tif`` and ``--h5`` cannot be combined."""
+    """--tif and --h5 cannot be combined."""
     with pytest.raises(SystemExit):
         cli.main(["register", "trial_table.h5", "--tif", "--h5"])

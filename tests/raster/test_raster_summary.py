@@ -35,7 +35,13 @@ SHIFTS = np.array([[np.nan, np.nan], [0.0, 0.0], [1.0, -2.0]])
 
 
 def make_plan() -> ExtractionPlan:
-    """Build a plan of four sources on a 14 x 18 frame, three trials."""
+    """Build a plan of four sources on a 14 x 18 frame, three trials.
+
+    Returns
+    -------
+    ExtractionPlan
+        The plan, with trial 0 not valid.
+    """
     rng = np.random.default_rng(0)
     rows, cols = np.array([3, 4, 9, 10]), np.array([3, 5, 12, 15])
     sel = np.zeros((H, W), bool)
@@ -83,7 +89,13 @@ def make_plan() -> ExtractionPlan:
 
 
 def outcome(t: int, n_px: int, extracted: bool = True) -> TrialOutcome:
-    """Build a trial's outcome with distinct values per source and channel."""
+    """Build a trial's outcome with distinct values per source and channel.
+
+    Returns
+    -------
+    TrialOutcome
+        The trial's record and activity; the activity is None when extracted is False.
+    """
     n = FRAMES[t]
     rng = np.random.default_rng(t)
     rec = TrialRecord(
@@ -111,7 +123,13 @@ def outcome(t: int, n_px: int, extracted: bool = True) -> TrialOutcome:
 
 
 def alignment(t: int) -> AlignmentRecord:
-    """Build a registration record with 5 registered frames over the trial."""
+    """Build a registration record with 5 registered frames over the trial.
+
+    Returns
+    -------
+    AlignmentRecord
+        The trial's registration record.
+    """
     ds = np.linspace(100 * t + 1, 100 * t + 1 + FRAMES[t] * 8, 5)
     return AlignmentRecord(
         ds_frames=ds,
@@ -126,7 +144,13 @@ def alignment(t: int) -> AlignmentRecord:
 
 @pytest.fixture
 def written(tmp_path: Path) -> tuple[Path, Path, PathResult]:
-    """Both summaries of one path (activity channel 2)."""
+    """Both summaries of one path (activity channel 2).
+
+    Returns
+    -------
+    tuple[Path, Path, PathResult]
+        The experiment summary file, the per-path summary file and the path's result.
+    """
     plan = make_plan()
     n_px = plan.n_pixels
     result = PathResult(
@@ -160,7 +184,13 @@ def written(tmp_path: Path) -> tuple[Path, Path, PathResult]:
 
 
 def sizes(path: Path) -> dict[str, tuple[tuple[int, ...], str, int]]:
-    """Every dataset's MATLAB size and class."""
+    """Every dataset's MATLAB size and class.
+
+    Returns
+    -------
+    dict[str, tuple[tuple[int, ...], str, int]]
+        For each dataset name, its MATLAB-order shape, dtype kind and item size.
+    """
     out = {}
     with h5py.File(path, "r") as f:
 

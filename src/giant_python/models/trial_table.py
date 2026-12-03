@@ -1,4 +1,4 @@
-"""Trial table model (``trialTable`` struct / trial_table.h5)."""
+"""Trial table model (trialTable struct / trial_table.h5)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import numpy as np
 class Slap2Info:
     """SLAP2-specific trial metadata stored alongside the trial table.
 
-    Corresponds to the ``slap2_info`` sub-struct in GIAnT-MATLAB. Holds the
+    Corresponds to the slap2_info sub-struct in GIAnT-MATLAB. Holds the
     reference stack(s), per-trial line ranges, and inferred timing.
 
     Attributes
@@ -38,9 +38,9 @@ class Slap2Info:
 class TrialTable:
     """Trial table: the metadata that threads through the whole pipeline.
 
-    Mirrors the ``trialTable`` struct and its trial_table.h5 serialization in
+    Mirrors the trialTable struct and its trial_table.h5 serialization in
     GIAnT-MATLAB. The motion-correction and source-extraction stages append
-    their groups (``motion_correction``, ``source_extraction``) to this same
+    their groups (motion_correction, source_extraction) to this same
     structure, so it is the shared state held by :class:`~giant_python.\
 pipeline.pipeline.Pipeline`.
 
@@ -51,13 +51,13 @@ pipeline.pipeline.Pipeline`.
     savedr : Path or None
         Directory in which results are written.
     filename : ndarray or list
-        File names, shaped ``(n_dmds, n_trials)``.
+        File names, shaped (n_dmds, n_trials).
     true_trial_ix : ndarray or list
-        Trial indices, shaped ``(n_dmds, n_trials)``.
+        Trial indices, shaped (n_dmds, n_trials).
     epoch : ndarray or list
-        Epoch numbers, shaped ``(n_dmds, n_trials)``.
+        Epoch numbers, shaped (n_dmds, n_trials).
     slap2_info : Slap2Info or None
-        SLAP2-only metadata (``None`` for Bergamo).
+        SLAP2-only metadata (None for Bergamo).
     motion_correction : dict or None
         Populated by the registration stage (registered filenames, alignment
         data filenames, per-trial failure flags, and registration parameters).
@@ -81,12 +81,12 @@ pipeline.pipeline.Pipeline`.
         """Load a trial table from a MATLAB-compatible trial_table.h5 file.
 
         Faithful deserialization: the on-disk group hierarchy (README
-        ``trial_table.h5`` schema) is mirrored into the model with no path
-        resolution or file probing. ``slap2_info`` becomes a
-        :class:`Slap2Info`; ``motion_correction`` / ``source_extraction`` stay
+        trial_table.h5 schema) is mirrored into the model with no path
+        resolution or file probing. slap2_info becomes a
+        :class:`Slap2Info`; motion_correction / source_extraction stay
         as nested dicts (present only once those stages have run). Callers that
-        need a runtime view (absolute ``fn_adata`` paths, kept-trial mask, per-
-        DMD ``alignHz``) resolve it separately.
+        need a runtime view (absolute fn_adata paths, kept-trial mask, per-
+        DMD alignHz) resolve it separately.
 
         Parameters
         ----------

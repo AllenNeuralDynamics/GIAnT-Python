@@ -61,7 +61,7 @@ class StatsWorker:
         setup: Callable[[], "TrialStatsAccumulator"],
         device: torch.device | str = "cpu",
     ) -> None:
-        """Start the worker with ``setup``."""
+        """Start the worker with setup."""
         self.seconds = 0.0
         self.failed = False
         self._acc = None
@@ -81,7 +81,13 @@ class StatsWorker:
         self._acc = setup()
 
     def _call(self, name: str, *args: object) -> object:
-        """Call the accumulator's method ``name``."""
+        """Call the accumulator's method name.
+
+        Returns
+        -------
+        object
+            Whatever the accumulator's method returns for args.
+        """
         return getattr(self._acc, name)(*args)
 
     def _submit(
@@ -92,8 +98,14 @@ class StatsWorker:
     ) -> Future:
         """Queue a step (waits while :data:`BACKLOG` steps are queued).
 
-        Without a thread, run it now. ``tensors`` (made on the caller's stream)
+        Without a thread, run it now. tensors (made on the caller's stream)
         are what the step reads.
+
+        Returns
+        -------
+        Future
+            The step's future: already resolved when there is no thread, otherwise the
+            pool's future for the queued step.
         """
         if self._pool is None:
             done = Future()
@@ -119,7 +131,13 @@ class StatsWorker:
         tensors: Iterable[torch.Tensor] | None,
         *args: object,
     ) -> object:
-        """Run a step unless an earlier one failed; time it."""
+        """Run a step unless an earlier one failed; time it.
+
+        Returns
+        -------
+        object
+            The step's result, or :data:`FAILED` if an earlier step or this one failed.
+        """
         try:
             if self.failed:
                 return FAILED
@@ -149,7 +167,7 @@ class StatsWorker:
         var_factor: torch.Tensor,
         motion: tuple[float, float],
     ) -> None:
-        """Queue registered frame ``k``.
+        """Queue registered frame k.
 
         See :meth:`~.accumulate.TrialStatsAccumulator.add`. The tensors must
         not be changed afterwards.
@@ -164,6 +182,11 @@ class StatsWorker:
 
         The future's result is :meth:`~.accumulate.TrialStatsAccumulator.finish`'s,
         or :data:`FAILED`. Later calls return the same future.
+
+        Returns
+        -------
+        Future
+            The future of the maps (or of :data:`FAILED`); the same one on every call.
         """
         if self._done is None and self.failed:
             self._done = Future()

@@ -1,7 +1,7 @@
-"""SILo with the F0 network's baseline (``baseline_source='network'``).
+"""SILo with the F0 network's baseline (baseline_source='network').
 
 The synthetic session of :mod:`test_raster_silo_stages`, with baseline
-files as ``slap2-f0 predict-registered`` writes them: the network's
+files as slap2-f0 predict-registered writes them: the network's
 baseline is mapped into the containers and the streamed run's subproblems
 alike, so that streamed, staged and sharded runs agree; each stage refuses
 files made with another baseline; the prediction step calls slap2-f0 for
@@ -78,6 +78,11 @@ def _baseline_stack(d: int, t: int, n_frames: int, level: float = 50.0) -> np.nd
     """Build a smooth baseline in movie counts, (frames, rows, cols).
 
     It has a corner without values (NaN, as outside the valid pixels).
+
+    Returns
+    -------
+    np.ndarray
+        The float32 baseline, (frames, rows, cols), in movie counts.
     """
     r, c = np.mgrid[:H, :W]
     img = level * (1 + 0.2 * np.sin(r / 5.0 + d) * np.cos(c / 7.0 + t))
@@ -90,7 +95,12 @@ def _baseline_stack(d: int, t: int, n_frames: int, level: float = 50.0) -> np.nd
 def write_baselines(root: Path, folder: Path, level: float = 50.0) -> Path:
     """Write baseline files of every trial-path, laid out as slap2-f0 writes them.
 
-    ``/baseline`` (frame, col, row) float16, with its attributes.
+    /baseline (frame, col, row) float16, with its attributes.
+
+    Returns
+    -------
+    Path
+        The folder the baseline files were written to.
     """
     folder.mkdir(parents=True, exist_ok=True)
     moco = root / "motion_correction"
@@ -390,7 +400,13 @@ def test_stages_refuse_another_baseline(tmp_path: Path, fake: None) -> None:
 
 
 def _args(*argv: str) -> argparse.Namespace:
-    """Parse the arguments of a ``giant`` command line."""
+    """Parse the arguments of a giant command line.
+
+    Returns
+    -------
+    argparse.Namespace
+        The parsed arguments.
+    """
     return build_parser().parse_args(list(argv))
 
 
@@ -453,7 +469,13 @@ def test_run_silo_default_source(
     seen = []
 
     def stop(session: SiloSession, params: SiloParams, *args: object, **kw: object) -> NoReturn:
-        """Record the params and stop the run."""
+        """Record the params and stop the run.
+
+        Raises
+        ------
+        RuntimeError
+            Always, to stop the run.
+        """
         seen.append(params)
         raise RuntimeError("stop")
 
@@ -487,7 +509,13 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
-        """slap2-f0 stood in for: write the files asked for."""
+        """slap2-f0 stood in for: write the files asked for.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[bytes]
+            A finished process for args with return code 0.
+        """
         calls.append(args)
         keys = args[args.index("--files") + 1].split(",")
         for k in keys:
@@ -581,7 +609,13 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     # a run that writes a file and then fails: the file has its record, so
     # a retry with other settings does not reuse it unchecked
     def fail_after_one(args: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
-        """Write the files, then fail."""
+        """Write the files, then fail.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[bytes]
+            A finished process for args with return code 1.
+        """
         fake_run(args, **kw)
         return subprocess.CompletedProcess(args, 1)
 
@@ -857,7 +891,13 @@ def test_predict_units_may_be_a_generator(tmp_path: Path, monkeypatch: pytest.Mo
     rec_args = []
 
     def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
-        """Write the one file asked for."""
+        """Write the one file asked for.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[bytes]
+            A finished process for args with return code 0.
+        """
         rec_args.append(args)
         src = bdir / "E1T1DMD1_BASELINE-80Hz.h5"
         dest = bdir / "E1T2DMD2_BASELINE-80Hz.h5"
@@ -995,7 +1035,13 @@ def test_one_checkpoint_per_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
-        """Write the one file asked for."""
+        """Write the one file asked for.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[bytes]
+            A finished process for args with return code 0.
+        """
         src = bdir / "E1T1DMD1_BASELINE-80Hz.h5"
         dest = bdir / "E1T2DMD2_BASELINE-80Hz.h5"
         dest.write_bytes(src.read_bytes())
@@ -1016,6 +1062,11 @@ def _copy_tree(src: Path, dest: Path) -> Path:
 
     The copies have new modification times as a data asset's files carry
     their upload times.
+
+    Returns
+    -------
+    Path
+        The destination folder, dest.
     """
     import shutil
 
@@ -1050,7 +1101,13 @@ def test_records_with_digests_identify_copied_files(
     monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     def fake_run(args: list[str], **kw: object) -> subprocess.CompletedProcess[bytes]:
-        """Write the file asked for."""
+        """Write the file asked for.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[bytes]
+            A finished process for args with return code 0.
+        """
         dest = bdir / f"{stem}_BASELINE-80Hz.h5"
         dest.write_bytes((bdir / "E1T1DMD1_BASELINE-80Hz.h5").read_bytes())
         with h5py.File(dest, "a") as f:

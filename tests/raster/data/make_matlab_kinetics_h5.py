@@ -4,9 +4,9 @@ usage: python make_matlab_kinetics_h5.py kinetics_fixture.mat OUT.h5
 
 The MATLAB script saves a v7.3 .mat (HDF5 with MATLAB's dimensions reversed
 and vectors as 2-D arrays). This writes the flat datasets the test reads,
-in numpy orientation: ``Y`` (rows, n), ``M`` (separations, rows, n),
-``seps``, ``LS`` (trials, sources, frames), ``score``, ``nEvents``,
-``keep`` (vectors 1-D). A subset of the islocalmax rows is kept (60 with
+in numpy orientation: Y (rows, n), M (separations, rows, n),
+seps, LS (trials, sources, frames), score, nEvents,
+keep (vectors 1-D). A subset of the islocalmax rows is kept (60 with
 noise, 60 of whole numbers) to keep the file small.
 """
 

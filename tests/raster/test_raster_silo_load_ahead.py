@@ -1,6 +1,6 @@
 """Loading trials ahead of the solver in the streamed run.
 
-Options ``SiloExecution.load_workers`` and ``load_memory_gb``.
+Options SiloExecution.load_workers and load_memory_gb.
 """
 
 import threading
@@ -28,21 +28,33 @@ from .test_raster_silo_stages import (  # noqa: F401
 
 
 def _units(n: int, lines: float = 100.0) -> list[silo._Unit]:
-    """``n`` units of a path, each of ``lines`` lines."""
+    """``n`` units of a path, each of lines lines.
+
+    Returns
+    -------
+    list[silo._Unit]
+        The n units, for trials 0 to n - 1 of the first path.
+    """
     return [silo._Unit(0, t, None, "", "", Path(f"r{t}.h5"), Path(""), lines) for t in range(n)]
 
 
 def test_loaded_keeps_order_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Units come back in order whatever finishes first.
 
-    At most ``load_workers`` load at once; with a memory limit only one loads
+    At most load_workers load at once; with a memory limit only one loads
     until a load has measured the bytes per line, then as many as fit.
     """
     active, most, started = [0], [0], []
     lock = threading.Lock()
 
     def load(u: silo._Unit) -> dict:
-        """Simulate a load that takes longer for earlier units."""
+        """Simulate a load that takes longer for earlier units.
+
+        Returns
+        -------
+        dict
+            The unit's trial t and nbytes (1000).
+        """
         with lock:
             active[0] += 1
             most[0] = max(most[0], active[0])
@@ -70,7 +82,7 @@ def test_loaded_keeps_order_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_loaded_waits_for_a_measured_load_and_takes_units_lazily() -> None:
-    """A load without ``nbytes`` (a trial too short to extract) gives no estimate.
+    """A load without nbytes (a trial too short to extract) gives no estimate.
 
     With a memory limit the loads stay one at a time until a load reports
     its bytes. Units are taken from the iterable only when they are about to
@@ -80,7 +92,13 @@ def test_loaded_waits_for_a_measured_load_and_takes_units_lazily() -> None:
     lock = threading.Lock()
 
     def load(u: silo._Unit) -> dict:
-        """Load a unit; the first unit is short (no subproblems, no bytes)."""
+        """Load a unit; the first unit is short (no subproblems, no bytes).
+
+        Returns
+        -------
+        dict
+            Empty for the first unit, else nbytes (1000).
+        """
         with lock:
             active[0] += 1
             most[0] = max(most[0], active[0])
@@ -92,7 +110,13 @@ def test_loaded_waits_for_a_measured_load_and_takes_units_lazily() -> None:
             return {"nbytes": 1000}
 
     def lazy(units: Iterable[silo._Unit]) -> Iterator[silo._Unit]:
-        """Yield the units, noting when each is taken."""
+        """Yield the units, noting when each is taken.
+
+        Yields
+        ------
+        silo._Unit
+            Each of units, in order.
+        """
         for u in units:
             taken.append(u.t)
             yield u
@@ -119,7 +143,18 @@ def test_loaded_hands_on_earlier_units_before_a_failed_check() -> None:
     """
 
     def units() -> Iterator[silo._Unit]:
-        """Two units, then a failing check."""
+        """Two units, then a failing check.
+
+        Yields
+        ------
+        silo._Unit
+            Each of the two units; the failing check is raised after them.
+
+        Raises
+        ------
+        FileNotFoundError
+            After the two units, as the failing check.
+        """
         yield from _units(2)
         raise FileNotFoundError("no baseline")
 
@@ -155,7 +190,18 @@ def test_streamed_run_checks_later_trials_when_it_reaches_them(
         t: int,
         baseline_dir: str | Path | None,
     ) -> Path | None:
-        """Fails for the last trial of the first path."""
+        """Fails for the last trial of the first path.
+
+        Returns
+        -------
+        Path or None
+            What _extraction_baseline returns for the trial, for every other trial.
+
+        Raises
+        ------
+        FileNotFoundError
+            For the last trial of the first path.
+        """
         calls.append((d, t))
         if (d, t) == (0, session.n_trials - 1):
             raise FileNotFoundError("no baseline for this trial")
@@ -176,7 +222,18 @@ def test_loaded_passes_on_errors() -> None:
     """
 
     def load(u: silo._Unit) -> dict:
-        """Fails on the second unit."""
+        """Fails on the second unit.
+
+        Returns
+        -------
+        dict
+            nbytes (10), for every other unit.
+
+        Raises
+        ------
+        RuntimeError
+            On the second unit.
+        """
         if u.t == 1:
             raise RuntimeError("bad trial")
         return {"nbytes": 10}
@@ -218,7 +275,13 @@ def test_streamed_run_loading_ahead_is_the_same(
     r2 = silo.run_silo(ahead, PARAMS, ex)
 
     def loaded(report: dict) -> list[tuple]:
-        """Return the units the run loaded."""
+        """Return the units the run loaded.
+
+        Returns
+        -------
+        list[tuple]
+            The unit of each trial entry of the report that has a load.
+        """
         return [tuple(e["unit"]) for e in report["trials"] if "load" in e]
 
     assert loaded(r1) == loaded(r2) and loaded(r1)

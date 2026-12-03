@@ -1,13 +1,13 @@
-"""``giant spine export-html``: one self-contained page of a ``spine_summary`` file.
+"""giant spine export-html: one self-contained page of a spine_summary file.
 
 For reading away from the data (a private web page, a file to send).
 
-The page is the viewer's own (:mod:`.server`'s ``page.html``) with the data
+The page is the viewer's own (:mod:`.server`'s page.html) with the data
 embedded, gzip-compressed and base64-encoded: per path the sources' sizes,
 trend tests and marks; the field's mean of trials in each image (image and
 change views) and the activity image; and, for selected sources, their
 windows and per-trial crops. Images are stored as uint8 codes per layer
-(``value = offset + scale * code``, 255 = NaN): the image view between its
+(value = offset + scale * code, 255 = NaN): the image view between its
 0.05th and 99.95th percentiles, changes between -50% and +50%, brightness
 between 0 and 1. Trials other than the mean, and crops of other sources,
 are not in the page; the page says so where they would be.
@@ -33,7 +33,13 @@ _PREFER = ("f0_gain", "f0_net", "f0_silo_ch1", "mean_ch1")
 
 
 def field_key(n: int, image: str, trial: int, view: str, vs: str) -> str:
-    """Key of a field image in the page's data (as the page's ``fieldKey``)."""
+    """Key of a field image in the page's data (as the page's fieldKey).
+
+    Returns
+    -------
+    str
+        The key.
+    """
     if view == "activity":
         return f"{n}||-1|activity|"
     v = vs if view == "change" and trial >= 0 else ""
@@ -41,12 +47,24 @@ def field_key(n: int, image: str, trial: int, view: str, vs: str) -> str:
 
 
 def crop_key(n: int, k: int, image: str, view: str, vs: str) -> str:
-    """Key of a source's crops in the page's data."""
+    """Key of a source's crops in the page's data.
+
+    Returns
+    -------
+    str
+        The key.
+    """
     return f"{n}|{k}|{image}|{view}|{vs if view == 'change' else ''}"
 
 
 def _pack_layer(a: np.ndarray, lo: float | None = None, hi: float | None = None) -> dict:
-    """One layer as uint8 codes (255 = NaN) with offset and scale."""
+    """One layer as uint8 codes (255 = NaN) with offset and scale.
+
+    Returns
+    -------
+    dict
+        offset and scale of the codes and b64, the base64 of the uint8 codes.
+    """
     a = np.asarray(a, np.float32)
     fin = np.isfinite(a)
     if lo is None or hi is None:
@@ -70,10 +88,15 @@ def _pack_layer(a: np.ndarray, lo: float | None = None, hi: float | None = None)
 
 
 def pack(arr: np.ndarray, kind: str) -> dict:
-    """Pack an array ``(layers, ...)`` for the page.
+    """Pack an array (layers, ...) for the page.
 
-    ``kind`` 'image' (one layer, percentile range), 'change' (relative
+    kind 'image' (one layer, percentile range), 'change' (relative
     change and brightness) or 'activity' (z, -5 to 30).
+
+    Returns
+    -------
+    dict
+        shape (of arr) and layers, the packed layers (see :func:`_pack_layer`).
     """
     arr = np.asarray(arr, np.float32)
     if kind == "change":
@@ -88,8 +111,13 @@ def pack(arr: np.ndarray, kind: str) -> dict:
 def primary_image(names: Collection[str], recorded: str | None = None) -> str | None:
     """Choose the image the table leads with (the viewer's default).
 
-    The summary's own default (``recorded``, its ``primary_image``) when it
+    The summary's own default (recorded, its primary_image) when it
     has sizes for it, else the first of the preferred images.
+
+    Returns
+    -------
+    str or None
+        The image name, or None when there are no images.
     """
     if recorded and recorded in names:
         return recorded
@@ -100,20 +128,30 @@ def primary_image(names: Collection[str], recorded: str | None = None) -> str | 
 
 
 def pick_sources(src: dict, image: str | None, top: int) -> list:
-    """Source indices for the crops: the marked ones and ``top`` more.
+    """Source indices for the crops: the marked ones and top more.
 
-    The calls of ``image`` first, then the smallest q over its step, brief
+    The calls of image first, then the smallest q over its step, brief
     and beyond-trend tests; ties (q at the floor of the permutations) go
     to the larger statistic among the tests that give that q.
+
+    Returns
+    -------
+    list
+        The distinct source indices (marked ones first), without repeats.
     """
     picked = [int(k) for k in src.get("marks", {}).get("by_source", {})]
     tr = src.get("trends", {}).get(image) if image else None
     if tr and top > 0:
 
         def arr(key: str, missing: float) -> np.ndarray:
-            """Return a per-source list as floats, None and NaN as ``missing``.
+            """Return a per-source list as floats, None and NaN as missing.
 
             Infinite statistics stay infinite.
+
+            Returns
+            -------
+            np.ndarray
+                The per-source values as floats.
             """
             v = np.array([np.nan if x is None else x for x in tr[key]], float)
             return np.where(np.isnan(v), missing, v)
@@ -136,7 +174,18 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
 
 
 def _select_paths(available: dict, paths: Iterable[int], product: str | Path) -> dict:
-    """Select the requested paths of a summary (ValueError for one it lacks)."""
+    """Select the requested paths of a summary (ValueError for one it lacks).
+
+    Returns
+    -------
+    dict
+        The entries of available for the requested paths.
+
+    Raises
+    ------
+    ValueError
+        If a requested path is not in available.
+    """
     unknown = [n for n in paths if n not in available]
     if unknown:
         raise ValueError(
@@ -152,6 +201,11 @@ def _crop_images(names: list, crop_images: Sequence[str] | None) -> list:
 
     Those asked for that the path has (none of them: no crops), else its F0
     images, else all.
+
+    Returns
+    -------
+    list
+        The image names the crops are made in.
     """
     if crop_images:
         return [x for x in crop_images if x in names]
@@ -168,6 +222,11 @@ def _check_choices(
     """Refuse source numbers and crop images that none of the chosen paths has.
 
     Raises ValueError, rather than writing a page without them.
+
+    Raises
+    ------
+    ValueError
+        If a requested crop image or source number is in none of the chosen paths.
     """
     name = Path(product).name
     if crop_images:
@@ -201,21 +260,21 @@ def export_html(
     crop_half: int = 9,
     progress: Callable[[str], None] | None = None,
 ) -> dict:
-    """Write one self-contained viewer page of a ``spine_summary`` file.
+    """Write one self-contained viewer page of a spine_summary file.
 
     Parameters
     ----------
     product : str or Path
-        The ``spine_summary`` file.
+        The spine_summary file.
     out : str or Path
         The page to write.
     paths : list of int, optional
         Paths to include (default: all).
     sources : list of int, optional
         One-based source numbers to include crops of (default: the marked
-        sources and the ``top`` by q).
+        sources and the top by q).
     top : int
-        Sources with the smallest q added per path when ``sources`` is not
+        Sources with the smallest q added per path when sources is not
         given.
     crop_images : list of str, optional
         Images of the crops (default: the F0 images, else all).
@@ -311,7 +370,13 @@ def export_html(
 
 
 def _esc(s: str) -> str:
-    """HTML-escape a title."""
+    """HTML-escape a title.
+
+    Returns
+    -------
+    str
+        s with &, < and > escaped.
+    """
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
@@ -349,11 +414,23 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def export_html_from_args(args: argparse.Namespace) -> int:
-    """Run ``giant spine export-html``; print a JSON report."""
+    """Run giant spine export-html; print a JSON report.
+
+    Returns
+    -------
+    int
+        The exit status, 0.
+    """
     import sys
 
     def ints(s: str | None) -> list[int] | None:
-        """Comma-separated integers."""
+        """Comma-separated integers.
+
+        Returns
+        -------
+        list[int] or None
+            The integers, or None when s is empty or None.
+        """
         return [int(x) for x in s.split(",") if x.strip()] if s else None
 
     name, f = product_args([args.product])[0]

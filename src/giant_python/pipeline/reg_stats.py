@@ -1,11 +1,11 @@
-"""``giant reg-stats``: summary statistics of trials registered earlier.
+"""giant reg-stats: summary statistics of trials registered earlier.
 
 The same statistics that registration computes while it writes a movie
 (:mod:`giant_python.registration.stats`), for movies that already exist:
 GIAnT-Python's (TIFF or HDF5) and GIAnT-MATLAB's. Each trial's raw recording
 is read again for the photon-noise model (gain curves and the kernel
 geometry of its frames); the frames themselves come from the registered
-movie and ``varFacDS``, and pass through the same accumulator in the same
+movie and varFacDS, and pass through the same accumulator in the same
 order, so the maps equal registration's (bit for bit on the same device).
 
 The frame times, motion, registration window and online compensation are
@@ -46,14 +46,26 @@ FRAMES_PER_READ = 64
 
 
 def _scalar(f: h5py.File, name: str, default: float | None = None) -> np.generic | float | None:
-    """Read a scalar of a MATLAB-layout file (``default`` if absent)."""
+    """Read a scalar of a MATLAB-layout file (default if absent).
+
+    Returns
+    -------
+    np.generic or float or None
+        The first element of dataset `name`, or `default` if the file has no such dataset.
+    """
     if name not in f:
         return default
     return np.asarray(f[name][()]).ravel()[0]
 
 
 def _vector(f: h5py.File, name: str) -> np.ndarray:
-    """Read a vector of a MATLAB-layout file, flattened."""
+    """Read a vector of a MATLAB-layout file, flattened.
+
+    Returns
+    -------
+    np.ndarray
+        Dataset `name` as a flat float64 array.
+    """
     return np.asarray(f[name][()], dtype=np.float64).ravel()
 
 
@@ -63,14 +75,19 @@ def read_alignment(path: Union[str, Path]) -> dict:
     Returns
     -------
     dict
-        ``ds`` (int64 frame times), ``motion`` ``(frames, 2)``,
-        ``n_channels``, ``align_hz``, ``trim_rows``, ``trim_cols`` (one-based),
-        ``out_shape`` (rows, cols), ``compensated``, ``compensation`` (the
-        saved ``slap2/onlineCompensation`` record when enabled, else None),
-        ``unlit_masked`` (whether the frames left out the samples behind
-        the DMD curtain, ``slap2/unlitMasked``; False in files registered
-        before it was recorded) and ``settings`` (the recorded registration
+        ds (int64 frame times), motion (frames, 2),
+        n_channels, align_hz, trim_rows, trim_cols (one-based),
+        out_shape (rows, cols), compensated, compensation (the
+        saved slap2/onlineCompensation record when enabled, else None),
+        unlit_masked (whether the frames left out the samples behind
+        the DMD curtain, slap2/unlitMasked; False in files registered
+        before it was recorded) and settings (the recorded registration
         settings, MATLAB names, or None).
+
+    Raises
+    ------
+    ValueError
+        If the file's DSframes are not whole lines.
     """
     with h5py.File(path, "r") as f:
         row_major = "row_major" in f and bool(np.asarray(f["row_major"]).any())
@@ -101,15 +118,26 @@ def read_alignment(path: Union[str, Path]) -> dict:
 
 
 def _matlab_2d(ds: h5py.Dataset, row_major: bool) -> np.ndarray:
-    """Read a 2-D dataset in MATLAB's orientation."""
+    """Read a 2-D dataset in MATLAB's orientation.
+
+    Returns
+    -------
+    np.ndarray
+        The dataset as float64, transposed unless `row_major`.
+    """
     a = np.asarray(ds[()], dtype=np.float64)
     return a if row_major else a.T
 
 
 def _out_shape(grp: h5py.Group, row_major: bool) -> tuple:
-    """``(rows, cols)`` of the registered frame, from ``viewR`` and ``viewC``.
+    """(rows, cols) of the registered frame, from viewR and viewC.
 
     As the SILo loader reads them.
+
+    Returns
+    -------
+    tuple
+        The number of rows and the number of columns.
     """
     rows = _matlab_2d(grp["viewR"], row_major)[:, 0]
     cols = _matlab_2d(grp["viewC"], row_major)[0, :]
@@ -117,9 +145,14 @@ def _out_shape(grp: h5py.Group, row_major: bool) -> tuple:
 
 
 def _compensation_record(grp: h5py.Group, row_major: bool) -> dict:
-    """Read the fields of a saved ``onlineCompensation`` record.
+    """Read the fields of a saved onlineCompensation record.
 
     These are the fields that decide where samples are placed.
+
+    Returns
+    -------
+    dict
+        refOffset, frameRefX, frameRefY, mapping and yLead as arrays.
     """
     return {
         "refOffset": _vector(grp, "refOffset"),
@@ -140,6 +173,11 @@ def _check_compensation(
 
     The compensation is rebuilt from the raw recording; other offsets,
     references, mapping or y lead would place the samples elsewhere.
+
+    Raises
+    ------
+    ValueError
+        If a field of the rebuilt compensation differs from the alignment file's record.
     """
     from ..registration.compensation import compensation_record
 
@@ -160,8 +198,14 @@ def registration_params(
     """Build the settings that formed the trial's frames.
 
     The alignment file's own record (GIAnT-Python), else the trial table's
-    ``align_params``, else the defaults; online compensation always as the
+    align_params, else the defaults; online compensation always as the
     alignment file says.
+
+    Returns
+    -------
+    MultiRoiRegistrationParams
+        The registration settings, with align_hz and compensate_online taken from
+        `alignment`.
     """
     from ..models.params import MultiRoiRegistrationParams
 
@@ -186,7 +230,22 @@ def _source(
     params: MultiRoiRegistrationParams,
     device: Union[str, torch.device],
 ) -> tuple[RasterLayout, PlainFrames | CompensatedFrames, np.ndarray]:
-    """Open the trial's frame source, checked against the alignment file."""
+    """Open the trial's frame source, checked against the alignment file.
+
+    Returns
+    -------
+    layout : RasterLayout
+        The raster layout of the trial.
+    source : PlainFrames or CompensatedFrames
+        The frame source built from the raw recording.
+    ds : np.ndarray
+        The frame times of the source.
+
+    Raises
+    ------
+    ValueError
+        If the frame times or the registration window differ from the alignment file's.
+    """
     from ..registration.multiroi import open_trial
     from ..registration.sources import make_source
 
@@ -212,9 +271,16 @@ def _source(
 
 
 def _movie_reader(path: Path, n_channels: int) -> Iterator[tuple[int, np.ndarray]]:
-    """Iterate over the ``(frame, (channels, rows, cols))`` float32 frames of a registered movie.
+    """Iterate over the (frame, (channels, rows, cols)) float32 frames of a registered movie.
 
-    The movie is HDF5 ``/data`` or TIFF pages.
+    The movie is HDF5 /data or TIFF pages.
+
+    Yields
+    ------
+    frame : int
+        Index of the frame.
+    pixels : np.ndarray
+        Float32 array (channels, rows, cols) of the frame.
     """
     if path.suffix == ".h5":
         with h5py.File(path, "r") as f:
@@ -238,7 +304,13 @@ def _movie_reader(path: Path, n_channels: int) -> Iterator[tuple[int, np.ndarray
 
 
 def _var_factor_reader(path: Path) -> Iterator[np.ndarray]:
-    """Iterate over each frame's ``(rows, cols)`` ``varFacDS``."""
+    """Iterate over each frame's (rows, cols) varFacDS.
+
+    Yields
+    ------
+    np.ndarray
+        Float32 array (rows, cols): the variance factor of one frame.
+    """
     with h5py.File(path, "r") as f:
         vf = f["slap2/varFacDS"]
         n = vf.shape[0]
@@ -265,7 +337,7 @@ def trial_stats(
     dat : str or Path
         The raw recording.
     first, last : float
-        The trial's line range (trial table ``slap2_info``).
+        The trial's line range (trial table slap2_info).
     movie, adata : str or Path
         Registered movie and alignment file.
     out : str or Path
@@ -273,13 +345,18 @@ def trial_stats(
     device : str or torch.device
         Where the statistics are formed.
     table_settings : dict, optional
-        The trial table's ``align_params`` (MATLAB names).
+        The trial table's align_params (MATLAB names).
 
     Returns
     -------
     dict
         The statistics (:func:`~giant_python.registration.stats.maps.
         finish_maps`).
+
+    Raises
+    ------
+    ValueError
+        If the alignment file's output shape does not fit the registration window.
     """
     import torch
 
@@ -330,9 +407,14 @@ def trial_stats(
 
 
 def _up_to_date(out: Path, adata: Path, movie: Path) -> bool:
-    """Whether ``out`` holds this version's statistics of ``adata`` and ``movie``.
+    """Whether out holds this version's statistics of adata and movie.
 
     That is, the same frame times and motion, and the same movie size.
+
+    Returns
+    -------
+    bool
+        True if `out` exists with this statistics version and matches `adata` and `movie`.
     """
     from ..registration.stats import STATS_VERSION, alignment_digest
 
@@ -351,7 +433,14 @@ def _up_to_date(out: Path, adata: Path, movie: Path) -> bool:
 
 
 def _stats_job(job: dict) -> dict:
-    """One trial; failures are logged and reported, not raised."""
+    """One trial; failures are logged and reported, not raised.
+
+    Returns
+    -------
+    dict
+        out (the statistics file path as a string) and error (None on success,
+        else the repr of the exception).
+    """
     import torch
 
     if job["threads"]:
@@ -374,7 +463,13 @@ def _stats_job(job: dict) -> dict:
 
 
 def _table_settings(path: Path) -> Optional[dict]:
-    """Read the trial table's ``motion_correction/align_params`` (or None)."""
+    """Read the trial table's motion_correction/align_params (or None).
+
+    Returns
+    -------
+    dict or None
+        The align_params record, or None if the table cannot be read or has none.
+    """
     from ..io.hdf5 import load_struct_h5
 
     try:
@@ -386,14 +481,26 @@ def _table_settings(path: Path) -> Optional[dict]:
 
 
 def _grid(value: npt.ArrayLike, shape: tuple[int, ...]) -> np.ndarray:
-    """Reshape a trial-table field as an object grid of ``shape``."""
+    """Reshape a trial-table field as an object grid of shape.
+
+    Returns
+    -------
+    np.ndarray
+        `value` as an object array of shape `shape`.
+    """
     return np.asarray(value, dtype=object).reshape(shape)
 
 
 def _selected(
     shape: tuple[int, ...], paths: Optional[Sequence[int]], trials: Optional[Sequence[int]]
 ) -> np.ndarray:
-    """Cells of the requested one-based paths and trials (all if None)."""
+    """Cells of the requested one-based paths and trials (all if None).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of shape `shape`, True for the cells to do.
+    """
     keep = np.ones(shape, dtype=bool)
     if paths is not None:
         keep &= np.isin(np.arange(shape[0]) + 1, list(paths))[:, None]
@@ -407,6 +514,14 @@ def _jobs(tt: TrialTable, files: np.ndarray, opts: dict) -> tuple[list[dict], li
 
     Also the results of those whose movie or alignment file is missing
     (failed).
+
+    Returns
+    -------
+    jobs : list[dict]
+        The job of each registered trial-path that needs statistics.
+    missing : list[dict]
+        out and error of each requested trial-path whose movie or alignment file is
+        missing.
     """
     from ..registration.stats import stats_path
 
@@ -466,16 +581,16 @@ def reg_stats(
     Parameters
     ----------
     trial_table : str or Path
-        A trial table with ``motion_correction`` (it is not changed).
+        A trial table with motion_correction (it is not changed).
     out_dir : str or Path, optional
         Folder for the statistics files (default: next to each movie).
     datadr, moco : str or Path, optional
         The raw-data folder and the motion-correction folder, if they moved
-        since the table was written (default: ``datadr`` and
-        ``<savedr>/motion_correction``).
+        since the table was written (default: datadr and
+        <savedr>/motion_correction).
     device : str
-        ``'auto'``, ``'cpu'``, ``'cuda'`` or ``'cuda:N'``. On the CPU up to
-        ``max_workers`` trials run in parallel; on CUDA one at a time.
+        'auto', 'cpu', 'cuda' or 'cuda:N'. On the CPU up to
+        max_workers trials run in parallel; on CUDA one at a time.
     max_workers : int
         Parallel trials on the CPU.
     overwrite : bool
@@ -487,8 +602,13 @@ def reg_stats(
     Returns
     -------
     list of dict
-        Per trial: ``out`` and ``error`` (None if it succeeded; a requested
+        Per trial: out and error (None if it succeeded; a requested
         trial whose movie or alignment file is missing has failed).
+
+    Raises
+    ------
+    ValueError
+        If the trial table has no slap2_info.
     """
     from ..registration.multiroi import resolve_device
 

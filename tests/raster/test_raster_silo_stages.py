@@ -45,7 +45,13 @@ SHIFTS = {0: (0, 0), 1: (1, -1), 2: (0, 1)}
 def _blobs(
     amplitude: Sequence[float], sigma: float = 1.3, shift: tuple[int, int] = (0, 0)
 ) -> np.ndarray:
-    """Gaussian blobs at the sources (moved into a trial's frame)."""
+    """Gaussian blobs at the sources (moved into a trial's frame).
+
+    Returns
+    -------
+    np.ndarray
+        The (H, W) image of the blobs, with the given amplitude at each source.
+    """
     r, c = np.mgrid[:H, :W]
     img = np.zeros((H, W))
     for (sr, sc), a in zip(SOURCES, amplitude):
@@ -60,7 +66,15 @@ def fake_localize(
     params: RasterLocalizationParams | None = None,
     **kw: object,
 ) -> tuple[RasterLocalization, RegisteredTrial]:
-    """Images of a localized trial (instead of reading its movie)."""
+    """Images of a localized trial (instead of reading its movie).
+
+    Returns
+    -------
+    loc : RasterLocalization
+        The trial's localization, with its activity image.
+    reg : RegisteredTrial
+        The trial's registered mean image (and half images when half_ims is passed).
+    """
     t = int(fn.split("T")[1][0]) - 1
     rng = np.random.default_rng(t)
     shift = SHIFTS[t]
@@ -101,7 +115,13 @@ def fake_load(
     device: str | torch.device = "cpu",
     dtype: DTypeLike = np.float32,
 ) -> TrialData:
-    """Make a trial at the selected pixels: baseline plus sources with events."""
+    """Make a trial at the selected pixels: baseline plus sources with events.
+
+    Returns
+    -------
+    TrialData
+        The trial's data at the selected pixels.
+    """
     name = Path(dat_path).name
     t = int(name.split("TRIAL")[1][:6]) - 1
     d = int(name.split("DMD")[1][0]) - 1
@@ -133,7 +153,13 @@ def fake_load(
 
 
 def make_session(root: Path) -> Path:
-    """Trial table, alignment files and empty movies and raw files."""
+    """Trial table, alignment files and empty movies and raw files.
+
+    Returns
+    -------
+    Path
+        The trial table file of the session.
+    """
     moco, raw = root / "motion_correction", root / "raw"
     moco.mkdir(parents=True)
     raw.mkdir()
@@ -200,6 +226,11 @@ def seeds_file(root: Path) -> Path:
     """Write the sources as seeds of both paths (zero-based).
 
     The plan's own seeding is tested with the plan stage.
+
+    Returns
+    -------
+    Path
+        The seeds file.
     """
     from giant_python.extraction.raster.stage_files import write_seeds
 
@@ -214,14 +245,27 @@ def seeds_file(root: Path) -> Path:
 
 
 def _seeds(session: SiloSession, root: Path) -> list:
-    """Read the seeds of :func:`seeds_file` per path."""
+    """Read the seeds of :func:`seeds_file` per path.
+
+    Returns
+    -------
+    list
+        The seeds of each path.
+    """
     from giant_python.extraction.raster.stage_files import read_seeds
 
     return read_seeds(seeds_file(root), session.n_paths)
 
 
 def _data(path: Path) -> dict:
-    """Read the solved arrays of a results file, by subproblem."""
+    """Read the solved arrays of a results file, by subproblem.
+
+    Returns
+    -------
+    dict
+        For each subproblem index, its footprints, events, ls, f0, snr
+        and f0_image arrays.
+    """
     r = read_results(path)
     return {
         k: {n: getattr(v[2], n) for n in ("footprints", "events", "ls", "f0", "snr", "f0_image")}
@@ -230,7 +274,13 @@ def _data(path: Path) -> dict:
 
 
 def _all_results(session: SiloSession) -> dict:
-    """Every subproblem's arrays, keyed by (path, trial, subproblem)."""
+    """Every subproblem's arrays, keyed by (path, trial, subproblem).
+
+    Returns
+    -------
+    dict
+        The arrays of each subproblem, as from :func:`_data`.
+    """
     out = {}
     for f in sorted(session.results_dir.glob("*.h5")):
         r = read_results(f)
@@ -240,7 +290,13 @@ def _all_results(session: SiloSession) -> dict:
 
 
 def _summary(path: Path) -> dict:
-    """Read a summary file's datasets (params' times left out)."""
+    """Read a summary file's datasets (params' times left out).
+
+    Returns
+    -------
+    dict
+        The file's contents without its params entry.
+    """
     s = load_struct_h5(path)
     s.pop("params", None)
     return s
@@ -445,7 +501,18 @@ def test_inputs_and_stale_results(
 
     # the trial has no data any more: its container and results go
     def no_data(dat_path: str | Path, *args: Any, **kw: Any) -> TrialData:  # noqa: ANN401
-        """Path 1, trial 1 has no data now."""
+        """Path 1, trial 1 has no data now.
+
+        Returns
+        -------
+        TrialData
+            The trial from :func:`fake_load` for every other trial.
+
+        Raises
+        ------
+        ValueError
+            If `dat_path` is path 1, trial 1's raw file.
+        """
         if "DMD1-TRIAL000001" in str(dat_path):
             raise ValueError(NO_DATA)
         return fake_load(dat_path, *args, **kw)
@@ -567,7 +634,18 @@ def test_trial_without_data_is_skipped(
     from giant_python.pipeline.silo_session import NO_DATA
 
     def no_data(dat_path: str | Path, *args: Any, **kw: Any) -> TrialData:  # noqa: ANN401
-        """Path 2, trial 2 has no data."""
+        """Path 2, trial 2 has no data.
+
+        Returns
+        -------
+        TrialData
+            The trial from :func:`fake_load` for every other trial.
+
+        Raises
+        ------
+        ValueError
+            If `dat_path` is path 2, trial 2's raw file.
+        """
         if "DMD2-TRIAL000002" in str(dat_path):
             raise ValueError(NO_DATA)
         return fake_load(dat_path, *args, **kw)
@@ -691,6 +769,11 @@ class _FakePool:
         """Return a future.
 
         It is finished at once (before the next submit) when its time is None.
+
+        Returns
+        -------
+        Future[None]
+            The future of the submitted task.
         """
         import concurrent.futures as cf
 

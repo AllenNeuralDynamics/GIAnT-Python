@@ -216,7 +216,7 @@ def test_ragged_copy_and_bounded_reads(
         Returns
         -------
         dict
-            The truth, with trial 1 removed from path 1's ``trials_detail``.
+            The truth, with trial 1 removed from path 1's trials_detail.
         """
         t = real(path)
         t["paths"][1]["trials_detail"].pop(1)  # trial 1 not on this path
@@ -232,7 +232,7 @@ def test_ragged_copy_and_bounded_reads(
         Returns
         -------
         np.ndarray
-            The samples from the real ``read_raster_samples``.
+            The samples from the real read_raster_samples.
         """
         ranges.append(tuple(cycles))
         return real_read(layout, cycles, *a, **k)

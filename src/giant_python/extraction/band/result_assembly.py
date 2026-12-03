@@ -26,7 +26,7 @@ from .types import TrialTraceResult
 class PathResult:
     """One path's numerical outputs, geometry, and assembly window lengths.
 
-    ``a`` is (pixels, sources), ``source_params`` is (sources, 6), and
+    a is (pixels, sources), source_params is (sources, 6), and
     trace_results contains named trial records.
     Reference offsets use the INTERNAL band convention;
     online shifts retain their saved displacement convention.
@@ -54,14 +54,31 @@ class PathResult:
 
 
 def _with_nan_channel(arr: np.ndarray, num_channels: int) -> np.ndarray:
-    """Map frames/sources to sources/channels/frames, filling channel 0."""
+    """Map frames/sources to sources/channels/frames, filling channel 0.
+
+    Returns
+    -------
+    np.ndarray
+        Array of shape (sources, num_channels, frames), NaN except channel 0, which holds
+        arr transposed.
+    """
     out = np.full((arr.shape[1], num_channels, arr.shape[0]), np.nan, dtype=arr.dtype)
     out[:, 0, :] = arr.T
     return out
 
 
 def _dmd_user_rois(user_rois: Optional[dict], key: str) -> tuple:
-    """Select one DMD's resolved ROI masks, labels and superpixels."""
+    """Select one DMD's resolved ROI masks, labels and superpixels.
+
+    Returns
+    -------
+    masks : list or None
+        The DMD's ROI masks; None when there is no resolved selection or no entry for key.
+    labels : list or None
+        The DMD's ROI labels; None under the same conditions.
+    superpixels : list
+        The DMD's per-ROI superpixel indices; empty when there is none.
+    """
     if user_rois is None:
         return None, None, []
     return (
@@ -77,6 +94,12 @@ def assemble_path_summary(pr: PathResult, path_index: int = 0) -> PathSummary:
     Offline reference offsets are negated once into MATLAB displacement.
     Online shifts, frame lines, input arrays, and interpolation are unchanged.
     Populated model entries share array views; empty templates retain layout.
+
+    Returns
+    -------
+    PathSummary
+        The path's concatenated sources, user ROIs, visualizations, frame information,
+        global fluorescence and z depths.
     """
     results = pr.trace_results
     d_f = np.concatenate([r.d_f for r in results], axis=0)

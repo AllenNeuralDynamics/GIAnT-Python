@@ -1,22 +1,22 @@
 """Summary/visualization images: the mean image and the activity image.
 
-Ported from ``extractSLAP2IntegrationSources.py``. Groups the two per-DMD
-summary images written to ``experiment_summary.h5`` / consumed downstream:
+Ported from extractSLAP2IntegrationSources.py. Groups the two per-DMD
+summary images written to experiment_summary.h5 / consumed downstream:
 
 * :func:`compute_mean_image` (ref 1913-1918) scatters the kept-frame mean
-  trace onto the reference-pixel grid, producing the ``mean_im`` visualization.
+  trace onto the reference-pixel grid, producing the mean_im visualization.
 * :func:`accumulate_activity_image` / :func:`finalize_activity_image` (ref
-  2358-2504) turn the smoothed ``rho`` from
-    :mod:`giant_python.extraction.band.activity` into the ``act_im`` activity
+  2358-2504) turn the smoothed rho from
+    :mod:`giant_python.extraction.band.activity` into the act_im activity
     image that Phase-5 peak detection localizes sources in.
 
-The activity image is built by sweeping ``rho`` in temporal batches, finding
+The activity image is built by sweeping rho in temporal batches, finding
 spatio-temporal local maxima (a voxel greater than its 6 spatial neighbors in
 the same frame and its temporal neighbors), and accumulating their squared
 value; it is then masked where data was never valid, has a local NaN-median
 subtracted, and is zeroed at vertical support edges.
 
-The reference's optional ``profile_activity_map`` timing instrumentation is
+The reference's optional profile_activity_map timing instrumentation is
 intentionally dropped (it only prints timings and does not affect output).
 """
 
@@ -50,8 +50,8 @@ def compute_mean_image(
     """Scatter the kept-frame mean trace onto the reference pixel grid.
 
     The mean over kept frames is placed at each superpixel's reference pixel,
-    shifted by the most common motion bin, producing the ``mean_im``
-    visualization ``(channels, z, rows, cols)``.
+    shifted by the most common motion bin, producing the mean_im
+    visualization (channels, z, rows, cols).
 
     Parameters
     ----------
@@ -71,14 +71,14 @@ def compute_mean_image(
     num_channels : int
         Number of acquisition channels (>= 2 fills the second channel).
     low_res_data2_norm : ndarray, optional
-        Count-normalized channel-2 traces (used when ``num_channels >= 2``).
+        Count-normalized channel-2 traces (used when num_channels >= 2).
 
     Returns
     -------
     ndarray of float32
-        ``mean_im`` with shape
-        ``(num_channels, num_fast_zs, dmd_pixels_per_column,
-        dmd_pixels_per_row)``.
+        mean_im with shape
+        (num_channels, num_fast_zs, dmd_pixels_per_column,
+        dmd_pixels_per_row).
     """
     mean_im = np.full(
         (num_channels, num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row),
@@ -106,13 +106,13 @@ def accumulate_activity_image(
     batch_size: int = 1000,
     verbose: bool = False,
 ) -> np.ndarray:
-    """Accumulate squared spatio-temporal local maxima of ``rho``.
+    """Accumulate squared spatio-temporal local maxima of rho.
 
-    ``rho`` (selected pixels x frames) is scattered into a padded spatial grid
+    rho (selected pixels x frames) is scattered into a padded spatial grid
     one temporal batch at a time. Within each batch, a voxel is a local maximum
     if it strictly exceeds its two temporal neighbors and its four in-plane
     neighbors and is not adjacent (after a 3x3 dilation) to any NaN voxel. The
-    squared values of local maxima are summed into ``act_im``.
+    squared values of local maxima are summed into act_im.
 
     Parameters
     ----------
@@ -123,15 +123,15 @@ def accumulate_activity_image(
     num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row : int
         Spatial grid geometry.
     batch_size : int
-        Number of frames processed per batch (capped at ``n_frames``).
+        Number of frames processed per batch (capped at n_frames).
     verbose : bool
         Show a per-batch progress bar when set.
 
     Returns
     -------
     ndarray of float32
-        ``act_im`` with shape
-        ``(num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row)``.
+        act_im with shape
+        (num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row).
     """
     n_frames = rho.shape[1]
     batch_size = min(batch_size, n_frames)
@@ -247,14 +247,14 @@ def finalize_activity_image(
 ) -> np.ndarray:
     """Subtract the local NaN-median and suppress vertical support edges.
 
-    Pixels whose rho was mostly NaN (``nan_ct > 0.5``) or that were never
+    Pixels whose rho was mostly NaN (nan_ct > 0.5) or that were never
     selected are set to NaN. When superpixel reference centers are supplied,
     an axis-aligned window includes only valid pixels with similar signed
     vertical offsets from their nearest same-column reference center.
     No snake identity or shared trajectory is assumed. Without reference
-    centers, a fixed 5x11 footprint is used. The output is ``act_im - median``
+    centers, a fixed 5x11 footprint is used. The output is act_im - median
     in the original activity units. With geometry, neighborhoods
-    below ``phase_min_samples`` use the mean of finite first-pass medians
+    below phase_min_samples use the mean of finite first-pass medians
     in the full window, regardless of phase. Empty fallback
     windows and pixels without reference geometry remain NaN.
     Finally, finite input pixels within valid support are set to zero if the
@@ -268,7 +268,7 @@ def finalize_activity_image(
     act_im : ndarray
         Accumulated activity image (masked in place before subtraction).
     sel_pix_idxs : ndarray of int
-        Flattened selected-pixel indices into ``act_im``'s grid.
+        Flattened selected-pixel indices into act_im's grid.
     nan_ct : ndarray of shape (n_sel,)
         Per-selected-pixel rho NaN fraction from
         :func:`giant_python.extraction.band.activity.mask_high_nan_rho`.
@@ -352,7 +352,7 @@ def phase_matched_nanmedian(  # noqa: C901
 ) -> np.ndarray:
     """Local median conditioned on signed reference-band phase.
 
-    For each selected pixel, phase is ``row - nearest_reference_row`` using
+    For each selected pixel, phase is row - nearest_reference_row using
     only reference centers in the same column and depth. Distances are
     vertical, not Euclidean, so adjacent-column center spacing cannot change
     the sign/phase. Different bands may overlap in column space and have
@@ -363,14 +363,14 @@ def phase_matched_nanmedian(  # noqa: C901
     coincident branches cannot be distinguished from these coordinates alone.
     Columns without centers have no phase: no interpolation across gaps or
     extrapolation beyond scanned columns is attempted. Multi-plane images
-    require ``ref_d`` to avoid borrowing geometry from a different plane.
+    require ref_d to avoid borrowing geometry from a different plane.
 
-    Within a clipped, axis-aligned ``height x width`` window, take only finite
-    pixels in ``valid_pix_idxs`` whose signed phase differs by at most
-    ``phase_tolerance`` (default 0, exact equality). The center itself is
+    Within a clipped, axis-aligned height x width window, take only finite
+    pixels in valid_pix_idxs whose signed phase differs by at most
+    phase_tolerance (default 0, exact equality). The center itself is
     included if finite. There is no
     branch-membership restriction: nearby different snakes can contribute
-    when their phases match. At least ``min_samples`` (default 5) are required
+    when their phases match. At least min_samples (default 5) are required
     for first-pass statistics. Otherwise, use the nanmean of finite first-pass
     medians in the full spatial window, regardless of phase. Fallback values
     are never reused by other windows; an empty fallback remains NaN.
@@ -380,6 +380,21 @@ def phase_matched_nanmedian(  # noqa: C901
     Non-selected/nonfinite pixels and
     pixels without geometry remain NaN. Sparse phase/support arrays and chunked
     gathers bound working memory; only output images are dense.
+
+    Returns
+    -------
+    np.ndarray
+        The phase-conditioned local medians, with the shape of image and at least float32
+        precision; NaN at pixels that are not selected, not finite or without geometry.
+
+    Raises
+    ------
+    ValueError
+        If image is not a non-empty 3-D array, height or width is not a positive odd
+        integer, min_samples, chunk_size or phase_tolerance is out of range, the
+        reference coordinates are empty, mismatched, or not finite integers (ref_d is also
+        required for multi-plane images), or valid_pix_idxs is not a 1-D integer array of
+        in-bounds indices.
     """
     image = np.asarray(image)
     if image.ndim != 3 or any(size == 0 for size in image.shape):
@@ -468,7 +483,17 @@ def phase_matched_nanmedian(  # noqa: C901
     def windows(
         output_positions: NDArray[np.intp],
     ) -> Iterator[tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.bool_]]]:
-        """Yield chunked spatial lookups and exact selected-pixel support."""
+        """Yield chunked spatial lookups and exact selected-pixel support.
+
+        Yields
+        ------
+        positions : ndarray of intp
+            The output positions of the chunk.
+        lookup : ndarray of intp
+            Index among the selected pixels of each window sample of each position.
+        support : ndarray of bool
+            Whether each window sample is inside the image and is a selected pixel.
+        """
         for start in range(0, output_positions.size, chunk_size):
             positions = output_positions[start : start + chunk_size]
             sample_r = rows[positions, None] + row_offsets
@@ -525,12 +550,24 @@ def snake_aligned_nanmedian(
     vertical spacing. The trajectory is unwrapped modulo that spacing so its
     row does not jump when an outer snake is absent from a column. Disconnected
     column runs are kept separate. For each valid output pixel, this function
-    gathers ``height * width`` samples translated by the local trajectory.
+    gathers height * width samples translated by the local trajectory.
     Work is restricted to valid pixels and chunked to bound temporary memory.
-    ``ref_r`` and ``ref_c`` must already be expressed in ``image`` coordinates;
+    ref_r and ref_c must already be expressed in image coordinates;
     this helper does not apply motion correction itself.
 
     The output is NaN at unrequested pixels and all-NaN footprints.
+
+    Returns
+    -------
+    np.ndarray
+        The local medians along the band trajectory, with the shape of image and at least
+        float32 precision; NaN at unrequested pixels and all-NaN footprints.
+
+    Raises
+    ------
+    ValueError
+        If height or width is not a positive odd integer, ref_r and ref_c are
+        empty or differ in size, or no reference center falls inside the image.
     """
     if height < 1 or width < 1 or height % 2 == 0 or width % 2 == 0:
         raise ValueError("height and width must be positive odd integers")

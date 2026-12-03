@@ -1,9 +1,9 @@
 """A small synthetic session for the spine-size tests.
 
-One run folder with ``experiment_summary.h5`` and ``per_trial_summary.h5``
-in GIAnT-MATLAB's schema, a ``trial_table.h5``, a motion-correction folder
-with ``<stem>_ALIGNMENTDATA.h5`` files (``recNegErr``) and a baseline folder
-with ``<stem>_BASELINE-80Hz.h5`` files, for two imaging paths.
+One run folder with experiment_summary.h5 and per_trial_summary.h5
+in GIAnT-MATLAB's schema, a trial_table.h5, a motion-correction folder
+with <stem>_ALIGNMENTDATA.h5 files (recNegErr) and a baseline folder
+with <stem>_BASELINE-80Hz.h5 files, for two imaging paths.
 
 Each trial's registered image is the consensus scene shifted by a whole
 number of pixels (trial pixel = consensus pixel + shift), so a trial's
@@ -34,18 +34,36 @@ SOURCES = [(8.0, 9.0), (15.0, 20.0), (12.0, 14.0)]
 
 
 def scene(path: int) -> np.ndarray:
-    """Build the consensus F0 scene of a path: smooth and positive."""
+    """Build the consensus F0 scene of a path: smooth and positive.
+
+    Returns
+    -------
+    np.ndarray
+        The scene, (H, W).
+    """
     rr, cc = np.mgrid[0:H, 0:W].astype(float)
     return 50 + 10 * path + 2 * rr + 0.5 * cc
 
 
 def trial_scale(t: int) -> float:
-    """Each trial's brightness factor (e.g. bleaching)."""
+    """Each trial's brightness factor (e.g. bleaching).
+
+    Returns
+    -------
+    float
+        The factor of trial `t`, falling by 0.05 per trial from 1.
+    """
     return 1.0 - 0.05 * t
 
 
 def footprints() -> np.ndarray:
-    """Build the sources' footprints ``(sources, rows, cols)``."""
+    """Build the sources' footprints (sources, rows, cols).
+
+    Returns
+    -------
+    np.ndarray
+        Gaussian footprints centred on SOURCES, each normalized to sum to 1.
+    """
     rr, cc = np.mgrid[0:H, 0:W].astype(float)
     out = np.zeros((len(SOURCES), H, W))
     for k, (r0, c0) in enumerate(SOURCES):
@@ -56,7 +74,13 @@ def footprints() -> np.ndarray:
 
 
 def trial_image(path: int, t: int) -> np.ndarray:
-    """Build a trial's registered F0 image (NaN where the shift leaves no data)."""
+    """Build a trial's registered F0 image (NaN where the shift leaves no data).
+
+    Returns
+    -------
+    np.ndarray
+        The trial's image, (H, W): the scaled scene shifted by the trial's shift.
+    """
     s = scene(path) * trial_scale(t)
     dr, dc = SHIFTS[t]
     out = np.full((H, W), np.nan)
@@ -70,7 +94,14 @@ def trial_image(path: int, t: int) -> np.ndarray:
 
 
 def consensus_trial(path: int, t: int) -> np.ndarray:
-    """Show what a trial's image looks like in the consensus frame."""
+    """Show what a trial's image looks like in the consensus frame.
+
+    Returns
+    -------
+    np.ndarray
+        The trial's scaled scene, (H, W), NaN where the trial does not cover the
+        consensus pixel.
+    """
     out = scene(path) * trial_scale(t)
     dr, dc = SHIFTS[t]
     rr, cc = np.mgrid[0:H, 0:W]
@@ -79,10 +110,15 @@ def consensus_trial(path: int, t: int) -> np.ndarray:
 
 
 def _trial_maps(affine: np.ndarray | None, displacement: bool) -> dict:
-    """Build the ``frame_info`` trial maps.
+    """Build the frame_info trial maps.
 
-    ``affine`` (default: the shifts ``SHIFTS``), or with ``displacement`` the
+    affine (default: the shifts SHIFTS), or with displacement the
     shifts as a displacement field beside identity affine maps.
+
+    Returns
+    -------
+    dict
+        trial_alignment_affine and, with displacement, trial_alignment_displacement.
     """
     if displacement:
         disp = np.broadcast_to(
@@ -102,9 +138,14 @@ def _trial_maps(affine: np.ndarray | None, displacement: bool) -> dict:
 
 
 def _in_box(images: np.ndarray, box: tuple[slice, slice] | None) -> np.ndarray:
-    """``images`` (``(..., H, W)``) with NaN outside ``box``.
+    """``images`` ((..., H, W)) with NaN outside box.
 
-    ``box`` is rows, cols slices; None keeps every pixel.
+    box is rows, cols slices; None keeps every pixel.
+
+    Returns
+    -------
+    np.ndarray
+        `images` unchanged if `box` is None, else a copy with NaN outside `box`.
     """
     if box is None:
         return images
@@ -123,20 +164,25 @@ def make_session(
     displacement: bool = False,
     f0_silo_box: tuple | None = None,
 ) -> dict:
-    """Write the synthetic session under ``root``; return its folders.
+    """Write the synthetic session under root; return its folders.
 
-    ``dF_ls`` counts up through the frames in file channel 1 and from 1000
-    in file channel 2; ``activity_channel`` is the run's
-    ``params/activityChannel``. ``missing_trial`` (zero-based) gets NaN
-    traces, as a trial without extracted sources. ``discard_initial_s``
-    is recorded as the run's ``params/discardInitial_s`` (not recorded if
-    None). ``affine`` replaces the trial maps (``(trials, 2, 3)``, written
-    as given; default: the shifts ``SHIFTS``). With ``displacement`` the
+    dF_ls counts up through the frames in file channel 1 and from 1000
+    in file channel 2; activity_channel is the run's
+    params/activityChannel. missing_trial (zero-based) gets NaN
+    traces, as a trial without extracted sources. discard_initial_s
+    is recorded as the run's params/discardInitial_s (not recorded if
+    None). affine replaces the trial maps ((trials, 2, 3), written
+    as given; default: the shifts SHIFTS). With displacement the
     shifts are written as a displacement field
-    (``trial_alignment_displacement``, as patchwise alignment saves it) and
+    (trial_alignment_displacement, as patchwise alignment saves it) and
     the affine maps are the identity, so only the field puts the trials in
-    place. ``f0_silo_box`` (rows, cols slices) limits the run's own F0
+    place. f0_silo_box (rows, cols slices) limits the run's own F0
     images to a box, as they have values only at the pixels SILo fitted.
+
+    Returns
+    -------
+    dict
+        The session's folders: run, moco, baselines and the table file.
     """
     root = Path(root)
     run = root / "run"
@@ -237,7 +283,7 @@ RESULT_ATTRS = {"plan_hash": PLAN_HASH, "solve_science": "science-a"}
 
 
 def write_results(path: Path, subproblems: dict, **attrs: str | int) -> None:
-    """Write a results file with ``subproblems`` (index -> (pixels, info))."""
+    """Write a results file with subproblems (index -> (pixels, info))."""
     with h5py.File(path, "w") as f:
         for k, v in {**RESULT_ATTRS, "container_hash": "c", **attrs}.items():
             f.attrs[k] = v
@@ -249,9 +295,15 @@ def write_results(path: Path, subproblems: dict, **attrs: str | int) -> None:
 
 
 def baseline_record(path: Path) -> str:
-    """Build the ``network_baseline`` attribute SILo's results record for a baseline file.
+    """Build the network_baseline attribute SILo's results record for a baseline file.
 
     The attribute holds the file's identity and network.
+
+    Returns
+    -------
+    str
+        The attribute as a JSON string with the file's name, size and mtime_ns and
+        the synthetic network.
     """
     st = Path(path).stat()
     return json.dumps(
@@ -275,13 +327,16 @@ def make_gain_work(
     """Write a minimal 'gain'-mode work folder.
 
     A plan per path with the selected pixels, and per trial-path one results
-    file with two overlapping subproblems whose gains are ``gain_of_trial(t)``
+    file with two overlapping subproblems whose gains are gain_of_trial(t)
     and twice that.
 
-    With ``baselines`` (the session's folder) the results record its files
+    With baselines (the session's folder) the results record its files
     as the baselines the gains were fitted against.
 
-    Returns the work folder.
+    Returns
+    -------
+    Path
+        The work folder.
     """
     work = Path(root) / "work"
     (work / "plan").mkdir(parents=True, exist_ok=True)

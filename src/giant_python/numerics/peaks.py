@@ -1,8 +1,8 @@
 """Shared Gaussian peak detection in the activity image.
 
 Ported from the peak-detection kernels of
-``extractSLAP2IntegrationSources.py`` (ref 307-712, originally
-``getActImPeaks.m``). :func:`get_act_im_peaks` finds source seeds in the 3-D
+extractSLAP2IntegrationSources.py (ref 307-712, originally
+getActImPeaks.m). :func:`get_act_im_peaks` finds source seeds in the 3-D
 (Z, H, W) activity image produced by
 :mod:`giant_python.extraction.band.summary_images`; those seeds initialize the
 Phase-6 NMF localization.
@@ -16,8 +16,8 @@ component per round until none exceed the threshold, and finally
 under-amplitude peaks are removed. An optional exclusion mask (e.g. user soma
 ROIs) suppresses detection in masked regions.
 
-The reference's nested helpers (``_make_bounds``/``_peak_mask``/
-``_buffer_mask`` and the per-component new-peak step) are lifted to
+The reference's nested helpers (_make_bounds/_peak_mask/
+_buffer_mask and the per-component new-peak step) are lifted to
 module-level functions for independent reuse.
 """
 
@@ -41,7 +41,13 @@ _MIN_COMPONENT_PIXELS = 100
 
 
 def _validate_theta(theta: np.ndarray) -> None:
-    """Require explicit amplitude, center and both axis-width columns."""
+    """Require explicit amplitude, center and both axis-width columns.
+
+    Raises
+    ------
+    ValueError
+        If theta does not have shape (N, 5).
+    """
     if theta.ndim != 2 or theta.shape[1] != 5:
         raise ValueError(
             "Gaussian parameters must have shape (N, 5): "
@@ -54,21 +60,21 @@ def gaussian_peaks_integrated(theta: np.ndarray, yxdata: np.ndarray) -> np.ndarr
     """Evaluate integrated axis-aligned 2-D Gaussians at selected pixels.
 
     Each Gaussian is integrated over unit pixels on a regular grid (port of
-    ``gaussianPeaksIntegrated``). Only the ``M`` requested pixels are evaluated
+    gaussianPeaksIntegrated). Only the M requested pixels are evaluated
     (the full grid is never materialized).
 
     Parameters
     ----------
     theta : ndarray of shape (N, 5)
-        Per-Gaussian ``[amp, mu_y, mu_x, sigma_y, sigma_x]``. Equal widths
+        Per-Gaussian [amp, mu_y, mu_x, sigma_y, sigma_x]. Equal widths
         must be supplied explicitly in both width columns.
     yxdata : ndarray of shape (M, 2)
-        Pixel-center ``[y, x]`` coordinates.
+        Pixel-center [y, x] coordinates.
 
     Returns
     -------
     ndarray of shape (M,)
-        Predicted value at each pixel: ``sum_n A_n * Iy[y, n] * Ix[x, n]``.
+        Predicted value at each pixel: sum_n A_n * Iy[y, n] * Ix[x, n].
     """
     _validate_theta(theta)
     x_int = yxdata[:, 1].astype(np.intp)
@@ -123,21 +129,21 @@ def _gaussian_peaks_integrated_val_jac(
 
     Shares the integrated-profile intermediates between the forward value and
     the Jacobian so the LM solver needs one evaluation per iteration instead of
-    ``P*N`` finite differences, where ``P`` is the number of parameters.
+    P*N finite differences, where P is the number of parameters.
 
     Parameters
     ----------
     theta : ndarray of shape (N, 5)
-        Per-Gaussian ``[amp, mu_y, mu_x, sigma_y, sigma_x]``.
+        Per-Gaussian [amp, mu_y, mu_x, sigma_y, sigma_x].
     yxdata : ndarray of shape (M, 2)
-        Pixel-center ``[y, x]`` coordinates.
+        Pixel-center [y, x] coordinates.
 
     Returns
     -------
     val : ndarray of shape (M,)
         Forward value at each pixel.
     jac : ndarray of shape (M, 5*N)
-        Derivatives in the same order as ``theta.ravel()``.
+        Derivatives in the same order as theta.ravel().
     """
     _validate_theta(theta)
     x_int = yxdata[:, 1].astype(np.intp)
@@ -225,18 +231,18 @@ def _lsq_curvefit(
 ) -> np.ndarray:
     """Bounded Levenberg-Marquardt fit of integrated Gaussians.
 
-    Reimplements the subset of MATLAB ``lsqcurvefit`` (trust-region-reflective
-    defaults) used by ``getActImPeaks.m``, but with the analytical Jacobian so
+    Reimplements the subset of MATLAB lsqcurvefit (trust-region-reflective
+    defaults) used by getActImPeaks.m, but with the analytical Jacobian so
     each iteration is a single value+Jacobian evaluation.
 
     Parameters
     ----------
     theta0 : ndarray of shape (N, 5)
-        Initial ``[amp, mu_y, mu_x, sigma_y, sigma_x]`` per Gaussian.
+        Initial [amp, mu_y, mu_x, sigma_y, sigma_x] per Gaussian.
     xdata : ndarray of shape (M, 2)
-        Pixel-center ``[y, x]`` coordinates.
+        Pixel-center [y, x] coordinates.
     ydata : ndarray of shape (M,)
-        Observed values (``act_im(sel) - mu_bg``).
+        Observed values (act_im(sel) - mu_bg).
     lb_flat, ub_flat : ndarray of shape (5*N,)
         Row-major-flattened lower/upper bounds.
     max_nfev : int
@@ -249,6 +255,12 @@ def _lsq_curvefit(
     -------
     ndarray of shape (N, 5)
         Optimized parameters.
+
+    Raises
+    ------
+    ValueError
+        If theta0 does not have shape (N, 5), if the bounds do not have shape (5*N,), or if
+        shared_widths is set and the y/x widths or their bounds differ.
     """
     _validate_theta(theta0)
     if lb_flat.shape != (theta0.size,) or ub_flat.shape != (theta0.size,):
@@ -330,12 +342,24 @@ def _fit_isotropic_then_anisotropic(
     bounds (normally [0.35, 1] pixels).
     The second stage starts from that solution with sigma_y == sigma_x and
     restores the original five-parameter bounds. Each stage has its own
-    ``max_nfev`` budget.
+    max_nfev budget.
 
     This is an initialization preference, not an anisotropy penalty: widths
     can separate whenever that lowers the residual sum of squares. The LM
     solver accepts only improving steps, retaining the isotropic solution
     when relaxation cannot improve it.
+
+    Returns
+    -------
+    ndarray of shape (N, 5)
+        Fitted [amp, mu_y, mu_x, sigma_y, sigma_x] per Gaussian after the anisotropic
+        stage; a copy of theta0 if it holds no peaks.
+
+    Raises
+    ------
+    ValueError
+        If theta0 does not have shape (N, 5), if the bounds do not have shape (5*N,), or if
+        the y/x width bounds do not overlap.
     """
     _validate_theta(theta0)
     if lb_flat.shape != (theta0.size,) or ub_flat.shape != (theta0.size,):
@@ -371,16 +395,16 @@ def _fit_isotropic_then_anisotropic(
 
 
 def _make_bounds(plocs: np.ndarray, height: int, width: int) -> Tuple[np.ndarray, np.ndarray]:
-    """Return flattened LM bounds for peaks located at ``plocs``.
+    """Return flattened LM bounds for peaks located at plocs.
 
     Amplitude is unbounded above; means are constrained to +/- 1.5 px of the
-    seed (clipped to the image); sigma_y to ``[0.35, 8.0]`` and sigma_x to
-    ``[0.35, 1.0]``, in pixels.
+    seed (clipped to the image); sigma_y to [0.35, 8.0] and sigma_x to
+    [0.35, 1.0], in pixels.
 
     Parameters
     ----------
     plocs : ndarray of shape (N, 2)
-        Seed ``[y, x]`` locations.
+        Seed [y, x] locations.
     height, width : int
         Image extents (for clipping the mean bounds).
 
@@ -408,7 +432,13 @@ def _make_bounds(plocs: np.ndarray, height: int, width: int) -> Tuple[np.ndarray
 
 
 def _peak_mask(tf: np.ndarray, height: int, width: int) -> np.ndarray:
-    """Return a boolean image marking each Gaussian's rounded center."""
+    """Return a boolean image marking each Gaussian's rounded center.
+
+    Returns
+    -------
+    ndarray of shape (height, width)
+        Boolean mask, True at each Gaussian's rounded (mu_y, mu_x) pixel.
+    """
     pim = np.zeros((height, width), dtype=bool)
     if tf.shape[0] > 0:
         iy = np.clip(np.round(tf[:, 1]).astype(int), 0, height - 1)
@@ -418,7 +448,13 @@ def _peak_mask(tf: np.ndarray, height: int, width: int) -> np.ndarray:
 
 
 def _buffer_mask(pim: np.ndarray, buffer_size: int) -> np.ndarray:
-    """Dilate the peak mask by a ``buffer_size`` square (identity if <= 0)."""
+    """Dilate the peak mask by a buffer_size square (identity if <= 0).
+
+    Returns
+    -------
+    ndarray of bool
+        The dilated mask, or pim itself if buffer_size is not positive.
+    """
     if buffer_size > 0:
         return ndimage.binary_dilation(pim, structure=np.ones((buffer_size, buffer_size)))
     return pim
@@ -445,7 +481,7 @@ def _process_cc_new_peak(
     Parameters
     ----------
     new_peak : tuple
-        ``((pY, pX), cc_label)`` for the candidate.
+        ((pY, pX), cc_label) for the candidate.
     thetaf : ndarray of shape (N, 5)
         Current Gaussian parameters.
     p_locs : ndarray of shape (N, 2)
@@ -525,7 +561,7 @@ def _refine_residual_peaks(
     """Add residual peaks iteratively, one per connected component per round.
 
     Each round finds the strongest normalized-residual pixel in every component
-    and, for those above ``peak_th``, adds and fits a new Gaussian (see
+    and, for those above peak_th, adds and fits a new Gaussian (see
     :func:`_process_cc_new_peak`). The fit image, residual, support, and buffer
     are rebuilt once per round. Terminates when no component yields a new peak.
 
@@ -612,7 +648,7 @@ def detect_peaks_2d(
 ) -> np.ndarray:
     """Detect Gaussian peaks in one activity-image plane.
 
-    Finds initial local maxima (above ``peak_thresh``), fits them jointly, then
+    Finds initial local maxima (above peak_thresh), fits them jointly, then
     iteratively adds residual peaks (:func:`_refine_residual_peaks`), and
     finally drops peaks whose amplitude falls below a sigma-adjusted threshold.
     Every fit/refit optimizes shared widths first, then allows anisotropy.
@@ -626,18 +662,18 @@ def detect_peaks_2d(
     mu_bg, sigma_bg : float
         Background median and MAD-scaled sigma for the supplied region.
     peak_thresh : float
-        Absolute detection threshold ``mu_bg + peak_th * sigma_bg``.
+        Absolute detection threshold mu_bg + peak_th * sigma_bg.
     peak_th : float
         Threshold in sigma for residual peaks.
     buffer_size : int
-        If > 0, detected peaks are buffered by a ``buffer_size`` square when
+        If > 0, detected peaks are buffered by a buffer_size square when
         suppressing nearby residual peaks.
 
     Returns
     -------
     ndarray of shape (N, 5)
-        ``[amp, mu_y, mu_x, sigma_y, sigma_x]`` per peak, or ``(0, 5)`` if
-        none. Widths are bounded to ``[0.35, 8]`` in y and ``[0.35, 1]`` in x.
+        [amp, mu_y, mu_x, sigma_y, sigma_x] per peak, or (0, 5) if
+        none. Widths are bounded to [0.35, 8] in y and [0.35, 1] in x.
     """
     height, width = act_im_2d.shape
     empty = np.zeros((0, 5))
@@ -727,7 +763,7 @@ def get_act_im_peaks(
     suppress peak detection but do not affect connectivity or background stats.
 
     Gaussians have independent, axis-aligned standard deviations, bounded to
-    ``0.35 <= sigma_y <= 8`` and ``0.35 <= sigma_x <= 1`` pixels.
+    0.35 <= sigma_y <= 8 and 0.35 <= sigma_x <= 1 pixels.
     Each fit starts with an optimized isotropic Gaussian (shared sigma in
     [0.35, 1]) before relaxing to independent widths. This favors isotropic
     local minima through initialization without an explicit shape penalty.
@@ -739,16 +775,16 @@ def get_act_im_peaks(
     peak_th : float
         Threshold in component-local MAD-normalized standard deviations.
     exclusion_mask : None or ndarray
-        ``None``, a 2-D ``(H, W)`` mask applied to every plane, or a 3-D
-        ``(Z, H, W)`` per-plane mask (e.g. user soma ROIs).
+        None, a 2-D (H, W) mask applied to every plane, or a 3-D
+        (Z, H, W) per-plane mask (e.g. user soma ROIs).
     buffer_size : int
-        If > 0, detected peaks are buffered by a ``buffer_size`` square when
+        If > 0, detected peaks are buffered by a buffer_size square when
         suppressing nearby residual peaks.
 
     Returns
     -------
     ndarray of shape (N, 3)
-        Source seeds ``[z, mu_y, mu_x]``, or ``(0, 3)`` if none detected.
+        Source seeds [z, mu_y, mu_x], or (0, 3) if none detected.
     """
     n_z, height, width = act_im.shape
     empty = np.zeros((0, 3))

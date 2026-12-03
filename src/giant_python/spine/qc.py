@@ -1,6 +1,6 @@
 """Quality-control columns of the spine readout and its default image.
 
-``window_motion``
+window_motion
     How much a source's window moves between trials beyond the trial's
     overall shift: per trial, the footprint-weighted mean of the trial map's
     displacement over the window, minus the median displacement over the
@@ -11,19 +11,19 @@
     patchwise and rigid runs (Spearman 0.64 and 0.95 on the two paths) and,
     like it, the size difference between them (0.35 and 0.53): a size
     change at a source with a large value depends more on the alignment.
-``structural_change``
+structural_change
     The change beyond the shared trend that a structural channel (a
     channel other than the activity channel) shows at the split where an
     image found its change beyond the trend: a real change of a spine's
     volume shows in both, a change of the indicator's brightness only in
     the activity channel. A change of focus also shows in both.
-``primary_image``
-    The image whose tests make the calls: ``f0_gain`` (the network's F0
-    rescaled by SILo's per-pixel gains), else ``f0_net``, else the run's
-    own F0 (``f0_silo_ch<a>``), else the mean (``mean_ch<a>``) of the
-    activity channel ``a``. On a GFP control with injected events,
-    ``f0_gain`` took up about 0.1 of the injected activity and did not
-    follow its trial-to-trial changes, while ``f0_net`` read strongly
+primary_image
+    The image whose tests make the calls: f0_gain (the network's F0
+    rescaled by SILo's per-pixel gains), else f0_net, else the run's
+    own F0 (f0_silo_ch<a>), else the mean (mean_ch<a>) of the
+    activity channel a. On a GFP control with injected events,
+    f0_gain took up about 0.1 of the injected activity and did not
+    follow its trial-to-trial changes, while f0_net read strongly
     active sources 2-4% small.
 """
 
@@ -45,9 +45,14 @@ PRIMARY_ORDER = ("f0_gain", "f0_net", "f0_silo_ch{a}", "mean_ch{a}")
 
 
 def primary_image(names: Iterable[str], activity_channel: int) -> str | None:
-    """Pick the default image among ``names`` (see the module's notes).
+    """Pick the default image among names (see the module's notes).
 
     None when none of them is one of the candidates.
+
+    Returns
+    -------
+    str | None
+        The name of the default image, or None when none of the candidates is present.
     """
     names = list(names)
     for pat in PRIMARY_ORDER:
@@ -60,7 +65,13 @@ def primary_image(names: Iterable[str], activity_channel: int) -> str | None:
 def structural_image(names: Iterable[str], activity_channel: int) -> str | None:
     """Pick the first mean image of a channel other than the activity channel, or None.
 
-    The image is ``mean_ch<c>``, lowest ``c``.
+    The image is mean_ch<c>, lowest c.
+
+    Returns
+    -------
+    str | None
+        The name mean_ch<c> of the lowest-c mean image of a channel other than the
+        activity channel, or None when there is none.
     """
     chans = []
     for name in names:
@@ -80,7 +91,7 @@ def window_motion(
 ) -> np.ndarray:
     """Each window's movement beyond its trial's overall shift.
 
-    Given as a spread across ``trials`` (pixels; see the module's notes).
+    Given as a spread across trials (pixels; see the module's notes).
 
     Parameters
     ----------
@@ -97,7 +108,7 @@ def window_motion(
     trials : array_like of int
         Zero-based trials used.
     shape : tuple of int
-        ``(rows, cols)`` of the consensus frame.
+        (rows, cols) of the consensus frame.
 
     Returns
     -------
@@ -158,14 +169,14 @@ def structural_change(norm: npt.ArrayLike, ok: npt.ArrayLike, k: npt.ArrayLike) 
     ok : array_like of bool, shape (sources,)
         Sources that set the shared trend (and get a value).
     k : array_like of int, shape (sources,)
-        Trials before each source's split (1 to ``trials - 1``; other
+        Trials before each source's split (1 to trials - 1; other
         values give NaN).
 
     Returns
     -------
     ndarray of float64, shape (sources,)
         The mean after the split minus the mean before it, in log units
-        (as ``resid_d``); NaN where a source is not in ``ok``, has a
+        (as resid_d); NaN where a source is not in ok, has a
         non-finite size or has no split.
     """
     L = np.asarray(norm, dtype=np.float64).T  # (sources, trials)

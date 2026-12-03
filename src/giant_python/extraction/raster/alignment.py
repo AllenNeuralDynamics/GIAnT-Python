@@ -1,45 +1,45 @@
 """Across-trial alignment of one imaging path (SiLo's consensus frame).
 
-Port of the alignment part of GIAnT-MATLAB's ``SILo.m`` (main at 5a0673b)
-and its helpers ``makeConsensusTemplate``, ``dftregistration_clipped``
-(the whole-pixel branch SiLo uses), ``xcorr2_nans``, ``trialWarpCoords`` and
-``warpTrialImage`` / ``warpImageAffine``:
+Port of the alignment part of GIAnT-MATLAB's SILo.m (main at 5a0673b)
+and its helpers makeConsensusTemplate, dftregistration_clipped
+(the whole-pixel branch SiLo uses), xcorr2_nans, trialWarpCoords and
+warpTrialImage / warpImageAffine:
 
 1. a consensus template from up to 20 trials' mean images: every pair is
    registered, the trial that correlates best with the others is the
    reference, and the trials that match it at least as well as the median
-   are averaged around it on a canvas ``max_shift`` larger on every side;
+   are averaged around it on a canvas max_shift larger on every side;
 2. each trial's mean image is registered to the template: a whole-pixel
    estimate by FFT cross-correlation, refined by a normalized
-   cross-correlation over ``+-max_shift`` pixels with a parabola fit;
+   cross-correlation over +-max_shift pixels with a parabola fit;
 3. the shifts are the trials' maps from the consensus frame to their
    registered images (:class:`TrialWarp`), which resample trial images into
    the consensus frame (:func:`warp_trial_image`).
 
-The shifts can be refined groupwise (``interTrialAlignment``), as GIAnT-MATLAB
+The shifts can be refined groupwise (interTrialAlignment), as GIAnT-MATLAB
 main does after the rigid fit:
 
-- ``'affine'`` (:func:`align_trials_affine`, port of
-  ``alignTrialsAffine.m``): one affine map per trial;
-- ``'patchwise'`` (:func:`align_trials_patchwise`, port of
-  ``alignTrialsPatchwise.m``, ``patchFieldMatrix.m``, ``patchFieldApply.m``):
+- 'affine' (:func:`align_trials_affine`, port of
+  alignTrialsAffine.m): one affine map per trial;
+- 'patchwise' (:func:`align_trials_patchwise`, port of
+  alignTrialsPatchwise.m, patchFieldMatrix.m, patchFieldApply.m):
   a smooth displacement field per trial, set by its values at the centres of
   patches of imaged pixels, on top of the field's plane (an affine map).
 
 :class:`TrialWarp` holds any of the three maps; :meth:`TrialWarp.coords`
-(``trialWarpCoords.m``) and :meth:`TrialWarp.inverse`
-(``trialWarpInverse.m``) carry points between the consensus frame and a
+(trialWarpCoords.m) and :meth:`TrialWarp.inverse`
+(trialWarpInverse.m) carry points between the consensus frame and a
 trial's registered image, and :func:`warp_trial_image`
-(``warpTrialImage.m``) resamples images.
+(warpTrialImage.m) resamples images.
 
-Images are ``(rows, cols)`` in MATLAB's orientation and coordinates are
-zero-based: a shift of ``(dr, dc)`` means that consensus pixel ``(r, c)`` is
-at ``(r + dr, c + dc)`` in the trial's registered image. Patch centres are
+Images are (rows, cols) in MATLAB's orientation and coordinates are
+zero-based: a shift of (dr, dc) means that consensus pixel (r, c) is
+at (r + dr, c + dc) in the trial's registered image. Patch centres are
 zero-based too; displacements are the same in either base.
 
 Against MATLAB: the k-means clustering that makes the patches
 (:func:`make_patches`) draws from numpy's generator, not MATLAB's, so the
-patches differ; given MATLAB's patches (``patches=``) the fits follow
+patches differ; given MATLAB's patches (patches=) the fits follow
 MATLAB's arithmetic, with numpy's least-squares and linear solvers.
 """
 
@@ -58,7 +58,13 @@ _EPS = float(np.finfo(np.float64).eps)
 
 
 def matlab_round(x: ArrayLike) -> np.ndarray:
-    """MATLAB's ``round``: halves away from zero (numpy's go to even)."""
+    """MATLAB's round: halves away from zero (numpy's go to even).
+
+    Returns
+    -------
+    np.ndarray
+        x rounded to the nearest integer values (float64), halves away from zero.
+    """
     x = np.asarray(x, dtype=np.float64)
     whole = np.trunc(x)
     # x - whole is exact, unlike floor(|x| + 0.5) just below a half
@@ -66,7 +72,7 @@ def matlab_round(x: ArrayLike) -> np.ndarray:
 
 
 def interp2_linear(im: np.ndarray, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
-    """MATLAB ``interp2(im, cols, rows, 'linear')`` at zero-based points.
+    """MATLAB interp2(im, cols, rows, 'linear') at zero-based points.
 
     Bilinear interpolation, NaN outside the image and wherever a pixel that
     enters with a non-zero weight is NaN. As in MATLAB, a point exactly on a
@@ -83,7 +89,7 @@ def interp2_linear(im: np.ndarray, rows: ArrayLike, cols: ArrayLike) -> np.ndarr
     Returns
     -------
     ndarray
-        The interpolated values, in the shape of ``rows``.
+        The interpolated values, in the shape of rows.
     """
     im = np.asarray(im, dtype=np.float64)
     rows = np.asarray(rows, dtype=np.float64)
@@ -115,7 +121,12 @@ def interp2_linear(im: np.ndarray, rows: ArrayLike, cols: ArrayLike) -> np.ndarr
 def _keys_weights(s: np.ndarray) -> tuple:
     """Weights of Keys' cubic convolution (a = -1/2) at offsets -1, 0, 1, 2.
 
-    The offsets are from the grid point below a query, ``s`` its distance from it.
+    The offsets are from the grid point below a query, s its distance from it.
+
+    Returns
+    -------
+    tuple
+        The four weight arrays (shape of s), for the offsets -1, 0, 1 and 2.
     """
     s2 = s * s
     s3 = s2 * s
@@ -128,11 +139,11 @@ def _keys_weights(s: np.ndarray) -> tuple:
 
 
 class CubicInterpolant:
-    """MATLAB's ``interp2(im, cols, rows, 'cubic')`` at zero-based points.
+    """MATLAB's interp2(im, cols, rows, 'cubic') at zero-based points.
 
     Keys' cubic convolution on the pixel grid, with MATLAB's boundary
-    condition (one row and column outside each edge, ``3 f(0) - 3 f(1) +
-    f(2)``). NaN outside the image and wherever any of the 16 pixels around
+    condition (one row and column outside each edge, 3 f(0) - 3 f(1) +
+    f(2)). NaN outside the image and wherever any of the 16 pixels around
     a point is NaN, also those with zero weight (as MATLAB; checked against
     R2024b). The extended image is built once, for the many evaluations of
     a Gauss-Newton fit.
@@ -144,7 +155,13 @@ class CubicInterpolant:
     """
 
     def __init__(self, im: np.ndarray) -> None:
-        """Extend the image by MATLAB's boundary rows and columns."""
+        """Extend the image by MATLAB's boundary rows and columns.
+
+        Raises
+        ------
+        ValueError
+            If the image is smaller than 3 x 3.
+        """
         im = np.asarray(im, dtype=np.float64)
         h, w = im.shape
         if h < 3 or w < 3:
@@ -162,7 +179,14 @@ class CubicInterpolant:
         self._w = w + 2
 
     def __call__(self, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
-        """Values at zero-based ``rows``, ``cols`` (equal shapes)."""
+        """Values at zero-based rows, cols (equal shapes).
+
+        Returns
+        -------
+        np.ndarray
+            The interpolated values, in the shape of rows; NaN outside the image or
+            next to a NaN pixel.
+        """
         h, w = self.shape
         r = np.asarray(rows, dtype=np.float64)
         c = np.asarray(cols, dtype=np.float64)
@@ -188,36 +212,60 @@ class CubicInterpolant:
 
 
 def interp2_cubic(im: np.ndarray, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
-    """MATLAB ``interp2(im, cols, rows, 'cubic')`` at zero-based points.
+    """MATLAB interp2(im, cols, rows, 'cubic') at zero-based points.
 
     See :class:`CubicInterpolant`.
+
+    Returns
+    -------
+    np.ndarray
+        The interpolated values, in the shape of rows.
     """
     return CubicInterpolant(im)(rows, cols)
 
 
 def matlab_gradient(im: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """MATLAB's ``[gc, gr] = gradient(im)`` as ``(gr, gc)``.
+    """MATLAB's [gc, gr] = gradient(im) as (gr, gc).
 
     Central differences inside, one-sided at the edges, NaN carried.
+
+    Returns
+    -------
+    gr : np.ndarray
+        The gradient along the rows.
+    gc : np.ndarray
+        The gradient along the columns.
     """
     im = np.asarray(im, dtype=np.float64)
     return np.gradient(im, axis=0), np.gradient(im, axis=1)
 
 
 def _colmajor_nonzero(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Rows and columns of a mask's pixels in MATLAB's ``find`` order.
+    """Rows and columns of a mask's pixels in MATLAB's find order.
 
     The order is column by column.
+
+    Returns
+    -------
+    rows : np.ndarray
+        Row indices of the mask's pixels.
+    cols : np.ndarray
+        Column indices of the mask's pixels.
     """
     cols, rows = np.nonzero(np.asarray(mask, dtype=bool).T)
     return rows, cols
 
 
 def _sqrt_nan(m: np.ndarray) -> np.ndarray:
-    """``sqrt(max(M, 0))`` with NaN kept.
+    """sqrt(max(M, 0)) with NaN kept.
 
     Roughly variance-stabilized for shot noise; unscanned pixels stay NaN, not
     sharp zero edges.
+
+    Returns
+    -------
+    np.ndarray
+        The square root of m clipped at zero, NaN where m is NaN.
     """
     m = np.asarray(m, dtype=np.float64)
     with np.errstate(invalid="ignore"):
@@ -227,9 +275,14 @@ def _sqrt_nan(m: np.ndarray) -> np.ndarray:
 
 
 def _first_nanmax(values: np.ndarray) -> int:
-    """Index of MATLAB's ``max``.
+    """Index of MATLAB's max.
 
     The first largest value, NaN ignored (the first element when all are NaN).
+
+    Returns
+    -------
+    int
+        Zero-based index of the first largest value.
     """
     if np.isnan(values).all():
         return 0
@@ -237,7 +290,15 @@ def _first_nanmax(values: np.ndarray) -> int:
 
 
 def _parabola_offset(c: np.ndarray, rr: int, cc: int) -> tuple[float, float]:
-    """xcorr2_nans' sub-pixel offset of the correlation maximum."""
+    """xcorr2_nans' sub-pixel offset of the correlation maximum.
+
+    Returns
+    -------
+    d_r : float
+        The parabola's offset along the rows.
+    d_c : float
+        The parabola's offset along the columns.
+    """
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio_r = np.fmin(1e6, (c[rr, cc] - c[rr - 1, cc]) / (c[rr, cc] - c[rr + 1, cc]))
         ratio_c = np.fmin(1e6, (c[rr, cc] - c[rr, cc - 1]) / (c[rr, cc] - c[rr, cc + 1]))
@@ -249,12 +310,19 @@ def _parabola_offset(c: np.ndarray, rr: int, cc: int) -> tuple[float, float]:
 def _shifted_template_values(
     template: np.ndarray, t_valid: np.ndarray, d: int
 ) -> Iterator[tuple[int, int, np.ndarray]]:
-    """Yield the template at ``t_valid`` moved by every shift of ``[-d, d]^2``.
+    """Yield the template at t_valid moved by every shift of [-d, d]^2.
 
-    Yields ``(i, j, values)`` with the values in MATLAB's column-major order
-    of ``template(circshift(tValid, -[dr dc]))``. While no shifted pixel
+    Yields (i, j, values) with the values in MATLAB's column-major order
+    of template(circshift(tValid, -[dr dc])). While no shifted pixel
     leaves the image this is a lookup at shifted indices; otherwise the mask
     is rolled as MATLAB does (pixels wrap around, and their order with them).
+
+    Yields
+    ------
+    i, j : int
+        Positions of the row and column shifts in [-d, d].
+    values : ndarray
+        The template at t_valid moved by that shift.
     """
     h, w = template.shape
     cols, rows = np.nonzero(t_valid.T)  # column-major order
@@ -280,10 +348,10 @@ def xcorr2_nans(
 ) -> tuple[np.ndarray, float]:
     """Local normalized cross-correlation of images with NaN.
 
-    Port of ``xcorr2_nans.m``. The frame's pixels that are not NaN, and whose
+    Port of xcorr2_nans.m. The frame's pixels that are not NaN, and whose
     template pixels are not NaN for any shift of the search, are correlated
-    with the template at every whole shift within ``d_shift`` of
-    ``shifts_center``; the maximum is refined by a parabola on each axis
+    with the template at every whole shift within d_shift of
+    shifts_center; the maximum is refined by a parabola on each axis
     unless it lies on the edge of the search.
 
     Parameters
@@ -291,15 +359,15 @@ def xcorr2_nans(
     frame, template : ndarray of shape (rows, cols)
         The image to align and the template (the same shape).
     shifts_center : array_like of 2 int
-        Centre of the search ``(rows, cols)``.
+        Centre of the search (rows, cols).
     d_shift : int
         Largest shift from the centre on each axis.
 
     Returns
     -------
     motion : ndarray of shape (2,)
-        The shift ``(rows, cols)``: frame pixel ``p`` matches template pixel
-        ``p - motion``.
+        The shift (rows, cols): frame pixel p matches template pixel
+        p - motion.
     r : float
         The correlation at the best whole shift.
 
@@ -349,10 +417,10 @@ def dftregistration_clipped(
 ) -> tuple[float, float, int, int]:
     """Whole-pixel registration by FFT cross-correlation, with a shift limit.
 
-    Port of the ``usfac = 1`` branch of ``dftregistration_clipped.m`` (after
+    Port of the usfac = 1 branch of dftregistration_clipped.m (after
     Guizar-Sicairos et al., Opt. Lett. 33, 156-158, 2008), the only one SiLo
     uses. The cross-correlation is set to zero outside the window MATLAB
-    keeps for ``clip`` (``fix(clip/2)`` pixels on either side of zero shift)
+    keeps for clip (fix(clip/2) pixels on either side of zero shift)
     before its maximum is located.
 
     Parameters
@@ -361,7 +429,7 @@ def dftregistration_clipped(
         Fourier transforms of the reference and of the image to register
         (zero frequency first).
     clip : float or pair of float
-        MATLAB's ``clip`` for rows and columns.
+        MATLAB's clip for rows and columns.
 
     Returns
     -------
@@ -402,7 +470,7 @@ def dftregistration_clipped(
 def make_consensus_template(stack: np.ndarray, max_shift: int) -> np.ndarray:
     """Make a template that most of the given images agree with.
 
-    Port of ``makeConsensusTemplate.m``. Every pair of images is registered
+    Port of makeConsensusTemplate.m. Every pair of images is registered
     (:func:`xcorr2_nans`, twice: around zero, then around the rounded
     result). The image with the highest median correlation to the others is
     the reference; the images that correlate with it at least as well as
@@ -418,8 +486,8 @@ def make_consensus_template(stack: np.ndarray, max_shift: int) -> np.ndarray:
     Returns
     -------
     ndarray of shape (rows + 2 * max_shift, cols + 2 * max_shift)
-        The template; image pixel ``(r, c)`` of the reference is at
-        ``(r + max_shift, c + max_shift)``.
+        The template; image pixel (r, c) of the reference is at
+        (r + max_shift, c + max_shift).
     """
     y = np.asarray(stack, dtype=np.float64)
     n, h, w = y.shape
@@ -458,26 +526,26 @@ def make_consensus_template(stack: np.ndarray, max_shift: int) -> np.ndarray:
 class TrialWarp:
     """Every trial's map from the consensus frame to its registered image.
 
-    MATLAB's ``warp`` structure (``SILo.m``, ``trialWarpCoords.m``), with
+    MATLAB's warp structure (SILo.m, trialWarpCoords.m), with
     zero-based coordinates.
 
     Attributes
     ----------
     affine : ndarray of shape (trials, 2, 3)
-        ``[row_t, col_t] = affine[t] @ [row, col, 1]``; NaN for a trial that
-        was not aligned. A rigid shift is ``[[1, 0, dr], [0, 1, dc]]``. For
+        [row_t, col_t] = affine[t] @ [row, col, 1]; NaN for a trial that
+        was not aligned. A rigid shift is [[1, 0, dr], [0, 1, dc]]. For
         a patchwise field, the field's plane.
     nodes : ndarray of shape (n_nodes, 2)
-        Patch centres ``(row, col)`` of the patchwise field; empty for rigid
+        Patch centres (row, col) of the patchwise field; empty for rigid
         and affine alignment.
     sigma : float
         SD of the patchwise field's Gaussian blend (NaN without one).
     disp : ndarray of shape (trials, n_nodes, 2)
-        Each trial's displacement ``(rows, cols)`` at the patch centres
-        (MATLAB's ``warp.disp``, ``2 x nodes x trials``).
+        Each trial's displacement (rows, cols) at the patch centres
+        (MATLAB's warp.disp, 2 x nodes x trials).
     patch : ndarray of int, shape (rows, cols), or None
         The patch of each consensus pixel the field was fitted on (1 to
-        ``n_nodes``, 0 outside; MATLAB's ``warp.patch``). Not needed to
+        n_nodes, 0 outside; MATLAB's warp.patch). Not needed to
         apply the field.
     """
 
@@ -502,9 +570,14 @@ class TrialWarp:
 
     @classmethod
     def from_shifts(cls, shifts: np.ndarray) -> "TrialWarp":
-        """Build the rigid warp of per-trial shifts ``(trials, 2)``.
+        """Build the rigid warp of per-trial shifts (trials, 2).
 
         NaN rows are for trials that were not aligned.
+
+        Returns
+        -------
+        TrialWarp
+            The warp whose affine maps are rigid shifts; NaN for trials that were not aligned.
         """
         shifts = np.asarray(shifts, dtype=np.float64).reshape(-1, 2)
         affine = np.full((shifts.shape[0], 2, 3), np.nan)
@@ -522,21 +595,26 @@ class TrialWarp:
         disp: np.ndarray | None = None,
         patch: np.ndarray | None = None,
     ) -> "TrialWarp":
-        """From MATLAB's ``warp`` (one-based coordinates).
+        """From MATLAB's warp (one-based coordinates).
 
         Parameters
         ----------
         affine : ndarray of shape (trials, 2, 3)
-            ``warp.affine`` with the trials first
-            (``permute(warp.affine, [3 1 2])``).
+            warp.affine with the trials first
+            (permute(warp.affine, [3 1 2])).
         nodes : ndarray of shape (n_nodes, 2), optional
-            ``warp.nodes``.
+            warp.nodes.
         sigma : float
-            ``warp.sigma``.
+            warp.sigma.
         disp : ndarray of shape (trials, n_nodes, 2), optional
-            ``warp.disp`` as ``permute(warp.disp, [3 2 1])``.
+            warp.disp as permute(warp.disp, [3 2 1]).
         patch : ndarray of shape (rows, cols), optional
-            ``warp.patch``.
+            warp.patch.
+
+        Returns
+        -------
+        TrialWarp
+            The warp in zero-based coordinates.
         """
         a = np.array(affine, dtype=np.float64).reshape(-1, 2, 3)
         a[:, :, 2] += a[:, :, 0] + a[:, :, 1] - 1
@@ -544,7 +622,13 @@ class TrialWarp:
         return cls(a, n, sigma, disp, patch)
 
     def to_matlab(self) -> np.ndarray:
-        """MATLAB's ``warp.affine`` as ``(trials, 2, 3)`` (one-based)."""
+        """MATLAB's warp.affine as (trials, 2, 3) (one-based).
+
+        Returns
+        -------
+        np.ndarray
+            The affine maps in MATLAB's one-based coordinates, shape (trials, 2, 3).
+        """
         a = self.affine.copy()
         a[:, :, 2] -= a[:, :, 0] + a[:, :, 1] - 1
         return a
@@ -568,13 +652,29 @@ class TrialWarp:
         """Whether the trial's map is a shift (no affine or patchwise part).
 
         A shift is what extraction can add to the trial's motion.
+
+        Returns
+        -------
+        bool
+            True when the trial's map is a pure shift.
         """
         return self.nodes.shape[0] == 0 and bool(
             np.array_equal(self.affine[trial, :, :2], np.eye(2))
         )
 
     def shift(self, trial: int) -> np.ndarray:
-        """Return the trial's shift ``(rows, cols)``; only for :meth:`is_shift`."""
+        """Return the trial's shift (rows, cols); only for :meth:`is_shift`.
+
+        Returns
+        -------
+        np.ndarray
+            A copy of the trial's shift (rows, cols).
+
+        Raises
+        ------
+        ValueError
+            If the trial's map is not a shift.
+        """
         if not self.is_shift(trial):
             raise ValueError(f"the map of trial {trial} is not a shift")
         return self.affine[trial, :, 2].copy()
@@ -582,8 +682,8 @@ class TrialWarp:
     def coords(self, trial: int, rows: ArrayLike, cols: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         """Positions in the trial's registered image of consensus points.
 
-        Port of ``trialWarpCoords.m`` (zero-based): through the patchwise
-        field ``x + u_t(x)`` (evaluated in blocks of 50000 points), or the
+        Port of trialWarpCoords.m (zero-based): through the patchwise
+        field x + u_t(x) (evaluated in blocks of 50000 points), or the
         affine map.
 
         Parameters
@@ -627,8 +727,8 @@ class TrialWarp:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Consensus points that a trial's image points are read from.
 
-        Port of ``trialWarpInverse.m`` (zero-based): the inverse of the
-        affine part, then, for a patchwise field, ``x <- x + (y - map(x))``
+        Port of trialWarpInverse.m (zero-based): the inverse of the
+        affine part, then, for a patchwise field, x <- x + (y - map(x))
         until the residual is below 1e-6 px (at most 20 times; it converges
         because the field bends by far less than a pixel per pixel).
 
@@ -663,7 +763,13 @@ class TrialWarp:
         return x[0].reshape(shape), x[1].reshape(shape)
 
     def grid_coords(self, trial: int, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-        """:meth:`coords` of every pixel of a ``(rows, cols)`` grid."""
+        """:meth:`coords` of every pixel of a (rows, cols) grid.
+
+        Returns
+        -------
+        rows_t, cols_t : np.ndarray
+            The coordinates in the trial's registered image of every grid pixel.
+        """
         rr = np.arange(shape[0], dtype=np.float64)[:, None]
         cc = np.arange(shape[1], dtype=np.float64)[None, :]
         return self.coords(trial, *np.broadcast_arrays(rr, cc))
@@ -678,8 +784,8 @@ def warp_trial_image(
 ) -> np.ndarray:
     """Resample a trial image into the consensus frame.
 
-    Port of ``warpTrialImage.m`` / ``warpImageAffine.m``:
-    ``out[r, c] = im[warp.coords(trial, r, c)]`` on the grid of ``im``, NaN
+    Port of warpTrialImage.m / warpImageAffine.m:
+    out[r, c] = im[warp.coords(trial, r, c)] on the grid of im, NaN
     outside the image or next to a NaN.
 
     Parameters
@@ -691,16 +797,21 @@ def warp_trial_image(
     trial : int
         Zero-based trial.
     method : str
-        ``"linear"``, or ``"cubic"`` (falling back to linear where cubic
+        "linear", or "cubic" (falling back to linear where cubic
         would reach a NaN, so it removes no more pixels than linear).
     coords : (ndarray, ndarray), optional
-        ``warp.grid_coords(trial, im.shape[:2])``, when already computed
+        warp.grid_coords(trial, im.shape[:2]), when already computed
         (a patchwise field costs a blend over the patch centres per pixel).
 
     Returns
     -------
     ndarray
-        The resampled image, in the shape of ``im``.
+        The resampled image, in the shape of im.
+
+    Raises
+    ------
+    ValueError
+        If method is not "linear" or "cubic".
     """
     if method not in ("linear", "cubic"):
         raise ValueError(f"interpolation {method!r} is not 'linear' or 'cubic'")
@@ -708,7 +819,13 @@ def warp_trial_image(
     r_t, c_t = warp.grid_coords(trial, im.shape[:2]) if coords is None else coords
 
     def one(plane: np.ndarray) -> np.ndarray:
-        """One channel."""
+        """One channel.
+
+        Returns
+        -------
+        np.ndarray
+            The resampled channel.
+        """
         lin = interp2_linear(plane, r_t, c_t)
         if method == "linear":
             return lin
@@ -721,9 +838,14 @@ def warp_trial_image(
 
 
 def warp_image_affine(im: np.ndarray, a: np.ndarray, method: str = "linear") -> np.ndarray:
-    """Resample an image through one affine map (``warpImageAffine.m``).
+    """Resample an image through one affine map (warpImageAffine.m).
 
-    ``out[x] = im[a @ [x, 1]]``, zero-based, NaN outside or next to NaN.
+    out[x] = im[a @ [x, 1]], zero-based, NaN outside or next to NaN.
+
+    Returns
+    -------
+    np.ndarray
+        The resampled image, in the shape of im.
     """
     return warp_trial_image(im, TrialWarp(np.asarray(a)[None]), 0, method)
 
@@ -736,7 +858,7 @@ def mask_to_consensus(
 ) -> np.ndarray:
     """Move a mask drawn on a trial's image into the consensus frame.
 
-    Port of what ``roisToConsensusFrame.m`` and ``shiftRoiData.m`` do to an
+    Port of what roisToConsensusFrame.m and shiftRoiData.m do to an
     ROI's mask. For a shift the mask moves by minus the trial's shift,
     rounded; for another map each consensus pixel takes the mask's value at
     the nearest pixel of its position in the trial. Pixels that leave the
@@ -752,11 +874,11 @@ def mask_to_consensus(
     trial : int or None
         Zero-based trial the mask was drawn on.
     shape : tuple of int
-        ``(rows, cols)`` of the consensus frame.
+        (rows, cols) of the consensus frame.
 
     Returns
     -------
-    ndarray of bool, shape ``shape``
+    ndarray of bool, shape shape
     """
     mask = np.asarray(mask, dtype=bool)
     out = np.zeros(shape, bool)
@@ -793,7 +915,7 @@ class RigidAlignment:
     samples : ndarray of int
         Zero-based trials the template was made from.
     shifts : ndarray of shape (trials, 2)
-        Each trial's shift ``(rows, cols)`` (MATLAB's ``motOutput``); NaN
+        Each trial's shift (rows, cols) (MATLAB's motOutput); NaN
         for trials that were not aligned.
     corr : ndarray of shape (trials,)
         Correlation of each trial's mean image with the template.
@@ -808,7 +930,12 @@ class RigidAlignment:
 def template_samples(keep: np.ndarray, n_samples: int = 20) -> np.ndarray:
     """Pick the kept trials the template is made from.
 
-    Up to ``n_samples``, evenly spaced (``round(linspace(1, n, n_samples))``, unique).
+    Up to n_samples, evenly spaced (round(linspace(1, n, n_samples)), unique).
+
+    Returns
+    -------
+    np.ndarray
+        Zero-based indices of the picked trials.
     """
     kept = np.flatnonzero(keep)
     pick = matlab_round(np.linspace(1, kept.size, n_samples)).astype(int)
@@ -823,7 +950,7 @@ def align_trials(
     clip: float = 80.0,
     n_samples: int = 20,
 ) -> RigidAlignment:
-    """Rigid alignment of the trials of one imaging path (as ``SILo.m``).
+    """Rigid alignment of the trials of one imaging path (as SILo.m).
 
     Parameters
     ----------
@@ -838,7 +965,7 @@ def align_trials(
     max_shift : int
         Search range of the refinement, and the template's margin.
     clip : float
-        ``clip`` of the whole-pixel estimate
+        clip of the whole-pixel estimate
         (:func:`dftregistration_clipped`).
     n_samples : int
         Largest number of trials the template is made from. Kept trials
@@ -914,12 +1041,24 @@ class AlignmentInfo:
 
 
 def _fitted_trials(tforms: np.ndarray) -> np.ndarray:
-    """Trials whose starting map has no NaN."""
+    """Trials whose starting map has no NaN.
+
+    Returns
+    -------
+    np.ndarray
+        Zero-based indices of those trials.
+    """
     return np.flatnonzero(~np.isnan(tforms).any(axis=(1, 2)))
 
 
 def _nanmean0(stack: np.ndarray) -> np.ndarray:
-    """Mean over axis 0 with NaN ignored (NaN where nothing is left)."""
+    """Mean over axis 0 with NaN ignored (NaN where nothing is left).
+
+    Returns
+    -------
+    np.ndarray
+        The mean of stack over its first axis.
+    """
     ok = ~np.isnan(stack)
     count = ok.sum(axis=0)
     total = np.where(ok, stack, 0.0).sum(axis=0)
@@ -931,6 +1070,11 @@ def _affine_template(s: np.ndarray, tforms: np.ndarray, trials: np.ndarray) -> n
     """Mean of the trials warped into the common frame (linear).
 
     NaN where fewer than half of the trials are seen.
+
+    Returns
+    -------
+    np.ndarray
+        The template image.
     """
     stack = np.stack([warp_image_affine(s[t], tforms[t], "linear") for t in trials])
     template = _nanmean0(stack)
@@ -939,7 +1083,13 @@ def _affine_template(s: np.ndarray, tforms: np.ndarray, trials: np.ndarray) -> n
 
 
 def _corr(a: np.ndarray, b: np.ndarray) -> float:
-    """Pearson correlation (NaN for fewer than two points)."""
+    """Pearson correlation (NaN for fewer than two points).
+
+    Returns
+    -------
+    float
+        The correlation coefficient of a and b; NaN for fewer than two points.
+    """
     if a.size < 2:
         return float("nan")
     return float(np.corrcoef(a, b)[0, 1])
@@ -948,9 +1098,15 @@ def _corr(a: np.ndarray, b: np.ndarray) -> float:
 def _refine_affine(s: np.ndarray, template: np.ndarray, a: np.ndarray) -> np.ndarray:
     """Forward-additive Gauss-Newton refinement of an affine map.
 
-    Minimize, over the template's pixels, ``sum (S(A x) - g T(x) - b)^2`` over
-    the map ``A``, gain ``g`` and offset ``b`` (``refineAffine`` in
-    ``alignTrialsAffine.m``).
+    Minimize, over the template's pixels, sum (S(A x) - g T(x) - b)^2 over
+    the map A, gain g and offset b (refineAffine in
+    alignTrialsAffine.m).
+
+    Returns
+    -------
+    np.ndarray
+        The refined (2, 3) affine map; a itself when too few template pixels or
+        too few pixels in the image remain to fit.
     """
     max_iter, tol = 50, 1e-3  # tol: pixels, largest displacement change
     r, c = _colmajor_nonzero(~np.isnan(template))
@@ -998,7 +1154,12 @@ def _refine_affine(s: np.ndarray, template: np.ndarray, a: np.ndarray) -> np.nda
 def _recentre(tforms: np.ndarray, trials: np.ndarray, x0: np.ndarray) -> np.ndarray:
     """Right-multiply every map so that the trials' mean linear part is the identity.
 
-    The mean mapping of ``x0`` is unchanged.
+    The mean mapping of x0 is unchanged.
+
+    Returns
+    -------
+    np.ndarray
+        The maps with the trials' mean linear part removed, shape (trials, 2, 3).
     """
     a_bar = tforms[trials].mean(axis=0)
     l_inv = np.linalg.inv(a_bar[:, :2])
@@ -1016,10 +1177,10 @@ def align_trials_affine(
 ) -> tuple[np.ndarray, AlignmentInfo]:
     """Refine the trials' maps to affine maps, groupwise.
 
-    Port of ``alignTrialsAffine.m``. The template is the mean of the trials
+    Port of alignTrialsAffine.m. The template is the mean of the trials
     warped into the common frame; each trial's affine map is refit to it by
     Gauss-Newton (with a gain and offset, on square-root images, NaN
-    ignored) and the template is rebuilt, for ``n_rounds`` rounds. Each
+    ignored) and the template is rebuilt, for n_rounds rounds. Each
     round the trials' mean linear part is removed, so the common frame keeps
     the trials' average geometry, with the image centre where it was.
 
@@ -1077,6 +1238,15 @@ def _plane_basis(
     """Build the plane's design at the centres and at the points.
 
     Centred, scaled coordinates; the mean with fewer than 3 centres.
+
+    Returns
+    -------
+    p : np.ndarray
+        The design at the centres, shape (n_nodes, 3) ((n_nodes, 1) with fewer than
+        3 centres).
+    pq : np.ndarray
+        The design at the points, shape (points, 3) ((points, 1) with fewer than 3
+        centres).
     """
     k = nodes.shape[0]
     if k >= 3:
@@ -1091,9 +1261,14 @@ def _plane_basis(
 
 
 def _pinv(a: np.ndarray) -> np.ndarray:
-    """MATLAB's ``pinv``.
+    """MATLAB's pinv.
 
-    Singular values below ``max(size) * eps(norm)`` are dropped.
+    Singular values below max(size) * eps(norm) are dropped.
+
+    Returns
+    -------
+    np.ndarray
+        The pseudo-inverse of a.
     """
     return np.linalg.pinv(a, rcond=max(a.shape) * _EPS)
 
@@ -1102,6 +1277,11 @@ def _blend(nodes: np.ndarray, sigma: float, rows: np.ndarray, cols: np.ndarray) 
     """Gaussian weights of the centres at the points, summing to 1.
 
     Relative to the nearest centre (so far points do not underflow).
+
+    Returns
+    -------
+    np.ndarray
+        The weights of each centre at each point, shape (points, n_nodes); rows sum to 1.
     """
     d2 = (rows[:, None] - nodes[None, :, 0]) ** 2 + (cols[:, None] - nodes[None, :, 1]) ** 2
     phi = np.exp(-(d2 - d2.min(axis=1, keepdims=True)) / (2 * sigma**2))
@@ -1113,10 +1293,10 @@ def patch_field_matrix(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Displacements at points from displacements at patch centres.
 
-    Port of ``patchFieldMatrix.m``: ``u(rows, cols) = L @ d`` for the values
-    ``d`` (``(n_nodes,)`` or ``(n_nodes, 2)``) at the centres: the plane
+    Port of patchFieldMatrix.m: u(rows, cols) = L @ d for the values
+    d ((n_nodes,) or (n_nodes, 2)) at the centres: the plane
     fitted by least squares through the centre values, plus a blend of each
-    centre's departure from it with Gaussian weights of SD ``sigma``,
+    centre's departure from it with Gaussian weights of SD sigma,
     normalized to sum to 1. With fewer than 3 centres the plane is their
     mean.
 
@@ -1124,7 +1304,7 @@ def patch_field_matrix(
     -------
     L : ndarray of shape (points, n_nodes)
     E : ndarray of shape (n_nodes, n_nodes)
-        The departures from the plane, ``E @ d``.
+        The departures from the plane, E @ d.
     L_plane : ndarray of shape (points, n_nodes)
         The plane alone.
     """
@@ -1141,10 +1321,15 @@ def patch_field_matrix(
 def patch_field_apply(
     nodes: np.ndarray, sigma: float, rows: ArrayLike, cols: ArrayLike, d: np.ndarray
 ) -> np.ndarray:
-    """``patch_field_matrix(nodes, sigma, rows, cols)[0] @ d`` without the matrix.
+    """patch_field_matrix(nodes, sigma, rows, cols)[0] @ d without the matrix.
 
-    Port of ``patchFieldApply.m``: the plane's coefficients and the centres'
-    departures are computed from ``d`` once.
+    Port of patchFieldApply.m: the plane's coefficients and the centres'
+    departures are computed from d once.
+
+    Returns
+    -------
+    np.ndarray
+        The displacements at the points, patch_field_matrix(...)[0] @ d.
     """
     nodes = np.asarray(nodes, dtype=np.float64).reshape(-1, 2)
     r = np.asarray(rows, dtype=np.float64).ravel()
@@ -1164,7 +1349,7 @@ def kmeans(
     start: np.ndarray | None = None,
     max_iter: int = 500,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """k-means with MATLAB ``kmeans``'s defaults.
+    """k-means with MATLAB kmeans's defaults.
 
     Squared Euclidean, k-means++ starts, batch updates until no point moves, an
     empty cluster restarted at the point farthest from its centroid.
@@ -1175,7 +1360,7 @@ def kmeans(
     k : int
         Clusters.
     rng : numpy Generator, optional
-        For the k-means++ starts (needed without ``start``).
+        For the k-means++ starts (needed without start).
     replicates : int
         Runs from new starts; the one with the smallest total distance is
         kept.
@@ -1225,7 +1410,13 @@ def kmeans(
 
 
 def _kmeans_plus_plus(x: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
-    """k-means++ starting centroids."""
+    """k-means++ starting centroids.
+
+    Returns
+    -------
+    np.ndarray
+        The k starting centroids, shape (k, dims).
+    """
     n = x.shape[0]
     cen = np.empty((k, x.shape[1]))
     cen[0] = x[rng.integers(n)]
@@ -1241,12 +1432,12 @@ def _kmeans_plus_plus(x: np.ndarray, k: int, rng: np.random.Generator) -> np.nda
 def make_patches(
     valid: np.ndarray, patch_px: float, seed: int = 0
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Patches of about ``patch_px`` valid pixels.
+    """Patches of about patch_px valid pixels.
 
-    ``makePatches`` in ``alignTrialsPatchwise.m``.
+    makePatches in alignTrialsPatchwise.m.
 
     k-means on the valid pixels' coordinates (3 replicates); while a cluster
-    has fewer than ``patch_px / 2`` pixels, the smallest is dropped and
+    has fewer than patch_px / 2 pixels, the smallest is dropped and
     k-means rerun from the remaining centroids.
 
     Returns
@@ -1254,7 +1445,12 @@ def make_patches(
     patch : ndarray of int32, shape valid.shape
         1 to K on the valid pixels, 0 elsewhere.
     nodes : ndarray of shape (K, 2)
-        The patches' centroids ``(row, col)``, zero-based.
+        The patches' centroids (row, col), zero-based.
+
+    Raises
+    ------
+    ValueError
+        If patch_px is less than 1 (or NaN).
     """
     rows, cols = _colmajor_nonzero(valid)
     x = np.column_stack([rows, cols]).astype(np.float64)
@@ -1277,12 +1473,12 @@ def make_patches(
 
 @dataclass
 class PatchwiseFit:
-    """Result of :func:`align_trials_patchwise` (MATLAB's ``warp``).
+    """Result of :func:`align_trials_patchwise` (MATLAB's warp).
 
     Attributes
     ----------
     nodes : ndarray of shape (K, 2)
-        Patch centres, zero-based ``(row, col)``.
+        Patch centres, zero-based (row, col).
     sigma : float
         SD of the blend (half the median distance to the nearest centre).
     disp : ndarray of shape (trials, K, 2)
@@ -1311,6 +1507,11 @@ def _patch_template(
     """Average the trials warped into the common frame at the fit pixels.
 
     NaN where fewer than half are seen.
+
+    Returns
+    -------
+    np.ndarray
+        The template at the fit pixels, shape (pixels,).
     """
     v = np.empty((r.size, len(trials)))
     for k, t in enumerate(trials):
@@ -1325,9 +1526,14 @@ def _patch_template(
 
 
 def _group_median(values: np.ndarray, groups: np.ndarray, k: int) -> np.ndarray:
-    """Median of ``values`` per group 0..k-1.
+    """Median of values per group 0..k-1.
 
-    0 for an empty group, as MATLAB's ``accumarray`` with ``@median``.
+    0 for an empty group, as MATLAB's accumarray with @median.
+
+    Returns
+    -------
+    np.ndarray
+        The median of each group, shape (k,).
     """
     out = np.zeros(k)
     if values.size == 0:
@@ -1349,6 +1555,11 @@ def _interp2_linear_pair(
     """:func:`interp2_linear` of two images at the same points.
 
     The weights and indices are computed once.
+
+    Returns
+    -------
+    list[np.ndarray]
+        The interpolated values of each image, in the shape of rows.
     """
     h, w = ims[0].shape
     rows = np.asarray(rows, dtype=np.float64)
@@ -1391,15 +1602,20 @@ def _refine_field(
 ) -> np.ndarray:
     """Robust Gauss-Newton for all centre displacements of one trial.
 
-    ``refineField`` in ``alignTrialsPatchwise.m``: minimize the bisquare loss
-    of ``S(x + u(x)) - g_k T(x) - b_k`` over the fit pixels (``k`` their
-    patch), ``u = L @ d``, plus ``lambda |E d|^2``.
+    refineField in alignTrialsPatchwise.m: minimize the bisquare loss
+    of S(x + u(x)) - g_k T(x) - b_k over the fit pixels (k their
+    patch), u = L @ d, plus ``lambda |E d|^2``.
 
-    ``d`` is ``(2, K)`` (MATLAB's layout); returns the refined ``d``. The
-    normal equations are MATLAB's, of the design ``[Xs, Xd]`` (a gain and
+    d is (2, K) (MATLAB's layout); returns the refined d. The
+    normal equations are MATLAB's, of the design [Xs, Xd] (a gain and
     offset per patch, then the centres' row and column updates), with
-    ``sqrt(W) Xd = -sqrt(W) [GR .* L, GC .* L]`` formed once per iteration
-    (its Gram matrix as a symmetric product) and ``Xs`` sparse.
+    sqrt(W) Xd = -sqrt(W) [GR .* L, GC .* L] formed once per iteration
+    (its Gram matrix as a symmetric product) and Xs sparse.
+
+    Returns
+    -------
+    np.ndarray
+        The refined d, shape (2, K).
     """
     max_iter, tol = 30, 1e-3  # tol: pixels, largest centre update
     k = lmat.shape[1]
@@ -1479,17 +1695,17 @@ def align_trials_patchwise(
 ) -> tuple[PatchwiseFit, AlignmentInfo]:
     """Align the trials with patchwise displacement fields, groupwise.
 
-    Port of ``alignTrialsPatchwise.m``. A common-frame pixel ``x`` is read
-    from trial ``t`` at ``x + u_t(x)``, with ``u_t`` set by its values at the
+    Port of alignTrialsPatchwise.m. A common-frame pixel x is read
+    from trial t at x + u_t(x), with u_t set by its values at the
     centres of patches of imaged pixels (:func:`patch_field_matrix`). The
     patches are k-means clusters of the pixels imaged in at least half of
     the trials (:func:`make_patches`). The fit is groupwise, as
     :func:`align_trials_affine`, with a gain and offset per patch, robust
     bisquare weights and a weak penalty on departures from the plane; the
     mean field across trials is held at that of the starting maps. With
-    ``halves``, each trial is refit on both halves, and each centre's
-    departure from the plane is scaled by ``max(0, 1 - noise variance /
-    variance across trials)``, so a bend that is not above its noise
+    halves, each trial is refit on both halves, and each centre's
+    departure from the plane is scaled by max(0, 1 - noise variance /
+    variance across trials), so a bend that is not above its noise
     follows the plane.
 
     Parameters
@@ -1503,18 +1719,18 @@ def align_trials_patchwise(
         Mean images of two halves of equal size of each trial's frames.
         Without, the departures are kept as fitted.
     patch_px : float
-        Pixels per patch (``alignPatchPx``).
+        Pixels per patch (alignPatchPx).
     n_rounds : int
         Rounds of template and refit.
     patches : (ndarray, ndarray), optional
-        ``(patch, nodes)`` to use instead of :func:`make_patches` (MATLAB's
-        ``warp.patch`` and zero-based ``warp.nodes``, for parity tests).
+        (patch, nodes) to use instead of :func:`make_patches` (MATLAB's
+        warp.patch and zero-based warp.nodes, for parity tests).
 
     Returns
     -------
     fit : PatchwiseFit
         Without patches (too few imaged pixels, or fewer than 2 trials):
-        no centres, and ``affine`` the starting maps.
+        no centres, and affine the starting maps.
     info : AlignmentInfo
     """
     m = np.asarray(mean_sum, dtype=np.float64)
@@ -1579,9 +1795,14 @@ def align_trials_patchwise(
 
 
 def _field_planes(lay: _FieldLayout, disp: np.ndarray) -> np.ndarray:
-    """Each field's plane as a map ``(trials, 2, 3)``.
+    """Each field's plane as a map (trials, 2, 3).
 
     The plane at the origin and one pixel along each axis.
+
+    Returns
+    -------
+    np.ndarray
+        The affine map of each field's plane, shape (trials, 2, 3).
     """
     _, _, l_p = patch_field_matrix(
         lay.nodes,
@@ -1607,7 +1828,7 @@ def _fit_quality(
 ) -> None:
     """Each trial's correlation with the final template over the patches.
 
-    Also the RMS change of its field from the start (into ``info``).
+    Also the RMS change of its field from the start (into info).
     """
     template = lay.template(s, disp, trials)
     for t in trials:
@@ -1625,6 +1846,12 @@ def _imaged_patches(
     """Patches on the pixels imaged in at least half of the trials.
 
     Imaged under the starting maps; None if fewer than 500 are.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray] or None
+        The (patch, nodes) of :func:`make_patches`; None if fewer than 500 pixels are
+        imaged.
     """
     seen = np.zeros(s.shape[1:])
     for t in trials:
@@ -1666,11 +1893,23 @@ class _FieldLayout:
         self.lmat, self.e_mat, _ = patch_field_matrix(self.nodes, self.sigma, self.r, self.c)
 
     def template(self, s: np.ndarray, disp: np.ndarray, trials: np.ndarray) -> np.ndarray:
-        """Average the trials warped into the common frame at the fit pixels."""
+        """Average the trials warped into the common frame at the fit pixels.
+
+        Returns
+        -------
+        np.ndarray
+            The template at the fit pixels (see :func:`_patch_template`).
+        """
         return _patch_template(s, disp, self.lmat, self.r, self.c, trials)
 
     def refine(self, s: np.ndarray, template: np.ndarray, d: np.ndarray) -> np.ndarray:
-        """:func:`_refine_field` of one trial's image."""
+        """:func:`_refine_field` of one trial's image.
+
+        Returns
+        -------
+        np.ndarray
+            The trial's refined centre displacements, shape (2, K).
+        """
         return _refine_field(
             s,
             template,
@@ -1697,6 +1936,11 @@ def _halves_noise(
     The trials are refit on each half against the final template; a quarter of
     the variance of the halves' difference (halves of equal size each have
     twice the noise variance of the full data).
+
+    Returns
+    -------
+    np.ndarray
+        The noise variance of each centre's departure from the plane, shape (K,).
     """
     hv = np.asarray(halves, dtype=np.float64)
     template = lay.template(s, disp, trials)

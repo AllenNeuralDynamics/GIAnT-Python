@@ -26,7 +26,13 @@ from giant_python.extraction.raster.solver_setup import SolverParams
 def _plane(
     n_t: int, n_r: int, n_c: int, a: float = 100.0, br: float = 10.0, bc: float = 5.0
 ) -> np.ndarray:
-    """Build a stack that is linear in row and column, the same in every frame."""
+    """Build a stack that is linear in row and column, the same in every frame.
+
+    Returns
+    -------
+    np.ndarray
+        The (n_t, n_r, n_c) stack a + br * row + bc * col.
+    """
     r, c = np.meshgrid(np.arange(n_r), np.arange(n_c), indexing="ij")
     return np.broadcast_to(a + br * r + bc * c, (n_t, n_r, n_c)).copy()
 
@@ -156,12 +162,29 @@ def _registration(
     Returns the stack (counts), the registered frames' lines, the
     extraction frames' lines and the true value as a function of
     (row, col, line).
+
+    Returns
+    -------
+    stack : np.ndarray
+        The baseline stack (counts).
+    ds : np.ndarray
+        The registered frames' lines.
+    fl : np.ndarray
+        The extraction frames' lines.
+    truth : Callable
+        The true value as a function of (row, col, line).
     """
     ds = np.arange(1, n_lines, lines_80, dtype=np.float64)
     fl = np.arange(1, n_lines, lines_200, dtype=np.float64)
 
     def truth(r: ArrayLike, c: ArrayLike, line: ArrayLike) -> np.ndarray:
-        """Return the baseline in counts."""
+        """Return the baseline in counts.
+
+        Returns
+        -------
+        np.ndarray
+            The baseline at (r, c, line), in counts.
+        """
         return (200 + 8 * r + 3 * c) * (1 + 0.1 * np.sin(line / 2000.0))
 
     r, c = np.meshgrid(np.arange(n_r), np.arange(n_c), indexing="ij")

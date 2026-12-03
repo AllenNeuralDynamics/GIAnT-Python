@@ -26,8 +26,13 @@ def _shift_field(
 ) -> TrialMap:
     """Build a displacement field per trial: the shifts everywhere, plus a bump.
 
-    ``bump`` = (trial, row, col, amplitude): a Gaussian bump (sigma 2 px) of
+    bump = (trial, row, col, amplitude): a Gaussian bump (sigma 2 px) of
     extra row displacement.
+
+    Returns
+    -------
+    TrialMap
+        Identity affines with the per-trial displacement fields.
     """
     T = len(shifts)
     disp = np.broadcast_to(np.asarray(shifts, float)[:, :, None, None], (T, 2, syn.H, syn.W)).copy()

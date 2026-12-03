@@ -1,4 +1,4 @@
-"""Registration summary statistics (``registration.stats``)."""
+"""Registration summary statistics (registration.stats)."""
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -44,7 +44,13 @@ ADATA = "E1T1DMD1_ALIGNMENTDATA.h5"
 
 @pytest.fixture(scope="module")
 def recording(tmp_path_factory: pytest.TempPathFactory) -> RasterLayout:
-    """Layout and data file of a 6-second recording (moving scene)."""
+    """Layout and data file of a 6-second recording (moving scene).
+
+    Returns
+    -------
+    RasterLayout
+        The layout of the written recording.
+    """
     path = tmp_path_factory.mktemp("rec") / "synthetic_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400)
     write_recording(layout, invalid=0.0)
@@ -53,7 +59,13 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> RasterLayout:
 
 @pytest.fixture
 def patched(recording: RasterLayout, monkeypatch: pytest.MonkeyPatch) -> RasterLayout:
-    """Patch registration to read the recording's layout."""
+    """Patch registration to read the recording's layout.
+
+    Returns
+    -------
+    RasterLayout
+        The recording's layout.
+    """
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: recording)
     return recording
 
@@ -61,7 +73,15 @@ def patched(recording: RasterLayout, monkeypatch: pytest.MonkeyPatch) -> RasterL
 def _source(
     layout: RasterLayout, samples: np.ndarray, first: float = 1.0, last: float = 3000.0
 ) -> tuple[PlainFrames | CompensatedFrames, np.ndarray]:
-    """Frame source of samples over the layout (as registration's)."""
+    """Frame source of samples over the layout (as registration's).
+
+    Returns
+    -------
+    source : PlainFrames or CompensatedFrames
+        The frame source of samples.
+    ds : np.ndarray
+        The frame times the source is read at.
+    """
     former = FrameFormer(layout, samples, 0)
     dt = (1 / layout.line_period_s) / 80
     dtk = int(np.ceil(dt))
@@ -70,7 +90,13 @@ def _source(
 
 
 def _motion(n: int, seed: int = 0, jump: int | None = None) -> np.ndarray:
-    """Sub-pixel motion (rows, cols) with jitter."""
+    """Sub-pixel motion (rows, cols) with jitter.
+
+    Returns
+    -------
+    np.ndarray
+        (n, 2) row and column motion per frame, with a step at jump when given.
+    """
     rng = np.random.default_rng(seed)
     t = np.arange(n)
     m = np.stack(
@@ -88,7 +114,15 @@ def _motion(n: int, seed: int = 0, jump: int | None = None) -> np.ndarray:
 def _registered(
     source: PlainFrames | CompensatedFrames, ds: np.ndarray, motion: np.ndarray, margin: int
 ) -> Iterator[tuple[list[torch.Tensor], torch.Tensor]]:
-    """Yield registered frames and variance factors (``interp_frame``)."""
+    """Yield registered frames and variance factors (interp_frame).
+
+    Yields
+    ------
+    list of torch.Tensor
+        The registered frame of each channel.
+    torch.Tensor
+        The frame's variance factor.
+    """
     vals, fresh = source.frames(ds)
     win = source.window
     for k in range(ds.size):
@@ -112,9 +146,14 @@ def _coefficients(
     t: int,
     p: int,
 ) -> dict[tuple[int, int], float]:
-    """Sample coefficients of registered frame ``t`` at output pixel ``p`` by the definition.
+    """Sample coefficients of registered frame t at output pixel p by the definition.
 
     This uses slow loops.
+
+    Returns
+    -------
+    dict
+        The coefficient of each (slot, cycle) sample, normalised to sum to 1.
     """
     win = source.window
     w_out = win.shape[1] + 2 * margin
@@ -183,7 +222,13 @@ def test_geometry_matches_definition(recording: RasterLayout) -> None:
 def _compound_poisson(
     rate: np.ndarray, rng: np.random.Generator, k: float = 5.0, theta: float = 22.0
 ) -> np.ndarray:
-    """Draw samples: sums of Poisson(rate) integer gamma pulses (int16)."""
+    """Draw samples: sums of Poisson(rate) integer gamma pulses (int16).
+
+    Returns
+    -------
+    np.ndarray
+        The samples, with the shape of rate, as int16.
+    """
     n = rng.poisson(rate)
     out = np.zeros(rate.shape)
     for j in range(int(n.max())):
@@ -195,9 +240,14 @@ def _compound_poisson(
 def scan_layout(path: Path, n_cycles: int) -> RasterLayout:
     """Build a raster scanned row by row.
 
-    Line ``r + 2`` samples row ``8 + r``, columns 10-39 from left to right
+    Line r + 2 samples row 8 + r, columns 10-39 from left to right
     (so consecutive samples on a line are horizontal neighbours); line 1 has
     no samples.
+
+    Returns
+    -------
+    RasterLayout
+        The layout of the scanned raster (not written to a file).
     """
     n_rows, n_cols, n_ch, rows = 36, 50, 2, 20
     p = rows + 1
@@ -243,8 +293,13 @@ def _shared_pulses(
 ) -> np.ndarray:
     """Draw compound-Poisson samples whose pulses are sometimes shared with the next sample.
 
-    With probability ``p_split`` a fraction ``U(0, 0.5)`` of a pulse goes to
+    With probability p_split a fraction U(0, 0.5) of a pulse goes to
     the next sample on the line.
+
+    Returns
+    -------
+    np.ndarray
+        The samples, with the shape of rate, as int16.
     """
     n = rng.poisson(rate)
     out = np.zeros(rate.shape)
@@ -374,7 +429,13 @@ def test_gain_curve_of_compound_poisson() -> None:
 def _stats(
     layout: RasterLayout, samples: np.ndarray, motion_seed: int = 0, last: float = 9000.0
 ) -> dict:
-    """Statistics of samples through registration's frame formation."""
+    """Statistics of samples through registration's frame formation.
+
+    Returns
+    -------
+    dict
+        The finished accumulator's statistics (maps and curves).
+    """
     source, ds = _source(layout, samples, last=last)
     acc = new_accumulator(source, ds, 6, layout.num_channels)
     motion = _motion(ds.size, motion_seed)
@@ -384,7 +445,13 @@ def _stats(
 
 
 def _interior(maps: dict[str, np.ndarray]) -> np.ndarray:
-    """Pixels whose maps are defined in every channel."""
+    """Pixels whose maps are defined in every channel.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the pixels where the slow and fast maps are finite in all channels.
+    """
     return np.isfinite(maps["slow_rel"]).all(0) & np.isfinite(maps["fast_rel"]).all(0)
 
 
@@ -395,6 +462,15 @@ def uniform(
     """Simulate a uniform scene of compound-Poisson samples.
 
     0.05 and 2 photons per sample in the two channels; no file needed.
+
+    Returns
+    -------
+    layout : RasterLayout
+        The layout of the simulated recording.
+    samples : np.ndarray
+        The compound-Poisson samples of both channels.
+    rate : np.ndarray
+        The photon rate per sample (channels, slots, cycles).
     """
     path = tmp_path_factory.mktemp("uni") / "uniform_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1600)
@@ -471,7 +547,7 @@ def test_registration_and_command_agree(patched: RasterLayout, tmp_path: Path, d
     """``giant reg-stats`` on registration's outputs gives the same maps.
 
     On a GPU registration's run on a thread and stream of their own, the
-    command's in line. The mean equals ``meanIM``; statistics do not change
+    command's in line. The mean equals meanIM; statistics do not change
     the movie.
     """
     from giant_python.pipeline.reg_stats import trial_stats
@@ -591,7 +667,13 @@ def test_failed_statistics_leave_registration(
     multiroi.register_trial(layout.files[0], 1, 3000, ref / MOVIE, ref / ADATA, params, stats=False)
 
     def fail(*args: object, **kwargs: object) -> NoReturn:
-        """Fail as a broken step."""
+        """Fail as a broken step.
+
+        Raises
+        ------
+        RuntimeError
+            Always.
+        """
         raise RuntimeError("broken statistics")
 
     if step == "start":
@@ -607,7 +689,13 @@ def test_failed_statistics_leave_registration(
         unlink = pathlib.Path.unlink
 
         def locked(path: Path, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - forwarded to unlink
-            """Path.unlink, refusing the partial statistics file."""
+            """Path.unlink, refusing the partial statistics file.
+
+            Raises
+            ------
+            PermissionError
+                If the path is a partial statistics file, not the final one.
+            """
             if "REGSTATS" in path.name and path.name != STATS_NAME:
                 raise PermissionError("locked")
             return unlink(path, *args, **kwargs)
@@ -680,7 +768,13 @@ def test_statistics_file_that_cannot_be_moved(
     replace = os.replace
 
     def refuse_stats(src: str | Path, dst: str | Path) -> None:
-        """os.replace, refusing the statistics file."""
+        """os.replace, refusing the statistics file.
+
+        Raises
+        ------
+        PermissionError
+            If the destination is the statistics file.
+        """
         if Path(dst) == stale:
             raise PermissionError("locked")
         return replace(src, dst)

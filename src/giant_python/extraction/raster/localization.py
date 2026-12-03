@@ -1,16 +1,16 @@
 """Multi-ROI (raster) SiLo localization of one trial.
 
-Port of GIAnT-MATLAB's ``localizeSources_vIM.m`` (main at 9695d27), with an
+Port of GIAnT-MATLAB's localizeSources_vIM.m (main at 9695d27), with an
 optional external baseline (GIAnT-MATLAB branch
-``localization-network-baseline``: the F0 network's ``*_BASELINE-80Hz.h5``).
+localization-network-baseline: the F0 network's ``*_BASELINE-80Hz.h5``).
 One trial's movie, NaN where a pixel was not imaged or a frame was discarded,
 becomes an activity image:
 
 1. a baseline (the moving median of the 8-frame-smoothed movie, or the external
-   one), and a Z-score against a variance model ``Vk b v + Vb`` fitted to the
+   one), and a Z-score against a variance model Vk b v + Vb fitted to the
    first 500 frames;
 2. the anticausal exponential filter of the sensor's decay in time;
-3. a Gaussian of ``sigma_px`` minus a Gaussian 5x as wide (the DoG) in space;
+3. a Gaussian of sigma_px minus a Gaussian 5x as wide (the DoG) in space;
 4. the sum, over the frames in which a pixel is a local maximum in space (3x3)
    and time, of the squared filtered value, divided by the number of
    observations plus 300.
@@ -21,20 +21,20 @@ in.
 
 Options, all off by default (:class:`RasterLocalizationParams`):
 
-* ``surround=False`` keeps the Gaussian alone (no DoG surround), meant for an
+* surround=False keeps the Gaussian alone (no DoG surround), meant for an
   unbiased baseline such as the F0 network's.
-* ``null="bootstrap"`` calibrates the activity image per pixel brightness with
+* null="bootstrap" calibrates the activity image per pixel brightness with
   noise movies of the trial's baseline, gain, noise correlations and skew put
   through the same filters (:mod:`giant_python.extraction.raster.null`), so
   that one threshold means one false-positive rate on dim and bright pixels.
-* ``variance_floor=False`` drops ``Vb`` from the Z-score's variance (meant with
+* variance_floor=False drops Vb from the Z-score's variance (meant with
   the bootstrap null, which handles the dim pixels). It needs an external
   baseline: the moving median is biased low at low counts.
-* ``score="soft_threshold"`` sums ``max(0, u - soft_th)^2`` at the local maxima
-  instead of their squares, with ``u`` the filtered value in robust SD units,
+* score="soft_threshold" sums max(0, u - soft_th)^2 at the local maxima
+  instead of their squares, with u the filtered value in robust SD units,
   so noise maxima add nothing.
 
-Arrays are ``(frames, rows, cols)``: MATLAB's ``rows x cols x frames`` with the
+Arrays are (frames, rows, cols): MATLAB's rows x cols x frames with the
 frame axis first. Rows and columns are those of the registered TIFF.
 """
 
@@ -61,39 +61,39 @@ class RasterLocalizationParams:
     Attributes
     ----------
     align_hz : float
-        Frame rate of the registered movie (``alignHz``).
+        Frame rate of the registered movie (alignHz).
     tau_s : float
-        Decay time constant of the sensor (``tau_s``).
+        Decay time constant of the sensor (tau_s).
     sigma_px : float
-        Gaussian sigma of the PSF in pixels (``sigma_px``).
+        Gaussian sigma of the PSF in pixels (sigma_px).
     baseline_window_s : float
-        Moving-median window of the baseline (``baselineWindow_Glu_s``).
+        Moving-median window of the baseline (baselineWindow_Glu_s).
     denoise_window_s : float
         Twice the moving-mean window of the variance model
-        (``denoiseWindow_s``).
+        (denoiseWindow_s).
     vif : float
-        Variance inflation factor of the floor ``Vb`` (``VIF``).
+        Variance inflation factor of the floor Vb (VIF).
     peak_th : float
-        Seed threshold in robust SDs of the summary image (``peakth``).
+        Seed threshold in robust SDs of the summary image (peakth).
     min_peak_distance : int
-        Minimum Chebyshev distance of residual seeds (``minPeakDistance``).
+        Minimum Chebyshev distance of residual seeds (minPeakDistance).
     nan_thresh : float
-        Largest fraction of NaN frames of an included pixel (``nanThresh``).
+        Largest fraction of NaN frames of an included pixel (nanThresh).
     surround : bool
         Subtract the 5-sigma surround (DoG); False keeps the Gaussian alone.
     null : str
-        ``"none"`` or ``"bootstrap"`` (per-brightness null calibration).
+        "none" or "bootstrap" (per-brightness null calibration).
     null_draws : int
         Noise movies per trial for the bootstrap null.
     null_seed : int
-        Seed of the first noise movie (draw ``k`` uses ``null_seed + k``).
+        Seed of the first noise movie (draw k uses null_seed + k).
     null_scale : str
-        Calibration per brightness: ``"tail"`` (median and 99.5th percentile)
-        or ``"sd"`` (mean and SD).
+        Calibration per brightness: "tail" (median and 99.5th percentile)
+        or "sd" (mean and SD).
     variance_floor : bool
-        Add ``Vb`` to the Z-score's variance model.
+        Add Vb to the Z-score's variance model.
     score : str
-        ``"squared_maxima"`` or ``"soft_threshold"``.
+        "squared_maxima" or "soft_threshold".
     soft_th : float
         Threshold of the soft-threshold score, in robust SD units.
     """
@@ -117,7 +117,15 @@ class RasterLocalizationParams:
     soft_th: float = 2.0
 
     def __post_init__(self) -> None:
-        """Validate the option values."""
+        """Validate the option values.
+
+        Raises
+        ------
+        ValueError
+            If a window, rate, width or vif is not positive, null, null_scale or
+            score is not one of its choices, null_draws is not a positive integer, or
+            soft_th is not a finite number >= 0.
+        """
         for name in (
             "align_hz",
             "tau_s",
@@ -156,17 +164,17 @@ class RasterLocalization:
     Attributes
     ----------
     act_im : ndarray of shape (rows, cols)
-        The activity image (MATLAB's ``skIm``), NaN outside the valid pixels;
+        The activity image (MATLAB's skIm), NaN outside the valid pixels;
         calibrated (null mean 0, SD 1 per brightness) with the bootstrap null.
     summary : ndarray of shape (rows, cols)
         The scaled activity image minus its 5x5 NaN-median (what is seeded).
     peaks : ndarray of shape (N, 4)
-        ``[amplitude, row, col, sigma]`` of the seeds at ``peak_th``
+        [amplitude, row, col, sigma] of the seeds at peak_th
         (0-based), or None when peaks were not requested.
     valid : ndarray of bool
-        Pixels imaged in at least ``1 - nan_thresh`` of the frames.
+        Pixels imaged in at least 1 - nan_thresh of the frames.
     info : dict
-        ``Vk``, ``Vb``, the soft-threshold scale ``sd_u``, and with the
+        Vk, Vb, the soft-threshold scale sd_u, and with the
         bootstrap null the noise model and calibration.
     """
 
@@ -183,10 +191,15 @@ _VAR_NAN_FRAC = 0.4
 
 
 def movmean_nan(x: np.ndarray, window: int) -> np.ndarray:
-    """MATLAB ``smoothdata(x, 1, 'movmean', window, 'omitnan')`` (axis 0).
+    """MATLAB smoothdata(x, 1, 'movmean', window, 'omitnan') (axis 0).
 
-    Even windows reach ``window/2`` frames back and ``window/2 - 1`` ahead, as
+    Even windows reach window/2 frames back and window/2 - 1 ahead, as
     MATLAB's; the window shrinks at the ends; NaN where it holds no value.
+
+    Returns
+    -------
+    np.ndarray
+        The moving mean, with the shape and dtype of x.
     """
     back = window // 2 if window % 2 == 0 else (window - 1) // 2
     ahead = window - 1 - back
@@ -204,11 +217,16 @@ def movmean_nan(x: np.ndarray, window: int) -> np.ndarray:
 
 
 def movmedian_nan(x: np.ndarray, window: int) -> np.ndarray:
-    """MATLAB ``smoothdata(x, 1, 'movmedian', window, 'omitnan')`` (axis 0).
+    """MATLAB smoothdata(x, 1, 'movmedian', window, 'omitnan') (axis 0).
 
     The median of the non-NaN values in each window (the mean of the two middle
     ones for an even count), window placement as in :func:`movmean_nan`; NaN
     where the window holds no value.
+
+    Returns
+    -------
+    np.ndarray
+        The moving median, with the shape and dtype of x.
     """
     import bottleneck as bn
 
@@ -226,7 +244,14 @@ def movmedian_nan(x: np.ndarray, window: int) -> np.ndarray:
 
 
 def matlab_prctile(x: np.ndarray, p: float) -> float:
-    """MATLAB ``prctile(x, p, 'all')``: NaN ignored, midpoint interpolation."""
+    """MATLAB prctile(x, p, 'all'): NaN ignored, midpoint interpolation.
+
+    Returns
+    -------
+    float
+        The p-th percentile of the non-NaN values of x, or NaN when
+        there are none.
+    """
     x = np.asarray(x, dtype=np.float64)
     x = x[~np.isnan(x)]
     if x.size == 0:
@@ -235,7 +260,14 @@ def matlab_prctile(x: np.ndarray, p: float) -> float:
 
 
 def _nanvar1(x: np.ndarray) -> np.ndarray:
-    """MATLAB ``var(x, 0, 1, 'omitmissing')`` (N-1, or N for one value)."""
+    """MATLAB var(x, 0, 1, 'omitmissing') (N-1, or N for one value).
+
+    Returns
+    -------
+    np.ndarray
+        The variance of each column of x; NaN where a column has no
+        non-NaN value.
+    """
     ok = ~np.isnan(x)
     n = ok.sum(0)
     x64 = np.where(ok, x, 0.0).astype(np.float64)
@@ -248,7 +280,13 @@ def _nanvar1(x: np.ndarray) -> np.ndarray:
 
 
 def gaussian_kernel(sigma: float) -> np.ndarray:
-    """MATLAB ``imgaussfilt``'s 1-D kernel: radius ceil(2 sigma), sum 1."""
+    """MATLAB imgaussfilt's 1-D kernel: radius ceil(2 sigma), sum 1.
+
+    Returns
+    -------
+    np.ndarray
+        The Gaussian kernel, of length 2 * ceil(2 * sigma) + 1, summing to 1.
+    """
     r = math.ceil(2 * sigma)
     x = np.arange(-r, r + 1, dtype=np.float64)
     h = np.exp(-(x**2) / (2 * sigma**2))
@@ -256,9 +294,14 @@ def gaussian_kernel(sigma: float) -> np.ndarray:
 
 
 def gauss_filter(stack: np.ndarray, sigma: float) -> np.ndarray:
-    """MATLAB ``imgaussfilt(stack, [sigma sigma])`` of each frame.
+    """MATLAB imgaussfilt(stack, [sigma sigma]) of each frame.
 
     Separable, replicate padding; frames are axis 0.
+
+    Returns
+    -------
+    np.ndarray
+        The smoothed stack, with the shape of stack.
     """
     h = gaussian_kernel(sigma)
     out = ndimage.correlate1d(stack, h, axis=1, mode="nearest")
@@ -266,9 +309,14 @@ def gauss_filter(stack: np.ndarray, sigma: float) -> np.ndarray:
 
 
 def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
-    """GIAnT's ``nanmedfilt2``: the median of each window's non-NaN values.
+    """GIAnT's nanmedfilt2: the median of each window's non-NaN values.
 
     NaN padding at the border; NaN where the window has no value.
+
+    Returns
+    -------
+    np.ndarray
+        The median-filtered image, with the shape of a.
     """
     m = (size - 1) // 2
     padded = np.pad(np.asarray(a, np.float64), m, constant_values=np.nan)
@@ -282,6 +330,11 @@ def temporal_filter(imf: np.ndarray, tau: float) -> np.ndarray:
     """SiLo's anticausal exponential filter, in place (frames are axis 0).
 
     A NaN frame value carries the filter's memory forward, as in MATLAB.
+
+    Returns
+    -------
+    np.ndarray
+        imf itself, after the filter has been applied.
     """
     gamma = np.float32(np.exp(-1.0 / tau))
     one_minus = np.float32(1.0 - np.exp(-1.0 / tau))
@@ -296,7 +349,13 @@ def temporal_filter(imf: np.ndarray, tau: float) -> np.ndarray:
 
 
 def _robust_scale(imf: np.ndarray, last: int) -> float:
-    """1.4826 x MAD of the scored frames' filtered values (subsampled)."""
+    """1.4826 x MAD of the scored frames' filtered values (subsampled).
+
+    Returns
+    -------
+    float
+        The robust scale, or 1.0 when there is no value or the scale is not positive.
+    """
     x = imf[1:last].reshape(-1)
     if x.size > 60_000_000:  # sample before copying (most voxels are NaN)
         x = x[:: int(np.ceil(x.size / 60_000_000))]
@@ -317,10 +376,17 @@ def activity_score(
 ) -> tuple[np.ndarray, float | None]:
     """Activity image of a Z-scored, high-passed movie (filters and score).
 
-    ``imf`` (frames, rows, cols; NaN at ``nans``) is overwritten. Returns the
-    activity image (MATLAB's ``skIm`` before masking) and the scale ``sd_u`` of
-    the soft-threshold score (None for squared maxima). Passing ``sd_u`` reuses
+    imf (frames, rows, cols; NaN at nans) is overwritten. Returns the
+    activity image (MATLAB's skIm before masking) and the scale sd_u of
+    the soft-threshold score (None for squared maxima). Passing sd_u reuses
     a trial's scale, so that its null movies go through the same function.
+
+    Returns
+    -------
+    act_im : np.ndarray
+        The activity image (MATLAB's skIm before masking).
+    sd_u : float or None
+        The scale of the soft-threshold score (None for squared maxima).
     """
     tau = params.tau_frames
     temporal_filter(imf, tau)
@@ -359,9 +425,14 @@ def activity_score(
 
 
 def _max3x3(stack: np.ndarray) -> np.ndarray:
-    """``ordfilt2(frame, 9, ones(3))`` of each frame (axis 0).
+    """ordfilt2(frame, 9, ones(3)) of each frame (axis 0).
 
     The 3x3 maximum with zero padding, NaN where the neighbourhood holds a NaN.
+
+    Returns
+    -------
+    np.ndarray
+        The filtered stack, with the shape of stack.
     """
     nan = np.isnan(stack)
     out = ndimage.maximum_filter(
@@ -383,7 +454,7 @@ def check_inputs(
     Raises
     ------
     ValueError
-        If ``variance_floor=False`` has no external baseline, or the baseline
+        If variance_floor=False has no external baseline, or the baseline
         or the variance factor does not have the movie's shape (a transposed
         one of the same size would otherwise scramble the pixels).
     """
@@ -398,7 +469,13 @@ def check_inputs(
 
 
 def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    """Compute the image SiLo seeds in: scaled, minus its 5x5 NaN-median."""
+    """Compute the image SiLo seeds in: scaled, minus its 5x5 NaN-median.
+
+    Returns
+    -------
+    np.ndarray
+        The summary image, NaN where valid is False.
+    """
     s = np.array(act_im, dtype=np.float64)
     top = np.nanmax(s) if np.isfinite(s).any() else np.nan
     if top > 0:
@@ -415,6 +492,12 @@ def _left_out(shape2d: tuple[int, ...], find_peaks: bool, reason: object) -> Ras
     No valid pixels, a NaN activity image (as a trial without valid pixels;
     SILo's valid trials then leave it out). Used when the bootstrap null cannot
     be measured, e.g. for a trial of a single frame.
+
+    Returns
+    -------
+    RasterLocalization
+        The empty localization: NaN images, no valid pixels, and no peaks
+        (an empty array, or None when find_peaks is False).
     """
     warnings.warn(f"Trial left out of localization: {reason}")
     empty = np.full(shape2d, np.nan)
@@ -430,25 +513,31 @@ def localize_sources(  # noqa: C901
     *,
     find_peaks: bool = True,
 ) -> RasterLocalization:
-    """Localize sources in one trial (port of ``localizeSources_vIM``).
+    """Localize sources in one trial (port of localizeSources_vIM).
 
     Parameters
     ----------
     movie : ndarray of shape (frames, rows, cols)
         The trial's activity channel, NaN where not imaged or discarded.
     var_factor : ndarray of the same shape, optional
-        SLAP2's variance factor (``varFacDS``); ones for raster imaging.
+        SLAP2's variance factor (varFacDS); ones for raster imaging.
     params : RasterLocalizationParams, optional
         Parameters and options (defaults: GIAnT-MATLAB's SLAP2 SiLo).
     baseline : ndarray of the same shape, optional
         External baseline in the movie's units (e.g. the F0 network's); it
         replaces the moving median in the high-pass and the variance model.
     find_peaks : bool
-        Seed sources at ``params.peak_th`` (MATLAB's ``P``).
+        Seed sources at params.peak_th (MATLAB's P).
 
     Returns
     -------
     RasterLocalization
+
+    Raises
+    ------
+    ValueError
+        If the inputs do not fit the movie or parameters, or the noise variance has no positive
+        value when params.variance_floor is off.
     """
     p = params or RasterLocalizationParams()
     movie = np.asarray(movie)

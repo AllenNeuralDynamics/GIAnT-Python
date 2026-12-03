@@ -4,27 +4,27 @@ See :mod:`~giant_python.extraction.raster.spots` for the tests and labels.
 
 Run by :func:`~giant_python.pipeline.silo_collect.collect` after the
 summaries are written: the kept sources of each path are grouped into spots
-(linked within ``spot_link_px``), each multi-source spot gets its sources'
+(linked within spot_link_px), each multi-source spot gets its sources'
 event-train correlation and, from the registered movies, the event test, and
-``experiment_summary.h5`` gets per path (sizes as MATLAB's ``size()`` and
+experiment_summary.h5 gets per path (sizes as MATLAB's size() and
 the README give them; this column-major file's h5py shapes are reversed,
 1 x kept sources and 1 x spots):
 
-* ``sources/spatial/spot_id`` (kept sources x 1): each source's spot
+* sources/spatial/spot_id (kept sources x 1): each source's spot
   (one-based);
-* ``sources/spots/`` (spots x 1 each): ``label`` (int8, an index into the
-  group's ``labels`` attribute,
+* sources/spots/ (spots x 1 each): label (int8, an index into the
+  group's labels attribute,
   :data:`~giant_python.extraction.raster.spots.LABELS`),
-  ``n_sources``, ``event_corr``, ``n_events``, ``K``, ``power``,
-  ``cloud_major_px``, ``cloud_minor_px``, ``bic_gain``, ``center_row``,
-  ``center_col``
-  (zero-based canvas); the group's ``settings`` attribute holds the settings
+  n_sources, event_corr, n_events, K, power,
+  cloud_major_px, cloud_minor_px, bic_gain, center_row,
+  center_col
+  (zero-based canvas); the group's settings attribute holds the settings
   (JSON).
 
 The sources and their traces are not changed. The event test reads each
 trial's registered movie at the spots' pixels only (frames in blocks), the
 network baseline there (or, with the moving median, a running median of the
-pixels over ``baseline_window_s``), and SILo's motion discards.
+pixels over baseline_window_s), and SILo's motion discards.
 """
 
 from __future__ import annotations
@@ -58,7 +58,13 @@ _PixelTaker = Callable[[np.ndarray, int, int], np.ndarray]
 
 
 def settings_of(params: SiloParams) -> sp.SpotSettings:
-    """Return the spot settings of a run."""
+    """Return the spot settings of a run.
+
+    Returns
+    -------
+    sp.SpotSettings
+        The spot settings built from the spot_* fields of params.
+    """
     return sp.SpotSettings(
         link_px=params.spot_link_px,
         split_corr=params.spot_split_corr,
@@ -77,19 +83,30 @@ def _read_pixels(
     cols: ArrayLike,
     n_frames: int | None = None,
 ) -> np.ndarray:
-    """``(frames, pixels)`` float32 of a movie or baseline at image pixels.
+    """(frames, pixels) float32 of a movie or baseline at image pixels.
 
-    The movie or baseline is stored as ``(pages, MATLAB cols, MATLAB rows)``
-    (HDF5: its ``baseline`` dataset or the first one; TIFF: its pages, as
-    SILo reads them); it is read at the image pixels ``(rows, cols)``, NaN at
-    pixels outside the image: page ``page0 + k * pages_per_frame`` is frame
-    ``k``.
+    The movie or baseline is stored as (pages, MATLAB cols, MATLAB rows)
+    (HDF5: its baseline dataset or the first one; TIFF: its pages, as
+    SILo reads them); it is read at the image pixels (rows, cols), NaN at
+    pixels outside the image: page page0 + k * pages_per_frame is frame
+    k.
+
+    Returns
+    -------
+    np.ndarray
+        The (frames, pixels) float32 values, NaN at pixels outside the image.
     """
     rows = np.asarray(rows, dtype=np.int64)
     cols = np.asarray(cols, dtype=np.int64)
 
     def take(blk: np.ndarray, n_r: int, n_c: int) -> np.ndarray:
-        """Take the pixels of frames ``blk`` of an image ``n_r x n_c``."""
+        """Take the pixels of frames blk of an image n_r x n_c.
+
+        Returns
+        -------
+        np.ndarray
+            The (frames, pixels) float32 values, NaN at pixels outside the image.
+        """
         inside = (rows >= 0) & (rows < n_r) & (cols >= 0) & (cols < n_c)
         v = blk[:, np.where(inside, cols, 0), np.where(inside, rows, 0)].astype(np.float32)
         v[:, ~inside] = np.nan
@@ -113,10 +130,14 @@ def _read_pixels(
             return out
 
 
-def _check_pages(
-    path: str | Path, n_pages: int, pages_per_frame: int, page0: int, n: int
-) -> None:
-    """Check that a file holds every page of the ``n`` frames asked for."""
+def _check_pages(path: str | Path, n_pages: int, pages_per_frame: int, page0: int, n: int) -> None:
+    """Check that a file holds every page of the n frames asked for.
+
+    Raises
+    ------
+    ValueError
+        If the file has too few pages for the n frames.
+    """
     if n > 0 and page0 + (n - 1) * pages_per_frame >= n_pages:
         raise ValueError(f"{Path(path).name}: {n_pages} pages, too few for {n} frames")
 
@@ -128,6 +149,11 @@ def _read_tiff_pixels(
 
     Pages are read as :func:`~giant_python.extraction.raster.trial._read_tiff_pages`
     reads them: one series or a series per page.
+
+    Returns
+    -------
+    np.ndarray
+        The (frames, pixels) float32 values, empty (0, 0) when the file has no frames.
     """
     import tifffile
 
@@ -147,9 +173,14 @@ def _read_tiff_pixels(
 
 
 def _running_median(x: np.ndarray, window: int) -> np.ndarray:
-    """Each pixel's running median over ``window`` frames.
+    """Each pixel's running median over window frames.
 
     NaN is filled from the nearest valid frame first.
+
+    Returns
+    -------
+    np.ndarray
+        The running median, with the shape of x (float64).
     """
     y = x.astype(np.float64)
     for j in range(y.shape[1]):
@@ -172,7 +203,14 @@ def _to_canvas(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Canvas position of trial-image positions.
 
-    This is the inverse of ``warp.coords``, by fixed-point iteration.
+    This is the inverse of warp.coords, by fixed-point iteration.
+
+    Returns
+    -------
+    rows : np.ndarray
+        The canvas row positions.
+    cols : np.ndarray
+        The canvas column positions.
     """
     r = np.asarray(r_t, dtype=np.float64).copy()
     c = np.asarray(c_t, dtype=np.float64).copy()
@@ -189,7 +227,7 @@ def _to_canvas(
 _MISSING = "missing"  # a trial to test whose movie or baseline is missing
 
 _Inputs = tuple[Path, Path | None, float, np.ndarray]
-"""A trial's movie, baseline file, frame rate and ``recNegErr``."""
+"""A trial's movie, baseline file, frame rate and recNegErr."""
 
 
 def _trial_inputs(
@@ -199,10 +237,16 @@ def _trial_inputs(
     warp: SummaryWarp | TrialWarp,
     baseline_dir: str | Path | None,
 ) -> _Inputs | str | None:
-    """Movie, baseline file (or None), frame rate and ``recNegErr`` of trial-path ``(d, t)``.
+    """Movie, baseline file (or None), frame rate and recNegErr of trial-path (d, t).
 
     None for a trial left out (excluded or without a map), :data:`_MISSING`
     without its movie or baseline.
+
+    Returns
+    -------
+    tuple or str or None
+        (movie, baseline file or None, frame rate, recNegErr); None for a
+        trial left out; :data:`_MISSING` when its movie or baseline is missing.
     """
     from ..extraction.raster.baseline_map import baseline_file
 
@@ -225,9 +269,20 @@ def _trial_inputs(
 def _windows(
     warp: SummaryWarp | TrialWarp, t: int, spots: list[dict], settings: sp.SpotSettings
 ) -> tuple[list[tuple[float, float]], list[slice], np.ndarray, np.ndarray]:
-    """Each spot's centre in trial ``t``'s image and its window's pixels.
+    """Each spot's centre in trial t's image and its window's pixels.
 
-    Returns ``(centres, slices, rows, cols)`` with ``rows[slices[j]]`` spot j's.
+    Returns (centres, slices, rows, cols) with rows[slices[j]] spot j's.
+
+    Returns
+    -------
+    centres : list of tuple of float
+        Each spot's (row, col) centre in trial t's image.
+    slices : list of slice
+        Each spot's slice into rows and cols.
+    rows : np.ndarray
+        The window pixels' rows of all spots, concatenated.
+    cols : np.ndarray
+        The window pixels' columns of all spots, concatenated.
     """
     centres, slices, rows, cols = [], [], [], []
     i0 = 0
@@ -258,9 +313,14 @@ def _delta_f(
     rows: np.ndarray,
     cols: np.ndarray,
 ) -> np.ndarray:
-    """Compute the movie minus its baseline at the pixels ``(frames, pixels)``.
+    """Compute the movie minus its baseline at the pixels (frames, pixels).
 
     NaN at SILo's motion discards and outside the image.
+
+    Returns
+    -------
+    np.ndarray
+        The (frames, pixels) movie minus its baseline.
     """
     movie, bfile, align_hz, rne = inputs
     x = _read_pixels(movie, session.num_channels, params.activity_channel - 1, rows, cols)
@@ -296,6 +356,14 @@ def _trial_events(
     """Events (canvas positions and errors) of each spot in one trial (a pool task).
 
     Or what :func:`_trial_inputs` gives when it cannot be tested.
+
+    Returns
+    -------
+    list of dict or str or None
+        Per spot a dict with the keys r, c, se_r, se_c (arrays of
+        the events' canvas positions and standard errors); or what
+        :func:`_trial_inputs` gives (None or :data:`_MISSING`) when the trial
+        cannot be tested.
     """
     session, params, settings, d, t, warp, spots, baseline_dir = job
     inputs = _trial_inputs(session, d, t, warp, baseline_dir)
@@ -330,10 +398,16 @@ def _spot_events(
     verbose: bool,
     pool: ProcessPoolExecutor | None = None,
 ) -> list[dict[str, np.ndarray]]:
-    """Events (canvas positions and errors) of each multi-source spot of path ``d``.
+    """Events (canvas positions and errors) of each multi-source spot of path d.
 
-    ``d`` is zero-based. Events come from every trial that can be tested (the
-    trials in ``pool`` when given; the result does not depend on it).
+    d is zero-based. Events come from every trial that can be tested (the
+    trials in pool when given; the result does not depend on it).
+
+    Returns
+    -------
+    list of dict
+        Per spot a dict with the keys r, c, se_r, se_c (arrays of
+        the events' canvas positions and standard errors, over all tested trials).
     """
     jobs = [
         (session, params, settings, d, t, warp, spots, baseline_dir)
@@ -367,23 +441,29 @@ def _spot_events(
 
 
 class SummaryWarp:
-    """The across-trial maps a summary records (``frame_info``).
+    """The across-trial maps a summary records (frame_info).
 
     It has :class:`~giant_python.extraction.raster.alignment.TrialWarp`'s
-    ``coords``: zero-based canvas pixel ``(r, c)`` lies at ``A @ [r, c, 1]``
-    in the trial (``trial_alignment_affine``), or at ``(r, c)`` plus the
-    displacement field there (``trial_alignment_displacement``, bilinear,
+    coords: zero-based canvas pixel (r, c) lies at A @ [r, c, 1]
+    in the trial (trial_alignment_affine), or at (r, c) plus the
+    displacement field there (trial_alignment_displacement, bilinear,
     edge values beyond it).
     """
 
     def __init__(self, affine: np.ndarray, field: np.ndarray | None = None) -> None:
-        """Hold maps ``(trials, 2, 3)`` and fields ``(trials, 2, rows, cols)``."""
+        """Hold maps (trials, 2, 3) and fields (trials, 2, rows, cols)."""
         self.affine = np.asarray(affine, np.float64).reshape(-1, 2, 3)
         self.field = None if field is None else np.asarray(field, np.float64)
 
     @classmethod
     def read(cls, summary: str | Path, name: str) -> Optional["SummaryWarp"]:
-        """Read a path's maps from ``experiment_summary.h5`` (None without)."""
+        """Read a path's maps from experiment_summary.h5 (None without).
+
+        Returns
+        -------
+        SummaryWarp or None
+            The path's across-trial maps, or None when the summary has none.
+        """
         with h5py.File(summary, "r") as f:
             fi = f"{name}/frame_info"
             if f"{fi}/trial_alignment_affine" not in f:
@@ -408,10 +488,16 @@ class SummaryWarp:
             return np.isfinite(self.field.reshape(self.n_trials, -1)).all(1)
         return np.isfinite(self.affine.reshape(self.n_trials, -1)).all(1)
 
-    def coords(
-        self, trial: int, rows: ArrayLike, cols: ArrayLike
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Trial-image positions of canvas positions."""
+    def coords(self, trial: int, rows: ArrayLike, cols: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+        """Trial-image positions of canvas positions.
+
+        Returns
+        -------
+        rows : np.ndarray
+            The trial-image row positions.
+        cols : np.ndarray
+            The trial-image column positions.
+        """
         r = np.asarray(rows, np.float64)
         c = np.asarray(cols, np.float64)
         if self.field is not None:
@@ -427,15 +513,26 @@ class SummaryWarp:
 
 
 def _event_test_job(job: tuple[dict, np.ndarray, sp.SpotSettings, int]) -> dict:
-    """Run one spot's event test (a pool task)."""
+    """Run one spot's event test (a pool task).
+
+    Returns
+    -------
+    dict
+        The result of :func:`~giant_python.extraction.raster.spots.event_test` for the spot.
+    """
     events, source_rc, settings, seed = job
     return sp.event_test(events, source_rc, settings, seed=seed)
 
 
 def _event_tests(jobs: list, pool: ProcessPoolExecutor | None = None) -> list:
-    """Run the spots' event tests, in ``pool`` when given.
+    """Run the spots' event tests, in pool when given.
 
     The results do not depend on it: each spot has its own seed.
+
+    Returns
+    -------
+    list
+        One event-test result (a dict) per job, in order.
     """
     if pool is None or len(jobs) < 2:
         return [_event_test_job(j) for j in jobs]
@@ -443,7 +540,13 @@ def _event_tests(jobs: list, pool: ProcessPoolExecutor | None = None) -> list:
 
 
 def _pool(workers: int) -> ProcessPoolExecutor | None:
-    """Spawned worker processes, or None for one."""
+    """Spawned worker processes, or None for one.
+
+    Returns
+    -------
+    ProcessPoolExecutor or None
+        A pool of workers spawned processes, or None when workers is 1 or less.
+    """
     if int(workers) <= 1:
         return None
     import multiprocessing
@@ -468,11 +571,25 @@ def _recorded_run(summary: str | Path, params: SiloParams) -> tuple[SiloParams, 
     """``params`` with the signal settings the summary's run recorded (:data:`_RECORDED`).
 
     Also whether that run used the network's baselines
-    (``localizationBaseline``, ``baselineMode``); the spot settings stay.
+    (localizationBaseline, baselineMode); the spot settings stay.
+
+    Returns
+    -------
+    params : SiloParams
+        params with the signal settings the summary recorded.
+    network : bool
+        Whether the run used the network's baselines.
     """
 
     def value(g: h5py.Group | None, key: str) -> np.generic | str | None:
-        """Read a recorded scalar, or None."""
+        """Read a recorded scalar, or None.
+
+        Returns
+        -------
+        np.generic or str or None
+            The first value stored under key (bytes decoded to str), or None
+            when g or key is missing or the dataset is empty.
+        """
         if g is None or key not in g:
             return None
         v = np.asarray(g[key][()]).ravel()
@@ -500,6 +617,11 @@ def _path_numbers(summary: str | Path) -> int:
     """Return the largest path number of a summary.
 
     Its paths need not all be there: a path without results is left out.
+
+    Returns
+    -------
+    int
+        The largest Path<n> number, or 0 when there is none.
     """
     with h5py.File(summary, "r") as f:
         ids = [int(k[4:]) for k in f if k.startswith("Path") and k[4:].isdigit()]
@@ -516,19 +638,19 @@ def annotate_spots(
 ) -> dict:
     """Group, test and label each path's spots.
 
-    Write them into ``experiment_summary.h5``.
+    Write them into experiment_summary.h5.
 
     Parameters
     ----------
     session : SiloSession
     params : SiloParams
     results : list, optional
-        The collected paths (``PathResult`` or None), for their plans'
+        The collected paths (PathResult or None), for their plans'
         across-trial maps; None reads the maps the summary records (an
-        existing summary annotated again, ``giant silo-spots``), and the
+        existing summary annotated again, giant silo-spots), and the
         event test then reads the signal the run recorded (activity
         channel, motion discards, the network's baselines or the median's
-        window) whatever ``params`` say.
+        window) whatever params say.
     baseline_dir : str or Path, optional
         The network's baselines (the moving median of the movie otherwise).
     verbose : bool
@@ -596,9 +718,14 @@ def _annotate_path(
     verbose: bool,
     pool: ProcessPoolExecutor | None,
 ) -> dict[str, int] | None:
-    """Group, test, label and write one path's spots (``d`` zero-based).
+    """Group, test, label and write one path's spots (d zero-based).
 
     Return the number of spots per label, or None for a path without sources.
+
+    Returns
+    -------
+    dict of str to int or None
+        The number of spots per label, or None for a path without sources.
     """
     name = f"Path{d + 1}"
     with h5py.File(summary, "r") as f:
@@ -680,7 +807,13 @@ def _write(
         code = {k: i for i, k in enumerate(sp.LABELS)}
 
         def row(v: ArrayLike, dt: DTypeLike) -> np.ndarray:
-            """Make a MATLAB row vector."""
+            """Make a MATLAB row vector.
+
+            Returns
+            -------
+            np.ndarray
+                v as a (1, n) array of type dt.
+            """
             return np.asarray(v, dtype=dt)[None, :]
 
         s.create_dataset("label", data=row([code[o.label] for o in out], np.int8))
@@ -705,10 +838,17 @@ def _write(
 
 
 def read_spots(summary: str | Path, d: int) -> Optional[dict]:
-    """Read a path's spot annotation (``d`` one-based), or None without one.
+    """Read a path's spot annotation (d one-based), or None without one.
 
-    The annotation is ``spot_id`` (zero-based, per kept source) and per spot
-    the datasets of ``sources/spots`` with ``label`` as strings.
+    The annotation is spot_id (zero-based, per kept source) and per spot
+    the datasets of sources/spots with label as strings.
+
+    Returns
+    -------
+    dict or None
+        The datasets of sources/spots as flat arrays (label as strings),
+        spot_id (zero-based, per kept source) and settings (the recorded
+        spot settings); None when the path has no annotation.
     """
     with h5py.File(summary, "r") as f:
         key = f"Path{d}/sources/spots"

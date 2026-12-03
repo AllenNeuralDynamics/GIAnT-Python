@@ -47,26 +47,51 @@ def _close(a: ArrayLike, b: ArrayLike, tol: float = 1e-12) -> None:
 
 
 def _conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
-    """MATLAB convn(x, k, 'same') along the rows."""
+    """MATLAB convn(x, k, 'same') along the rows.
+
+    Returns
+    -------
+    np.ndarray
+        Each row of `x` convolved with `k`, cropped to the length of the row.
+    """
     c = len(k) // 2
     return np.stack([np.convolve(r, k)[c : c + x.shape[1]] for r in x])
 
 
 def _read_tree(g: h5py.Group) -> dict[str, Any]:
-    """Read an HDF5 group as nested dicts of arrays."""
+    """Read an HDF5 group as nested dicts of arrays.
+
+    Returns
+    -------
+    dict[str, Any]
+        The group's datasets as arrays (or scalars) and its subgroups as nested dicts.
+    """
     return {k: _read_tree(v) if isinstance(v, h5py.Group) else v[()] for k, v in g.items()}
 
 
 @pytest.fixture(scope="module")
 def helpers() -> dict[str, Any]:
-    """MATLAB's values for the helper functions."""
+    """MATLAB's values for the helper functions.
+
+    Returns
+    -------
+    dict[str, Any]
+        The helper fixture file as nested dicts of arrays.
+    """
     with h5py.File(HELPERS, "r") as f:
         return _read_tree(f)
 
 
 @pytest.fixture(scope="module")
 def sub() -> dict[str, Any]:
-    """Load the subproblem fixture: inputs as float64, MATLAB's intermediates."""
+    """Load the subproblem fixture: inputs as float64, MATLAB's intermediates.
+
+    Returns
+    -------
+    dict[str, Any]
+        The fixture file as nested dicts, plus every (the baseline step interval) and the
+        float64 y and finv and boolean sel copied from its inputs.
+    """
     with h5py.File(SUBPROBLEM, "r") as f:
         d = _read_tree(f)
         d["every"] = int(f.attrs["baseline_every"])
@@ -219,7 +244,19 @@ def test_fit_baseline_matches_matlab(helpers: dict[str, Any]) -> None:
 def _random_qp(
     rng: np.random.Generator, m: int, n: int, rank: int | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Build a stack of random bounded quadratic programs."""
+    """Build a stack of random bounded quadratic programs.
+
+    Returns
+    -------
+    g : np.ndarray
+        Symmetric positive semidefinite matrices, (m, n, n).
+    c : np.ndarray
+        Linear terms, (m, n).
+    lb : np.ndarray
+        Lower bounds (at most 0), (m, n).
+    ub : np.ndarray
+        Upper bounds (at least 0), (m, n).
+    """
     a = rng.standard_normal((m, rank or n + 3, n))
     g = np.einsum("mki,mkj->mij", a, a)
     c = rng.standard_normal((m, n)) * 3

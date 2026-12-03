@@ -37,7 +37,13 @@ Injected = tuple[Path, dict, inj.InjectionSettings]
 
 
 def sha(path: str | Path) -> str:
-    """SHA-256 of a file."""
+    """SHA-256 of a file.
+
+    Returns
+    -------
+    str
+        The hexadecimal SHA-256 digest of the file's bytes.
+    """
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
@@ -108,10 +114,19 @@ def _draw_events_before_sync(
     s: inj.InjectionSettings,
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Draw the events as they were drawn before ``sync_share`` existed.
+    """Draw the events as they were drawn before sync_share existed.
 
-    This is the loop of ``draw_events`` at GIAnT-Python a673714, kept here as
+    This is the loop of draw_events at GIAnT-Python a673714, kept here as
     the reference: source, onset line and size class of every event.
+
+    Returns
+    -------
+    source : np.ndarray
+        Source index of every event.
+    onset_line : np.ndarray
+        Onset line of every event.
+    size_class : np.ndarray
+        Size class of every event.
     """
     edge = s.edge_s / period
     lo, hi = float(first) + edge, float(last) - edge
@@ -136,7 +151,7 @@ def _draw_events_before_sync(
 
 
 def test_draw_events_with_common_onsets() -> None:
-    """``sync_share`` gives every source the onsets of one common train beside its own.
+    """sync_share gives every source the onsets of one common train beside its own.
 
     The common ones are in every source, the dead time holds, the rate is
     about kept, and a share of 0 changes no draw.
@@ -164,7 +179,13 @@ def test_draw_events_with_common_onsets() -> None:
     rate0 = len(plain) / 60 / 59.0
 
     def common_onsets(ev: inj.Events, n: int) -> np.ndarray:
-        """Onsets that every one of the n sources has."""
+        """Onsets that every one of the n sources has.
+
+        Returns
+        -------
+        np.ndarray
+            The onset lines present in all n sources.
+        """
         t, counts = np.unique(ev.onset_line, return_counts=True)
         return t[counts == n]
 
@@ -306,7 +327,7 @@ def test_align_images_recovers_subpixel_shift() -> None:
 
 
 def write_static(layout: RasterLayout, gain: float, rate: float, seed: int = 0) -> None:
-    """Write samples ``gain * Poisson(rate * brightness)`` of a static scene."""
+    """Write samples gain * Poisson(rate * brightness) of a static scene."""
     rng = np.random.default_rng(seed)
     words = np.zeros((layout.num_cycles, layout.words_per_cycle), np.int16)
     bright = 1 + 9 * ((layout.slot_pixel * 7919) % 97) / 97.0
@@ -333,7 +354,13 @@ def test_measure_raw_per_photon(tmp_path: Path) -> None:
 
 @pytest.fixture(scope="module")
 def online(tmp_path_factory: pytest.TempPathFactory) -> OnlineRecording:
-    """Synthetic recording with known motion and online offsets."""
+    """Synthetic recording with known motion and online offsets.
+
+    Returns
+    -------
+    OnlineRecording
+        The layout, its online offsets and the true motion, as (layout, offs, truth).
+    """
     path = tmp_path_factory.mktemp("rec") / "inj_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=N_CYCLES, seed=5)
     offs = online_offsets(layout.total_lines)
@@ -349,6 +376,12 @@ def truth_geometry(
 
     The sample of DMD (r, c) on line l shows the scene at
     (r + y_dmd - m_r, c + x - m_c).
+
+    Returns
+    -------
+    inj.TrialGeometry
+        The per-line shifts for lines lines[0] to lines[1], with the geometry in the
+        scene frame.
     """
     x, _, y_dmd = offs
     ln = np.arange(lines[0], lines[1] + 1)
@@ -404,7 +437,13 @@ def test_sample_model_follows_the_tissue(online: OnlineRecording) -> None:
 def registered_table(
     layout: RasterLayout, tmp_path: Path, compensate: bool, trials: Sequence[tuple[int, int]]
 ) -> Path:
-    """Register line ranges of a recording through a trial table."""
+    """Register line ranges of a recording through a trial table.
+
+    Returns
+    -------
+    Path
+        The path of the trial table that was registered.
+    """
     dat = Path(layout.files[0])
     n = len(trials)
     table = tmp_path / "trial_table.h5"
@@ -434,7 +473,13 @@ def registered_table(
 def registered(
     online: OnlineRecording, tmp_path_factory: pytest.TempPathFactory
 ) -> dict[bool, Path]:
-    """Register the online recording as two trials, both ways."""
+    """Register the online recording as two trials, both ways.
+
+    Returns
+    -------
+    dict[bool, Path]
+        The trial table registered with (True) and without (False) online compensation.
+    """
     layout, _, _ = online
     out = {}
     with pytest.MonkeyPatch.context() as mp:
@@ -481,7 +526,13 @@ def run_injection(
     monkeypatch: pytest.MonkeyPatch,
     **kw: Any,  # noqa: ANN401 (forwarded to inject_session's keyword-only arguments)
 ) -> dict:
-    """inject_session on the synthetic recording."""
+    """inject_session on the synthetic recording.
+
+    Returns
+    -------
+    dict
+        The summary returned by inject_session.
+    """
     layout, _, _ = online
     monkeypatch.setattr(inj, "raster_layout", lambda path: layout)
     return inj.inject_session(table, out, paths=(1,), **kw)
@@ -527,7 +578,13 @@ BRIGHT_AT = {1: np.array([[16.0, 20.0], [18.0, 30.0], [12.0, 27.0]])}
 def injected(
     online: OnlineRecording, registered: dict[bool, Path], tmp_path_factory: pytest.TempPathFactory
 ) -> Injected:
-    """Bright events injected into both trials (compensated registration)."""
+    """Bright events injected into both trials (compensated registration).
+
+    Returns
+    -------
+    Injected
+        The injected copy's folder, its summary and the settings it was made with.
+    """
     out = tmp_path_factory.mktemp("inj")
     with pytest.MonkeyPatch.context() as mp:
         summary = run_injection(
@@ -572,6 +629,14 @@ def test_placed_sources_without_data_are_moved(
 
         A first placement with a source where no data is, then the
         candidates of a move.
+
+        Returns
+        -------
+        positions : np.ndarray
+            (k, 2) source positions: first on the first call, the free candidates
+            of the move afterwards.
+        n_candidates : int
+            3 for the first placement, 1 for a move.
         """
         asked.append((n, exclude_rc, keep_apart_rc))
         if len(asked) == 1:  # the path's placement: one where no data is

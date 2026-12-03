@@ -58,7 +58,14 @@ def test_find_events() -> None:
 
 
 def _truth(x: np.ndarray, h: np.ndarray | None = None) -> RefitTruth:
-    """Build a truth with the given activity, flat baseline and F0."""
+    """Build a truth with the given activity, flat baseline and F0.
+
+    Returns
+    -------
+    RefitTruth
+        The truth with activity x, the weights h (a default if None), a flat baseline of
+        2, a flat F0 of 4 and zero data.
+    """
     n_src, n_t = x.shape
     if h is None:
         h = np.array([[0.5], [0.3], [0.2]])[:, :n_src]
@@ -161,7 +168,15 @@ def test_refit_test_on_a_real_subproblem() -> None:
 
 
 def _crop_truth(n_t: int = 40) -> tuple[Subproblem, RefitTruth]:
-    """Build a truth on a 4 x 5 crop with a baseline that varies over pixels."""
+    """Build a truth on a 4 x 5 crop with a baseline that varies over pixels.
+
+    Returns
+    -------
+    sub : Subproblem
+        The crop's subproblem, with one source.
+    truth : RefitTruth
+        The truth, with a baseline that varies over pixels.
+    """
     sel = np.ones((4, 5), bool)
     sub = Subproblem(
         y=np.ones((1, 20, n_t)),
@@ -320,7 +335,13 @@ def test_truth_baseline_gets_a_copy() -> None:
     before = fit.baseline.copy()
 
     def in_place(b: np.ndarray, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-        """Scale the given array itself."""
+        """Scale the given array itself.
+
+        Returns
+        -------
+        np.ndarray
+            The same array b, scaled by 1.5 in place.
+        """
         b *= 1.5
         return b
 

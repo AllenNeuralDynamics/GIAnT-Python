@@ -43,7 +43,14 @@ def test_dmd_y_leads_header_switches() -> None:
 
 @pytest.fixture(scope="module")
 def online_recording(tmp_path_factory: pytest.TempPathFactory) -> OnlineRecording:
-    """Synthetic recording whose online offsets move the DMD pattern."""
+    """Synthetic recording whose online offsets move the DMD pattern.
+
+    Returns
+    -------
+    OnlineRecording
+        The raster layout, its online offsets (x, y_header, y_dmd) and the true
+        motion.
+    """
     path = tmp_path_factory.mktemp("rec") / "online_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400, seed=5)
     online = online_offsets(layout.total_lines)
@@ -74,7 +81,17 @@ def frames_reference(
     dt: int,
     box: Sequence[int],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compensated weighted means by the definition (slow loops)."""
+    """Compensated weighted means by the definition (slow loops).
+
+    Returns
+    -------
+    num : np.ndarray
+        (channels, frames, h, w) sums of the weighted, compensated samples
+        landing on each pixel of box.
+    den : np.ndarray
+        Same shape as num: the sums of the weights, so num / den is the
+        compensated weighted mean.
+    """
     p, total = layout.lines_per_cycle, layout.total_lines
     r0, r1, c0, c1 = box
     h, w = r1 - r0 + 1, c1 - c0 + 1
@@ -133,9 +150,15 @@ def total_motion_error(
     """RMS error of the total motion against the kernel-averaged truth.
 
     Compensated: motion plus each frame's reference offset (relative to
-    ``refOffset``). Uncompensated: motion plus the header offsets at the
-    frame's line (``header = (x, y)``), as GIAnT-MATLAB's transplant
+    refOffset). Uncompensated: motion plus the header offsets at the
+    frame's line (header = (x, y)), as GIAnT-MATLAB's transplant
     evaluation adds them.
+
+    Returns
+    -------
+    float
+        Root-mean-square error of the motion estimate after removing its median
+        offset from the truth.
     """
     dt = 20
     kernel = np.exp(-np.abs(np.arange(-3 * dt, 3 * dt + 1)) / dt)

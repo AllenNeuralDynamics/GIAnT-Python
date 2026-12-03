@@ -23,9 +23,9 @@ class TransientOptions:
     """Settings for trace-only fitting with fixed spatial profiles.
 
     The workflow supplies tau_s from the shared BandSiloParams.decay_tau_s.
-    ``beta`` overrides the trial-relative ``beta_fraction`` when supplied.
-    ``debias`` optionally refits selected events without the L1 penalty.
-    ``event_threshold`` is in absolute coefficient units, not scaled units.
+    beta overrides the trial-relative beta_fraction when supplied.
+    debias optionally refits selected events without the L1 penalty.
+    event_threshold is in absolute coefficient units, not scaled units.
     """
 
     tau_s: float = 0.15
@@ -37,7 +37,13 @@ class TransientOptions:
     event_threshold: float = 1e-6
 
     def __post_init__(self) -> None:
-        """Reject invalid solver settings before fitting or reading data."""
+        """Reject invalid solver settings before fitting or reading data.
+
+        Raises
+        ------
+        ValueError
+            If a numeric setting is out of range or `debias` is not a bool.
+        """
         _positive("tau_s", self.tau_s)
         _positive("max_iter", self.max_iter, integer=True)
         _positive("tolerance", self.tolerance)
@@ -66,7 +72,14 @@ class TransientOperator:
     def __init__(
         self, analyze_hz: float, tau_s: float, kernel: npt.ArrayLike | None = None
     ) -> None:
-        """Use a unit-peak exponential or a nonnegative causal kernel."""
+        """Use a unit-peak exponential or a nonnegative causal kernel.
+
+        Raises
+        ------
+        ValueError
+            If `kernel` is not a finite, nonnegative, nonempty 1-D array with
+            a positive first element.
+        """
         _positive("analyze_hz", analyze_hz)
         _positive("tau_s", tau_s)
         self.gamma = float(np.exp(-1 / (analyze_hz * tau_s)))
@@ -81,13 +94,25 @@ class TransientOperator:
             raise ValueError("kernel must be finite, nonnegative, with kernel[0]>0")
 
     def forward(self, events: np.ndarray) -> np.ndarray:
-        """Convolve all sources in chronological order, including gaps."""
+        """Convolve all sources in chronological order, including gaps.
+
+        Returns
+        -------
+        np.ndarray
+            Convolved traces with the same leading length as `events`, one column per source.
+        """
         if self.kernel is None:
             return lfilter([1.0], [1.0, -self.gamma], events, axis=0)
         return fftconvolve(events, self.kernel[:, None], mode="full", axes=0)[: len(events)]
 
     def adjoint(self, traces: np.ndarray) -> np.ndarray:
-        """Apply the exact transpose, including finite-trial boundaries."""
+        """Apply the exact transpose, including finite-trial boundaries.
+
+        Returns
+        -------
+        np.ndarray
+            Adjoint of `forward` applied to `traces`, with the same shape as `traces`.
+        """
         return self.forward(traces[::-1])[::-1]
 
 
@@ -96,7 +121,15 @@ def _temporal_quadratic(
     groups: dict[int, np.ndarray],
     trace: np.ndarray,
 ) -> tuple[float, np.ndarray]:
-    """Half squared error minus its data constant, and the trace gradient."""
+    """Half squared error minus its data constant, and the trace gradient.
+
+    Returns
+    -------
+    value : float
+        Half squared error minus its data constant, summed over motion groups.
+    gradient : np.ndarray
+        Gradient of `value` with respect to `trace`, same shape as `trace`.
+    """
     gradient = np.zeros_like(trace)
     value = 0.0
     for motion, (gram, rhs) in normal.items():
@@ -119,7 +152,28 @@ def _prepare_transient_system(
     dict[int, np.ndarray],
     dict[int, tuple[np.ndarray, np.ndarray]],
 ]:
-    """Validate arrays and build motion-specific sufficient statistics."""
+    """Validate arrays and build motion-specific sufficient statistics.
+
+    Returns
+    -------
+    shape : tuple[int, int]
+        (n_frames, n_sources).
+    valid : np.ndarray
+        Boolean per-frame mask of usable frames: finite residual and a motion index present in
+        `designs`.
+    groups : dict[int, np.ndarray]
+        Valid frame indices for each motion index that has at least one valid frame.
+    normal : dict[int, tuple[np.ndarray, np.ndarray]]
+        Per-motion (gram, rhs) normal-equation terms, X.T @ X and X.T @ residual
+        on that motion's valid frames.
+
+    Raises
+    ------
+    ValueError
+        If the array shapes are inconsistent, `designs` is empty or contains
+        nonfinite or mismatched profiles, or no observed frames and sources
+        remain.
+    """
     residual = np.asarray(residual)
     motion_indices = np.asarray(motion_indices)
     valid = np.asarray(valid, dtype=bool).copy()
@@ -170,11 +224,24 @@ def fit_transient_traces(
     Residual is (superpixels, frames). The complete nominal output grid must
     be retained, in chronological order: never compress out gaps or group
     disjoint motion frames before convolution. Nonfinite observations reject
-    the entire frame, as in QR. ``valid`` also excludes unmatched motion/z.
+    the entire frame, as in QR. valid also excludes unmatched motion/z.
     Public dF is NaN there, while model_trace contains latent gap predictions.
 
     Low-level nonconvergence returns diagnostics and warns. Production callers
-    must check ``metadata['converged']`` before saving a result.
+    must check metadata['converged'] before saving a result.
+
+    Returns
+    -------
+    TransientResult
+        Public dF trace (NaN on invalid frames), fit metadata and convergence diagnostics,
+        non-negative events, initial state and the latent model trace.
+
+    Raises
+    ------
+    TypeError
+        If `options` is neither `TransientOptions` nor None.
+    ValueError
+        If the inputs are invalid or no profile has observable support.
     """
     options = TransientOptions() if options is None else options
     if not isinstance(options, TransientOptions):
@@ -200,7 +267,15 @@ def fit_transient_traces(
     objective_scale = gram_scale * amplitude_scale**2
 
     def objective(flat: np.ndarray, event_penalty: float = penalty) -> tuple[float, np.ndarray]:
-        """Evaluate the scaled objective and its analytic event gradient."""
+        """Evaluate the scaled objective and its analytic event gradient.
+
+        Returns
+        -------
+        value : float
+            Scaled objective value.
+        gradient : np.ndarray
+            Flattened gradient of the scaled objective with respect to `flat`.
+        """
         coefficients = flat.reshape(shape) * amplitude_scale
         trace = op.forward(coefficients)
         value, trace_gradient = _temporal_quadratic(normal, groups, trace)
@@ -245,7 +320,15 @@ def fit_transient_traces(
         debias_info["retained_events"] = int(active[1:].sum())
 
         def restricted_objective(reduced: np.ndarray) -> tuple[float, np.ndarray]:
-            """Refit selected events only; the initial state remains free."""
+            """Refit selected events only; the initial state remains free.
+
+            Returns
+            -------
+            value : float
+                Scaled objective with no event penalty.
+            gradient : np.ndarray
+                Gradient restricted to the free (selected) coefficients.
+            """
             full = np.zeros(np.prod(shape))
             full[free] = reduced
             value, gradient = objective(full, event_penalty=0.0)

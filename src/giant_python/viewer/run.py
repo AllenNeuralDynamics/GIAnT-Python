@@ -1,10 +1,10 @@
 """A SILo run's outputs as the viewer reads them.
 
-A run is a folder with ``experiment_summary.h5`` and ``per_trial_summary.h5``
-(directly or in ``source_extraction/``), as ``giant silo`` writes them
+A run is a folder with experiment_summary.h5 and per_trial_summary.h5
+(directly or in source_extraction/), as giant silo writes them
 (GIAnT-MATLAB's schema). The viewer reads only these two files, so runs
 whose work folder is gone (Code Ocean results) work too; the plan files
-(``work/plan/path<d>.h5``, or ``source_extraction/silo/plan``), when
+(work/plan/path<d>.h5, or source_extraction/silo/plan), when
 present, add the seeds that did not become sources.
 
 The summaries are written in MATLAB's orientation (h5py shows the
@@ -32,7 +32,14 @@ _Scalar = str | int | float | bool | list
 
 
 def _mat(f: h5py.File, name: str) -> np.ndarray | None:
-    """Read a summary dataset in MATLAB orientation, or None."""
+    """Read a summary dataset in MATLAB orientation, or None.
+
+    Returns
+    -------
+    np.ndarray or None
+        The dataset (transposed when it has more than one dimension); None when name is not in
+        the file.
+    """
     if name not in f:
         return None
     a = f[name][()]
@@ -40,7 +47,14 @@ def _mat(f: h5py.File, name: str) -> np.ndarray | None:
 
 
 def _scalar(v: object) -> _Scalar:
-    """Convert an HDF5 value to a Python scalar or string."""
+    """Convert an HDF5 value to a Python scalar or string.
+
+    Returns
+    -------
+    str or int or float or bool or list
+        A string for text values, a Python scalar for a single value, otherwise the values as a
+        list.
+    """
     a = np.asarray(v)
     if a.dtype.kind in "SO":
         x = a.ravel()[0] if a.size else ""
@@ -51,7 +65,19 @@ def _scalar(v: object) -> _Scalar:
 
 
 def find_summaries(run_dir: str | Path) -> Path:
-    """Find the folder holding a run's ``experiment_summary.h5``."""
+    """Find the folder holding a run's experiment_summary.h5.
+
+    Returns
+    -------
+    Path
+        The folder with experiment_summary.h5: the run folder, its source_extraction folder,
+        or the only folder below it that has one.
+
+    Raises
+    ------
+    FileNotFoundError
+        If no experiment_summary.h5 is found, or several are found below the run folder.
+    """
     run_dir = Path(run_dir)
     for d in (run_dir, run_dir / "source_extraction"):
         if (d / "experiment_summary.h5").exists():
@@ -65,7 +91,13 @@ def find_summaries(run_dir: str | Path) -> Path:
 
 
 def _plan_file(run_dir: Path, summaries: Path, d: int) -> Optional[Path]:
-    """Find the plan file of path ``d`` (one-based), if the run kept it."""
+    """Find the plan file of path d (one-based), if the run kept it.
+
+    Returns
+    -------
+    Path or None
+        The plan file; None when the run has none.
+    """
     for p in (
         run_dir / "work" / "plan" / f"path{d}.h5",
         summaries / "silo" / "plan" / f"path{d}.h5",
@@ -78,8 +110,13 @@ def _plan_file(run_dir: Path, summaries: Path, d: int) -> Optional[Path]:
 def footprint_width(profile: np.ndarray, r0: float, c0: float, radius: int = 6) -> float:
     """RMS width per axis (px) of a footprint image around its source pixel.
 
-    It is taken over the disk of ``radius`` px around ``(r0, c0)``, values
+    It is taken over the disk of radius px around (r0, c0), values
     clipped at 0 (the measure of the footprint-support comparisons).
+
+    Returns
+    -------
+    float
+        The RMS width in px; NaN when the footprint has no positive value in the disk.
     """
     r0, c0 = int(round(r0)), int(round(c0))
     rr, cc = np.mgrid[-radius : radius + 1, -radius : radius + 1]
@@ -102,9 +139,9 @@ class Sources:
     Attributes
     ----------
     rc : ndarray (n, 2)
-        Kept sources' footprint centroids (``sources/spatial/coords``).
+        Kept sources' footprint centroids (sources/spatial/coords).
     pixel : ndarray (n, 2)
-        Their source pixels (``visualizations/act_im_peaks``).
+        Their source pixels (visualizations/act_im_peaks).
     snr, kinetic_score, kinetic_n_events, width : ndarray (n,)
     rejected_rc : ndarray (m, 2)
         Sources the kinetics test rejected (their pixels).
@@ -131,14 +168,26 @@ class Sources:
 
 
 def _vec(a: ArrayLike | None, n: int, fill: float = np.nan) -> np.ndarray:
-    """Return a summary vector as float64 of length ``n``."""
+    """Return a summary vector as float64 of length n.
+
+    Returns
+    -------
+    np.ndarray
+        The first n values as float64; n values of fill when a is None.
+    """
     if a is None:
         return np.full(n, fill)
     return np.asarray(a, dtype=np.float64).ravel()[:n]
 
 
 def _rc(a: ArrayLike | None) -> np.ndarray:
-    """``[0, row, col]`` rows as ``(n, 2)`` (empty when missing)."""
+    """[0, row, col] rows as (n, 2) (empty when missing).
+
+    Returns
+    -------
+    np.ndarray
+        The (n, 2) row and column of each entry; shape (0, 2) when a is None.
+    """
     if a is None:
         return np.zeros((0, 2))
     return np.asarray(a, dtype=np.float64).reshape(-1, 3)[:, 1:3]
@@ -153,7 +202,7 @@ class PathData:
     path : int
         One-based imaging path.
     shape : tuple of int
-        ``(rows, cols)`` of the consensus canvas.
+        (rows, cols) of the consensus canvas.
     act_im, mean_im : ndarray (rows, cols)
         Combined activity image; mean image of the activity channel.
     trial_act, trial_mean : ndarray (trials, rows, cols) or None
@@ -188,7 +237,13 @@ class PathData:
         return np.concatenate([[0], np.cumsum(self.n_frames)]).astype(int)
 
     def trial_span(self, t: int) -> slice:
-        """Return the concatenated frames of trial ``t`` (zero-based)."""
+        """Return the concatenated frames of trial t (zero-based).
+
+        Returns
+        -------
+        slice
+            The span of trial t in the concatenated frames.
+        """
         o = self.offsets
         return slice(int(o[t]), int(o[t + 1]))
 
@@ -202,7 +257,7 @@ class SiloRun:
     Parameters
     ----------
     run_dir : str or Path
-        The run folder (or its ``source_extraction`` folder).
+        The run folder (or its source_extraction folder).
     name : str, optional
         Label shown on the page (default: the folder's name).
     """
@@ -228,7 +283,13 @@ class SiloRun:
         self._lock = threading.Lock()
 
     def param(self, name: str, default: _Scalar | None = None) -> _Scalar | None:
-        """Return a value of the run's ``params`` (MATLAB names)."""
+        """Return a value of the run's params (MATLAB names).
+
+        Returns
+        -------
+        str or int or float or bool or list or None
+            The parameter's value; default when it is missing, None or empty.
+        """
         v = self.params.get(name, default)
         return default if v is None or v == "" else v
 
@@ -238,7 +299,14 @@ class SiloRun:
         return int(self.param("activityChannel", 1)) - 1
 
     def describe(self) -> dict:
-        """Return the run's settings that the page shows."""
+        """Return the run's settings that the page shows.
+
+        Returns
+        -------
+        dict
+            The settings by MATLAB name; validKernel is its width, and baselineSource
+            defaults to "median".
+        """
         keys = (
             "baselineSource",
             "baselineMode",
@@ -263,14 +331,26 @@ class SiloRun:
         return out
 
     def path(self, d: int) -> PathData:
-        """Path ``d`` (one-based), read on first use."""
+        """Path d (one-based), read on first use.
+
+        Returns
+        -------
+        PathData
+            The path's images, sources, frames and maps.
+        """
         with self._lock:
             if d not in self._paths:
                 self._paths[d] = self._read_path(d)
             return self._paths[d]
 
     def _read_path(self, d: int) -> PathData:
-        """Read one path's images, frames, maps and sources."""
+        """Read one path's images, frames, maps and sources.
+
+        Returns
+        -------
+        PathData
+            The path's data, read from the summaries.
+        """
         g = f"Path{d}"
         ch = self.activity_channel
         with h5py.File(self.experiment, "r") as f:
@@ -311,10 +391,15 @@ class SiloRun:
         )
 
     def traces(self, d: int) -> dict:
-        """Return the activity channel's traces of path ``d``.
+        """Return the activity channel's traces of path d.
 
-        A dict from name to array ``(total frames, kept sources)`` (dF_denoised,
+        A dict from name to array (total frames, kept sources) (dF_denoised,
         dF_ls, events, F0).
+
+        Returns
+        -------
+        dict
+            The traces by name, each (total frames, kept sources); read on first use.
         """
         p = self.path(d)
         with self._lock:
@@ -323,7 +408,13 @@ class SiloRun:
             return p._traces
 
     def _read_traces(self, d: int) -> dict:
-        """Read the four trace datasets of one path (activity channel)."""
+        """Read the four trace datasets of one path (activity channel).
+
+        Returns
+        -------
+        dict
+            The float32 trace arrays by name (those present in the file).
+        """
         out = {}
         ch = self.activity_channel
         with h5py.File(self.experiment, "r") as f:
@@ -336,9 +427,18 @@ class SiloRun:
         return out
 
     def profile_patch(self, d: int, s: int, half: int = 7) -> tuple[np.ndarray, int, int]:
-        """Source ``s``'s mean footprint (``sources/spatial/profiles``) around its pixel.
+        """Source s's mean footprint (sources/spatial/profiles) around its pixel.
 
-        Returned as ``(patch, row0, col0)``.
+        Returned as (patch, row0, col0).
+
+        Returns
+        -------
+        patch : np.ndarray
+            The footprint's (rows, cols) patch, up to 2 * half + 1 px square.
+        row0 : int
+            Canvas row of the patch's first row.
+        col0 : int
+            Canvas column of the patch's first column.
         """
         p = self.path(d)
         r0, c0 = (int(v) for v in p.sources.pixel[s])
@@ -350,9 +450,15 @@ class SiloRun:
         return patch, ra.start, ca.start
 
     def footprints(self, d: int) -> list:
-        """Each trial's footprints of path ``d`` on the canvas.
+        """Each trial's footprints of path d on the canvas.
 
-        Given as ``(rows, cols, sources, values)`` (None for a trial without).
+        Given as (rows, cols, sources, values) (None for a trial without).
+
+        Returns
+        -------
+        list
+            One entry per trial: the tuple (rows, cols, sources, values) of its footprints, or
+            None for a trial without; read on first use.
         """
         p = self.path(d)
         with self._lock:
@@ -361,15 +467,28 @@ class SiloRun:
             return p._footprints
 
     def trial_centroids(self, d: int) -> np.ndarray:
-        """Per-trial footprint centroids ``(trials, sources, 2)``.
+        """Per-trial footprint centroids (trials, sources, 2).
 
         NaN where a trial has none.
+
+        Returns
+        -------
+        np.ndarray
+            The (trials, sources, 2) row and column of each source's footprint in each trial.
         """
         self.footprints(d)
         return self.path(d)._trial_rc
 
     def _read_footprints(self, d: int, p: PathData) -> tuple[list, np.ndarray]:
-        """Read ``per_trial_profiles`` in blocks of columns."""
+        """Read per_trial_profiles in blocks of columns.
+
+        Returns
+        -------
+        footprints : list
+            One entry per trial: (rows, cols, sources, values), or None for a trial without.
+        trial_rc : np.ndarray
+            The (trials, sources, 2) per-trial footprint centroids (NaN where missing).
+        """
         n_t, n_s = p.n_frames.size, p.sources.n
         parts: list = [[] for _ in range(n_t)]
         rc = np.full((n_t, n_s, 2), np.nan)
@@ -401,7 +520,15 @@ class SiloRun:
 
 
 def _read_maps(f: h5py.File, fi: str, n_trials: int) -> tuple[list[TrialMap | None], str]:
-    """Each trial's ``TrialMap`` and the alignment mode."""
+    """Each trial's TrialMap and the alignment mode.
+
+    Returns
+    -------
+    maps : list
+        One TrialMap per trial, None where it is not valid (or unknown).
+    mode : str
+        "patchwise", "rigid" or "affine"; "unknown" with only offline shifts.
+    """
     affine = _mat(f, f"{fi}/trial_alignment_affine")
     disp = _mat(f, f"{fi}/trial_alignment_displacement")
     if affine is None:  # only offline shifts: unknown
@@ -423,7 +550,13 @@ def _read_maps(f: h5py.File, fi: str, n_trials: int) -> tuple[list[TrialMap | No
 
 
 def _read_sources(f: h5py.File, g: str, shape: tuple[int, ...]) -> Sources:
-    """Read a path's kept and rejected sources from the experiment summary."""
+    """Read a path's kept and rejected sources from the experiment summary.
+
+    Returns
+    -------
+    Sources
+        The path's kept and rejected sources.
+    """
     rc = _rc(_mat(f, f"{g}/sources/spatial/coords"))
     n = rc.shape[0]
     pixel = _rc(_mat(f, f"{g}/visualizations/act_im_peaks"))
@@ -456,7 +589,13 @@ def _read_sources(f: h5py.File, g: str, shape: tuple[int, ...]) -> Sources:
 
 
 def _unused_seeds(plan_path: Path) -> np.ndarray:
-    """Seeds of a plan whose rounded pixel has no source."""
+    """Seeds of a plan whose rounded pixel has no source.
+
+    Returns
+    -------
+    np.ndarray
+        The (k, 2) row and column of each such seed.
+    """
     with h5py.File(plan_path, "r") as f:
         g = f["sources"] if "sources" in f else f
         seeds = np.asarray(g["seeds"][()], np.float64).reshape(-1, 4)

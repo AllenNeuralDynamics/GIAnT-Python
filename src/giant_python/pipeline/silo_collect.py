@@ -2,19 +2,19 @@
 
 Reads every planned path's plan, results files, localization files (the
 trials' own peaks) and alignment files (the motion records), runs the
-kinetics test, and writes ``experiment_summary.h5`` and
-``per_trial_summary.h5`` in GIAnT-MATLAB's schema, then the trial table's
-``source_extraction`` fields (``analysis_params``, ``fn_raw``), as
-``SILo.m`` does at its end.
+kinetics test, and writes experiment_summary.h5 and
+per_trial_summary.h5 in GIAnT-MATLAB's schema, then the trial table's
+source_extraction fields (analysis_params, fn_raw), as
+SILo.m does at its end.
 
-With the network's baseline, ``experiment_summary.h5`` also gets the
-attributes ``baseline_source``, ``baseline_mode``, ``localization_baseline``,
-``network_baseline`` (JSON: per trial-path, the baseline file and the
+With the network's baseline, experiment_summary.h5 also gets the
+attributes baseline_source, baseline_mode, localization_baseline,
+network_baseline (JSON: per trial-path, the baseline file and the
 network's checkpoint that extraction used) and
-``localization_network_baseline`` (the same for localization, which
-decided the seeds); the ``params`` struct records
-the settings that differ from MATLAB's (``baselineSource``,
-``baselineMode``, ``peakth``, ``localizationSurround``, ...).
+localization_network_baseline (the same for localization, which
+decided the seeds); the params struct records
+the settings that differ from MATLAB's (baselineSource,
+baselineMode, peakth, localizationSurround, ...).
 """
 
 from __future__ import annotations
@@ -40,7 +40,13 @@ if TYPE_CHECKING:
 
 
 def _results_files(session: SiloSession, d: int, t: int) -> list:
-    """List the results files of trial-path ``(d, t)``."""
+    """List the results files of trial-path (d, t).
+
+    Returns
+    -------
+    list
+        The sorted paths of the trial's results files; empty when the results folder is missing.
+    """
     stem = f"path{d + 1}_trial{t + 1:04d}"
     folder = session.results_dir
     if not folder.exists():
@@ -58,11 +64,17 @@ def _container_hash(
     t: int,
     baseline_dir: str | Path | None = None,
 ) -> Optional[str]:
-    """Compute the prepare hash of trial-path ``(d, t)`` from its current inputs.
+    """Compute the prepare hash of trial-path (d, t) from its current inputs.
 
     None if its raw recording or its network baseline is not here (a collect
     machine without them: results are then checked against plan and settings
     only).
+
+    Returns
+    -------
+    str or None
+        The prepare hash, or None when the raw recording or the network
+        baseline is not available.
     """
     from .silo import (
         _baseline_file,
@@ -92,12 +104,17 @@ def _current(
     science: str,
     container_hash: Optional[str] = None,
 ) -> list:
-    """Keep the results files made from the plan ``plan_hash``.
+    """Keep the results files made from the plan plan_hash.
 
-    And, when given, from the container ``container_hash`` (the trial's current
+    And, when given, from the container container_hash (the trial's current
     raw data, lines and alignment), with the scientific solve settings
-    ``science``; others are left out, with a warning (they are from earlier
+    science; others are left out, with a warning (they are from earlier
     runs).
+
+    Returns
+    -------
+    list
+        The files that match, in their original order.
     """
     keep, stale = [], []
     for f in files:
@@ -116,10 +133,23 @@ def _current(
 
 
 def _outcome_loader(files: list, solver_params: SolverParams) -> Callable[[], TrialOutcome]:
-    """Make a function that assembles a trial from its results files."""
+    """Make a function that assembles a trial from its results files.
+
+    Returns
+    -------
+    Callable[[], TrialOutcome]
+        A function with no arguments that reads the files and returns the
+        assembled trial.
+    """
 
     def load() -> TrialOutcome:
-        """Read the files and assemble the trial."""
+        """Read the files and assemble the trial.
+
+        Returns
+        -------
+        TrialOutcome
+            The trial assembled from the results files.
+        """
         from ..extraction.raster.results import read_results, trial_outcome
 
         return trial_outcome([read_results(f) for f in files], solver_params)
@@ -134,11 +164,11 @@ def path_result(
     baseline_dir: str | Path | None = None,
     provenance: Optional[dict] = None,
 ) -> Optional[object]:
-    """Everything the summaries need of path ``d``, read from its files.
+    """Everything the summaries need of path d, read from its files.
 
-    ``provenance``, if given, gets the network baseline (its identity, as
+    provenance, if given, gets the network baseline (its identity, as
     the results files record it) of each trial-path assembled here, keyed
-    ``path<d>_trial<tttt>``: from the files that are used, not from earlier
+    path<d>_trial<tttt>: from the files that are used, not from earlier
     runs' files left in the folder.
 
     Returns
@@ -151,7 +181,7 @@ def path_result(
     FileNotFoundError
         If a valid trial has neither a skip marker of the current plan nor
         results files made from the current plan with the current
-        scientific solve settings (``solve_science``).
+        scientific solve settings (solve_science).
     """
     from ..extraction.raster.plan import read_plan
     from ..extraction.raster.stage_files import read_localization
@@ -229,9 +259,9 @@ def path_result(
 
 
 def update_trial_table(session: SiloSession, params_matlab: dict) -> None:
-    """Write the trial table's ``source_extraction`` fields as SILo does.
+    """Write the trial table's source_extraction fields as SILo does.
 
-    The fields are ``analysis_params`` and ``fn_raw``; the rest of the table is
+    The fields are analysis_params and fn_raw; the rest of the table is
     left as it is.
     """
     from .register import _update_trial_table
@@ -256,20 +286,20 @@ def collect(
     save_subproblems_dir: str = "",
     baseline_dir: str | Path | None = None,
 ) -> dict:
-    """Stage ``collect``: the summaries and the trial table's fields.
+    """Stage collect: the summaries and the trial table's fields.
 
     Parameters
     ----------
     session : SiloSession
     params : SiloParams
     execution : SiloExecution, optional
-        Recorded as ``nWorkers`` (``workers``).
+        Recorded as nWorkers (workers).
     update_table : bool
-        Write ``source_extraction`` into the trial table.
+        Write source_extraction into the trial table.
     start_time : str, optional
-        ``startTime`` to record (default: now).
+        startTime to record (default: now).
     save_subproblems_dir : str
-        ``saveSubproblemsDir`` to record.
+        saveSubproblemsDir to record.
     baseline_dir : str or Path, optional
         Folder of the network's baselines (default: the session's), to
         check the results against them; without the files there the
@@ -371,8 +401,14 @@ def collect(
 def localization_baselines(session: SiloSession) -> dict:
     """Collect the network baselines the planned paths' trials were localized with.
 
-    These decided the seeds. Keyed ``path<d>_trial<tttt>``; empty with the
+    These decided the seeds. Keyed path<d>_trial<tttt>; empty with the
     moving median.
+
+    Returns
+    -------
+    dict
+        The baseline identity of each localized trial-path, keyed
+        path<d>_trial<tttt>.
     """
     from .silo import check_plan_localizations, localization_baseline
 
@@ -393,6 +429,11 @@ def _baseline_identity(files: list) -> Optional[dict]:
     """Read the network baseline recorded in a trial's results files, or None.
 
     The files are of one container, so they record the same.
+
+    Returns
+    -------
+    dict or None
+        The decoded baseline record, or None when no file records one.
     """
     for f in files:
         value = attr(f, "network_baseline")
@@ -404,7 +445,13 @@ def _baseline_identity(files: list) -> Optional[dict]:
 
 
 def read_kept(path: str | Path) -> dict:
-    """Count sources per path in an experiment summary (debugging aid)."""
+    """Count sources per path in an experiment summary (debugging aid).
+
+    Returns
+    -------
+    dict
+        The number of sources of each Path<n> group, keyed by group name.
+    """
     out = {}
     with h5py.File(path, "r") as f:
         for name in f:

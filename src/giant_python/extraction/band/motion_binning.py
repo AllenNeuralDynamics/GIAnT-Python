@@ -20,9 +20,9 @@ def bin_motion(
     Returns
     -------
     unique_motion : ndarray of shape (n_bins, 3)
-        The unique rounded ``[row, col, z]`` motion vectors.
+        The unique rounded [row, col, z] motion vectors.
     mot_inds : ndarray of shape (n_frames,)
-        Index of each frame's motion bin into ``unique_motion``.
+        Index of each frame's motion bin into unique_motion.
     """
     unique_motion, mot_inds = np.unique(
         np.round(np.stack((motion_r, motion_c, motion_z), axis=1)),
@@ -43,8 +43,8 @@ def select_motion_bins(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Keep motion bins near the median z with enough frames.
 
-    A bin is kept when its z is within ``z_tol`` of the median z (over all
-    frames) and it contains more than ``min_frames`` frames. After filtering,
+    A bin is kept when its z is within z_tol of the median z (over all
+    frames) and it contains more than min_frames frames. After filtering,
     the remaining frames are treated as having no z motion.
 
     Parameters
@@ -63,7 +63,7 @@ def select_motion_bins(
     Returns
     -------
     mot_inds_to_keep : ndarray
-        Indices of the kept bins into ``unique_motion``.
+        Indices of the kept bins into unique_motion.
     frames_to_keep : ndarray of bool
         Per-frame mask of frames belonging to a kept bin.
     """
@@ -87,14 +87,14 @@ def bin_motion_yx(
     motion_r, motion_c : ndarray
         Per-frame downsampled row/column motion.
     frames_to_keep : ndarray of bool
-        Frames to bin; dropped frames get index ``-1``.
+        Frames to bin; dropped frames get index -1.
 
     Returns
     -------
     unique_motion_to_keep_yx : ndarray of shape (n_yx_bins, 2)
-        Unique rounded ``[row, col]`` motion vectors over the kept frames.
+        Unique rounded [row, col] motion vectors over the kept frames.
     mot_inds_yx : ndarray of shape (n_frames,), int32
-        Per-frame bin index into ``unique_motion_to_keep_yx``; ``-1`` for
+        Per-frame bin index into unique_motion_to_keep_yx; -1 for
         frames not kept.
     """
     mot_inds_yx = -1 * np.ones((frames_to_keep.shape[0],), dtype=np.int32)

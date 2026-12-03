@@ -1,14 +1,14 @@
 """Freshness-weighted normalized cross-correlation over integer shifts.
 
-Equivalent to GIAnT-MATLAB ``xcorr2_nans_weighted``: for each shift
-``(dr, dc)`` in ``[-S, S]^2``, the Pearson correlation between the frame's
+Equivalent to GIAnT-MATLAB xcorr2_nans_weighted: for each shift
+(dr, dc) in [-S, S]^2, the Pearson correlation between the frame's
 valid pixels and the template at the shifted positions (inside the template
 and not NaN), with weighted means, variances and covariance, each pixel
 weighted by its freshness. The maximum is refined by a parabola fit on each
 axis, unless it lies on the edge of the search range.
 
 The correlation for all shifts of a batch of frames is six matrix products
-``(frames x pixels) @ (pixels x shifts)``.
+(frames x pixels) @ (pixels x shifts).
 """
 
 from typing import Tuple
@@ -29,24 +29,24 @@ def shift_tables(
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Template values at each pixel for every shift.
 
-    Shifts are ordered as MATLAB's column-major ``C(drix, dcix)``: the row
+    Shifts are ordered as MATLAB's column-major C(drix, dcix): the row
     shift varies fastest.
 
     Parameters
     ----------
     template : torch.Tensor
-        ``(H, W)`` template, NaN where invalid.
+        (H, W) template, NaN where invalid.
     rows, cols : torch.Tensor of int
         Zero-based positions of the frame's pixels in the template.
     search : int
-        Largest shift ``S`` on each axis.
+        Largest shift S on each axis.
     dtype : torch.dtype
         Precision of the tables.
 
     Returns
     -------
     valid, value, value2 : torch.Tensor
-        ``(pixels, shifts)``: whether the shifted template pixel is usable,
+        (pixels, shifts): whether the shifted template pixel is usable,
         its value (centred by the template's mean, 0 where unusable) and the
         value squared.
     """
@@ -79,18 +79,18 @@ def correlation_map(
     Parameters
     ----------
     frames : torch.Tensor
-        ``(B, pixels)`` frame values; ignored where ``weights`` is 0.
+        (B, pixels) frame values; ignored where weights is 0.
     weights : torch.Tensor
-        ``(B, pixels)`` freshness, 0 at invalid pixels.
+        (B, pixels) freshness, 0 at invalid pixels.
     tables : tuple of torch.Tensor
         Output of :func:`shift_tables`.
     search : int
-        Largest shift ``S``.
+        Largest shift S.
 
     Returns
     -------
     torch.Tensor
-        ``(B, 2S + 1, 2S + 1)`` correlations indexed ``[b, dr, dc]``, NaN
+        (B, 2S + 1, 2S + 1) correlations indexed [b, dr, dc], NaN
         where undefined.
     """
     valid, value, value2 = tables
@@ -122,21 +122,21 @@ def peak_motion(corr: torch.Tensor, search: int) -> Tuple[torch.Tensor, torch.Te
     """Motion and correlation at the maximum of correlation maps.
 
     Ties go to the first maximum in MATLAB's column-major order. The motion
-    is the negated (sub-pixel) shift, as ``xcorr2_nans_weighted`` returns.
+    is the negated (sub-pixel) shift, as xcorr2_nans_weighted returns.
 
     Parameters
     ----------
     corr : torch.Tensor
-        ``(B, n, n)`` maps from :func:`correlation_map`.
+        (B, n, n) maps from :func:`correlation_map`.
     search : int
-        Largest shift ``S``.
+        Largest shift S.
 
     Returns
     -------
     motion : torch.Tensor of float64
-        ``(B, 2)`` [row, col] motion; NaN where the peak is NaN.
+        (B, 2) [row, col] motion; NaN where the peak is NaN.
     peak : torch.Tensor of float64
-        ``(B,)`` maximum correlation (NaN if every shift is undefined).
+        (B,) maximum correlation (NaN if every shift is undefined).
     """
     b = corr.shape[0]
     n = 2 * search + 1
@@ -181,19 +181,19 @@ def peak_index(corr: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Te
 
 
 def peak_margin(corr: torch.Tensor, exclude: int = 2) -> torch.Tensor:
-    """Maximum minus the largest value farther than ``exclude`` shifts.
+    """Maximum minus the largest value farther than exclude shifts.
 
     Parameters
     ----------
     corr : torch.Tensor
-        ``(B, n, n)`` correlation maps.
+        (B, n, n) correlation maps.
     exclude : int
         Chebyshev radius around the maximum left out of the comparison.
 
     Returns
     -------
     torch.Tensor
-        ``(B,)`` margins (NaN when nothing lies outside the radius).
+        (B,) margins (NaN when nothing lies outside the radius).
     """
     b, n_r, n_c = corr.shape
     rr, cc, peak = peak_index(corr)
@@ -222,11 +222,11 @@ def match_maps(
     Returns
     -------
     motion : torch.Tensor of float64
-        ``(B, 2)`` [row, col] motion (NaN where undefined; not raised).
+        (B, 2) [row, col] motion (NaN where undefined; not raised).
     peak : torch.Tensor of float64
-        ``(B,)`` correlation at the maximum.
+        (B,) correlation at the maximum.
     corr : torch.Tensor
-        ``(B, 2S + 1, 2S + 1)`` maps indexed ``[b, dr, dc]``.
+        (B, 2S + 1, 2S + 1) maps indexed [b, dr, dc].
     """
     search = int(round(search))
     tables = shift_tables(template, rows, cols, search, dtype)
@@ -241,22 +241,27 @@ def wide_correlation(
     """Weighted Pearson correlation over every shift within a padded template.
 
     The same statistic as :func:`correlation_map`, evaluated with FFTs for
-    all shifts at once: frame pixel ``(r, c)`` is compared with template
-    pixel ``(r + m + dr, c + m + dc)``, where the template is the frame
-    window padded by ``m`` on each side, for ``|dr|, |dc| <= m``. Unlike
+    all shifts at once: frame pixel (r, c) is compared with template
+    pixel (r + m + dr, c + m + dc), where the template is the frame
+    window padded by m on each side, for ``|dr|, |dc| <= m``. Unlike
     MATLAB's search, the template is not cropped around a starting shift.
 
     Parameters
     ----------
     frames, weights : torch.Tensor
-        ``(B, H, W)`` frame images (NaN where invalid) and freshness.
+        (B, H, W) frame images (NaN where invalid) and freshness.
     template : torch.Tensor
-        ``(H + 2m, W + 2m)`` template, NaN where invalid.
+        (H + 2m, W + 2m) template, NaN where invalid.
 
     Returns
     -------
     torch.Tensor of float64
-        ``(B, 2m + 1, 2m + 1)`` maps indexed ``[b, dr + m, dc + m]``.
+        (B, 2m + 1, 2m + 1) maps indexed [b, dr + m, dc + m].
+
+    Raises
+    ------
+    ValueError
+        If the template does not pad the frames equally on every side.
     """
     dt = torch.float64
     ho, wo = template.shape
@@ -277,7 +282,14 @@ def wide_correlation(
     n = 2 * reach + 1
 
     def xc(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        """Correlation of frame-side ``a`` with template-side ``b``."""
+        """Correlation of frame-side a with template-side b.
+
+        Returns
+        -------
+        torch.Tensor
+            Cross-correlation of each frame's transform a with b, cropped to the
+            (B, 2 * reach + 1, 2 * reach + 1) shifts.
+        """
         out = torch.fft.irfft2(torch.conj(a) * b[None], s=size)
         return out[:, :n, :n]
 
@@ -301,14 +313,14 @@ def match(
     search: int,
     dtype: torch.dtype = torch.float32,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Register frames to a template (``xcorr2_nans_weighted``).
+    """Register frames to a template (xcorr2_nans_weighted).
 
     Parameters
     ----------
     frames, weights : torch.Tensor
-        ``(B, pixels)`` frame values and freshness (0 where invalid).
+        (B, pixels) frame values and freshness (0 where invalid).
     template : torch.Tensor
-        ``(H, W)`` template, NaN where invalid.
+        (H, W) template, NaN where invalid.
     rows, cols : torch.Tensor of int
         Zero-based pixel positions in the template.
     search : int
@@ -319,14 +331,14 @@ def match(
     Returns
     -------
     motion : torch.Tensor of float64
-        ``(B, 2)`` [row, col] motion.
+        (B, 2) [row, col] motion.
     peak : torch.Tensor of float64
-        ``(B,)`` correlation at the maximum.
+        (B,) correlation at the maximum.
 
     Raises
     ------
     RegistrationError
-        If a motion is NaN, as ``xcorr2_nans_weighted`` does; this includes
+        If a motion is NaN, as xcorr2_nans_weighted does; this includes
         frames whose correlation is undefined at every shift (e.g. frames
         without valid samples).
     """

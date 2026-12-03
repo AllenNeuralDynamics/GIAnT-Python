@@ -20,7 +20,15 @@ from .synthetic import N_TRIALS, H, W, write_session
 
 @pytest.fixture
 def server(tmp_path: Path) -> Iterator[tuple[str, Store]]:
-    """Start a running server on a synthetic session with two runs."""
+    """Start a running server on a synthetic session with two runs.
+
+    Yields
+    ------
+    url : str
+        The server's address.
+    store : Store
+        The store of runs the server serves.
+    """
     syn = write_session(tmp_path, "patchwise")
     args = build_parser().parse_args([
         "view",
@@ -45,7 +53,15 @@ def server(tmp_path: Path) -> Iterator[tuple[str, Store]]:
 
 
 def _get(url: str) -> tuple[bytes, Message]:
-    """Body and headers of a GET."""
+    """Body and headers of a GET.
+
+    Returns
+    -------
+    body : bytes
+        The response body.
+    headers : Message
+        The response headers.
+    """
     with urllib.request.urlopen(url, timeout=60) as r:
         return r.read(), r.headers
 

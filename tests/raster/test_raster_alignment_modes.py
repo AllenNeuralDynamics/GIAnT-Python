@@ -1,6 +1,6 @@
 """Tests of the affine and patchwise across-trial alignments and of their helpers.
 
-The alignment tests are ports of GIAnT-MATLAB's ``TestTrialAlignment.m``.
+The alignment tests are ports of GIAnT-MATLAB's TestTrialAlignment.m.
 """
 
 import numpy as np
@@ -36,7 +36,13 @@ def test_cubic_reproduces_quadratics_and_grid_values() -> None:
     rr, cc = np.mgrid[0:9, 0:11].astype(float)
 
     def f(r: np.ndarray, c: np.ndarray) -> np.ndarray:
-        """Evaluate a quadratic surface."""
+        """Evaluate a quadratic surface.
+
+        Returns
+        -------
+        np.ndarray
+            The surface's values at rows r and columns c.
+        """
         return 1 + 0.3 * r - 0.2 * c + 0.05 * r * r - 0.04 * r * c + 0.02 * c**2
 
     im = f(rr, cc)
@@ -210,7 +216,17 @@ def test_patches_have_their_size() -> None:
 
 @pytest.fixture(scope="module")
 def synthetic_neuron() -> tuple[np.ndarray, np.ndarray, np.random.Generator]:
-    """Build the labeled neuron of MATLAB's test and its scanned pixels."""
+    """Build the labeled neuron of MATLAB's test and its scanned pixels.
+
+    Returns
+    -------
+    truth : np.ndarray
+        The neuron's mean image, NaN outside the scanned pixels.
+    scan : np.ndarray
+        Boolean mask of the scanned pixels.
+    rng : np.random.Generator
+        The random generator, to draw the trials from.
+    """
     rng = np.random.default_rng(1)
     truth, scan = neuron(rng)
     return truth, scan, rng

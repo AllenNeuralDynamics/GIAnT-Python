@@ -2,20 +2,20 @@
 
 How the rendered activity compares with the movie.
 
-Ports of the QC in slap2-F0-network's ``exportF0TrainingData.m``
-(``peakFit``, ``diskFit``, ``shapeFit``, the event-triggered residual) and
-of its ``ringEventRatios.m`` (reference: ``slap2_f0.ringqc``). The values
+Ports of the QC in slap2-F0-network's exportF0TrainingData.m
+(peakFit, diskFit, shapeFit, the event-triggered residual) and
+of its ringEventRatios.m (reference: slap2_f0.ringqc). The values
 are written as the trial file's attributes under the MATLAB names
-(``peakSlope``, ``peakR``, ``diskSlope``, ``diskR``, ``activitySlope``,
-``blurShapeRatio``, ``eventResidualFraction``, ``nEvents``,
-``eventRatioCore``, ``eventRatio2px``, ``eventRatioSources``,
-``eventRatioEvents``, ``eventRatioArtifactSources``), so that QC tables of
+(peakSlope, peakR, diskSlope, diskR, activitySlope,
+blurShapeRatio, eventResidualFraction, nEvents,
+eventRatioCore, eventRatio2px, eventRatioSources,
+eventRatioEvents, eventRatioArtifactSources), so that QC tables of
 old and new exports line up.
 
-Conventions: the movie ``Y`` is ``(frames, pixels)`` over the trial's
+Conventions: the movie Y is (frames, pixels) over the trial's
 row-major flat pixels, NaN where a pixel is not imaged and at discarded
-frames; footprints ``H`` are a sparse ``(pixels, sources)`` matrix and the
-sources' 80 Hz traces ``X`` are ``(sources, frames)``.
+frames; footprints H are a sparse (pixels, sources) matrix and the
+sources' 80 Hz traces X are (sources, frames).
 """
 
 from __future__ import annotations
@@ -34,10 +34,15 @@ HPF_WIDTH = 81  # frames of the running median the fits are high-passed by
 
 
 def movmedian_omitnan(x: np.ndarray, width: int = HPF_WIDTH) -> np.ndarray:
-    """MATLAB ``movmedian(x, width, 2, 'omitnan')`` (endpoints shrink).
+    """MATLAB movmedian(x, width, 2, 'omitnan') (endpoints shrink).
 
-    Each row's running median over ``width`` frames (odd), NaN left out;
+    Each row's running median over width frames (odd), NaN left out;
     NaN where a window holds no value.
+
+    Returns
+    -------
+    np.ndarray
+        The running medians, same shape as x (at least 2-D).
     """
     x = np.atleast_2d(np.asarray(x, dtype=np.float64))
     h = width // 2
@@ -57,15 +62,25 @@ def hpf(x: np.ndarray) -> np.ndarray:
     """Subtract from the rows their 81-frame running median.
 
     This is the fits' high pass.
+
+    Returns
+    -------
+    np.ndarray
+        The high-passed rows, same shape as x (at least 2-D).
     """
     x = np.atleast_2d(np.asarray(x, dtype=np.float64))
     return x - movmedian_omitnan(x)
 
 
 def _slope(yh: np.ndarray, ah: np.ndarray) -> float:
-    """Least-squares slope of ``yh`` on ``ah`` over frames where both are finite.
+    """Least-squares slope of yh on ah over frames where both are finite.
 
-    NaN when ``ah`` is zero there.
+    NaN when ah is zero there.
+
+    Returns
+    -------
+    float
+        The slope; NaN when ah is zero over the finite frames.
     """
     ok = np.isfinite(yh) & np.isfinite(ah)
     den = float(np.sum(ah[ok] ** 2))
@@ -75,7 +90,13 @@ def _slope(yh: np.ndarray, ah: np.ndarray) -> float:
 def _corr(yh: np.ndarray, ah: np.ndarray, min_frames: int = 100) -> float:
     """Correlation over frames where both are finite.
 
-    NaN with ``min_frames`` or fewer, or a constant activity.
+    NaN with min_frames or fewer, or a constant activity.
+
+    Returns
+    -------
+    float
+        The correlation coefficient; NaN with min_frames or fewer frames, or a constant
+        activity.
     """
     ok = np.isfinite(yh) & np.isfinite(ah)
     if ok.sum() <= min_frames or np.std(ah[ok]) == 0:
@@ -88,6 +109,12 @@ def peak_pixels(H: sparse.spmatrix) -> np.ndarray:
 
     The flat index of its largest footprint value; -1 for a source without
     footprint pixels.
+
+    Returns
+    -------
+    np.ndarray
+        The flat pixel index of each source's peak (int64, length sources); -1 for a source
+        without footprint pixels.
     """
     H = H.tocsc()
     pk = np.full(H.shape[1], -1, np.int64)
@@ -103,9 +130,16 @@ def peak_fit(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Slope and correlation of the movie on the activity at each source's peak pixel.
 
-    High-passed, with every source's activity at that pixel (``peakFit``).
-    Returns two arrays of length ``sources`` (NaN for a source without
+    High-passed, with every source's activity at that pixel (peakFit).
+    Returns two arrays of length sources (NaN for a source without
     pixels).
+
+    Returns
+    -------
+    slope : np.ndarray
+        The slope per source (NaN for a source without pixels).
+    corr : np.ndarray
+        The correlation per source (NaN for a source without pixels).
     """
     n = pk.size
     sl, r = np.full(n, np.nan), np.full(n, np.nan)
@@ -122,10 +156,17 @@ def peak_fit(
 def _flux_fit(
     H: sparse.spmatrix, X: np.ndarray, Y: np.ndarray, idx: np.ndarray
 ) -> tuple[float, float]:
-    """Slope and correlation of the movie's flux over pixels ``idx`` on the activity's.
+    """Slope and correlation of the movie's flux over pixels idx on the activity's.
 
     High-passed; the movie's flux is NaN at a frame where any of the pixels
     is.
+
+    Returns
+    -------
+    slope : float
+        The slope of the movie's flux on the activity's.
+    corr : float
+        Their correlation; NaN for both when there is no activity or 100 frames or fewer.
     """
     fy = Y[:, idx].astype(np.float64).sum(1)
     fa = np.asarray(H[idx].sum(0)).ravel() @ X
@@ -148,8 +189,15 @@ def disk_fit(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Slope and correlation of the movie on the activity for the flux near each peak.
 
-    The flux is in the footprint-support pixels within ``radius`` px of each
-    source's peak pixel (``diskFit``).
+    The flux is in the footprint-support pixels within radius px of each
+    source's peak pixel (diskFit).
+
+    Returns
+    -------
+    slope : np.ndarray
+        The slope per source (NaN for a source without a peak pixel or a fit).
+    corr : np.ndarray
+        The correlation per source (NaN for a source without a peak pixel or a fit).
     """
     n = pk.size
     sl, r = np.full(n, np.nan), np.full(n, np.nan)
@@ -169,9 +217,14 @@ def shape_fit(
 
     The movie-on-activity slope of the flux in the core (valid pixels <= 1.5
     px from the peak pixel) over that of the flux 1.5-3.5 px out
-    (``shapeFit``): above 1 when the activity is broader than the movie's
+    (shapeFit): above 1 when the activity is broader than the movie's
     events, below 1 when more concentrated; scale-free. NaN with fewer than 5
     core or 12 outer pixels, or a slope <= 0.
+
+    Returns
+    -------
+    np.ndarray
+        The ratio per source (length sources); NaN where it is not defined.
     """
     R, C = valid.shape
     dr, dc = np.mgrid[-3:4, -3:4]
@@ -199,6 +252,11 @@ def _events(x: np.ndarray) -> np.ndarray:
     """Frames of a trace's local maxima above its 99th percentile.
 
     Only maxima with 8 frames before and 16 after inside the trace.
+
+    Returns
+    -------
+    np.ndarray
+        The frame indices of the events.
     """
     thr = matlab_prctile(x, 99)
     m = x[1:-1]
@@ -213,7 +271,14 @@ def event_residual(
 
     The residual is a fraction of the event-triggered movie, events picked on
     each source's own 80 Hz trace (its 99th-percentile local maxima). Near 0
-    when the activity is removed. Returns ``(fraction, events)``.
+    when the activity is removed. Returns (fraction, events).
+
+    Returns
+    -------
+    fraction : float
+        The residual fraction; NaN when no event is usable.
+    events : int
+        The number of events averaged.
     """
     eta_y, eta_r, n_ev = np.zeros(25), np.zeros(25), 0
     ok = np.flatnonzero(pk >= 0)
@@ -239,7 +304,7 @@ def event_residual(
 class RingEventRatios:
     """Activity / movie event amplitudes near sources.
 
-    Events picked on the movie 3-5 px away (``ringEventRatios.m``).
+    Events picked on the movie 3-5 px away (ringEventRatios.m).
     """
 
     core: float = np.nan
@@ -258,6 +323,11 @@ def _ring_events(sel: np.ndarray, discard: np.ndarray) -> list:
 
     Maxima above its 99th percentile, away from the trial's ends and
     discarded frames.
+
+    Returns
+    -------
+    list
+        The frame indices of the ring events.
     """
     filled = np.nan_to_num(sel, nan=np.nanmedian(sel))
     sel = sel - median_filter(filled, size=81, mode="nearest")
@@ -281,10 +351,15 @@ def _ring_source(
     discard: np.ndarray,
     sums: np.ndarray,
 ) -> int:
-    """One source's ring events, added to ``sums``.
+    """One source's ring events, added to sums.
 
-    ``sums`` holds movie and activity amplitude per distance bin; returns the
+    sums holds movie and activity amplitude per distance bin; returns the
     number of events (0 when the source does not count).
+
+    Returns
+    -------
+    int
+        The number of ring events (0 when the source does not count).
     """
     rows, cols, dist = box
     v = valid[rows, cols]
@@ -330,8 +405,8 @@ def ring_event_ratios(
     movie : ndarray (frames, rows, cols)
         NaN where not imaged and at discarded frames.
     act_at : callable
-        ``act_at(flat)`` is the activity at flat pixel indices,
-        ``(frames, n)``.
+        act_at(flat) is the activity at flat pixel indices,
+        (frames, n).
     mean_act : ndarray (rows, cols)
         The activity's time-mean.
     valid : ndarray of bool (rows, cols)
@@ -342,7 +417,7 @@ def ring_event_ratios(
     Returns
     -------
     RingEventRatios
-        As ``slap2_f0.ringqc.ring_event_ratios`` on the written arrays.
+        As slap2_f0.ringqc.ring_event_ratios on the written arrays.
     """
     R, C = valid.shape
     discard = np.asarray(discard, bool)

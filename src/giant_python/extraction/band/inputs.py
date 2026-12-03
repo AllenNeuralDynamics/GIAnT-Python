@@ -23,7 +23,7 @@ from .geometry import build_combined_psf, threshold_and_crop_psf
 
 
 def load_lookup_table(path: Union[str, Path], n_dmds: int) -> dict:
-    """Load the band-registration lookup table (``bandRegLookupTable.h5``).
+    """Load the band-registration lookup table (bandRegLookupTable.h5).
 
     Parameters
     ----------
@@ -35,8 +35,8 @@ def load_lookup_table(path: Union[str, Path], n_dmds: int) -> dict:
     Returns
     -------
     dict
-        ``{"allSuperPixelIDs": {...}, "sparseMaskInds": {...},
-        "fastZ2RefZ": {...}}``, each an inner dict keyed ``DMD{N}``.
+        {"allSuperPixelIDs": {...}, "sparseMaskInds": {...},
+        "fastZ2RefZ": {...}}, each an inner dict keyed DMD{N}.
 
     Raises
     ------
@@ -63,7 +63,18 @@ def load_lookup_table(path: Union[str, Path], n_dmds: int) -> dict:
 
 
 def _ref_stack_group(ref_stack: dict, dmd_ix: int) -> dict:
-    """Return a Path/DMD reference subgroup; raise ValueError if missing."""
+    """Return a Path/DMD reference subgroup; raise ValueError if missing.
+
+    Returns
+    -------
+    dict
+        The Path<dmd_ix + 1> group of ref_stack, falling back to DMD<dmd_ix + 1>.
+
+    Raises
+    ------
+    ValueError
+        If neither the Path<n> nor the DMD<n> group exists in ref_stack.
+    """
     group = ref_stack.get(f"Path{dmd_ix + 1}", ref_stack.get(f"DMD{dmd_ix + 1}"))
     if group is None:
         raise ValueError(f"Missing reference-stack group Path{dmd_ix + 1} or DMD{dmd_ix + 1}")
@@ -71,7 +82,7 @@ def _ref_stack_group(ref_stack: dict, dmd_ix: int) -> dict:
 
 
 def find_reference_file(datadr: Union[str, Path], dmd_ix: int) -> Optional[str]:
-    """Find the REFERENCE tif for a DMD under ``datadr`` (recursive glob).
+    """Find the REFERENCE tif for a DMD under datadr (recursive glob).
 
     Parameters
     ----------
@@ -83,7 +94,7 @@ def find_reference_file(datadr: Union[str, Path], dmd_ix: int) -> Optional[str]:
     Returns
     -------
     str or None
-        Path to the first matching REFERENCE tif, or ``None`` if none found.
+        Path to the first matching REFERENCE tif, or None if none found.
     """
     patterns = (
         f"**/*DMD{dmd_ix + 1}_CONFIG2-REFERENCE*",
@@ -103,32 +114,27 @@ def load_reference_stack(
 ) -> Tuple[Optional[np.ndarray], np.ndarray, Optional[str]]:
     """Load the band reference stack for one DMD.
 
-    Reads the REFERENCE tif from ``datadr`` but takes the channel list from the
+    Reads the REFERENCE tif from datadr but takes the channel list from the
     trial table's embedded ref_stack metadata. The raw counts are scaled by
-    ``1/100`` and reshaped to ``[channels, z, y, x]``.
+    1/100 and reshaped to [channels, z, y, x].
 
     Parameters
     ----------
     datadr : str or Path
         Raw-data directory.
     ref_stack_meta : dict
-        The trial table's ``ref_stack`` sub-struct.
+        The trial table's ref_stack sub-struct.
     dmd_ix : int
         0-based DMD index.
 
     Returns
     -------
     ref_stack : ndarray or None
-        ``[channels, z, y, x]`` stack, or ``None`` if no REFERENCE file found.
+        [channels, z, y, x] stack, or None if no REFERENCE file found.
     channels : ndarray
         Channel indices for this DMD.
     ref_file : str or None
-        The REFERENCE file used, or ``None``.
-
-    Raises
-    ------
-    ValueError
-        If the requested DMD has no Path/DMD reference metadata group.
+        The REFERENCE file used, or None.
     """
     grp = _ref_stack_group(ref_stack_meta, dmd_ix)
     channels = np.asarray(grp["channels"]).reshape(-1)
@@ -145,12 +151,12 @@ def load_reference_stack(
 
 
 def default_psf(dilation: int) -> np.ndarray:
-    """Load a bundled default PSF template (``assets/psfs/dil-NN.tif``).
+    """Load a bundled default PSF template (assets/psfs/dil-NN.tif).
 
     Parameters
     ----------
     dilation : int
-        Dilation size selecting ``dil-{dilation:02d}.tif`` (e.g. ``17``).
+        Dilation size selecting dil-{dilation:02d}.tif (e.g. 17).
 
     Returns
     -------
@@ -166,8 +172,8 @@ def default_psf(dilation: int) -> np.ndarray:
 def load_psf(dilation: int, n_dmds: int) -> dict:
     """Load per-DMD PSFs from bundled assets, thresholded and cropped.
 
-    Each DMD uses the same ``dil-NN.tif`` template from
-    ``assets/psfs/``, center-padded to a common size when shapes differ.
+    Each DMD uses the same dil-NN.tif template from
+    assets/psfs/, center-padded to a common size when shapes differ.
 
     Parameters
     ----------
@@ -179,7 +185,7 @@ def load_psf(dilation: int, n_dmds: int) -> dict:
     Returns
     -------
     dict
-        ``{"DMD{N}": psf2d}`` thresholded/cropped PSFs.
+        {"DMD{N}": psf2d} thresholded/cropped PSFs.
     """
     psfs = [default_psf(dilation) for _ in range(n_dmds)]
     psf_combined = build_combined_psf(psfs)
@@ -191,6 +197,12 @@ def load_alignment_data_h5(path: Union[str, Path]) -> dict:
 
     Online shifts and frame indexes are unchanged. Negation allocates arrays
     and does not modify values owned by the raw reader.
+
+    Returns
+    -------
+    dict
+        The alignment data read from path, with motionDSr, motionDSc and
+        motionDSz negated (or None where absent).
     """
     data = read_alignment_data_h5(path)
     return {
@@ -203,7 +215,14 @@ def load_alignment_data_h5(path: Union[str, Path]) -> dict:
 
 
 def _resolve_fn_adata(fn_adata: np.ndarray, moco_save_dr: str) -> np.ndarray:
-    """Resolve alignment basenames, preserving empty entries and array rank."""
+    """Resolve alignment basenames, preserving empty entries and array rank.
+
+    Returns
+    -------
+    np.ndarray
+        Object array shaped (n_dmds, n_trials) of alignment-file paths joined onto
+        moco_save_dr; empty entries stay "".
+    """
     n_dmds, n_trials = fn_adata.shape
     out = np.empty((n_dmds, n_trials), dtype=object)
     for d in range(n_dmds):
@@ -217,9 +236,24 @@ def load_trial_table(path: Union[str, Path, TrialTable]) -> dict:
     """Prepare a structural band view from a path OR an already loaded table.
 
     Never reload a TrialTable. This does not probe files or read alignments;
-    callers retain control of ``compute_keep_trials`` and ``read_align_info``.
-    The view carries the original model as ``trial_table`` and its provenance
-    as ``source_path``; all historical flattened runtime keys are retained.
+    callers retain control of compute_keep_trials and read_align_info.
+    The view carries the original model as trial_table and its provenance
+    as source_path; all historical flattened runtime keys are retained.
+
+    Returns
+    -------
+    dict
+        The structural band view: trial_table, source_path, directory paths
+        (datadr, savedr, moco_save_dr, annotation_save_dr,
+        src_extr_save_dr), align_params, n_dmds, n_trials, the
+        filename, first_line, last_line and absolute fn_adata arrays, and
+        ref_stack.
+
+    Raises
+    ------
+    ValueError
+        If the table has no SLAP2 info or no motion_correction/fn_adata, i.e. it is not
+        a registered SLAP2 band trial table.
     """
     tt = path if isinstance(path, TrialTable) else TrialTable.from_h5(path)
     slap2 = tt.slap2_info
@@ -266,7 +300,14 @@ def compute_keep_trials(
     filename: np.ndarray,
     datadr: Union[str, Path],
 ) -> np.ndarray:
-    """Keep trials only when both alignment and raw source files exist."""
+    """Keep trials only when both alignment and raw source files exist.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array shaped (n_dmds, n_trials), True where both the alignment
+        file and the raw source file exist.
+    """
     fn_adata_abs = np.atleast_2d(np.asarray(fn_adata_abs, dtype=object))
     filename = np.atleast_2d(np.asarray(filename, dtype=object))
     n_dmds, n_trials = fn_adata_abs.shape
@@ -291,7 +332,15 @@ def read_align_info(
     keep_trials: np.ndarray,
     n_dmds: int,
 ) -> tuple:
-    """Read first-kept-trial alignHz per DMD and the last channel count."""
+    """Read first-kept-trial alignHz per DMD and the last channel count.
+
+    Returns
+    -------
+    align_hz : dict
+        {"DMD{N}": alignHz} from the first kept trial of each DMD that has one.
+    num_channels : int or None
+        numChannels from the last DMD with a kept trial, or None if no trial is kept.
+    """
     fn_adata_abs = np.atleast_2d(np.asarray(fn_adata_abs, dtype=object))
     keep_trials = np.atleast_2d(np.asarray(keep_trials))
     align_hz = {}

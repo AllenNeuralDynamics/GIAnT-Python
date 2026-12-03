@@ -1,15 +1,15 @@
 """Undoing SLAP2's online motion correction line by line (compensateOnline).
 
 The online correction moves the DMD pattern by integer offsets recorded in
-each line's header. GIAnT-MATLAB (``getLineOnlineOffsets``,
-``frameOnlineOffsets``, ``slap2FrameSums`` with ``CompensateOnline``) undoes
+each line's header. GIAnT-MATLAB (getLineOnlineOffsets,
+frameOnlineOffsets, slap2FrameSums with CompensateOnline) undoes
 it within each frame: every sample is moved by its line's offset minus the
 frame's own offset (rows follow y, columns follow x), so a frame spanning an
 x/y switch is not blurred, and the frame stays in the DMD coordinates of the
 uncompensated frame.
 
-A new y reaches the DMD before the header records it: ``y_lead[0]`` lines
-earlier when x does not change on the same line, ``y_lead[1]`` lines when it
+A new y reaches the DMD before the header records it: y_lead[0] lines
+earlier when x does not change on the same line, y_lead[1] lines when it
 does, but never before the previous x/y switch.
 """
 
@@ -29,7 +29,13 @@ MAPPING = np.array([[0.0, 1.0], [1.0, 0.0]])
 
 
 def _mround(x: ArrayLike) -> np.ndarray:
-    """Round half away from zero (MATLAB ``round``)."""
+    """Round half away from zero (MATLAB round).
+
+    Returns
+    -------
+    np.ndarray
+        Float64 array of the rounded values, same shape as x.
+    """
     x = np.asarray(x, dtype=np.float64)
     return np.sign(x) * np.floor(np.abs(x) + 0.5)
 
@@ -41,19 +47,19 @@ class LineOffsets:
     Attributes
     ----------
     x, y : ndarray of int
-        Header ``xOffset_pix`` / ``yOffset_pix`` of each line (index
-        ``line - 1``). Lines outside ``lines_read`` repeat the first or last
+        Header xOffset_pix / yOffset_pix of each line (index
+        line - 1). Lines outside lines_read repeat the first or last
         value read, as in MATLAB.
     y_eff : ndarray of int
         y on the DMD while each line was acquired.
     median_xy : ndarray of float
-        Rounded median ``[x, y]`` over the lines read (MATLAB medianXY).
+        Rounded median [x, y] over the lines read (MATLAB medianXY).
     switch_lines : ndarray of int
         One-based lines whose x or y differs from the previous line's.
     lines_read : (int, int)
         First and last line whose header was read.
     y_lead : (int, int)
-        Lead of y switches used for ``y_eff``.
+        Lead of y switches used for y_eff.
     """
 
     x: np.ndarray
@@ -71,7 +77,7 @@ def dmd_y(
     switch_lines: np.ndarray,
     lead: Tuple[int, int] = Y_LEAD,
 ) -> np.ndarray:
-    """Y on the DMD: each change of the header y applied ``lead`` earlier.
+    """Y on the DMD: each change of the header y applied lead earlier.
 
     Parameters
     ----------
@@ -85,7 +91,7 @@ def dmd_y(
     Returns
     -------
     ndarray
-        ``yEff`` as GIAnT-MATLAB's ``dmdY`` computes it.
+        yEff as GIAnT-MATLAB's dmdY computes it.
     """
     y_eff = y.copy()
     y_sw = np.flatnonzero(np.diff(y) != 0) + 1  # zero-based switch lines
@@ -101,7 +107,7 @@ def dmd_y(
 def line_offsets(
     layout: RasterLayout, lines: Tuple[int, int], lead: Tuple[int, int] = Y_LEAD
 ) -> LineOffsets:
-    """Read the headers covering ``lines`` (``getLineOnlineOffsets``).
+    """Read the headers covering lines (getLineOnlineOffsets).
 
     Parameters
     ----------
@@ -116,7 +122,12 @@ def line_offsets(
     -------
     LineOffsets
         Offsets of every line of the recording, exact within the cycles
-        covering ``lines`` widened by ``max(lead) + 1`` lines.
+        covering lines widened by max(lead) + 1 lines.
+
+    Raises
+    ------
+    ValueError
+        If lines are outside the recording.
     """
     p = layout.lines_per_cycle
     n_c = layout.num_cycles
@@ -147,7 +158,7 @@ def line_offsets(
 def frame_offsets(
     offsets: LineOffsets, times: ArrayLike, dt: int, lines_per_cycle: int
 ) -> np.ndarray:
-    """Compute the offset each frame mostly saw (``frameOnlineOffsets``).
+    """Compute the offset each frame mostly saw (frameOnlineOffsets).
 
     Parameters
     ----------
@@ -158,12 +169,12 @@ def frame_offsets(
     dt : int
         Kernel time constant in lines.
     lines_per_cycle : int
-        ``P``; the kernel reaches ``max(3 dt, P)`` lines.
+        P; the kernel reaches max(3 dt, P) lines.
 
     Returns
     -------
     ndarray of int
-        ``(frames, 2)`` [x, y]: kernel-weighted means of ``x`` and ``y_eff``
+        (frames, 2) [x, y]: kernel-weighted means of x and y_eff
         over each frame's lines, rounded.
     """
     times = np.asarray(times, dtype=np.int64).ravel()
@@ -180,21 +191,21 @@ def frame_offsets(
 def line_shifts(
     offsets: LineOffsets, lines: np.ndarray, refs: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Row and column displacement of samples on ``lines`` for each frame.
+    """Row and column displacement of samples on lines for each frame.
 
     Parameters
     ----------
     offsets : LineOffsets
         Line offsets.
     lines : ndarray of int
-        ``(frames, ...)`` one-based lines (any trailing shape).
+        (frames, ...) one-based lines (any trailing shape).
     refs : ndarray of int
-        ``(frames, 2)`` frame reference offsets [x, y].
+        (frames, 2) frame reference offsets [x, y].
 
     Returns
     -------
     dr, dc : ndarray of int
-        ``MAPPING @ [x - ref_x; y_eff - ref_y]``: rows follow y, columns x.
+        MAPPING @ [x - ref_x; y_eff - ref_y]: rows follow y, columns x.
     """
     extra = (1,) * (lines.ndim - 1)
     idx = np.clip(lines, 1, offsets.x.size) - 1
@@ -204,19 +215,19 @@ def line_shifts(
 
 
 def compensation_record(offsets: LineOffsets, refs: np.ndarray) -> dict:
-    """Build the ``slap2/onlineCompensation`` group of the alignment file.
+    """Build the slap2/onlineCompensation group of the alignment file.
 
     Parameters
     ----------
     offsets : LineOffsets
-        Line offsets (gives ``refOffset`` and ``yLead``).
+        Line offsets (gives refOffset and yLead).
     refs : ndarray of int
-        ``(frames, 2)`` reference offsets [x, y] of the DS frames.
+        (frames, 2) reference offsets [x, y] of the DS frames.
 
     Returns
     -------
     dict
-        Fields as MATLAB's ``compensationRecord`` saves them.
+        Fields as MATLAB's compensationRecord saves them.
     """
     return {
         "enabled": np.int8(1),

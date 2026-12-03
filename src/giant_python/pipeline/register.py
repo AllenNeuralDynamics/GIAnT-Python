@@ -1,9 +1,9 @@
 """Register every trial of a SLAP2 raster trial table (MultiRoiRegistration).
 
-Outputs go to ``<savedr>/motion_correction`` with GIAnT-MATLAB's names, and
-the registration fields of the trial table's ``motion_correction`` group are
-replaced in place (other groups and other ``motion_correction`` entries are
-kept), as ``MultiRoiRegistration.m`` does. The table must be MATLAB-written
+Outputs go to <savedr>/motion_correction with GIAnT-MATLAB's names, and
+the registration fields of the trial table's motion_correction group are
+replaced in place (other groups and other motion_correction entries are
+kept), as MultiRoiRegistration.m does. The table must be MATLAB-written
 (column-major).
 
 A request is validated before anything is written: the table's layout, the
@@ -11,8 +11,8 @@ device, and every recording that will be registered. A rejected request
 leaves the outputs and the table as they were.
 
 Cells of a ragged table without a recording (empty filename) are skipped:
-their output names stay empty and they are marked ``registration_failed``,
-as SILo's ``verifyFiles`` treats missing trials. (MATLAB's
+their output names stay empty and they are marked registration_failed,
+as SILo's verifyFiles treats missing trials. (MATLAB's
 MultiRoiRegistration does not skip them; their missing data file aborts the
 whole run.)
 """
@@ -44,12 +44,18 @@ log = logging.getLogger(__name__)
 
 
 def _now() -> str:
-    """Local time as MATLAB's ``yyyy-MM-dd'T'HH:mm:ss.SSSZZZZZ``."""
+    """Local time as MATLAB's yyyy-MM-dd'T'HH:mm:ss.SSSZZZZZ.
+
+    Returns
+    -------
+    str
+        The current local time as an ISO 8601 string with millisecond precision and UTC offset.
+    """
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 def recorded_cells(filenames: ArrayLike) -> np.ndarray:
-    """Which cells of a trial table's ``filename`` grid name a recording.
+    """Which cells of a trial table's filename grid name a recording.
 
     Parameters
     ----------
@@ -63,7 +69,13 @@ def recorded_cells(filenames: ArrayLike) -> np.ndarray:
     """
 
     def named(x: object) -> bool:
-        """Whether a cell holds a filename."""
+        """Whether a cell holds a filename.
+
+        Returns
+        -------
+        bool
+            True when the cell is neither None, NaN nor blank.
+        """
         if x is None or (isinstance(x, float) and np.isnan(x)):
             return False
         return bool(str(x).strip())
@@ -84,13 +96,13 @@ def output_names(
     trial, dmd : int
         One-based trial and DMD indices.
     params : MultiRoiRegistrationParams
-        Selects ``.tif`` or ``.h5`` and the rate in the name.
+        Selects .tif or .h5 and the rate in the name.
 
     Returns
     -------
     tuple of str
-        ``E<epoch>T<trial>DMD<dmd>_REGISTERED_DOWNSAMPLED-<hz>Hz.tif`` (or
-        ``.h5``) and ``E<epoch>T<trial>DMD<dmd>_ALIGNMENTDATA.h5``.
+        E<epoch>T<trial>DMD<dmd>_REGISTERED_DOWNSAMPLED-<hz>Hz.tif (or
+        .h5) and E<epoch>T<trial>DMD<dmd>_ALIGNMENTDATA.h5.
     """
     stem = f"E{int(round(epoch))}T{trial}DMD{dmd}"
     ext = ".tif" if params.save_tif else ".h5"
@@ -102,7 +114,14 @@ def output_names(
 
 
 def _register_job(job: dict) -> dict:
-    """Register one trial; failures are logged and reported, not raised."""
+    """Register one trial; failures are logged and reported, not raised.
+
+    Returns
+    -------
+    dict
+        failed (whether the registration failed) and error (repr of the
+        exception, or None when it did not raise).
+    """
     import torch
 
     from ..registration.multiroi import register_trial
@@ -130,7 +149,7 @@ def _reusable(movie: Path, adata: Path, settings: dict) -> Optional[bool]:
     """Whether a trial's existing outputs can be kept, and their status.
 
     Outputs are kept only if their alignment file records the requested
-    settings, so that ``align_params`` describes every output in the
+    settings, so that align_params describes every output in the
     table. Outputs made with other settings, or that do not record theirs
     (e.g. MATLAB's), are registered again.
 
@@ -145,7 +164,7 @@ def _reusable(movie: Path, adata: Path, settings: dict) -> Optional[bool]:
     Returns
     -------
     bool or None
-        The alignment file's ``registrationFailed`` if the outputs can be
+        The alignment file's registrationFailed if the outputs can be
         kept; otherwise None (register the trial again).
     """
     from ..registration.outputs import SETTINGS_ATTR
@@ -189,7 +208,13 @@ def _record(
 
 
 def _check_column_major(f: h5py.File) -> None:
-    """Reject trial tables that are not MATLAB-written (column-major)."""
+    """Reject trial tables that are not MATLAB-written (column-major).
+
+    Raises
+    ------
+    ValueError
+        If the file is flagged as row-major.
+    """
     flag = f.get("row_major")
     if flag is not None and int(np.asarray(flag[()]).ravel()[0]) != 0:
         raise ValueError("only MATLAB-written (column-major) trial tables can be updated")
@@ -199,6 +224,12 @@ def _check_recordings(jobs: list) -> None:
     """Reject the request if a recording to register is not supported.
 
     Each data file is checked once, before anything is written.
+
+    Raises
+    ------
+    ValueError
+        If any recording fails its check (an OSError or ValueError from it), listing
+        each failure.
     """
     from ..registration.multiroi import check_recording
 
@@ -239,7 +270,7 @@ def _stage(grp: h5py.Group, fields: dict) -> dict:
 
 
 def _update_trial_table(path: Path, fields: dict, group: str = "motion_correction") -> None:
-    """Replace ``fields`` in one of the table's groups.
+    """Replace fields in one of the table's groups.
 
     Other entries of the group (and their attributes) are left as they
     are. Every new value is first written under a staged name; old values
@@ -264,29 +295,29 @@ def register_multiroi(
     execution: ExecutionInput = None,
     stats: bool = True,
 ) -> dict:
-    """Register all trials of a trial table (``MultiRoiRegistration``).
+    """Register all trials of a trial table (MultiRoiRegistration).
 
     Parameters
     ----------
     trial_table : str or Path
-        A MATLAB-written ``trial_table.h5``; it is updated in place.
+        A MATLAB-written trial_table.h5; it is updated in place.
     params : MultiRoiRegistrationParams, dict or None
         Scientific settings.
     execution : ExecutionOptions, dict or None
-        ``device`` selects CPU or CUDA. On the CPU, up to ``max_workers``
+        device selects CPU or CUDA. On the CPU, up to max_workers
         trials run in parallel processes; on CUDA, trials run one at a time.
-        ``max_trials`` is ignored.
+        max_trials is ignored.
     stats : bool
         Also write each registered trial's summary statistics
-        (``<stem>_REGSTATS-<hz>Hz.h5`` next to its movie, see
+        (<stem>_REGSTATS-<hz>Hz.h5 next to its movie, see
         :mod:`giant_python.registration.stats`). Trials whose outputs are
-        kept are not changed; ``giant reg-stats`` adds their statistics.
+        kept are not changed; giant reg-stats adds their statistics.
 
     Returns
     -------
     dict
-        The ``motion_correction`` fields written: ``fn_reg_ds``,
-        ``fn_adata``, ``registration_failed`` and ``align_params``. Trials
+        The motion_correction fields written: fn_reg_ds,
+        fn_adata, registration_failed and align_params. Trials
         whose registration raised, and cells without a recording, are
         failed and have empty filenames.
 
@@ -294,7 +325,7 @@ def register_multiroi(
     ------
     ValueError
         Before anything is written, for a row-major trial table, one
-        without ``slap2_info``, an unavailable device, or a recording to
+        without slap2_info, an unavailable device, or a recording to
         register that is not supported (or cannot be read).
     """
     from ..registration.multiroi import resolve_device

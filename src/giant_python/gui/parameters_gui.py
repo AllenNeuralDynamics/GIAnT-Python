@@ -39,6 +39,12 @@ def run_parameter_gui(
 
     Retains the original form and natural-log sparse-factor control. Toolkit
     code is imported only when this function is actually invoked.
+
+    Returns
+    -------
+    tuple[BandSiloParams, ExecutionOptions, AnnotationOptions] or None
+        The edited band parameters, execution options and annotation options (new instances,
+        the inputs are not mutated), or None if the dialog was closed without confirming.
     """
     import tkinter as tk
     from tkinter import messagebox, ttk

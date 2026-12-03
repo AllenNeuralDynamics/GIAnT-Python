@@ -1,26 +1,26 @@
 """Event statistics of a SILo run, for simulations matched to a recording.
 
-Written by ``giant export-f0 --event-stats`` as ``event_statistics.json``
+Written by giant export-f0 --event-stats as event_statistics.json
 next to the trial files. Per path:
 
 * per source: position (canvas), footprint width, SNR, kinetics score, its
   noise, the number of events and the rate per minute of kept 200 Hz frames,
-  the event sizes (the peak of ``dF_denoised`` in each event) in SILo's raw
-  units and as dF/F (over ``F0`` at the peak), as quantiles, and the rates at
-  other thresholds (``ratesPerMin``: 3, 4, 5, 6 and 8 SDs);
+  the event sizes (the peak of dF_denoised in each event) in SILo's raw
+  units and as dF/F (over F0 at the peak), as quantiles, and the rates at
+  other thresholds (ratesPerMin: 3, 4, 5, 6 and 8 SDs);
 * synchrony: for each event, whether another source has an onset within
-  ``sync_frames`` 200 Hz frames, against the share expected if sources were
+  sync_frames 200 Hz frames, against the share expected if sources were
   independent (each source's own rate);
-* SILo's kinetics constants (``tau_s``, ``tau2_s``) and frame rate.
+* SILo's kinetics constants (tau_s, tau2_s) and frame rate.
 
-An event is a run of kept 200 Hz frames where ``dF_denoised`` exceeds ``k``
-times the source's noise (the robust SD of ``dF_ls - dF_denoised``), with
-``k`` 6 by default. SILo's ``events`` trace also holds the many small events
-it fits to noise, and ``dF_denoised`` crosses lower thresholds often without
+An event is a run of kept 200 Hz frames where dF_denoised exceeds k
+times the source's noise (the robust SD of dF_ls - dF_denoised), with
+k 6 by default. SILo's events trace also holds the many small events
+it fits to noise, and dF_denoised crosses lower thresholds often without
 activity: on the GFP control 847983 (every kept source false) the median
 false rate is 62 per minute at 3 SDs (the activity mask's threshold, where
 masking noise costs little), 15 at 4, 3 at 5, 0.6 at 6 and 0 at 8. Events
-smaller than ``k`` SDs are not counted: the rates and sizes describe the
+smaller than k SDs are not counted: the rates and sizes describe the
 events above the detection limit. Sizes are in SILo's raw units: photons need
 the session's gain (the registration statistics' photon model), which this
 record does not assume.
@@ -43,9 +43,16 @@ RATE_KS = (3.0, 4.0, 5.0, 6.0, 8.0)
 
 
 def events(den: np.ndarray, threshold: float, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Find the runs of kept frames where ``den`` exceeds ``threshold``.
+    """Find the runs of kept frames where den exceeds threshold.
 
-    Return them as ``(starts, ends)`` (end exclusive).
+    Return them as (starts, ends) (end exclusive).
+
+    Returns
+    -------
+    starts : np.ndarray
+        Frame index at which each run starts.
+    ends : np.ndarray
+        Frame index at which each run ends (exclusive).
     """
     on = np.isfinite(den) & (den > threshold) & keep
     if not on.any():
@@ -57,9 +64,16 @@ def events(den: np.ndarray, threshold: float, keep: np.ndarray) -> tuple[np.ndar
 def event_sizes(
     den: np.ndarray, f0: np.ndarray, starts: np.ndarray, ends: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Peak of ``dF_denoised`` in each event, raw and as dF/F.
+    """Peak of dF_denoised in each event, raw and as dF/F.
 
-    The dF/F size is the peak over ``F0`` at the peak.
+    The dF/F size is the peak over F0 at the peak.
+
+    Returns
+    -------
+    raw : np.ndarray
+        Peak of den in each event.
+    dff : np.ndarray
+        Peak over F0 at the peak, for the events whose F0 there is finite and positive.
     """
     raw, dff = [], []
     for a, b in zip(starts, ends):
@@ -71,14 +85,27 @@ def event_sizes(
 
 
 def _median(x: np.ndarray) -> float | None:
-    """Median of the finite values (None without any)."""
+    """Median of the finite values (None without any).
+
+    Returns
+    -------
+    float | None
+        Median of the finite values of x, or None when there are none.
+    """
     x = np.asarray(x, np.float64)
     x = x[np.isfinite(x)]
     return float(np.median(x)) if x.size else None
 
 
 def _quantiles(x: np.ndarray) -> dict:
-    """Quantiles and mean of a sample (empty: None)."""
+    """Quantiles and mean of a sample (empty: None).
+
+    Returns
+    -------
+    dict
+        Finite-value quantiles keyed q10, q25, q50, q75 and q90, plus
+        mean; None when the sample has no finite values.
+    """
     x = x[np.isfinite(x)]
     if x.size == 0:
         return None
@@ -88,14 +115,21 @@ def _quantiles(x: np.ndarray) -> dict:
 
 
 def synchrony(trials: list, window: int) -> dict[str, float | int | None]:
-    """Share of events with another source's onset within ``window`` frames.
+    """Share of events with another source's onset within window frames.
 
     Onsets count within the same trial, observed and expected for independent
     sources, both over the partners observed at the event: a source with
     no trace there can neither coincide nor count towards chance.
-    ``trials``: per trial, ``(starts, observed)`` with each source's onset
+    trials: per trial, (starts, observed) with each source's onset
     frames (local to the trial) and its observed frames (bool, kept frames
     with a finite trace).
+
+    Returns
+    -------
+    dict[str, float | int | None]
+        observed (share of events with a coinciding partner onset), expected (the share
+        expected by chance for independent sources) and events (the number of events
+        counted); observed and expected are None when no event could be counted.
     """
     hits, tot, expect = 0, 0, 0.0
     w = 2 * int(window) + 1
@@ -132,12 +166,20 @@ def synchrony(trials: list, window: int) -> dict[str, float | int | None]:
 
 
 def path_statistics(run: SiloRun, d: int, sync_frames: int = 2, k: float = EVENT_K) -> dict:
-    """Event statistics of path ``d`` (one-based) of a SILo run.
+    """Event statistics of path d (one-based) of a SILo run.
 
-    The run is a :class:`~giant_python.viewer.run.SiloRun`; events cross ``k``
+    The run is a :class:`~giant_python.viewer.run.SiloRun`; events cross k
     noise SDs. Events, peaks and synchrony stay within each trial (the traces are
     concatenated trials), and each source's exposure is its kept frames with
     a finite trace.
+
+    Returns
+    -------
+    dict
+        Path-level fields (path, analyzeHz, tau_s, tau2_s, thresholdSD,
+        keptMinutes, synchronyFrames, synchrony) and sources, one entry per
+        source with its position, noise, observed minutes, event count and rates, and size
+        quantiles. unavailable gives the reason when the run has no dF_denoised traces.
     """
     p = run.path(d)
     hz = float(run.param("analyzeHz", 200.0) or 200.0)
@@ -211,7 +253,13 @@ def path_statistics(run: SiloRun, d: int, sync_frames: int = 2, k: float = EVENT
             continue
 
         def rate(c: float | np.integer) -> float | None:
-            """Events per observed minute (None without observed time)."""
+            """Events per observed minute (None without observed time).
+
+            Returns
+            -------
+            float | None
+                c divided by the observed minutes, or None when there are none.
+            """
             return float(c / minutes) if minutes > 0 else None
 
         out["sources"].append({

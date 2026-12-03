@@ -1,16 +1,16 @@
-"""Register one SLAP2 raster trial (``alignAsync`` of MultiRoiRegistration).
+"""Register one SLAP2 raster trial (alignAsync of MultiRoiRegistration).
 
 The trial's frames are registered sequentially, as in GIAnT-MATLAB: each DS
 frame is matched to the mean of the initial and running templates, starting
 from the previous frame's rounded motion with a search radius of
 ``max(|init|, clip_shift)``; its registered image is then added to the
-running template. With ``compensate_online``, frames are formed with the
+running template. With compensate_online, frames are formed with the
 online motion correction undone line by line (see :mod:`.compensation`).
 
 Frames without valid samples (e.g. before a late recording start) are
 missing frames: they get NaN motion and an all-NaN movie frame and are not
 matched, so they change neither the template nor the next frame's start,
-nor ``registrationFailed``. MATLAB gives them an arbitrary finite motion
+nor registrationFailed. MATLAB gives them an arbitrary finite motion
 (the edge of the search range); their registered images are NaN there too.
 """
 
@@ -55,14 +55,26 @@ log = logging.getLogger(__name__)
 
 
 def matlab_colon(a: float, d: float, b: float) -> np.ndarray:
-    """``a:d:b`` as MATLAB computes it, symmetrically from both ends."""
+    """a:d:b as MATLAB computes it, symmetrically from both ends.
+
+    Returns
+    -------
+    np.ndarray
+        The values from a in steps of d up to b.
+    """
     n = int(np.floor((b - a) / d + 1e-10))
     k = np.arange(n + 1)
     return np.where(k <= n / 2, a + k * d, (a + n * d) - (n - k) * d)
 
 
 def matlab_linspace(a: float, b: float, n: int) -> np.ndarray:
-    """``linspace(a, b, n)`` with exact end points."""
+    """linspace(a, b, n) with exact end points.
+
+    Returns
+    -------
+    np.ndarray
+        n evenly spaced values from a to b.
+    """
     y = a + np.arange(n) * ((b - a) / (n - 1))
     y[0], y[-1] = a, b
     return y
@@ -83,7 +95,7 @@ class TrialRegistration:
     registration_failed : bool
         Whether the motion's standard deviation exceeded 1.5 pixels.
     growth : GrowthQC or None
-        How each frame was registered, with ``schedule='grow'``.
+        How each frame was registered, with schedule='grow'.
     timings : dict
         Wall time in seconds of each phase.
     """
@@ -107,7 +119,7 @@ class Timer:
         self._last = time.perf_counter()
 
     def mark(self, name: str) -> None:
-        """Record the time since the previous mark under ``name``."""
+        """Record the time since the previous mark under name."""
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         now = time.perf_counter()
@@ -116,7 +128,12 @@ class Timer:
 
 
 def resolve_device(device: str) -> torch.device:
-    """``'auto'`` selects CUDA when available, else the CPU.
+    """'auto' selects CUDA when available, else the CPU.
+
+    Returns
+    -------
+    torch.device
+        The device to compute on.
 
     Raises
     ------
@@ -170,8 +187,8 @@ def frame_times(
     Returns
     -------
     init, ds : ndarray of int
-        ``round(linspace(first, last, n_init + 2))`` without its ends, and
-        ``ceil(first:dt:last)``.
+        round(linspace(first, last, n_init + 2)) without its ends, and
+        ceil(first:dt:last).
     """
     init = matlab_round(matlab_linspace(first_line, last_line, n_init + 2))
     ds = np.ceil(matlab_colon(first_line, dt, last_line))
@@ -184,7 +201,7 @@ def build_template(
     params: MultiRoiRegistrationParams,
     dtype: torch.dtype,
 ) -> tuple[TemplateState, ConsensusResult]:
-    """Build the initial template from the ``init`` frames of a source.
+    """Build the initial template from the init frames of a source.
 
     Returns
     -------
@@ -242,12 +259,12 @@ class OutputSink:
     device : torch.device
         Where the mean images accumulate.
     movie_deflate, var_deflate : int
-        Deflate levels of an HDF5 movie and of ``varFacDS`` (0: none).
+        Deflate levels of an HDF5 movie and of varFacDS (0: none).
     stats : StatsWorker, optional
         Accumulates the trial's summary statistics (:mod:`.stats`) from
         the frames as they are written (on a GPU, on a thread of its own).
     stats_path : Path, optional
-        The trial's statistics file. Written with the movie when ``stats``
+        The trial's statistics file. Written with the movie when stats
         is given; otherwise an existing one is removed on publishing (it
         would describe an earlier registration).
     """
@@ -288,7 +305,7 @@ class OutputSink:
             raise
 
     def add_missing(self, k: int) -> None:
-        """Record frame ``k`` as missing: all-NaN pages and variance."""
+        """Record frame k as missing: all-NaN pages and variance."""
         blank = torch.full(self.sum.shape[1:], float("nan"), device=self.sum.device)
         nan = float("nan")
         self.add(k, [blank] * self.sum.shape[0], blank, (nan, nan))
@@ -300,10 +317,15 @@ class OutputSink:
         var_factor: torch.Tensor,
         motion: tuple[float, float] | np.ndarray | None = None,
     ) -> torch.Tensor:
-        """Record frame ``k``'s registered channels; return their sum.
+        """Record frame k's registered channels; return their sum.
 
-        ``motion`` (row, column) is the frame's motion, which the summary
+        motion (row, column) is the frame's motion, which the summary
         statistics need.
+
+        Returns
+        -------
+        torch.Tensor
+            The sum of the frame's registered channels.
         """
         self.adata.write_var_factor(k, var_factor.cpu().numpy())
         total = None
@@ -326,7 +348,13 @@ class OutputSink:
         return 0.0 if self.stats is None else self.stats.seconds
 
     def mean_image(self) -> np.ndarray:
-        """Per-channel mean of the registered frames (meanIM)."""
+        """Per-channel mean of the registered frames (meanIM).
+
+        Returns
+        -------
+        np.ndarray
+            The mean image of each channel, NaN where no frame had data.
+        """
         mean = self.sum / torch.clamp(self.count, min=1)
         return mean.masked_fill(self.count < 1, float("nan")).cpu().numpy()
 
@@ -415,6 +443,12 @@ def register_sequential(
     -------
     motion_r, motion_c, peak : ndarray
         Per-frame motion and peak correlation.
+
+    Raises
+    ------
+    RegistrationError
+        If the computed motion of a frame with a defined peak correlation
+        contains NaN.
     """
     m = int(params.maxshift)
     window = source.window
@@ -518,14 +552,19 @@ def register_grow(
 
 
 def motion_failed(motion_r: np.ndarray, motion_c: np.ndarray) -> bool:
-    """``registrationFailed``: motion SD above 1.5 pixels on either axis.
+    """registrationFailed: motion SD above 1.5 pixels on either axis.
 
     Missing frames (NaN motion) are left out. A trial of several frames
     with fewer than two of them with motion counts as failed, so that SILo
-    skips it: it interpolates the motion with ``interp1``, which needs two
+    skips it: it interpolates the motion with interp1, which needs two
     finite samples (it uses a one-frame trial's motion as a constant). This
     includes a trial in which no frame has samples, which MATLAB's drifting
     search-edge motion fails too.
+
+    Returns
+    -------
+    bool
+        True when the registration counts as failed.
     """
     ok = np.isfinite(motion_r) & np.isfinite(motion_c)
     if ok.sum() < min(2, ok.size):
@@ -543,7 +582,14 @@ def alignment_fields(
     params: MultiRoiRegistrationParams,
     failed: bool,
 ) -> dict:
-    """Build the ALIGNMENTDATA struct, as MultiRoiRegistration saves it."""
+    """Build the ALIGNMENTDATA struct, as MultiRoiRegistration saves it.
+
+    Returns
+    -------
+    dict
+        The alignment data fields (meanIM, DSframes, motionDSr, motionDSc,
+        registrationFailed, slap2, ...) by their MATLAB names.
+    """
     m = int(params.maxshift)
     window = source.window
     h, w = window.shape
@@ -590,9 +636,9 @@ def open_trial(
 ) -> tuple[RasterLayout, FrameFormer, np.ndarray, np.ndarray, int]:
     """Read a trial's samples and frame times.
 
-    ``mask_unlit`` (default) marks the samples taken behind the DMD curtain
+    mask_unlit (default) marks the samples taken behind the DMD curtain
     invalid (see :func:`giant_python.io.slap2_raster.unlit_samples`), as
-    registration does since ``slap2/unlitMasked``; False keeps them, as in
+    registration does since slap2/unlitMasked; False keeps them, as in
     registrations made before.
 
     Returns
@@ -629,6 +675,11 @@ def trial_stats(
     On a GPU their accumulator is set up on a thread of its own while the
     template is built, and then takes the registered frames there. A
     failure is logged and registration goes on without statistics.
+
+    Returns
+    -------
+    StatsWorker or None
+        The statistics worker, or None when it could not be started.
     """
     from .stats import new_accumulator
 
@@ -654,8 +705,17 @@ def _template_and_sink(
 ) -> tuple[TemplateState, ConsensusResult, OutputSink]:
     """Start the statistics, build the template and open the outputs.
 
-    The statistics are started if ``stats``; the outputs are ``paths`` (movie,
+    The statistics are started if stats; the outputs are paths (movie,
     alignment file). The statistics are given up if either fails.
+
+    Returns
+    -------
+    state : TemplateState
+        The initial template and its sums.
+    cons : ConsensusResult
+        The pairwise matching that chose its frames.
+    sink : OutputSink
+        The opened outputs.
     """
     layout = source.former.layout
     m = int(params.maxshift)
@@ -695,16 +755,16 @@ def register_trial(
     dtype: torch.dtype = torch.float32,
     stats: bool = True,
 ) -> TrialRegistration:
-    """Register the lines ``first_line .. last_line`` of a recording.
+    """Register the lines first_line .. last_line of a recording.
 
     Parameters
     ----------
     dat_path : str or Path
-        The trial's ``.dat`` file.
+        The trial's .dat file.
     first_line, last_line : float
         One-based line range of the trial. Kept fractional, as in MATLAB:
-        trial tables of continuous recordings cut trials at ``linspace``
-        edges, and the frame times are ``ceil(first:dt:last)``.
+        trial tables of continuous recordings cut trials at linspace
+        edges, and the frame times are ceil(first:dt:last).
     movie_path, adata_path : str or Path
         Destinations of the registered movie and the alignment data.
     params : MultiRoiRegistrationParams, optional
@@ -715,7 +775,7 @@ def register_trial(
         Precision of the correlation sums.
     stats : bool
         Also compute the trial's summary statistics (:mod:`.stats`) while
-        the movie is written, into ``<stem>_REGSTATS-<hz>Hz.h5`` next to
+        the movie is written, into <stem>_REGSTATS-<hz>Hz.h5 next to
         it (:func:`.stats.stats_path`). Without, an existing statistics
         file of the trial is removed.
 
@@ -723,12 +783,6 @@ def register_trial(
     -------
     TrialRegistration
         Motion and quality of the trial.
-
-    Raises
-    ------
-    ValueError
-        For recordings with more than one fast-z plane or channel counts
-        other than 1 or 2.
     """
     if params is None:
         params = MultiRoiRegistrationParams()

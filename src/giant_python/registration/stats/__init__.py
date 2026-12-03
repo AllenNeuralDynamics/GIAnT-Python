@@ -1,8 +1,8 @@
 """Per-trial summary statistics of a registered SLAP2 movie.
 
 Computed from the registered movie alone, relative to photon noise, for the
-F0 network's next version (``slap2-F0-network``, plan
-``slap2-F0-network_next-version-plan.md``): single-frame moments and the
+F0 network's next version (slap2-F0-network, plan
+slap2-F0-network_next-version-plan.md): single-frame moments and the
 share of zeros, the variance of 64-frame block means (slow), the second
 and third moments of the frame minus its 65-frame running mean (fast), and
 the top three shared modes of the binned movie (SVD). Every moment comes
@@ -11,8 +11,8 @@ samples' gain and from frame formation and registration, so that the
 normalised maps read 0 for photon noise at any brightness.
 
 Registration computes them while it writes the movie
-(:mod:`..multiroi`); ``giant reg-stats`` computes the same maps for movies
-registered earlier, MATLAB's included. See ``docs/source/reg_stats.rst``.
+(:mod:`..multiroi`); giant reg-stats computes the same maps for movies
+registered earlier, MATLAB's included. See docs/source/reg_stats.rst.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def new_accumulator(
     ds : array_like of int
         Frame times of the registered frames.
     margin : int
-        ``maxshift`` (padding of the registered grid).
+        maxshift (padding of the registered grid).
     n_channels : int
         Channels.
 

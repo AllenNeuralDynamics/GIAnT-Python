@@ -1,31 +1,31 @@
 """Which raw samples enter each registered pixel, and with what weight.
 
 A registered frame is linear in the raw samples. Frame formation gives raw
-pixel ``k`` at frame ``t`` the weighted mean ``sum_s w_s(t) x_s / F1_k(t)``
+pixel k at frame t the weighted mean sum_s w_s(t) x_s / F1_k(t)
 of its samples, with exp-kernel weights ``w_s(t) = exp(-|t - l_s| / dt)``
-for samples within ``max(3 dt, P)`` lines (:mod:`..frames`). Registration
-resamples it by a rigid shift with bilinear coefficients ``c_t(a, b)`` on
+for samples within max(3 dt, P) lines (:mod:`..frames`). Registration
+resamples it by a rigid shift with bilinear coefficients c_t(a, b) on
 the four raw pixels around each output pixel, weighted by their summed
 weights (:mod:`..interpolation`):
 
     X_t(p) = sum_ab c_t(ab) sum_{s in k_ab} w_s(t) x_s / D_t(p),
     D_t(p) = sum_ab c_t(ab) F1_{k_ab}(t) = 1 / varFacDS.
 
-So ``X_t(p) = sum_s a_ts x_s`` with ``a_ts = c_t(ab) w_s(t) / D_t(p)``.
-Under photon noise (:mod:`.gain`) and a pixel brightness ``mu`` that is the
-same for those samples, ``Cov(X_t, X_u) = g2 mu A2(t, u)`` and the third
-cross-cumulant is ``g3 mu A3(t, t, u)``, where
+So X_t(p) = sum_s a_ts x_s with a_ts = c_t(ab) w_s(t) / D_t(p).
+Under photon noise (:mod:`.gain`) and a pixel brightness mu that is the
+same for those samples, Cov(X_t, X_u) = g2 mu A2(t, u) and the third
+cross-cumulant is g3 mu A3(t, t, u), where
 
     A2(t, u)    = sum_s a_ts a_us,
     A3(t, t, u) = sum_s a_ts^2 a_us,   A3(t, u, u) = sum_s a_ts a_us^2.
 
-Frames ``t`` and ``t + l`` share samples only for ``l <= n_lags`` (both
-kernels must reach the sample: ``l * spacing <= 2 max(3 dt, P)``; 6 at
+Frames t and t + l share samples only for l <= n_lags (both
+kernels must reach the sample: l * spacing <= 2 max(3 dt, P); 6 at
 80 Hz on SLAP2). This module computes these sums exactly from the raster's
 layout and the frame times, assuming every sample in reach is valid, and
-rescales them with the actual ``D_t(p)`` from ``varFacDS``: where samples
+rescales them with the actual D_t(p) from varFacDS: where samples
 were invalid, the sums of the remaining ones are taken as proportional
-(``F_j ~ (D_actual / D_all_valid) F_j``), which is exact when none is.
+(F_j ~ (D_actual / D_all_valid) F_j), which is exact when none is.
 
 With online compensation (:class:`..sources.CompensatedFrames`) each
 sample is placed by its line's displacement for the frame; a sample shared
@@ -34,25 +34,25 @@ only for frames whose reference offset differs, around an x/y switch).
 
 Per frame the outputs are, at a set of output pixels:
 
-* ``G[0] = A2(t, t)``, ``G[l] = A2(t, t + l)`` (``l = 1 .. n_lags``);
-* ``R0 = A3(t, t, t)``, ``R[l] = A3(t, t, t + l)``,
-  ``Rp[l] = A3(t, t + l, t + l)``;
-* ``N0``: the number of samples with a non-zero coefficient (for the
+* G[0] = A2(t, t), G[l] = A2(t, t + l) (l = 1 .. n_lags);
+* R0 = A3(t, t, t), R[l] = A3(t, t, t + l),
+  Rp[l] = A3(t, t + l, t + l);
+* N0: the number of samples with a non-zero coefficient (for the
   photon-noise share of zeros).
 
 Consecutive samples on a line share photons (:mod:`.gain`), so a registered
-pixel's photon noise also has terms from pairs ``(s, n)`` of consecutive
+pixel's photon noise also has terms from pairs (s, n) of consecutive
 samples that both enter it (in two of its raw pixels, usually neighbours
-along the line): ``2 c2 mu sum a_s a_n`` in the variance and ``3 mu sum
-(c3a a_s^2 a_n + c3b a_s a_n^2)`` in the third cumulant. Both samples are
+along the line): 2 c2 mu sum a_s a_n in the variance and 3 mu sum
+(c3a a_s^2 a_n + c3b a_s a_n^2) in the third cumulant. Both samples are
 on the same line, so they have the same kernel weight. Per frame:
 
-* ``QA2 = sum a_s a_n``, ``QA3a = sum a_s^2 a_n``, ``QA3b = sum a_s a_n^2``
-  over such pairs, and ``M0``, the number of pairs both of whose samples
+* QA2 = sum a_s a_n, QA3a = sum a_s^2 a_n, QA3b = sum a_s a_n^2
+  over such pairs, and M0, the number of pairs both of whose samples
   have a non-zero coefficient.
 
 These are exact for a frame with itself; for two frames that share samples
-the accumulator scales them by the pixel's own ratio (see ``maps``).
+the accumulator scales them by the pixel's own ratio (see maps).
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ PAIR_ELEMENTS = 20_000_000
 pixels; bounds memory)."""
 
 CORNERS = ((0, 0), (0, 1), (1, 0), (1, 1))
-"""Bilinear neighbours ``(a, b)`` in ``interp_frame``'s order."""
+"""Bilinear neighbours (a, b) in interp_frame's order."""
 
 NEIGHBOURS = tuple((dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0))
 """Directions from a sample's pixel to the next sample's pixel that two
@@ -89,7 +89,14 @@ corners of one output pixel can have."""
 
 
 def corner_pairs(delta: Sequence[int]) -> list[tuple[int, int]]:
-    """``[(k, k2)]``: corners ``k`` and ``k2`` with ``k2 = k + delta``."""
+    """[(k, k2)]: corners k and k2 with k2 = k + delta.
+
+    Returns
+    -------
+    list[tuple[int, int]]
+        The (k, k2) corner index pairs, in CORNERS order of k, for which
+        both corners exist.
+    """
     out = []
     for k, (a, b) in enumerate(CORNERS):
         a2, b2 = a + delta[0], b + delta[1]
@@ -101,12 +108,12 @@ def corner_pairs(delta: Sequence[int]) -> list[tuple[int, int]]:
 def bilinear_corners(
     motion_r: float, motion_c: float, margin: int
 ) -> tuple[int, int, np.ndarray, tuple[float, float]]:
-    """Offsets and coefficients of ``interp_frame``'s four neighbours.
+    """Offsets and coefficients of interp_frame's four neighbours.
 
-    Output pixel ``(i, j)`` reads raw window pixels ``(i + off_r + a,
-    j + off_c + b)`` for ``a, b`` in ``{0, 1}`` with coefficients in the
-    order ``(0, 0), (0, 1), (1, 0), (1, 1)``, rounded to float32 as
-    ``interp_frame`` rounds them.
+    Output pixel (i, j) reads raw window pixels (i + off_r + a,
+    j + off_c + b) for a, b in {0, 1} with coefficients in the
+    order (0, 0), (0, 1), (1, 0), (1, 1), rounded to float32 as
+    interp_frame rounds them.
 
     Returns
     -------
@@ -135,7 +142,13 @@ def spatial_factor(frac: Sequence[float] | np.ndarray) -> float:
     """Variance of a 2 x 2 sum of registered pixels relative to four times one pixel's.
 
     From the shared raw pixels of bilinear interpolation (equal raw pixels
-    assumed): ``(1 + rho_r) (1 + rho_c)``.
+    assumed): (1 + rho_r) (1 + rho_c).
+
+    Returns
+    -------
+    float
+        The relative variance of the 2 x 2 sum, (1 + rho_r) (1 + rho_c), for the
+        fractional shifts frac.
     """
     out = 1.0
     for f in frac:
@@ -149,18 +162,24 @@ def pair_bin_factor(frac: Sequence[float] | np.ndarray, shares: dict) -> float:
     Relative to four times one pixel's own single-sample variance (equal raw
     pixels assumed, as :func:`spatial_factor`).
 
-    Per axis with fractional shift ``f`` the sum's raw-pixel weights are
-    ``(1 - f, 1, f)``: ``A = (1 - f)^2 + 1 + f^2`` along an axis the pair
-    does not step on, ``1`` along one it steps on, against ``Q = (1 - f)^2
-    + f^2`` for one pixel. With ``pi_d`` the share of samples whose next
-    sample is in direction ``d``: ``sum_d pi_d S_d / (4 Q_r Q_c)``.
+    Per axis with fractional shift f the sum's raw-pixel weights are
+    (1 - f, 1, f): A = (1 - f)^2 + 1 + f^2 along an axis the pair
+    does not step on, 1 along one it steps on, against Q = (1 - f)^2
+    + f^2 for one pixel. With pi_d the share of samples whose next
+    sample is in direction d: sum_d pi_d S_d / (4 Q_r Q_c).
 
     Parameters
     ----------
     frac : (float, float)
         The frame's fractional row and column shifts.
     shares : dict
-        ``{(dr, dc): pi_d}`` (:attr:`FrameGeometry.pair_share`).
+        {(dr, dc): pi_d} (:attr:`FrameGeometry.pair_share`).
+
+    Returns
+    -------
+    float
+        sum_d pi_d S_d / (4 Q_r Q_c): the variance of consecutive-sample pairs inside
+        the 2 x 2 sum relative to four times one pixel's single-sample variance.
     """
     q = [(1 - f) ** 2 + f**2 for f in frac]
     a = [(1 - f) ** 2 + 1 + f**2 for f in frac]
@@ -173,27 +192,27 @@ def pair_bin_factor(frac: Sequence[float] | np.ndarray, shares: dict) -> float:
 def _pair_products(
     w_first: np.ndarray, w_partner: np.ndarray, cmin: np.ndarray, lag: int, n_first: int
 ) -> np.ndarray:
-    """Kernel products of frames ``f`` and ``f + lag`` per line.
+    """Kernel products of frames f and f + lag per line.
 
     Parameters
     ----------
-    w_first : ndarray ``(n, P, k)``
+    w_first : ndarray (n, P, k)
         Weights of each frame's k-th sample of each line (0 if out of reach
-        or not in the displacement group), used for frame ``f``.
-    w_partner : ndarray ``(n, P, k)``
-        The same weights for frame ``f + lag`` (all samples in reach).
-    cmin : ndarray ``(n, P)``
+        or not in the displacement group), used for frame f.
+    w_partner : ndarray (n, P, k)
+        The same weights for frame f + lag (all samples in reach).
+    cmin : ndarray (n, P)
         Cycle of each frame's first (k = 0) sample of each line.
     lag : int
         Frame lag.
     n_first : int
-        Frames ``f`` (``f + lag`` must be below ``n``).
+        Frames f (f + lag must be below n).
 
     Returns
     -------
-    ndarray ``(3, n_first, P, k)``
-        ``w_f w_g``, ``w_f^2 w_g`` and ``w_f w_g^2`` at frame ``f``'s
-        samples (``g = f + lag``).
+    ndarray (3, n_first, P, k)
+        w_f w_g, w_f^2 w_g and w_f w_g^2 at frame f's
+        samples (g = f + lag).
     """
     n, _, k = w_first.shape
     out = np.zeros((3, n_first) + w_first.shape[1:])
@@ -223,7 +242,7 @@ class FrameGeometry:
     ds : array_like of int
         One-based line times of the registered frames.
     margin : int
-        Padding of the registered grid (``maxshift``).
+        Padding of the registered grid (maxshift).
 
     Attributes
     ----------
@@ -236,7 +255,13 @@ class FrameGeometry:
     def __init__(
         self, source: "PlainFrames | CompensatedFrames", ds: npt.ArrayLike, margin: int
     ) -> None:
-        """Pixel tables of the window and the frames' kernel range."""
+        """Pixel tables of the window and the frames' kernel range.
+
+        Raises
+        ------
+        ValueError
+            If the frames share samples over more lags than MAX_LAGS.
+        """
         self.source = source
         self.former = source.former
         self.device = self.former.device
@@ -280,7 +305,15 @@ class FrameGeometry:
     # ------------------------------------------------------------ raw sums
 
     def _destinations(self, dr: int, dc: int) -> tuple[torch.Tensor, torch.Tensor]:
-        """Former pixels and their window-list positions at a displacement."""
+        """Former pixels and their window-list positions at a displacement.
+
+        Returns
+        -------
+        keep : torch.Tensor
+            The former pixels that land in the window at displacement (dr, dc).
+        dest : torch.Tensor
+            Each kept pixel's position in the window list.
+        """
         if self.source.compensation is None:
             keep = self.source.pixels
             return keep, torch.arange(keep.numel(), device=self.device)
@@ -293,7 +326,7 @@ class FrameGeometry:
         -------
         slots : ndarray of int
             Layout slot indices.
-        dirs : ndarray of int ``(n, 2)``
+        dirs : ndarray of int (n, 2)
             Row and column from the slot's pixel to the next sample's.
         """
         from .gain import next_slots
@@ -309,10 +342,15 @@ class FrameGeometry:
         return s[near], d[near]
 
     def _pair_shares(self) -> dict:
-        """``{(dr, dc): share}``: the plane's samples whose next sample is in pixel ``(dr, dc)``.
+        """{(dr, dc): share}: the plane's samples whose next sample is in pixel (dr, dc).
 
         The samples whose next sample is in the neighbouring pixel
-        ``(dr, dc)``, as a share of all of them.
+        (dr, dc), as a share of all of them.
+
+        Returns
+        -------
+        dict
+            {(dr, dc): share}; empty when the plane has no such samples.
         """
         lay = self.former.layout
         n = int((lay.line_fast_z[lay.slot_line - 1] == 1).sum())
@@ -323,10 +361,16 @@ class FrameGeometry:
         return {(int(r), int(c)): float(k) / n for (r, c), k in zip(keys, counts)}
 
     def adjacency(self, dr: int, dc: int, delta: Sequence[int]) -> torch.Tensor:
-        """``(P, n_win + 1)`` float32: slots on line ``l`` of the window pixel.
+        """(P, n_win + 1) float32: slots on line l of the window pixel.
 
-        Those whose next sample is at ``pixel + delta`` (displacement
-        ``(dr, dc)``).
+        Those whose next sample is at pixel + delta (displacement
+        (dr, dc)).
+
+        Returns
+        -------
+        torch.Tensor
+            The (P, n_win + 1) float32 count of such slots per line and window pixel
+            (cached per (dr, dc, delta)).
         """
         key = (int(dr), int(dc), tuple(delta))
         if key not in self._adjacent:
@@ -354,9 +398,15 @@ class FrameGeometry:
         return self._adjacent[key]
 
     def incidence(self, dr: int, dc: int) -> torch.Tensor:
-        """``(P, n_win + 1)`` float32: line ``l`` has a slot of the window pixel.
+        """(P, n_win + 1) float32: line l has a slot of the window pixel.
 
         The last column, for raw pixels without samples, is 0.
+
+        Returns
+        -------
+        torch.Tensor
+            The (P, n_win + 1) float32 count of slots per line and window pixel at
+            displacement (dr, dc) (cached per (dr, dc)).
         """
         key = (int(dr), int(dc))
         if key not in self._incidence:
@@ -377,7 +427,14 @@ class FrameGeometry:
     def _groups(
         self, f0: int, f_ext: int, lines: np.ndarray, ok: np.ndarray
     ) -> list[tuple[tuple[int, int], np.ndarray]]:
-        """``[((dr, dc), mask)]``: samples of each displacement."""
+        """[((dr, dc), mask)]: samples of each displacement.
+
+        Returns
+        -------
+        list[tuple[tuple[int, int], np.ndarray]]
+            Each displacement (dr, dc) present, with the mask of the valid samples at it
+            (a single (0, 0) group of ok without compensation references).
+        """
         if self.refs is None:
             return [((0, 0), ok)]
         dr, dc = line_shifts(self.source.compensation, lines, self.refs[f0:f_ext])
@@ -392,14 +449,14 @@ class FrameGeometry:
         f0, f1 : int
             Frames whose pair sums are wanted.
         f_ext : int
-            End of the frames read (partners ``f + l`` must be below it).
+            End of the frames read (partners f + l must be below it).
 
         Returns
         -------
         list of ((dr, dc), single, pair)
-            ``single``: ``(4, f_ext - f0, P)`` sample count, ``sum w``,
-            ``sum w^2``, ``sum w^3``; ``pair``: ``(3 n_lags, f1 - f0, P)``
-            ``H_l``, ``T_l``, ``U_l`` for ``l = 1 .. n_lags`` (lag-major).
+            single: (4, f_ext - f0, P) sample count, sum w,
+            sum w^2, sum w^3; pair: (3 n_lags, f1 - f0, P)
+            H_l, T_l, U_l for l = 1 .. n_lags (lag-major).
         """
         local, w, lines, ok = self.former._tables(self.ds[f0:f_ext], self.dt)
         cmin = local[:, :, 0]
@@ -424,10 +481,10 @@ class FrameGeometry:
         Returns
         -------
         dict
-            ``(dr, dc) -> (rows, single, pair)``: ``rows`` ``(frames,)``
+            (dr, dc) -> (rows, single, pair): rows (frames,)
             int64, each frame's row in the group's tables (-1 if the group
-            has no samples of it); ``single`` ``(4, n_g, P)`` and ``pair``
-            ``(3 n_lags, n_g, P)`` float32 (see :meth:`line_tables`).
+            has no samples of it); single (4, n_g, P) and pair
+            (3 n_lags, n_g, P) float32 (see :meth:`line_tables`).
         """
         n = self.ds.size
         parts = {}
@@ -453,11 +510,16 @@ class FrameGeometry:
         return out
 
     def _raw(self, which: int, a: int, b: int) -> torch.Tensor:
-        """Line tables of frames ``[a, b)`` summed over window pixels and displacement groups.
+        """Line tables of frames [a, b) summed over window pixels and displacement groups.
 
         Summed over each window pixel's lines and the displacement groups:
-        ``(quantities, b - a, n_win + 1)`` float32 (``which`` 1: single-frame
+        (quantities, b - a, n_win + 1) float32 (which 1: single-frame
         sums, 2: pair sums), 0 in the last column.
+
+        Returns
+        -------
+        torch.Tensor
+            The (quantities, b - a, n_win + 1) float32 sums.
         """
         total = None
         for key, (rows, single, pair) in self.tables.items():
@@ -482,11 +544,17 @@ class FrameGeometry:
         return total
 
     def _images(self, key: tuple[int, int], t: torch.Tensor, which: int) -> torch.Tensor:
-        """Line tables ``t`` ``(q, frames, P)`` on the window pixels.
+        """Line tables t (q, frames, P) on the window pixels.
 
         For the single sums also, per direction of :attr:`directions`,
-        ``sum w^2``, ``sum w^3`` and the sample count over the slots whose next
+        sum w^2, sum w^3 and the sample count over the slots whose next
         sample is in that direction (appended in that order).
+
+        Returns
+        -------
+        torch.Tensor
+            The tables on the window pixels, (q, frames, n_win + 1), with the
+            per-direction sums appended along the first axis for which == 1.
         """
         flat = t.reshape(-1, t.shape[-1])
         m = self.incidence(*key)
@@ -509,16 +577,16 @@ class FrameGeometry:
 
         Parameters
         ----------
-        motion : ndarray ``(n, 2)``
+        motion : ndarray (n, 2)
             Row and column motion of the frames.
-        present : ndarray of bool ``(n,)``
+        present : ndarray of bool (n,)
             Frames with samples (others get zero coefficients).
 
         Returns
         -------
-        off : ndarray of int64 ``(n, 2)``
-        coef : ndarray of float64 ``(n, 4)``
-        frac : ndarray of float64 ``(n, 2)``
+        off : ndarray of int64 (n, 2)
+        coef : ndarray of float64 (n, 4)
+        frac : ndarray of float64 (n, 2)
         """
         present = np.asarray(present, dtype=bool)
         first = (1 - self.margin) + np.where(present[:, None], np.asarray(motion, np.float64), 0.0)
@@ -534,9 +602,14 @@ class FrameGeometry:
         return off, coef, frac
 
     def corner_index(self, out_idx: torch.Tensor, off: np.ndarray) -> torch.Tensor:
-        """``(n, 4, n_idx)`` window-list index of each output pixel's raw neighbours.
+        """(n, 4, n_idx) window-list index of each output pixel's raw neighbours.
 
-        ``n_win`` outside the window or where unsampled.
+        n_win outside the window or where unsampled.
+
+        Returns
+        -------
+        torch.Tensor
+            The (n, 4, n_idx) window-list indices of the four corners of each output pixel.
         """
         h, w = self.window.shape
         big_w = self.out_shape[1]
@@ -553,15 +626,15 @@ class FrameGeometry:
         return torch.stack(out, 1)
 
     def pair_coefficients(self, off: np.ndarray, coef: np.ndarray, n_first: int) -> np.ndarray:
-        """Products of the corner coefficients of frames ``t`` and ``t + l``.
+        """Products of the corner coefficients of frames t and t + l.
 
         At the raw pixels the two share.
 
         Returns
         -------
-        ndarray ``(3 n_lags, n_first, 4)``
-            Lag-major ``c_t c_u``, ``c_t^2 c_u``, ``c_t c_u^2`` per corner
-            of ``t`` (``u = t + l``; 0 past the frames given).
+        ndarray (3 n_lags, n_first, 4)
+            Lag-major c_t c_u, c_t^2 c_u, c_t c_u^2 per corner
+            of t (u = t + l; 0 past the frames given).
         """
         n = off.shape[0]
         out = np.zeros((3 * self.n_lags, n_first, 4))
@@ -589,10 +662,10 @@ class FrameGeometry:
 
         Returns
         -------
-        dict of torch.Tensor ``(n, n_idx)`` float32
-            ``n0``, ``d_g`` (all-valid ``D``), ``q2`` and ``q3`` (the summed
-            powers), ``n2 = sqrt(d_g d_a)``, ``n3 = (d_g d_a^2)^(1/3)``
-            (``d_a = 1 / varFacDS``) and ``ok``.
+        dict of torch.Tensor (n, n_idx) float32
+            n0, d_g (all-valid D), q2 and q3 (the summed
+            powers), n2 = sqrt(d_g d_a), n3 = (d_g d_a^2)^(1/3)
+            (d_a = 1 / varFacDS) and ok.
         """
         c = torch.from_numpy(coef.astype(np.float32)).to(self.device)
         acc = [0.0, 0.0, 0.0, 0.0]
@@ -619,13 +692,13 @@ class FrameGeometry:
         )  # fmt: skip
 
     def _corner_rows(self, k: int) -> tuple[list[int], torch.Tensor]:
-        """Corner ``k``'s partners and the rows of the single sums it needs.
+        """Corner k's partners and the rows of the single sums it needs.
 
         Returns
         -------
         pairs : list of int
-            Partner corner ``k2 = k + delta`` for each direction (of
-            :attr:`directions`, in order) in which ``k`` is the first
+            Partner corner k2 = k + delta for each direction (of
+            :attr:`directions`, in order) in which k is the first
             sample's corner.
         rows : torch.Tensor of int64
             The four own sums, then the three pair sums of each of those
@@ -647,10 +720,10 @@ class FrameGeometry:
     def _adjacent_terms(
         self, adj: list, g: torch.Tensor, c: torch.Tensor, k: int, pairs: list[int]
     ) -> None:
-        """Add corner ``k``'s pairs of consecutive samples to ``adj``.
+        """Add corner k's pairs of consecutive samples to adj.
 
-        ``sum c c' w^2``, ``sum c^2 c' w^3``, ``sum c c'^2 w^3``, pair counts,
-        from its gathered sums ``g`` (rows of :meth:`_corner_rows`).
+        sum c c' w^2, sum c^2 c' w^3, sum c c'^2 w^3, pair counts,
+        from its gathered sums g (rows of :meth:`_corner_rows`).
         """
         c1 = c[:, k : k + 1]
         for j, k2 in enumerate(pairs):
@@ -672,25 +745,25 @@ class FrameGeometry:
         present: np.ndarray,
         varfac: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
-        """Photon-noise sums of frames ``[f0, f1)`` at output pixels.
+        """Photon-noise sums of frames [f0, f1) at output pixels.
 
         Parameters
         ----------
         f0, f1, f_ext : int
             Frames wanted, and the end of the frames given (partners).
-        out_idx : torch.Tensor of int64 ``(n_idx,)``
+        out_idx : torch.Tensor of int64 (n_idx,)
             Flat indices into the registered grid.
-        motion : ndarray ``(f_ext - f0, 2)``
-        present : ndarray of bool ``(f_ext - f0,)``
-        varfac : torch.Tensor ``(f_ext - f0, n_idx)``
-            ``varFacDS`` at the output pixels (NaN where undefined).
+        motion : ndarray (f_ext - f0, 2)
+        present : ndarray of bool (f_ext - f0,)
+        varfac : torch.Tensor (f_ext - f0, n_idx)
+            varFacDS at the output pixels (NaN where undefined).
 
         Returns
         -------
         dict of torch.Tensor (float32)
-            ``G`` ``(1 + n_lags, n, n_idx)``, ``R0`` ``(n, n_idx)``, ``R``
-            and ``Rp`` ``(n_lags, n, n_idx)``, ``N0``, ``QA2``, ``QA3a``,
-            ``QA3b`` and ``M0`` ``(n, n_idx)``, with ``n = f1 - f0``; 0
+            G (1 + n_lags, n, n_idx), R0 (n, n_idx), R
+            and Rp (n_lags, n, n_idx), N0, QA2, QA3a,
+            QA3b and M0 (n, n_idx), with n = f1 - f0; 0
             where a frame has no defined value.
         """
         n = f1 - f0
@@ -733,10 +806,16 @@ class FrameGeometry:
         a: int,
         b: int,
     ) -> torch.Tensor:
-        """``A2``, ``A3(t, t, u)``, ``A3(t, u, u)`` of frames ``[a, b)``.
+        """A2, A3(t, t, u), A3(t, u, u) of frames [a, b).
 
-        Relative to the chunk starting at frame ``f0``, with ``u = t + l``:
-        ``(3 n_lags, b - a, n_idx)`` lag-major.
+        Relative to the chunk starting at frame f0, with u = t + l:
+        (3 n_lags, b - a, n_idx) lag-major.
+
+        Returns
+        -------
+        torch.Tensor
+            The (3 n_lags, b - a, n_idx) lag-major normalised A2, A3(t, t, u) and
+            A3(t, u, u) sums of frames [a, b); 0 where either frame is invalid.
         """
         raw = self._raw(2, f0 + a, f0 + b)
         lag3 = raw.shape[0]

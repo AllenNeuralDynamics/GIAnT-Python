@@ -1,19 +1,19 @@
 """Per-trial F0 images from the F0 network's baseline.
 
-``slap2-f0 predict-registered`` writes one ``<stem>_BASELINE-80Hz.h5`` per
+slap2-f0 predict-registered writes one <stem>_BASELINE-80Hz.h5 per
 trial-path: the baseline of the trial's registered 80 Hz movie, in movie
-counts, ``(frame, MATLAB column, MATLAB row)``, NaN outside the trial's
+counts, (frame, MATLAB column, MATLAB row), NaN outside the trial's
 valid pixels. For the spine-size readout each trial's baseline is averaged
 over its kept frames (those not discarded for motion, as SiLo discards them
-from the alignment file's ``recNegErr``, and not in the first or last
-``trim_s`` seconds) and resampled into a run's consensus frame through that
+from the alignment file's recNegErr, and not in the first or last
+trim_s seconds) and resampled into a run's consensus frame through that
 run's across-trial map (bilinear, NaN outside the image or next to NaN, as
-``warp_trial_image``). Trials of different sizes are placed at the top left
+warp_trial_image). Trials of different sizes are placed at the top left
 of the consensus canvas first, as SiLo places them.
 
 The network gives a value at every registered frame, including those that
 SiLo discards (it fills them from neighbouring frames); they are left out
-here, as GIAnT-MATLAB's ``F0im`` leaves out ``discard_frames``.
+here, as GIAnT-MATLAB's F0im leaves out discard_frames.
 """
 
 from __future__ import annotations
@@ -37,14 +37,25 @@ ALIGNMENT_SUFFIX = "_ALIGNMENTDATA.h5"
 
 
 def trim_frames(trim_s: float, align_hz: float) -> int:
-    """Frames left out at each end of a trial: ``round(trim_s * align_hz)``."""
+    """Frames left out at each end of a trial: round(trim_s * align_hz).
+
+    Returns
+    -------
+    int
+        Number of frames left out at each end of the trial.
+    """
     return int(math.floor(trim_s * align_hz + 0.5))
 
 
 def trim_dropped(keep: np.ndarray, n_trim: int) -> bool:
     """Whether :func:`kept_frames` dropped the trim (a trial too short to trim).
 
-    That is, a kept frame lies within ``n_trim`` frames of either end.
+    That is, a kept frame lies within n_trim frames of either end.
+
+    Returns
+    -------
+    bool
+        True if a kept frame lies within n_trim frames of either end of the trial.
     """
     keep = np.asarray(keep, bool).ravel()
     if n_trim <= 0:
@@ -64,13 +75,13 @@ def kept_frames(
 
     Frames that SiLo discards for motion (:func:`~giant_python.extraction.
     raster.trial.discard_frames`) are left out, and so are the first and last
-    ``round(trim_s * align_hz)`` frames. If nothing would remain, the trim is
+    round(trim_s * align_hz) frames. If nothing would remain, the trim is
     dropped (GIAnT-MATLAB averages a trial too short to trim whole).
 
     Parameters
     ----------
     rec_neg_err : array_like
-        The alignment file's ``recNegErr`` (one value per registered frame).
+        The alignment file's recNegErr (one value per registered frame).
     align_hz : float
         Frame rate of the registered movie.
     trim_s : float
@@ -93,7 +104,13 @@ def kept_frames(
 
 
 def read_rec_neg_err(alignment_path: str | Path) -> np.ndarray:
-    """``recNegErr`` of an alignment file (one value per registered frame)."""
+    """``recNegErr`` of an alignment file (one value per registered frame).
+
+    Returns
+    -------
+    np.ndarray
+        The recNegErr values as a flat float64 array, one per registered frame.
+    """
     with h5py.File(alignment_path, "r") as f:
         return np.asarray(f["recNegErr"][()], dtype=np.float64).ravel()
 
@@ -103,13 +120,13 @@ def baseline_trial_mean(
 ) -> tuple[np.ndarray, int]:
     """Mean of a network baseline file over the kept frames.
 
-    The file is read in blocks of ``chunk`` frames, so a trial never has to
+    The file is read in blocks of chunk frames, so a trial never has to
     fit in memory as float32.
 
     Parameters
     ----------
     path : str or Path
-        A ``<stem>_BASELINE-80Hz.h5`` file.
+        A <stem>_BASELINE-80Hz.h5 file.
     keep : ndarray of bool, shape (frames,)
         Frames to average.
     chunk : int
@@ -121,6 +138,12 @@ def baseline_trial_mean(
         Movie counts; NaN where no kept frame has a value.
     n_frames : int
         Number of frames averaged.
+
+    Raises
+    ------
+    ValueError
+        If /baseline is not three-dimensional or its frame count differs
+        from the size of `keep`.
     """
     keep = np.asarray(keep, dtype=bool).ravel()
     with h5py.File(path, "r") as f:
@@ -153,18 +176,18 @@ def to_consensus(
     ----------
     image : ndarray of shape (rows, cols)
         The image on the trial's registered frame.
-    trial_map : object with ``grid_coords(trial, shape)``
+    trial_map : object with grid_coords(trial, shape)
         The run's map from consensus to each trial's registered image
         (:class:`~giant_python.spine.summary_io.TrialMap` or
         :class:`~giant_python.extraction.raster.alignment.TrialWarp`).
     trial : int
         Zero-based trial.
     shape : tuple of int
-        ``(rows, cols)`` of the consensus frame.
+        (rows, cols) of the consensus frame.
 
     Returns
     -------
-    ndarray of float64, shape ``shape``
+    ndarray of float64, shape shape
         NaN outside the image or next to NaN.
     """
     canvas = np.full(tuple(shape), np.nan)
@@ -182,6 +205,11 @@ def file_identity(path: str | Path) -> dict:
 
     The path keeps files of other folders apart, such as copies that kept
     their modification times.
+
+    Returns
+    -------
+    dict
+        path (resolved), name, size and mtime_ns of the file.
     """
     path = Path(path)
     st = path.stat()
@@ -238,20 +266,20 @@ def network_f0_stack(
     Parameters
     ----------
     baseline_dir : str or Path
-        Folder of ``<stem>_BASELINE-80Hz.h5`` files.
+        Folder of <stem>_BASELINE-80Hz.h5 files.
     moco_dir : str or Path
-        Folder of the ``<stem>_ALIGNMENTDATA.h5`` files the baselines were
-        predicted from (their ``recNegErr`` gives the discarded frames).
+        Folder of the <stem>_ALIGNMENTDATA.h5 files the baselines were
+        predicted from (their recNegErr gives the discarded frames).
     stems : list of str or None
-        Each trial's stem (``E1T1DMD1``), None for a trial to leave out.
+        Each trial's stem (E1T1DMD1), None for a trial to leave out.
     trial_map : TrialMap or TrialWarp
         The run's map from consensus to each trial's registered image.
     shape : tuple of int
-        ``(rows, cols)`` of the consensus frame.
+        (rows, cols) of the consensus frame.
     align_hz, trim_s, motion_thresh, discard_initial_s : float
         See :func:`kept_frames`.
     progress : callable, optional
-        Called with ``(trial, n_trials, stem)`` before each trial.
+        Called with (trial, n_trials, stem) before each trial.
 
     Returns
     -------
@@ -304,7 +332,13 @@ def network_f0_stack(
 
 
 def stack_key(*parts: object) -> str:
-    """Hash JSON-serializable parts and arrays into a short cache key."""
+    """Hash JSON-serializable parts and arrays into a short cache key.
+
+    Returns
+    -------
+    str
+        The first 12 hex digits of the SHA-1 hash of the parts.
+    """
     h = hashlib.sha1()
     for p in parts:
         if isinstance(p, np.ndarray):

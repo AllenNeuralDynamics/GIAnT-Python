@@ -30,7 +30,7 @@ File layout (HDF5, row-major, zero-based indices)::
     /subproblems/<k>/snr    (sources,)
     /subproblems/<k>/f0_image   (channels, pixels) the final baseline
                             averaged over the trial's kept frames, when
-                            the run makes F0 images (``f0_im_trim_s``)
+                            the run makes F0 images (f0_im_trim_s)
     /subproblems/<k>        attribute info (JSON: each fit's iterations,
                             loss, convergence and seconds)
 """
@@ -70,9 +70,9 @@ class TrialRecord:
     frame_lines : ndarray of int, shape (frames,)
     discard : ndarray of bool, shape (frames,)
     global_f : ndarray of shape (channels, frames)
-        File channel order (MATLAB's ``CD.global.F``).
+        File channel order (MATLAB's CD.global.F).
     roi_f, roi_fsvd : ndarray of shape (rois, channels, frames)
-        Analysis channel order (``CD.ROIs.F``, ``Fsvd``).
+        Analysis channel order (CD.ROIs.F, Fsvd).
     """
 
     frame_lines: np.ndarray
@@ -90,7 +90,12 @@ class TrialRecord:
     def from_trial(cls, trial: "TrialData | Container") -> "TrialRecord":
         """From a loaded trial or a container.
 
-        Either a ``TrialData`` or a ``Container``.
+        Either a TrialData or a Container.
+
+        Returns
+        -------
+        TrialRecord
+            The record of the trial's frame lines, discarded frames and ROI traces.
         """
         return cls(
             frame_lines=np.asarray(trial.frame_lines),
@@ -103,7 +108,7 @@ class TrialRecord:
 
 @dataclass
 class TrialOutcome:
-    """One trial-path's extraction (MATLAB's ``E{t}``).
+    """One trial-path's extraction (MATLAB's E{t}).
 
     Attributes
     ----------
@@ -125,8 +130,8 @@ class ResultsFile:
     ----------
     record : TrialRecord
     results : dict
-        Subproblem index (in its container) to ``(pixels, sources,
-        SubproblemResult)``, or to None when read without data.
+        Subproblem index (in its container) to (pixels, sources,
+        SubproblemResult), or to None when read without data.
     attrs : dict
         The file's attributes.
     """
@@ -140,6 +145,17 @@ def _json_default(value: object) -> object:
     """NumPy values in a solver's info as JSON types.
 
     The baseline modes' per-pixel gains are arrays.
+
+    Returns
+    -------
+    object
+        The value as a JSON-serializable type: a list for an array, a Python scalar for a
+        NumPy scalar.
+
+    Raises
+    ------
+    TypeError
+        If `value` is neither a NumPy array nor a NumPy scalar.
     """
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -166,12 +182,12 @@ def write_results(
     record : TrialRecord
         The trial's record.
     results : dict
-        Subproblem index to ``(pixels, sources, SubproblemResult)``.
+        Subproblem index to (pixels, sources, SubproblemResult).
     attrs : dict
-        Attributes (``container``, ``path``, ``trial``, ``n_subproblems``,
-        ``n_pixels``, ``n_sources``, ``photon_scale``, ``extracted``,
-        ``settings_hash``, ...); ``format``, ``format_version`` and
-        ``code_version`` are added.
+        Attributes (container, path, trial, n_subproblems,
+        n_pixels, n_sources, photon_scale, extracted,
+        settings_hash, ...); format, format_version and
+        code_version are added.
 
     Returns
     -------
@@ -217,7 +233,13 @@ def write_results(
 
 
 def _attr(value: object) -> object:
-    """Convert an HDF5 attribute to a Python value."""
+    """Convert an HDF5 attribute to a Python value.
+
+    Returns
+    -------
+    object
+        The value, with bytes decoded to str and NumPy scalars as Python scalars.
+    """
     if isinstance(value, bytes):
         return value.decode()
     if isinstance(value, np.generic):
@@ -234,7 +256,7 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
         The file.
     data : bool
         Read the subproblems' results too (otherwise only the record,
-        the attributes and the subproblems' indices: ``results`` maps each
+        the attributes and the subproblems' indices: results maps each
         index to None).
 
     Returns
@@ -290,9 +312,9 @@ def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOu
 
     Each of the container's subproblems must be in exactly one file (or in
     several with equal placement and results), and all files must have
-    been solved with the same settings (``solve_settings``). Footprints
-    and traces are assembled (``assembleResults``) and processed
-    (``processResult``) as MATLAB does after the trial's subproblems are
+    been solved with the same settings (solve_settings). Footprints
+    and traces are assembled (assembleResults) and processed
+    (processResult) as MATLAB does after the trial's subproblems are
     solved.
 
     Parameters
@@ -341,7 +363,20 @@ def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOu
 
 
 def _merge(files: Sequence[ResultsFile]) -> dict:
-    """Merge the subproblems of one container's results files, checked."""
+    """Merge the subproblems of one container's results files, checked.
+
+    Returns
+    -------
+    dict
+        Subproblem index to (pixels, sources, result), merged over the files.
+
+    Raises
+    ------
+    ValueError
+        If the files belong to different containers or were solved with different settings, a
+        subproblem has two different results, or subproblems of an extracted container have no
+        results.
+    """
     first = files[0].attrs
     for f in files[1:]:
         for key in ("container", "container_hash", "n_subproblems"):
@@ -374,7 +409,7 @@ def _merge(files: Sequence[ResultsFile]) -> dict:
 class _Placement:
     """Where a subproblem's results go.
 
-    This is what ``assemble_results`` reads of a :class:`Subproblem`.
+    This is what assemble_results reads of a :class:`Subproblem`.
     """
 
     pixels: np.ndarray
@@ -384,16 +419,26 @@ class _Placement:
 def _solve_settings(attrs: dict) -> str | None:
     """Return the hash of how a results file was solved.
 
-    The hash excludes its subproblem range (``solve_settings``; None if the
+    The hash excludes its subproblem range (solve_settings; None if the
     file does not record it).
+
+    Returns
+    -------
+    str | None
+        The solve_settings hash, or None when the file does not record it.
     """
     return attrs.get("solve_settings")
 
 
 def _same(a: tuple, b: tuple) -> bool:
-    """Whether two entries ``(pixels, sources, result)`` of one subproblem are equal.
+    """Whether two entries (pixels, sources, result) of one subproblem are equal.
 
     Equal means same placement and results (NaN equal).
+
+    Returns
+    -------
+    bool
+        True when the two entries have the same placement and results.
     """
     if not (np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])):
         return False
@@ -418,7 +463,7 @@ def subproblem_results(
     Parameters
     ----------
     subs : sequence of Subproblem
-        The subproblems (with ``pixels`` and ``sources``).
+        The subproblems (with pixels and sources).
     results : sequence of SubproblemResult
         Their results.
     indices : sequence of int, optional
@@ -427,7 +472,12 @@ def subproblem_results(
     Returns
     -------
     dict
-        Index to ``(pixels, sources, result)``.
+        Index to (pixels, sources, result).
+
+    Raises
+    ------
+    ValueError
+        If `subs`, `results` and `indices` differ in length.
     """
     if indices is None:
         indices = range(len(subs))

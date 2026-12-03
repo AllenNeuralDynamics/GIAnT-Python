@@ -1,17 +1,17 @@
 """Raster frames from raw SLAP2 samples with getImage's exponential kernel.
 
-Equivalent to GIAnT-MATLAB ``slap2Frames`` (``Kernel='exp'``, inclusive
+Equivalent to GIAnT-MATLAB slap2Frames (Kernel='exp', inclusive
 boundary, invalid samples masked per channel, no online compensation): the
-frame at line time ``t`` weights each sample on line ``l`` by
+frame at line time t weights each sample on line l by
 ``exp(-|t - l| / dt)`` for ``|t - l| <= max(3 dt, P)``, restricted to lines
 of the requested fast-z plane, and each pixel's value is the weighted mean of
 its samples. Frames are formed at the sampled pixels only. Registration and
-source extraction read the samples with ``read_raster_samples(...,
-mask_unlit=True)``, so samples taken behind the DMD curtain count as invalid
+source extraction read the samples with read_raster_samples(...,
+mask_unlit=True), so samples taken behind the DMD curtain count as invalid
 (see :mod:`giant_python.io.slap2_raster`).
 
-Source extraction forms its frames with the same sums (``slap2FrameSums``
-with the exclusive boundary of getImages, see ``FrameFormer(exclusive=True)``
+Source extraction forms its frames with the same sums (slap2FrameSums
+with the exclusive boundary of getImages, see FrameFormer(exclusive=True)
 and :class:`PixelFormer`).
 """
 
@@ -25,10 +25,15 @@ from ..io.slap2_raster import INVALID_SAMPLE, RasterLayout
 
 
 def _bands(lo: np.ndarray, hi: np.ndarray, band: int) -> list[np.ndarray]:
-    """Split frames into groups whose cycle ranges span at most ``band``.
+    """Split frames into groups whose cycle ranges span at most band.
 
     Frames are taken in order of their first cycle; a frame without samples
-    (``hi < 0``) joins the current group.
+    (hi < 0) joins the current group.
+
+    Returns
+    -------
+    list[np.ndarray]
+        One array of frame indices per group.
     """
     order = np.argsort(lo, kind="stable")
     groups, cur, start, end = [], [], None, None
@@ -48,7 +53,13 @@ def _bands(lo: np.ndarray, hi: np.ndarray, band: int) -> list[np.ndarray]:
 
 
 def _ceil_div(a: np.ndarray, b: int) -> np.ndarray:
-    """Integer ceil(a / b) for positive b, exact for negative a."""
+    """Integer ceil(a / b) for positive b, exact for negative a.
+
+    Returns
+    -------
+    np.ndarray
+        ceil(a / b) as integers.
+    """
     return -((-a) // b)
 
 
@@ -60,17 +71,17 @@ class FrameFormer:
     layout : RasterLayout
         The recording's layout.
     samples : ndarray of int16
-        Raw samples ``(channels, slots, cycles)`` of all raster slots, for
-        the zero-based cycles ``cycle0 ...``.
+        Raw samples (channels, slots, cycles) of all raster slots, for
+        the zero-based cycles cycle0 ....
     cycle0 : int
-        Zero-based index of the first cycle in ``samples``.
+        Zero-based index of the first cycle in samples.
     z_idx : int
         One-based fast-z plane.
     device : str or torch.device
         Where sums are formed.
     exclusive : bool
-        Leave out the lines exactly ``max(3 dt, P)`` from a frame's time, as
-        getImages does (``slap2FrameSums`` with ``Boundary='exclusive'``;
+        Leave out the lines exactly max(3 dt, P) from a frame's time, as
+        getImages does (slap2FrameSums with Boundary='exclusive';
         source extraction's frames). Default: include them, as getImage.
     band : int
         Most cycles spanned by the frames summed in one matrix product.
@@ -138,7 +149,25 @@ class FrameFormer:
     def _tables(
         self, times: np.ndarray, dt: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Local cycle and weight of each (frame, line index, k) sample."""
+        """Local cycle and weight of each (frame, line index, k) sample.
+
+        Returns
+        -------
+        local : np.ndarray
+            (frames, P, k) cycle of each sample, local to the cycles read.
+        w : np.ndarray
+            (frames, P, k) kernel weight of each sample (0 where the sample is outside the
+            kernel).
+        lines : np.ndarray
+            (frames, P, k) one-based line of each sample.
+        ok : np.ndarray
+            (frames, P, k) boolean mask of the samples inside the kernel.
+
+        Raises
+        ------
+        ValueError
+            If a frame's kernel reaches cycles that were not read.
+        """
         lay = self.layout
         p = lay.lines_per_cycle
         dt_read = max(3 * dt, p)
@@ -168,12 +197,19 @@ class FrameFormer:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Num and Den at the pixels for given sample cycles and weights.
 
-        ``local`` and ``w`` are ``(frames, P, k)`` NumPy arrays: the local
+        local and w are (frames, P, k) NumPy arrays: the local
         cycle and weight of each line index's k-th sample of each frame.
-        Frames are taken in groups spanning at most ``band`` cycles (default
-        ``self.band``); for each group, every line's samples are weighted by
+        Frames are taken in groups spanning at most band cycles (default
+        self.band); for each group, every line's samples are weighted by
         one matrix product (frames x cycles) @ (cycles x slots), in double
         precision.
+
+        Returns
+        -------
+        num : torch.Tensor of float64
+            (channels, frames, pixels) sums of weighted valid samples.
+        den : torch.Tensor of float64
+            (channels, frames, pixels) sums of the weights of the valid samples.
         """
         band = self.band if band is None else band
         dev = self.device
@@ -205,7 +241,7 @@ class FrameFormer:
         num: torch.Tensor,
         den: torch.Tensor,
     ) -> None:
-        """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
+        """Add one band of frames' sums to num and den (in place)."""
         dev = self.device
         if not used.any():
             return
@@ -253,8 +289,8 @@ class FrameFormer:
         Returns
         -------
         num, den : torch.Tensor of float64
-            ``(channels, frames, pixels)`` sums of weighted valid samples and
-            of their weights (``slap2FrameSums`` Num and Den).
+            (channels, frames, pixels) sums of weighted valid samples and
+            of their weights (slap2FrameSums Num and Den).
         """
         times = np.asarray(times, dtype=np.int64).ravel()
         channels = self._channels(channels)
@@ -262,7 +298,13 @@ class FrameFormer:
         return self._accumulate(local, w, channels)
 
     def _channels(self, channels: Sequence[int] | None) -> list:
-        """Zero-based channels, all by default."""
+        """Zero-based channels, all by default.
+
+        Returns
+        -------
+        list
+            The requested channels, or every channel of the layout if channels is None.
+        """
         if channels is None:
             return list(range(self.layout.num_channels))
         return list(channels)
@@ -277,8 +319,8 @@ class FrameFormer:
         """Yield sums of frames whose samples move by a per-line displacement.
 
         Each frame's samples are grouped by the integer displacement
-        ``shift_fn`` assigns to their line (as ``slap2FrameSums`` does with
-        ``CompensateOnline``); each group is summed at the pixels' own
+        shift_fn assigns to their line (as slap2FrameSums does with
+        CompensateOnline); each group is summed at the pixels' own
         positions, to be placed at the displaced positions by the caller.
 
         Parameters
@@ -288,7 +330,7 @@ class FrameFormer:
         dt : int
             Kernel time constant in lines.
         shift_fn : callable
-            ``shift_fn(lines) -> (dr, dc)`` for an ``(frames, P, k)`` array
+            shift_fn(lines) -> (dr, dc) for an (frames, P, k) array
             of one-based lines.
         channels : sequence of int, optional
             Zero-based channels (default: all).
@@ -297,7 +339,7 @@ class FrameFormer:
         ------
         (dr, dc), frames, num, den
             The displacement, the indices of the frames with samples in the
-            group, and the group's Num and Den ``(channels, frames, pixels)``.
+            group, and the group's Num and Den (channels, frames, pixels).
         """
         times = np.asarray(times, dtype=np.int64).ravel()
         channels = self._channels(channels)
@@ -314,15 +356,15 @@ class FrameFormer:
     def frames(
         self, times: ArrayLike, dt: int, channels: Sequence[int] | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Frames and freshness, as ``slap2Frames`` returns them.
+        """Frames and freshness, as slap2Frames returns them.
 
         Returns
         -------
         values : torch.Tensor of float32
-            ``(channels, frames, pixels)`` weighted means, NaN where a pixel
+            (channels, frames, pixels) weighted means, NaN where a pixel
             has no valid sample.
         freshness : torch.Tensor of float32
-            ``(frames, pixels)`` summed weights of the first channel.
+            (frames, pixels) summed weights of the first channel.
         """
         num, den = self.sums(times, dt, channels)
         values = (num / den).to(torch.float32)
@@ -334,8 +376,8 @@ class PixelFormer(FrameFormer):
 
     Source extraction forms thousands of frames whose kernels each cover a
     few cycles. :meth:`pixel_sums` gives the sums of :meth:`sums` and
-    :meth:`shifted_sums` (equal to rounding) as ``(channels, pixels,
-    frames)``: a pixel's slots are added with one indexed sum per band, and
+    :meth:`shifted_sums` (equal to rounding) as (channels, pixels,
+    frames): a pixel's slots are added with one indexed sum per band, and
     the summed weights are formed without the samples where a band has no
     invalid sample. On a CPU this is several times faster than the parent's
     sums, whose fixed order of additions registration keeps.
@@ -376,15 +418,15 @@ class PixelFormer(FrameFormer):
         channels : sequence of int, optional
             Zero-based channels (default: all).
         shift_fn : callable, optional
-            ``shift_fn(lines) -> (dr, dc)`` as for :meth:`shifted_sums`.
+            shift_fn(lines) -> (dr, dc) as for :meth:`shifted_sums`.
             Default: no displacement, one group of all frames.
 
         Yields
         ------
         (dr, dc), frames, num, den
             The displacement, the indices of the frames with samples in the
-            group, and the group's Num and Den ``(channels, pixels,
-            frames)`` at the pixels' own positions.
+            group, and the group's Num and Den (channels, pixels,
+            frames) at the pixels' own positions.
         """
         times = np.asarray(times, dtype=np.int64).ravel()
         channels = self._channels(channels)
@@ -405,7 +447,15 @@ class PixelFormer(FrameFormer):
     def _pixel_accumulate(
         self, local: np.ndarray, w: np.ndarray, channels: list[int]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Num and Den ``(channels, pixels, frames)``, band by band."""
+        """Num and Den (channels, pixels, frames), band by band.
+
+        Returns
+        -------
+        num : torch.Tensor of float64
+            (channels, pixels, frames) sums of weighted valid samples.
+        den : torch.Tensor of float64
+            (channels, pixels, frames) sums of the weights of the valid samples.
+        """
         size = (len(channels), self.n_pixels, local.shape[0])
         num = torch.zeros(size, dtype=torch.float64, device=self.device)
         den = torch.zeros_like(num)
@@ -417,7 +467,14 @@ class PixelFormer(FrameFormer):
         return num, den
 
     def _to_pixels(self, sums: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
-        """Add rows of ``sums`` (places, frames) into their pixels."""
+        """Add rows of sums (places, frames) into their pixels.
+
+        Returns
+        -------
+        torch.Tensor
+            (pixels, frames) float64 sums, each pixel adding up the rows whose index
+            names it; the extra row for padded places is dropped.
+        """
         out = torch.zeros(
             self.n_pixels + 1,
             sums.shape[1],
@@ -427,7 +484,7 @@ class PixelFormer(FrameFormer):
         return out.index_add_(0, index, sums)[: self.n_pixels]
 
     def _add_frames(self, total: torch.Tensor, group: np.ndarray, part: torch.Tensor) -> None:
-        """Add a band's ``(pixels, frames)`` sums into its frames."""
+        """Add a band's (pixels, frames) sums into its frames."""
         if group.size and np.all(np.diff(group) == 1):
             total[:, int(group[0]) : int(group[-1]) + 1] += part
         else:
@@ -443,7 +500,7 @@ class PixelFormer(FrameFormer):
         num: torch.Tensor,
         den: torch.Tensor,
     ) -> None:
-        """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
+        """Add one band of frames' sums to num and den (in place)."""
         if not used.any() or self._slot_pix.numel() == 0:
             return
         c0 = int(local[used].min())

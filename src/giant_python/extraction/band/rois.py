@@ -9,7 +9,13 @@ def user_roi_superpixel_lists_from_masks(
     sp_rows: np.ndarray,
     sp_cols: np.ndarray,
 ) -> list:
-    """Return indices of superpixels in each ROI, preserving overlap/order."""
+    """Return indices of superpixels in each ROI, preserving overlap/order.
+
+    Returns
+    -------
+    list
+        One array per ROI mask, holding the indices of the superpixels inside that mask.
+    """
     return [np.flatnonzero(np.asarray(mask)[sp_fastz, sp_rows, sp_cols]) for mask in roi_masks]
 
 
@@ -23,6 +29,14 @@ def compute_user_roi_geometry(
 
     Reference is (channels,z,Y,X); fast-Z lookup is 1-based. Reference pixel
     decomposition retains the original column-major convention and indexes.
+
+    Returns
+    -------
+    dict
+        ref, num_ref_z, yx_shape, best_ch (channel with the highest mean),
+        z_map (zero-based reference z per fast-Z plane), num_fast_z, the superpixel
+        coordinates sp_fastz, sp_rows and sp_cols, and sp_mask (boolean
+        (fast z, Y, X) mask of the valid superpixels).
     """
     avg_motion_r, avg_motion_c, avg_motion_z = motion_median
     num_ref_z = ref.shape[1]
@@ -72,6 +86,18 @@ def _read_roi_records(grp: dict, expected: tuple) -> tuple:
 
     Takes a plain decoded mapping, NOT an HDF5 handle. Missing masks become
     empty masks, missing records are skipped, and bad shapes reject the path.
+
+    Returns
+    -------
+    roi_masks : list
+        Boolean ROI masks, in record order.
+    labels : list
+        The ROI labels.
+    recs : list
+        Per-ROI records with type, label and, when present, position.
+    bad_shape : bool
+        True when a mask does not match expected; the lists then hold the records read
+        before it.
     """
     n_rois = int(np.asarray(grp.get("n_rois", 0)).reshape(-1)[0])
     roi_masks, labels, recs = [], [], []
@@ -97,7 +123,14 @@ def _read_roi_records(grp: dict, expected: tuple) -> tuple:
 
 
 def _load_one_path(raw: dict, dmd_ix: int, user_roi_geo: dict, out: dict) -> bool:
-    """Resolve one decoded path against current geometry, without disk IO."""
+    """Resolve one decoded path against current geometry, without disk IO.
+
+    Returns
+    -------
+    bool
+        True when the path supplied at least one ROI record; False when it is missing or has
+        a mask shape mismatch (a neutral selection is recorded in out), or has no records.
+    """
     key = f"DMD{dmd_ix + 1}"
     path_key = f"Path{dmd_ix + 1}"
     geo = user_roi_geo[key]
@@ -127,7 +160,21 @@ def _load_one_path(raw: dict, dmd_ix: int, user_roi_geo: dict, out: dict) -> boo
 
 
 def resolve_annotation_records(raw: dict, n_dmds: int, user_roi_geo: dict) -> tuple:
-    """Return selection status, masks, superpixels, labels, and ROI records."""
+    """Return selection status, masks, superpixels, labels, and ROI records.
+
+    Returns
+    -------
+    selected : bool
+        True when any path supplied ROI records.
+    user_roi_masks : dict
+        Per-DMD ROI masks (empty when not selected).
+    user_roi_superpixels : dict
+        Per-DMD superpixel indices of each ROI (empty when not selected).
+    user_roi_labels : dict
+        Per-DMD ROI labels (empty when not selected).
+    roi_records : dict
+        Per-DMD ROI records (empty when not selected).
+    """
     out = {
         "user_roi_masks": {},
         "user_roi_superpixels": {},

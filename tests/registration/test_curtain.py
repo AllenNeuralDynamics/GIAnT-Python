@@ -43,7 +43,13 @@ STRIP = (np.array([25, 26, 27]), 39)  # zero-based rows and column always unlit
 
 @pytest.fixture(scope="module")
 def curtain_recording(tmp_path_factory: pytest.TempPathFactory) -> CurtainRecording:
-    """Layout and online offsets of a recording with a DMD curtain."""
+    """Layout and online offsets of a recording with a DMD curtain.
+
+    Returns
+    -------
+    CurtainRecording
+        The layout, the online offsets and the tissue's motion as the pattern sees it.
+    """
     path = tmp_path_factory.mktemp("rec") / "curtain_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=900, seed=5, curtain=CURTAIN, shear=SHEAR)
     online = online_offsets(layout.total_lines)
@@ -55,17 +61,28 @@ def curtain_recording(tmp_path_factory: pytest.TempPathFactory) -> CurtainRecord
 
 
 def plain(layout: RasterLayout) -> RasterLayout:
-    """Return the same layout without a curtain."""
+    """Return the same layout without a curtain.
+
+    Returns
+    -------
+    RasterLayout
+        A copy of layout with no DMD curtain and no line shear.
+    """
     return dataclasses.replace(layout, dmd_curtain=None, line_shear=None)
 
 
 def unlit_by_definition(
     layout: RasterLayout, online: tuple[np.ndarray, np.ndarray, np.ndarray], dmd_y: bool = True
 ) -> np.ndarray:
-    """``(slots, cycles)``: True where the slot's mirror is behind the curtain.
+    """(slots, cycles): True where the slot's mirror is behind the curtain.
 
-    The line's offsets (header x, DMD y; the header's y with ``dmd_y=False``)
+    The line's offsets (header x, DMD y; the header's y with dmd_y=False)
     put the slot's mirror there.
+
+    Returns
+    -------
+    np.ndarray
+        The (slots, cycles) bool array, True where the slot's mirror is behind the curtain.
     """
     x, y = online[0], online[2] if dmd_y else online[1]
     p = layout.lines_per_cycle
@@ -107,7 +124,7 @@ def test_curtain_from_metadata() -> None:
 
 
 def test_lit_mirrors_is_the_softwares_mask(curtain_recording: CurtainRecording) -> None:
-    """The acquisition software's curtain mask (``makeDmdCurtainMask``).
+    """The acquisition software's curtain mask (makeDmdCurtainMask).
 
     Written out mirror by mirror.
     """
@@ -160,10 +177,15 @@ def test_unlit_samples_follow_the_offsets(curtain_recording: CurtainRecording) -
 def kernel_hits(
     layout: RasterLayout, unlit: np.ndarray, times: np.ndarray, reach: int, pixels: np.ndarray
 ) -> np.ndarray:
-    """``(frames, pixels)``: True where a frame's kernel holds an unlit sample.
+    """(frames, pixels): True where a frame's kernel holds an unlit sample.
 
-    The kernel reaches ``reach`` lines to each side; True where it holds an
+    The kernel reaches reach lines to each side; True where it holds an
     unlit sample of the pixel.
+
+    Returns
+    -------
+    np.ndarray
+        The (frames, pixels) bool array, True where a frame's kernel holds an unlit sample.
     """
     p = layout.lines_per_cycle
     s, c = np.nonzero(unlit)
@@ -216,7 +238,7 @@ def test_frames_give_unlit_samples_no_weight(curtain_recording: CurtainRecording
 def test_extraction_frames_give_unlit_samples_no_weight(
     curtain_recording: CurtainRecording,
 ) -> None:
-    """SILo's raw frames (``rawFramesAt``) leave out the same samples."""
+    """SILo's raw frames (rawFramesAt) leave out the same samples."""
     layout, online, _ = curtain_recording
     ids = np.unique(layout.slot_pixel)
     times, dt = np.arange(40, layout.total_lines - 40, 89), 8
@@ -318,7 +340,7 @@ def test_reg_stats_follow_the_alignment_file(
     """``giant reg-stats`` forms the frames as the registration did.
 
     Without the samples behind the curtain where the alignment file records
-    ``slap2/unlitMasked``, with them in files registered before.
+    slap2/unlitMasked, with them in files registered before.
     """
     from giant_python.pipeline.reg_stats import trial_stats
     from giant_python.registration.stats.io import read_stats, stats_path
@@ -337,7 +359,13 @@ def test_reg_stats_follow_the_alignment_file(
     opened = multiroi.open_trial
 
     def spy(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 (forwards to open_trial unchanged)
-        """Record whether each open_trial call masks the unlit samples."""
+        """Record whether each open_trial call masks the unlit samples.
+
+        Returns
+        -------
+        Any
+            What open_trial returns for the same arguments.
+        """
         masks.append(args[5] if len(args) > 5 else kwargs["mask_unlit"])
         return opened(*args, **kwargs)
 

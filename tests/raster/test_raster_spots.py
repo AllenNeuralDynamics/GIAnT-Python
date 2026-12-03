@@ -59,8 +59,19 @@ def _movie(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Simulate a 15 x 15 window of Gaussian events and white noise.
 
-    Gaussian events (sigma 1.4) at positions ``pos`` (one drawn per event),
+    Gaussian events (sigma 1.4) at positions pos (one drawn per event),
     white noise; returns x (frames, pixels), rows, cols and the event frames.
+
+    Returns
+    -------
+    x : np.ndarray
+        Simulated samples of shape (frames, pixels).
+    rr : np.ndarray
+        Row coordinate of each pixel.
+    cc : np.ndarray
+        Column coordinate of each pixel.
+    frames : np.ndarray
+        Frame indices of the events.
     """
     rng = np.random.default_rng(seed)
     rr, cc = np.meshgrid(np.arange(15.0), np.arange(15.0), indexing="ij")

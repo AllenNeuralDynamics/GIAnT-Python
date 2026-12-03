@@ -1,6 +1,6 @@
 """Read low-resolution superpixel activity for band-scan trials.
 
-Ported from ``extractSLAP2IntegrationSources.py`` (``get_trial_data`` ref
+Ported from extractSLAP2IntegrationSources.py (get_trial_data ref
 715-842 and the per-trial low-res caching block ref 1851-1892). Vendor file
 construction belongs to shared SLAP2 IO; alignment inputs normalize motion
 at the band boundary. The original reader lifetime and accumulation order are
@@ -36,12 +36,12 @@ def compute_ds_frames(first_line: float, last_line: float, dt: float) -> np.ndar
     first_line, last_line : float
         First/last acquisition line (1-based, inclusive).
     dt : float
-        Downsample step, in lines (``1 / samp_freq / line_period_s``).
+        Downsample step, in lines (1 / samp_freq / line_period_s).
 
     Returns
     -------
     ndarray
-        ``ceil`` of the line positions of each downsampled frame.
+        ceil of the line positions of each downsampled frame.
     """
     return np.ceil(np.arange(first_line, last_line + 1, dt))
 
@@ -49,7 +49,17 @@ def compute_ds_frames(first_line: float, last_line: float, dt: float) -> np.ndar
 def _build_time_windows(
     ds_frames: np.ndarray, dt: float, lines_per_cycle: int, num_cycles: int
 ) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
-    """Return per-frame time windows and their line/cycle index arrays."""
+    """Return per-frame time windows and their line/cycle index arrays.
+
+    Returns
+    -------
+    time_windows : list[np.ndarray]
+        The acquisition lines read for each downsampled frame.
+    line_indices : list[np.ndarray]
+        The within-cycle line index of each line in each window.
+    cycle_indices : list[np.ndarray]
+        The cycle index of each line in each window.
+    """
     dt_read = max(3 * dt, lines_per_cycle)
     max_line = num_cycles * lines_per_cycle
     time_windows = [
@@ -67,7 +77,17 @@ def _build_time_windows(
 def _build_line_cycle_cache(
     line_indices: list, cycle_indices: list
 ) -> tuple[np.ndarray, np.ndarray, dict[tuple[int, int], int]]:
-    """Return unique (line, cycle) arrays and their ``(line, cycle)`` map."""
+    """Return unique (line, cycle) arrays and their (line, cycle) map.
+
+    Returns
+    -------
+    all_lines : np.ndarray
+        Line index of each unique (line, cycle) pair.
+    all_cycles : np.ndarray
+        Cycle index of each unique (line, cycle) pair.
+    mapping : dict[tuple[int, int], int]
+        Position of each (line, cycle) pair in all_lines and all_cycles.
+    """
     pairs = set()
     for lines, cycles in zip(line_indices, cycle_indices):
         for li, ci in zip(lines, cycles):
@@ -87,7 +107,7 @@ def _accumulate_line(
     weight: float,
     ds_ix: int,
 ) -> None:
-    """Accumulate one line's weighted superpixel data into ``acc`` in place."""
+    """Accumulate one line's weighted superpixel data into acc in place."""
     lookup_values = positions * 100 + z_idx
     matching_mask = np.isin(super_pixel_ids, lookup_values)
     matching_indices = np.where(matching_mask)[0]
@@ -112,32 +132,32 @@ def accumulate_superpixel_data(
 ) -> dict:
     """Accumulate weighted per-superpixel activity over the DS-frame grid.
 
-    Port of the core loop of ``get_trial_data``: for each downsampled frame,
+    Port of the core loop of get_trial_data: for each downsampled frame,
     weight nearby acquisition lines by ``exp(-|dframe|/dt)`` and scatter their
-    superpixel line data into the ``(n_superpixels, n_ds_frames)`` accumulator.
+    superpixel line data into the (n_superpixels, n_ds_frames) accumulator.
 
     Parameters
     ----------
     data_file : object
-        SLAP2 data-file-like object exposing ``header['linesPerCycle']``,
-        ``numCycles``, ``getLineData``, ``lineDataNumElements``,
-        ``lineSuperPixelIDs``, and ``lineFastZIdxs``.
+        SLAP2 data-file-like object exposing header['linesPerCycle'],
+        numCycles, getLineData, lineDataNumElements,
+        lineSuperPixelIDs, and lineFastZIdxs.
     ds_frames : ndarray
         Downsampled-frame line grid from :func:`compute_ds_frames`.
     dt : float
         Downsample step, in lines.
     super_pixel_ids : ndarray
-        Superpixel id lookup for this DMD, shape ``(n_superpixels, 1)``.
+        Superpixel id lookup for this DMD, shape (n_superpixels, 1).
     num_channels : int
         Number of acquisition channels.
     all_channels : bool
-        Read all channels (``getLineData(..., None)``) vs channel 1 only.
+        Read all channels (getLineData(..., None)) vs channel 1 only.
 
     Returns
     -------
     dict
-        ``{"data", "data_count", "data2", "data_count2"}``. The second-channel
-        entries are ``None`` unless ``all_channels`` and ``num_channels >= 2``.
+        {"data", "data_count", "data2", "data_count2"}. The second-channel
+        entries are None unless all_channels and num_channels >= 2.
     """
     lines_per_cycle = data_file.header["linesPerCycle"]
     n_ds = len(ds_frames)
@@ -195,17 +215,17 @@ def read_band_trial_data(
     Opens the trial's SLAP2 file, builds the downsampled-frame grid,
     accumulates weighted superpixel activity, and loads the matching alignment
     data. Counts are returned unnormalized (the caller forms
-    ``data / data_count``); activity is divided by 100 to undo the acquisition
+    data / data_count); activity is divided by 100 to undo the acquisition
     scaling.
 
     Parameters
     ----------
     trial_ix : int
-        Trial index into ``trial_table`` columns.
+        Trial index into trial_table columns.
     keep_trial : bool
-        When False, the trial is skipped and ``None`` is returned.
+        When False, the trial is skipped and None is returned.
     dmd_ix : int
-        0-based DMD index into ``trial_table`` rows.
+        0-based DMD index into trial_table rows.
     samp_freq : float
         Analysis/alignment sample rate, in Hz.
     super_pixel_ids : ndarray
@@ -213,8 +233,8 @@ def read_band_trial_data(
     datadr : str
         Raw-data directory holding the SLAP2 files.
     trial_table : dict
-        Normalized trial table (``filename``, ``first_line``, ``last_line``,
-        ``fn_adata``).
+        Normalized trial table (filename, first_line, last_line,
+        fn_adata).
     num_channels : int
         Number of acquisition channels.
     all_channels : bool
@@ -223,8 +243,8 @@ def read_band_trial_data(
     Returns
     -------
     dict or None
-        ``{"data", "data_count", "alignment", "ds_frames", "data2",
-        "data_count2"}`` for kept trials, else ``None``.
+        {"data", "data_count", "alignment", "ds_frames", "data2",
+        "data_count2"} for kept trials, else None.
     """
     if not keep_trial:
         return None
@@ -257,21 +277,21 @@ def assemble_lowres_data(results: list, num_channels: int) -> dict:
     """Concatenate per-trial reader results into low-res arrays.
 
     Port of the concatenation block that stitches per-trial outputs into the
-    per-DMD low-res dataset. ``None`` results (skipped trials) are dropped.
+    per-DMD low-res dataset. None results (skipped trials) are dropped.
 
     Parameters
     ----------
     results : list
-        Per-trial dicts from :func:`read_band_trial_data` (or ``None``).
+        Per-trial dicts from :func:`read_band_trial_data` (or None).
     num_channels : int
         Number of acquisition channels (>= 2 adds second-channel arrays).
 
     Returns
     -------
     dict
-        ``lowResData``, ``lowResDataCt``, ``lowResMotionR/C/Z``,
-        ``lowResTrialID`` (and ``lowResData2``/``lowResDataCt2`` when
-        ``num_channels >= 2``).
+        lowResData, lowResDataCt, lowResMotionR/C/Z,
+        lowResTrialID (and lowResData2/lowResDataCt2 when
+        num_channels >= 2).
     """
     kept = [(i, r) for i, r in enumerate(results) if r is not None]
     arrays = {
@@ -291,17 +311,17 @@ def assemble_lowres_data(results: list, num_channels: int) -> dict:
 
 
 def save_lowres_data(path: str, arrays: dict) -> None:
-    """Save assembled low-res arrays to an ``.npz`` cache."""
+    """Save assembled low-res arrays to an .npz cache."""
     np.savez(path, **arrays)
 
 
 def load_lowres_data(path: str, num_channels: int) -> dict:
-    """Load an ``.npz`` low-res cache into a dict of arrays.
+    """Load an .npz low-res cache into a dict of arrays.
 
     Parameters
     ----------
     path : str
-        Path to the ``lowres_data_DMD{N}.npz`` cache.
+        Path to the lowres_data_DMD{N}.npz cache.
     num_channels : int
         Number of acquisition channels (>= 2 also loads the second channel).
 

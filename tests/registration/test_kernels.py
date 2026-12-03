@@ -27,7 +27,13 @@ from giant_python.registration.template import TemplateState
 def xcorr_reference(
     frame: np.ndarray, fresh: np.ndarray, template: np.ndarray, s: int
 ) -> np.ndarray:
-    """Loop port of ``xcorr2_nans_weighted`` (correlation map only)."""
+    """Loop port of xcorr2_nans_weighted (correlation map only).
+
+    Returns
+    -------
+    np.ndarray
+        Weighted correlation at each shift, shape (2 * s + 1, 2 * s + 1).
+    """
     h, w = template.shape
     rows, cols = np.nonzero(~np.isnan(frame))
     out = np.full((2 * s + 1, 2 * s + 1), np.nan)
@@ -49,13 +55,29 @@ def xcorr_reference(
 def interp_reference(
     m1: np.ndarray, view_c: np.ndarray, view_r: np.ndarray, fresh: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Gather port of ``interpFrame`` (one-based view coordinates)."""
+    """Gather port of interpFrame (one-based view coordinates).
+
+    Returns
+    -------
+    frame : np.ndarray
+        The bilinearly interpolated frame, freshness-weighted.
+    vim : np.ndarray
+        Reciprocal of the summed bilinear freshness weights, NaN where infinite.
+    """
     h, w = m1.shape
 
     def corner(
         rfun: Callable[[np.ndarray], np.ndarray], cfun: Callable[[np.ndarray], np.ndarray]
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Frame and freshness at one bilinear corner, NaN outside."""
+        """Frame and freshness at one bilinear corner, NaN outside.
+
+        Returns
+        -------
+        frame : np.ndarray
+            The frame sampled at the corner, NaN outside the image.
+        fresh : np.ndarray
+            The freshness sampled at the corner, NaN outside the image.
+        """
         rr = rfun(view_r).astype(int)
         cc = cfun(view_c).astype(int)
         bad_r = (rr < 1) | (rr > h)
@@ -90,7 +112,17 @@ def interp_reference(
 def random_frame(
     rng: np.random.Generator, h: int = 18, w: int = 23, frac: float = 0.4
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Smooth frame with a NaN pattern, its freshness and a template."""
+    """Smooth frame with a NaN pattern, its freshness and a template.
+
+    Returns
+    -------
+    frame : np.ndarray
+        Noisy smooth frame with NaN at random pixels.
+    fresh : np.ndarray
+        Freshness weights, 0 where the frame is NaN.
+    template : np.ndarray
+        Shifted copy of the underlying image with some NaN pixels.
+    """
     base = rng.random((h + 8, w + 8))
     img = (base[4:-4, 4:-4] + base[5:-3, 4:-4] + base[4:-4, 5:-3]) * 10
     frame = img + rng.normal(0, 0.5, img.shape)
@@ -147,7 +179,7 @@ def test_match_recovers_shift_with_subpixel_sign() -> None:
 def test_frame_without_valid_samples_has_nan_motion() -> None:
     """An undefined correlation map gives NaN motion, not a search edge.
 
-    The other frame of the batch is unaffected, and ``match`` raises.
+    The other frame of the batch is unaffected, and match raises.
     """
     rng = np.random.default_rng(1)
     _, _, template = random_frame(rng, frac=0.0)

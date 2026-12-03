@@ -1,12 +1,12 @@
-"""Experiment summary model (``exptSummary`` / experiment_summary.h5).
+"""Experiment summary model (exptSummary / experiment_summary.h5).
 
 The model holds what BandSILo and raster SILo write. Fields that only raster
 SILo writes are optional and None (or empty) for BandSILo output: per
-source ``kinetic_score``, ``kinetic_n_events`` and ``spot_id``; per path
-``rejected``, ``spots``, ``visualizations.f0_im`` and the across-trial maps
-in ``frame_info``; the file's root attributes in ``ExperimentSummary.attrs``.
+source kinetic_score, kinetic_n_events and spot_id; per path
+rejected, spots, visualizations.f0_im and the across-trial maps
+in frame_info; the file's root attributes in ExperimentSummary.attrs.
 Arrays have the dimension order of the README's field table (MATLAB's
-``size()``), whichever program wrote the file.
+size()), whichever program wrote the file.
 """
 
 from __future__ import annotations
@@ -22,18 +22,18 @@ import numpy as np
 class Source:
     """A single extracted source (bouton/spine) with spatial + temporal data.
 
-    Mirrors one entry of the ``sources`` struct array in GIAnT-MATLAB.
+    Mirrors one entry of the sources struct array in GIAnT-MATLAB.
 
     Attributes
     ----------
     profile : ndarray or None
-        Spatial profile, shaped ``(fastz, rows, cols)``.
+        Spatial profile, shaped (fastz, rows, cols).
     coords : ndarray or None
-        0-indexed ``[z, y, x]`` location.
+        0-indexed [z, y, x] location.
     df_ls, df_denoised, events : ndarray or None
         Least-squares dF after baseline re-estimation, the fitted convolution
         trace (without another baseline subtraction), and nonnegative event
-        amplitudes, shaped ``(channels, frames)``. Missing observations and
+        amplitudes, shaped (channels, frames). Missing observations and
         unprocessed channels are NaN. Events exclude each trial's initial
         state.
     f0 : ndarray or None
@@ -41,12 +41,12 @@ class Source:
     snr : float or None
         Signal-to-noise ratio.
     kinetic_score, kinetic_n_events : float, int or None
-        Raster SILo's kinetics test (``sources/temporal/kinetic_score``,
-        ``kinetic_n_events``).
+        Raster SILo's kinetics test (sources/temporal/kinetic_score,
+        kinetic_n_events).
     spot_id : int or None
-        Raster SILo's spot annotation (``sources/spatial/spot_id``): the
-        spot, numbered from 1 as in the file (row ``spot_id - 1`` of the
-        path's ``spots``).
+        Raster SILo's spot annotation (sources/spatial/spot_id): the
+        spot, numbered from 1 as in the file (row spot_id - 1 of the
+        path's spots).
     """
 
     profile: Optional[np.ndarray] = None
@@ -65,24 +65,24 @@ class Source:
 class UserRoi:
     """A manually drawn ROI (annotations.h5) and its extracted traces.
 
-    Mirrors one entry of the ``Path{n}/roi_###`` group in ``annotations.h5``
-    (geometry) together with the corresponding ``user_rois`` entry in
-    ``experiment_summary.h5`` (traces).
+    Mirrors one entry of the Path{n}/roi_### group in annotations.h5
+    (geometry) together with the corresponding user_rois entry in
+    experiment_summary.h5 (traces).
 
     Attributes
     ----------
     type : str
-        ``"polygon"``, ``"circle"``, or ``"ellipse"``.
+        "polygon", "circle", or "ellipse".
     label : str
-        User label (e.g. ``"SOMA"``).
+        User label (e.g. "SOMA").
     mask : ndarray or None
-        Binary mask. 2-D ``(rows, cols)`` in annotations.h5; ``(fastz, rows,
-        cols)`` in experiment_summary.h5.
+        Binary mask. 2-D (rows, cols) in annotations.h5; (fastz, rows,
+        cols) in experiment_summary.h5.
     position : ndarray or None
-        Polygon vertices ``[y, x]`` (polygon ROIs); 0-indexed when the source
-        file sets ``coords_zero_indexed``.
+        Polygon vertices [y, x] (polygon ROIs); 0-indexed when the source
+        file sets coords_zero_indexed.
     center : ndarray or None
-        Center ``[y, x]`` (circle/ellipse ROIs).
+        Center [y, x] (circle/ellipse ROIs).
     radius : float or None
         Radius (circle ROIs).
     semi_axes : ndarray or None
@@ -90,13 +90,13 @@ class UserRoi:
     rotation_angle : float or None
         Rotation angle (ellipse ROIs).
     fsvd : ndarray or None
-        ROI signal after SVD / projection, shaped ``(channels, total frames)``
-        (``experiment_summary.h5`` ``user_rois/Fsvd``). Band extraction does
+        ROI signal after SVD / projection, shaped (channels, total frames)
+        (experiment_summary.h5 user_rois/Fsvd). Band extraction does
         not compute this signal; the writer uses NaN when unavailable.
     f : ndarray or None
         Raw or baseline-corrected ROI fluorescence, shaped
-        ``(channels, total frames)``
-        (``experiment_summary.h5`` ``user_rois/F``).
+        (channels, total frames)
+        (experiment_summary.h5 user_rois/F).
     """
 
     type: str = "polygon"
@@ -113,21 +113,21 @@ class UserRoi:
 
 @dataclass
 class Visualizations:
-    """Summary images for QC/display (``exptSummary.visualizations``).
+    """Summary images for QC/display (exptSummary.visualizations).
 
     Attributes
     ----------
     mean_im : ndarray or None
-        Mean registered image, shaped ``(channels, fastz, rows, cols)``.
+        Mean registered image, shaped (channels, fastz, rows, cols).
     act_im : ndarray or None
-        Activity / localization summary image, shaped ``(fastz, rows, cols)``.
+        Activity / localization summary image, shaped (fastz, rows, cols).
     act_im_peaks : ndarray or None
-        Activity-image peak locations, shaped ``(peaks, 3)`` as 0-indexed
-        ``[z_loc, y_loc, x_loc]``; raster SILo writes none without kept
+        Activity-image peak locations, shaped (peaks, 3) as 0-indexed
+        [z_loc, y_loc, x_loc]; raster SILo writes none without kept
         sources.
     f0_im : ndarray or None
-        Raster SILo's baseline image (``F0_im``), shaped ``(channels, fastz,
-        rows, cols)``.
+        Raster SILo's baseline image (F0_im), shaped (channels, fastz,
+        rows, cols).
     """
 
     mean_im: Optional[np.ndarray] = None
@@ -143,12 +143,12 @@ class FrameInfo:
     Offline shifts carry saved MATLAB displacement, NOT private band
     reference offsets. No conversion occurs in this model or its codec.
     Frame line indexes remain 1-based; emitted vectors retain rank two.
-    ``to_dict`` returns a shallow mapping, sharing the original arrays.
-    A field the file lacks is None: raster SILo writes ``offlineZshifts``
+    to_dict returns a shallow mapping, sharing the original arrays.
+    A field the file lacks is None: raster SILo writes offlineZshifts
     only when the registration estimated axial motion, and only raster SILo
-    writes ``trial_alignment_affine`` ``(trials, 2, 3)`` and, with
-    patchwise alignment, ``trial_alignment_displacement`` ``(trials, 2,
-    rows, cols)``.
+    writes trial_alignment_affine (trials, 2, 3) and, with
+    patchwise alignment, trial_alignment_displacement (trials, 2,
+    rows, cols).
     """
 
     trial_num_frames: Optional[np.ndarray] = None
@@ -164,7 +164,13 @@ class FrameInfo:
     trial_alignment_displacement: Optional[np.ndarray] = None
 
     def to_dict(self) -> dict:
-        """Return all frame fields without copying or changing their arrays."""
+        """Return all frame fields without copying or changing their arrays.
+
+        Returns
+        -------
+        dict
+            The field values by field name.
+        """
         return {item.name: getattr(self, item.name) for item in fields(self)}
 
 
@@ -176,21 +182,21 @@ class PathSummary:
     """All eager output for one imaging path, identified by a 0-based index.
 
     Arrays remain NumPy-backed in memory; Source/UserRoi entries may be views
-    of assembled arrays. ``annotation_enabled`` distinguishes disabled from
+    of assembled arrays. annotation_enabled distinguishes disabled from
     enabled-but-empty annotations (saved as an ROI group attribute). Private
     empty-array templates retain dimensions and dtypes that cannot be inferred
     from empty lists; they never duplicate populated source or ROI tensors.
 
-    Raster SILo's per-path extras are kept as the file has them: ``rejected``
-    holds ``sources/rejected`` (``seed_coords`` ``(removed, 3)``,
-    ``kinetic_score``, ``kinetic_n_events`` and, with the evidence test,
-    ``weak``, ``SNR``, ``event_rate``, each ``(removed, 1)``), empty when no
-    source was removed; ``spots`` holds ``sources/spots`` (each array
-    ``(spots, 1)``) with its attributes as ``labels`` (list of names) and
-    ``settings`` (dict), None without the annotation. ``global_f`` and
-    ``z_depths`` are None when the file lacks them (raster SILo without
+    Raster SILo's per-path extras are kept as the file has them: rejected
+    holds sources/rejected (seed_coords (removed, 3),
+    kinetic_score, kinetic_n_events and, with the evidence test,
+    weak, SNR, event_rate, each (removed, 1)), empty when no
+    source was removed; spots holds sources/spots (each array
+    (spots, 1)) with its attributes as labels (list of names) and
+    settings (dict), None without the annotation. global_f and
+    z_depths are None when the file lacks them (raster SILo without
     frames, or with an unknown depth). A private flag records that a file's
-    sources had no ``SNR`` dataset (raster SILo when no trial gave one), so
+    sources had no SNR dataset (raster SILo when no trial gave one), so
     that writing the path again leaves it out instead of writing NaN.
     """
 
@@ -209,7 +215,13 @@ class PathSummary:
     spots: Optional[dict] = None
 
     def __post_init__(self) -> None:
-        """Validate path identity without copying any numerical arrays."""
+        """Validate path identity without copying any numerical arrays.
+
+        Raises
+        ------
+        ValueError
+            If path_index is not a nonnegative integer.
+        """
         if not isinstance(self.path_index, (int, np.integer)) or self.path_index < 0:
             raise ValueError("path_index must be a nonnegative, 0-based integer")
 
@@ -219,10 +231,10 @@ class ExperimentSummary:
     """Eager, in-memory extraction output with explicit per-path ownership.
 
     This is not a lazy or disk-backed model. All imaging data belongs to
-    entries in ``paths``; only extraction parameters are shared. ``attrs``
+    entries in paths; only extraction parameters are shared. attrs
     holds the file's root attributes (raster SILo's baseline records:
-    ``baseline_source``, ``baseline_mode``, ``localization_baseline`` and
-    the JSON strings ``network_baseline``, ``localization_network_baseline``).
+    baseline_source, baseline_mode, localization_baseline and
+    the JSON strings network_baseline, localization_network_baseline).
     """
 
     paths: list[PathSummary] = field(default_factory=list)
@@ -233,8 +245,13 @@ class ExperimentSummary:
     def from_h5(cls, path: Union[str, Path]) -> "ExperimentSummary":
         """Read an experiment summary eagerly, from BandSILo or raster SILo.
 
-        BandSILo has ``row_major`` 1 and raster SILo ``row_major`` 0; see
+        BandSILo has row_major 1 and raster SILo row_major 0; see
         :func:`~giant_python.io.experiment_summary.read_summary`.
+
+        Returns
+        -------
+        ExperimentSummary
+            The summary read from the file.
         """
         from ..io.experiment_summary import read_summary
 

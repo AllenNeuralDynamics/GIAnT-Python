@@ -28,12 +28,24 @@ DT = torch.float64
 
 
 def _t(a: ArrayLike) -> torch.Tensor:
-    """Make a float64 tensor with a leading batch dimension of one."""
+    """Make a float64 tensor with a leading batch dimension of one.
+
+    Returns
+    -------
+    torch.Tensor
+        a as a float64 tensor of shape ``(1, *a.shape)``.
+    """
     return torch.as_tensor(np.ascontiguousarray(a), dtype=DT)[None]
 
 
 def _conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
-    """MATLAB convn(x, k, 'same') along the last axis."""
+    """MATLAB convn(x, k, 'same') along the last axis.
+
+    Returns
+    -------
+    np.ndarray
+        The convolution of each row of x with k, with the shape of x.
+    """
     c = len(k) // 2
     flat = x.reshape(-1, x.shape[-1])
     out = np.stack([np.convolve(r, k)[c : c + x.shape[-1]] for r in flat])
@@ -48,7 +60,14 @@ def _small_problem(
     batch: int = 1,
     tau: float = 3.0,
 ) -> list[torch.Tensor]:
-    """Random data from overlapping footprints and sparse events."""
+    """Random data from overlapping footprints and sparse events.
+
+    Returns
+    -------
+    list[torch.Tensor]
+        The data z, footprints h, baseline b, weights 1 / finv, events s and
+        temporal kernel k, in that order.
+    """
     rng = np.random.default_rng(seed)
     k = temporal_kernel(tau)
     h = rng.random((batch, n_px, n_src)) ** 3
@@ -119,9 +138,7 @@ def test_time_kernel_general() -> None:
         sf.TimeKernel(torch.ones(4))
 
 
-def _check_derivatives(
-    problem: sf.ActivityProblem | sf.FootprintProblem, x: torch.Tensor
-) -> None:
+def _check_derivatives(problem: sf.ActivityProblem | sf.FootprintProblem, x: torch.Tensor) -> None:
     """Gradient, Hessian products and diagonal against autograd."""
     x = x.clone().requires_grad_()
     f = problem.value(x)
@@ -213,7 +230,15 @@ def test_activity_fit_reaches_scipy_optimum() -> None:
     problem = sf.ActivityProblem(z, h, b, k, w, 0.9)
 
     def fun(x: np.ndarray) -> tuple[float, np.ndarray]:
-        """Loss and gradient for scipy."""
+        """Loss and gradient for scipy.
+
+        Returns
+        -------
+        loss : float
+            The activity loss at x.
+        grad : np.ndarray
+            The flattened gradient of the loss at x.
+        """
         f, g = problem.value_grad(torch.as_tensor(x).view(s.shape))
         return float(f[0]), g.numpy().ravel()
 
@@ -333,7 +358,14 @@ def test_footprint_fit_stays_on_its_support() -> None:
 
 @pytest.fixture(scope="module")
 def matlab() -> dict[str, Any]:
-    """MATLAB's fits of a real two-source subproblem, and its inputs."""
+    """MATLAB's fits of a real two-source subproblem, and its inputs.
+
+    Returns
+    -------
+    dict[str, Any]
+        MATLAB's stored groups (in, init, it1, it2, debias, ch2, out)
+        plus the tensors z, z2, w, b0, b1, b2, g, k and k2.
+    """
     with h5py.File(SUBPROBLEM, "r") as f:
         d = {
             g: {k: v[()] for k, v in f[g].items()}

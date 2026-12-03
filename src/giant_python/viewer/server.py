@@ -1,6 +1,6 @@
-"""``giant view``: a local page for inspecting SILo runs by eye.
+"""giant view: a local page for inspecting SILo runs by eye.
 
-``giant view RUN [RUN ...]`` serves http://127.0.0.1:8766 with two views:
+giant view RUN [RUN ...] serves http://127.0.0.1:8766 with two views:
 
 * **Sources**: per path, the combined activity image, each trial's
   activity image and the mean image of one or two runs, with the runs'
@@ -13,25 +13,25 @@
 * **Movie**: one trial-path at a time, frame by frame: the registered
   80 Hz movie, each run's fitted activity rendered into it
   (:mod:`~giant_python.viewer.render`) and the residual movie - activity;
-  with ``--baseline-dir`` also the network's baseline and movie -
+  with --baseline-dir also the network's baseline and movie -
   activity - baseline. Scroll or play through time, average frames, zoom
   and pan with all panels in step, traces of a pixel or small region.
 
-A trial-path is loaded when it is shown (``--cache-trials`` at once).
+A trial-path is loaded when it is shown (--cache-trials at once).
 Memory: the movie (float32) and baseline (float16) at the valid pixels,
 about 6 bytes x frames x valid pixels (0.5 GB for a 780125 trial of 2254
 frames x 36k pixels); the activity is computed per request from sparse
 footprints.
 
-API (GET; used by the page): ``/api/meta``, ``/api/sources?path=``,
+API (GET; used by the page): /api/meta, /api/sources?path=,
 ``/api/image?path=&run=&kind=act|mean|trial_act|trial_mean&trial=``
-(float32 rows x cols), ``/api/source?path=&run=&id=`` (JSON),
-``/api/source_traces?path=&run=&id=`` (float32 4 x frames),
-``/api/trial?path=&trial=`` (JSON),
-``/api/frame?path=&trial=&t=&avg=&kernel=`` (float32 layers x valid
-pixels), ``/api/trace?path=&trial=&r=&c=&rad=&kernel=`` (float32 layers x
-frames; ``kernel`` exporter, matched or exact, default ``--kernel``),
-``/api/progress?key=``.
+(float32 rows x cols), /api/source?path=&run=&id= (JSON),
+/api/source_traces?path=&run=&id= (float32 4 x frames),
+/api/trial?path=&trial= (JSON),
+/api/frame?path=&trial=&t=&avg=&kernel= (float32 layers x valid
+pixels), /api/trace?path=&trial=&r=&c=&rad=&kernel= (float32 layers x
+frames; kernel exporter, matched or exact, default --kernel),
+/api/progress?key=.
 """
 
 from __future__ import annotations
@@ -59,7 +59,14 @@ DEFAULT_PORT = 8766
 
 
 def _json_safe(o: object) -> object:
-    """``o`` with non-finite floats as None (the browser rejects NaN)."""
+    """``o`` with non-finite floats as None (the browser rejects NaN).
+
+    Returns
+    -------
+    object
+        o with dicts, lists, tuples (as lists) and numpy values converted
+        recursively to JSON-safe Python values.
+    """
     if isinstance(o, float):
         return o if np.isfinite(o) else None
     if isinstance(o, dict):
@@ -74,7 +81,13 @@ def _json_safe(o: object) -> object:
 
 
 def _r(a: npt.ArrayLike, nd: int = 3) -> list:
-    """Round an array to ``nd`` decimals as nested lists."""
+    """Round an array to nd decimals as nested lists.
+
+    Returns
+    -------
+    list
+        The rounded values of a as nested lists.
+    """
     return np.round(np.asarray(a, dtype=np.float64), nd).tolist()
 
 
@@ -104,7 +117,14 @@ class Store:
         blur: float = 0.0,
         kernel: str = "matched",
     ) -> None:
-        """Check that the runs fit together."""
+        """Check that the runs fit together.
+
+        Raises
+        ------
+        ValueError
+            If there are no runs, the run names are not unique, or the runs differ in their paths,
+            channel count, or activity channel.
+        """
         if not runs:
             raise ValueError("give at least one run")
         names = [r.name for r in runs]
@@ -133,14 +153,33 @@ class Store:
         self.progress: dict = {}
 
     def run(self, name: str) -> SiloRun:
-        """Return the run called ``name``."""
+        """Return the run called name.
+
+        Returns
+        -------
+        SiloRun
+            The run with that name.
+
+        Raises
+        ------
+        KeyError
+            If no run has that name.
+        """
         for r in self.runs:
             if r.name == name:
                 return r
         raise KeyError(name)
 
     def meta(self) -> dict:
-        """List what the page shows: runs, paths, trials."""
+        """List what the page shows: runs, paths, trials.
+
+        Returns
+        -------
+        dict
+            The session label, blur_px, kernel, the runs (name, folder,
+            settings), the table, moco_dir and baseline_dir, and per paths
+            entry its shape, trials and alignment.
+        """
         paths = []
         for d in self.paths:
             p = self.runs[0].path(d)
@@ -178,7 +217,14 @@ class Store:
         }
 
     def sources(self, d: int) -> dict:
-        """Every run's sources of path ``d`` (canvas, zero-based)."""
+        """Every run's sources of path d (canvas, zero-based).
+
+        Returns
+        -------
+        dict
+            shape of the path's canvas and runs: per run name its kept and
+            rejected sources, unused seeds (or None) and number of trials.
+        """
         out = {}
         for r in self.runs:
             s = r.path(d).sources
@@ -205,7 +251,18 @@ class Store:
         return {"shape": list(self.runs[0].path(d).shape), "runs": out}
 
     def image(self, d: int, run: str, kind: str, trial: int) -> np.ndarray:
-        """Return an image of the canvas as float32 ``(rows, cols)``."""
+        """Return an image of the canvas as float32 (rows, cols).
+
+        Returns
+        -------
+        np.ndarray
+            The requested image (kind act, mean, trial_act or trial_mean).
+
+        Raises
+        ------
+        KeyError
+            If kind is unknown, or a per-trial image is asked for a trial it does not have.
+        """
         p = self.run(run).path(d)
         if kind == "act":
             img = p.act_im
@@ -221,7 +278,20 @@ class Store:
         return np.ascontiguousarray(img, np.float32)
 
     def source(self, d: int, run: str, s: int) -> dict:
-        """One kept source: values, footprint, trial positions, events."""
+        """One kept source: values, footprint, trial positions, events.
+
+        Returns
+        -------
+        dict
+            The source's id, canvas position rc, pixel, snr, kinetic
+            scores, width, footprint patch, per-trial positions trial_rc,
+            offsets, hz and events.
+
+        Raises
+        ------
+        KeyError
+            If s is not a source index of the path.
+        """
         r = self.run(run)
         p = r.path(d)
         src = p.sources
@@ -251,7 +321,13 @@ class Store:
         }
 
     def source_traces(self, d: int, run: str, s: int) -> np.ndarray:
-        """Return a source's four traces ``(4, frames)`` float32."""
+        """Return a source's four traces (4, frames) float32.
+
+        Returns
+        -------
+        np.ndarray
+            One row per trace in TRACES; NaN where the run has no value.
+        """
         tr = self.run(run).traces(d)
         n = self.run(run).path(d).lines.size
         out = np.full((len(TRACES), n), np.nan, np.float32)
@@ -261,7 +337,13 @@ class Store:
         return out
 
     def trial(self, d: int, t: int) -> TrialMovie:
-        """Trial-path ``(d, t)``, loaded once (a second request waits)."""
+        """Trial-path (d, t), loaded once (a second request waits).
+
+        Returns
+        -------
+        TrialMovie
+            The loaded trial-path (from the cache when it is there).
+        """
         key = (d, t)
         while True:
             with self._lock:
@@ -289,7 +371,18 @@ class Store:
             return tr
 
     def _load(self, d: int, t: int) -> TrialMovie:
-        """Load a trial-path and report the time."""
+        """Load a trial-path and report the time.
+
+        Returns
+        -------
+        TrialMovie
+            The loaded trial-path.
+
+        Raises
+        ------
+        KeyError
+            If the session has no movie for the trial-path.
+        """
         if not self.session.has_movie(d - 1, t):
             raise KeyError(f"no movie for path {d} trial {t + 1}")
         key = f"{d}/{t}"
@@ -306,7 +399,14 @@ class Store:
         return tr
 
     def trial_static(self, d: int, t: int) -> dict:
-        """Return what the page needs once per trial-path."""
+        """Return what the page needs once per trial-path.
+
+        Returns
+        -------
+        dict
+            The trial's rows, cols, mean image, discard frames, layers,
+            shape, per-run markers, info and busiest frame of each run.
+        """
         tr = self.trial(d, t)
         runs = {}
         for r in tr.runs:
@@ -330,12 +430,33 @@ class Store:
 
 
 def _ints(q: dict, *names: str) -> list:
-    """Integer query values."""
+    """Integer query values.
+
+    Returns
+    -------
+    list
+        int(q[n]) for each name, in order.
+    """
     return [int(q[n]) for n in names]
 
 
 def _route(store: Store, path: str, q: dict) -> tuple[str, dict | np.ndarray, dict[str, str]]:
-    """Answer one API request: ``(kind, payload, headers)``."""
+    """Answer one API request: (kind, payload, headers).
+
+    Returns
+    -------
+    kind : str
+        "json" or "bin".
+    payload : dict or np.ndarray
+        The JSON-able dict, or the array to send as float32 bytes.
+    headers : dict of str to str
+        Extra response headers.
+
+    Raises
+    ------
+    LookupError
+        If path is not an API route.
+    """
     if path == "/api/meta":
         return "json", store.meta(), {}
     if path == "/api/sources":
@@ -373,9 +494,9 @@ def _route(store: Store, path: str, q: dict) -> tuple[str, dict | np.ndarray, di
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """Serves the page and the API of ``store``.
+    """Serves the page and the API of store.
 
-    The ``store`` is set by :func:`make_handler`.
+    The store is set by :func:`make_handler`.
     """
 
     store: Store
@@ -426,12 +547,24 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def make_handler(store: Store) -> type[_Handler]:
-    """Build the request handler class serving ``store``."""
+    """Build the request handler class serving store.
+
+    Returns
+    -------
+    type[_Handler]
+        A handler class whose store is the given store.
+    """
     return type("Handler", (_Handler,), {"store": store})
 
 
 def _run_args(items: Iterable[str]) -> list:
-    """``NAME=DIR`` or ``DIR`` arguments as ``(name, dir)``."""
+    """NAME=DIR or DIR arguments as (name, dir).
+
+    Returns
+    -------
+    list
+        One (name, dir) tuple per item; name is None for a plain DIR.
+    """
     out = []
     for item in items:
         name, sep, d = str(item).partition("=")
@@ -443,7 +576,13 @@ def _run_args(items: Iterable[str]) -> list:
 
 
 def _default_table(run_dir: Path) -> Optional[Path]:
-    """Find a trial table in or above a run folder."""
+    """Find a trial table in or above a run folder.
+
+    Returns
+    -------
+    Path or None
+        The nearest trial_table.h5 (in the folder or up to two levels above), or None.
+    """
     for d in (run_dir, run_dir.parent, run_dir.parent.parent):
         if (d / "trial_table.h5").exists():
             return d / "trial_table.h5"
@@ -451,7 +590,18 @@ def _default_table(run_dir: Path) -> Optional[Path]:
 
 
 def make_store(args: argparse.Namespace) -> Store:
-    """Build the store for parsed ``giant view`` arguments."""
+    """Build the store for parsed giant view arguments.
+
+    Returns
+    -------
+    Store
+        The store of the given runs and session.
+
+    Raises
+    ------
+    ValueError
+        If no trial table was given and none is found in or above the first run folder.
+    """
     runs = [SiloRun(d, name) for name, d in _run_args(args.runs)]
     table = args.table or _default_table(runs[0].run_dir)
     if table is None:
@@ -464,7 +614,13 @@ def make_store(args: argparse.Namespace) -> Store:
 def make_server(
     store: Store, host: str = "127.0.0.1", port: int = DEFAULT_PORT
 ) -> ThreadingHTTPServer:
-    """Build an HTTP server for ``store`` (not started)."""
+    """Build an HTTP server for store (not started).
+
+    Returns
+    -------
+    ThreadingHTTPServer
+        The server bound to host and port.
+    """
     return ThreadingHTTPServer((host, port), make_handler(store))
 
 
@@ -531,7 +687,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def serve(args: argparse.Namespace) -> int:
-    """Run ``giant view`` until interrupted."""
+    """Run giant view until interrupted.
+
+    Returns
+    -------
+    int
+        The exit code, 0.
+    """
     store = make_store(args)
     server = make_server(store, args.host, args.port)
     url = f"http://{args.host}:{server.server_address[1]}/"

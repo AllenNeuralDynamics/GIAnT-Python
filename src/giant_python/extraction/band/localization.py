@@ -1,36 +1,36 @@
 """Superpixel-space NMF source localization.
 
 Ported from the source-localization block of
-``extractSLAP2IntegrationSources.py`` (ref 2519-2908). Given the peak seeds
+extractSLAP2IntegrationSources.py (ref 2519-2908). Given the peak seeds
 from :mod:`giant_python.numerics.peaks` and the noise-normalized residual /
-per-motion ``H`` matrices from :mod:`giant_python.extraction.band.background`
+per-motion H matrices from :mod:`giant_python.extraction.band.background`
 and :mod:`giant_python.extraction.band.operators`, this
-module fits Gaussian spatial profiles (``A``) and per-motion temporal weights
-(``phi``) that reconstruct the residual in superpixel space.
+module fits Gaussian spatial profiles (A) and per-motion temporal weights
+(phi) that reconstruct the residual in superpixel space.
 
 Each outer iteration:
 
 1. runs motion-binned multiplicative NMF (in random motion order) to get a
-   per-motion superpixel target ``X_mots`` (:func:`multiplicative_nmf`),
+   per-motion superpixel target X_mots (:func:`multiplicative_nmf`),
 2. fits the parametric Gaussian profiles to those targets with Adam
    (:func:`fit_gaussian_profiles`),
-3. rebuilds ``A`` and least-squares-solves ``phi``
+3. rebuilds A and least-squares-solves phi
    (:func:`fit_phi_all_motions`),
 4. sorts sources by explained variance, and every fourth iteration prunes
-   sources whose SNR falls below ``1/3``.
+   sources whose SNR falls below 1/3.
 
-The final per-source low-resolution SNR is returned alongside ``A``, ``phi``,
-the fitted ``source_params`` ``[z, y, x, sigma_y, sigma_x, tilt]``, and the
-(sorted/pruned) ``source_seeds``.
+The final per-source low-resolution SNR is returned alongside A, phi,
+the fitted source_params [z, y, x, sigma_y, sigma_x, tilt], and the
+(sorted/pruned) source_seeds.
 
 This block is intentionally stochastic (random motion order via
-``torch.randperm`` in NMF and Adam). When :func:`fit_sources` receives a
-``seed``, each outer iteration draws from its own ``torch.Generator`` derived
-from ``(seed, iteration)``, so a run is reproducible and independent of the
-global torch RNG state; with ``seed=None`` the global RNG is used. The
-``randperm`` calls are preserved in the same order as the reference, but the
+torch.randperm in NMF and Adam). When :func:`fit_sources` receives a
+seed, each outer iteration draws from its own torch.Generator derived
+from (seed, iteration), so a run is reproducible and independent of the
+global torch RNG state; with seed=None the global RNG is used. The
+randperm calls are preserved in the same order as the reference, but the
 unregularized QR temporal solve changes numerical results. The reference's
-loss-only ``phi`` recomputation and ``print``/warning diagnostics are dropped
+loss-only phi recomputation and print/warning diagnostics are dropped
 (they do not affect the outputs and consume no RNG).
 """
 
@@ -54,10 +54,10 @@ def sel_pix_gaussian_profile(
     Parameters
     ----------
     gaussian_params : torch.Tensor of shape (N, 6)
-        Per-source ``[z, mu_y, mu_x, sigma_y, sigma_x, tilt]`` (the tilt is
-        mapped to a correlation coefficient via ``tanh``).
+        Per-source [z, mu_y, mu_x, sigma_y, sigma_x, tilt] (the tilt is
+        mapped to a correlation coefficient via tanh).
     pixel_coords_tensor : torch.Tensor of shape (n_sel, 3)
-        Selected-pixel ``[z, row, col]`` coordinates.
+        Selected-pixel [z, row, col] coordinates.
 
     Returns
     -------
@@ -101,9 +101,9 @@ def sel_pix_patch_profile(
     Parameters
     ----------
     patch_params : torch.Tensor of shape (N, 5)
-        Per-source ``[z, mu_y, mu_x, y_radius, x_radius]``.
+        Per-source [z, mu_y, mu_x, y_radius, x_radius].
     pixel_coords_tensor : torch.Tensor of shape (n_sel, 3)
-        Selected-pixel ``[z, row, col]`` coordinates.
+        Selected-pixel [z, row, col] coordinates.
 
     Returns
     -------
@@ -128,12 +128,12 @@ def sel_pix_patch_profile(
 
 
 def init_source_params(source_seeds: np.ndarray) -> torch.Tensor:
-    """Initialize ``[z, y, x, sigma_y=1, sigma_x=1, tilt=0]`` per source.
+    """Initialize [z, y, x, sigma_y=1, sigma_x=1, tilt=0] per source.
 
     Parameters
     ----------
     source_seeds : ndarray of shape (N, 3)
-        Peak seeds ``[z, mu_y, mu_x]``.
+        Peak seeds [z, mu_y, mu_x].
 
     Returns
     -------
@@ -163,13 +163,13 @@ def build_a_patches(
     Parameters
     ----------
     source_seeds : ndarray of shape (N, 3)
-        Peak seeds ``[z, mu_y, mu_x]``.
+        Peak seeds [z, mu_y, mu_x].
     pixel_coords_tensor : torch.Tensor of shape (n_sel, 3)
         Selected-pixel coordinates.
     sel_pix_idxs : ndarray of int
-        Flat selected-pixel indices into the ``n_pixels`` grid.
+        Flat selected-pixel indices into the n_pixels grid.
     n_pixels : int
-        Total number of image pixels (``z * rows * cols``).
+        Total number of image pixels (z * rows * cols).
     d_xy : float
         Half-width of the square support patch, in pixels.
 
@@ -202,7 +202,7 @@ def build_x_support_mots(
     Parameters
     ----------
     h_mots : list of torch.Tensor
-        Per-motion sparse superpixel<-pixel ``H`` matrices.
+        Per-motion sparse superpixel<-pixel H matrices.
     a_patches : torch.Tensor of bool, shape (n_pixels, N)
         Support mask from :func:`build_a_patches`.
     sel_pix_idxs : ndarray of int
@@ -213,7 +213,7 @@ def build_x_support_mots(
     Returns
     -------
     list of torch.Tensor of bool
-        One ``(n_superpixels, N)`` support mask per motion bin.
+        One (n_superpixels, N) support mask per motion bin.
     """
     return [
         torch.sparse.mm(h_mots[i], a_patches[sel_pix_idxs, :].float()) > 0 for i in range(n_motions)
@@ -227,7 +227,7 @@ def project_spatial_profiles(
     n_pixels: int,
     a_patches: torch.Tensor,
 ) -> torch.Tensor:
-    """Build the mass-normalized Gaussian spatial profiles ``A``.
+    """Build the mass-normalized Gaussian spatial profiles A.
 
     The Gaussian profile is masked by the support patch and normalized so each
     source's column sums to 1.
@@ -261,29 +261,41 @@ def project_spatial_profiles(
 
 
 def _motion_frames(mot_inds_yx: np.ndarray, i: int) -> np.ndarray:
-    """Return the frame indices belonging to motion bin ``i``."""
+    """Return the frame indices belonging to motion bin i.
+
+    Returns
+    -------
+    np.ndarray
+        Indices of the frames whose motion bin equals i.
+    """
     return np.flatnonzero(mot_inds_yx == i)
 
 
 def solve_phi_motion(x: torch.Tensor, data_motion: torch.Tensor) -> torch.Tensor:
     """Least-squares temporal weights for one motion's superpixel profiles.
 
-    Uses column-pivoted QR, ``X[:, piv] = Q R``, to return a basic solution
-    as in MATLAB's rectangular ``mldivide``: solve the leading independent
+    Uses column-pivoted QR, X[:, piv] = Q R, to return a basic solution
+    as in MATLAB's rectangular mldivide: solve the leading independent
     triangular block and set the remaining pivoted coefficients to zero.
     Rank-deficient and underdetermined systems therefore have at most
-    ``rank(X)`` nonzero coefficients per frame, not a minimum-norm solution.
+    rank(X) nonzero coefficients per frame, not a minimum-norm solution.
     No normal equations or ridge regularization are used.
 
-    Numerical rank uses the cutoff ``max(X.shape) * eps * abs(R[0, 0])``.
+    Numerical rank uses the cutoff max(X.shape) * eps * abs(R[0, 0]).
     Pivot ties and borderline rank decisions can differ from MATLAB.
     Inputs must be real float32/float64 CPU tensors without gradients;
-    ``x`` must be finite. Data frames containing any NaN or infinity return
+    x must be finite. Data frames containing any NaN or infinity return
     NaN for all sources; only fully finite frames enter the solve. Missing
     observations are not replaced with zeros or used for partial-frame fits.
-    Returns ``phiᵀ`` (frames x sources), preserving the input dtype.
+    Returns phiᵀ (frames x sources), preserving the input dtype.
     Shared by the NMF fits here and the high-res trace solve in
     :mod:`giant_python.extraction.band.traces`.
+
+    Returns
+    -------
+    torch.Tensor
+        phiᵀ with shape (frames, sources), in the input dtype. Frames
+        containing any NaN or infinity are NaN for all sources.
     """
     x_array = x.numpy()
     data_array = data_motion.numpy()
@@ -320,20 +332,20 @@ def fit_phi_all_motions(
     n_motions: int,
     phi_low_res: torch.Tensor,
 ) -> torch.Tensor:
-    """Least-squares-solve the temporal weights ``phi`` for every motion bin.
+    """Least-squares-solve the temporal weights phi for every motion bin.
 
     Parameters
     ----------
     a : torch.Tensor of shape (n_pixels, N)
         Spatial profiles.
     h_mots : list of torch.Tensor
-        Per-motion sparse ``H`` matrices.
+        Per-motion sparse H matrices.
     sel_pix_idxs : ndarray of int
         Flat selected-pixel indices.
     data_for_nmf : torch.Tensor of shape (n_superpixels, n_frames)
         The residual data being reconstructed.
     mot_inds_yx : ndarray of shape (n_frames,)
-        Per-frame motion-bin index (``-1`` for dropped frames).
+        Per-frame motion-bin index (-1 for dropped frames).
     n_motions : int
         Number of motion bins.
     phi_low_res : torch.Tensor of shape (n_frames, N)
@@ -342,7 +354,7 @@ def fit_phi_all_motions(
     Returns
     -------
     torch.Tensor
-        ``phi_low_res`` with each motion's frames filled.
+        phi_low_res with each motion's frames filled.
     """
     for i in range(n_motions):
         frames = _motion_frames(mot_inds_yx, i)
@@ -365,18 +377,18 @@ def multiplicative_nmf(
 ) -> List[torch.Tensor]:
     """Motion-binned multiplicative NMF, producing per-motion spatial targets.
 
-    Visits motion bins in a random order (``torch.randperm``). For each bin it
-    projects ``A`` into superpixel space, initializes ``phi`` by projected
-    least squares, then alternates multiplicative updates of ``phi`` and the
+    Visits motion bins in a random order (torch.randperm). For each bin it
+    projects A into superpixel space, initializes phi by projected
+    least squares, then alternates multiplicative updates of phi and the
     spatial
-    target ``X`` under the support constraint, periodically sparsifying ``X``.
+    target X under the support constraint, periodically sparsifying X.
 
     Parameters
     ----------
     a : torch.Tensor of shape (n_pixels, N)
         Current spatial profiles.
     h_mots : list of torch.Tensor
-        Per-motion sparse ``H`` matrices.
+        Per-motion sparse H matrices.
     x_support_mots : list of torch.Tensor of bool
         Per-motion superpixel support masks.
     sel_pix_idxs : ndarray of int
@@ -388,16 +400,16 @@ def multiplicative_nmf(
     n_motions : int
         Number of motion bins.
     sparse_fac : float
-        Sparsification floor subtracted from the max-normalized ``X``.
+        Sparsification floor subtracted from the max-normalized X.
     max_iters : int
         Multiplicative-update iterations per motion bin.
     generator : torch.Generator or None
-        RNG for the motion order; ``None`` uses the global torch RNG.
+        RNG for the motion order; None uses the global torch RNG.
 
     Returns
     -------
     list of torch.Tensor
-        Per-motion fitted superpixel spatial targets ``X_mots``.
+        Per-motion fitted superpixel spatial targets X_mots.
     """
     x_mots: List[torch.Tensor | None] = [None] * n_motions
     shuffled_indices = torch.randperm(n_motions, generator=generator)
@@ -457,9 +469,9 @@ def fit_gaussian_profiles(
     """Adam-fit the Gaussian source parameters to the per-motion NMF targets.
 
     Optimizes location, scale, and tilt to make the projected Gaussian profiles
-    match ``X_mots`` (one motion per epoch, in random rounds). Locations are
-    clamped to +/- ``d_xy`` of the seed and sigmas to ``[0.3, 5]``. Stops early
-    when consecutive full-round losses differ by less than ``gd_tol``.
+    match X_mots (one motion per epoch, in random rounds). Locations are
+    clamped to +/- d_xy of the seed and sigmas to [0.3, 5]. Stops early
+    when consecutive full-round losses differ by less than gd_tol.
 
     Parameters
     ----------
@@ -470,7 +482,7 @@ def fit_gaussian_profiles(
     x_mots : list of torch.Tensor
         Per-motion NMF spatial targets.
     h_mots : list of torch.Tensor
-        Per-motion sparse ``H`` matrices.
+        Per-motion sparse H matrices.
     pixel_coords_tensor : torch.Tensor of shape (n_sel, 3)
         Selected-pixel coordinates.
     a_patches : torch.Tensor of bool
@@ -488,7 +500,7 @@ def fit_gaussian_profiles(
     gd_tol : float
         Convergence tolerance on consecutive round losses.
     generator : torch.Generator or None
-        RNG for the motion order; ``None`` uses the global torch RNG.
+        RNG for the motion order; None uses the global torch RNG.
 
     Returns
     -------
@@ -562,7 +574,14 @@ def fit_gaussian_profiles(
 
 
 def variance_sortorder(phi_low_res: torch.Tensor, n_sources: int) -> np.ndarray:
-    """Return the descending-explained-variance source ordering."""
+    """Return the descending-explained-variance source ordering.
+
+    Returns
+    -------
+    np.ndarray
+        Source indices sorted by descending variance of phi_low_res
+        (first n_sources columns).
+    """
     phi = phi_low_res[:, :n_sources].numpy()
     variance = np.nansum((phi - np.nanmean(phi, axis=0)) ** 2, axis=0)
     return np.argsort(-variance)
@@ -599,8 +618,8 @@ def reorder_sources(
     Returns
     -------
     tuple
-        The reindexed ``(source_params, source_seeds, a, a_patches,
-        x_support_mots, phi_low_res)``.
+        The reindexed (source_params, source_seeds, a, a_patches,
+        x_support_mots, phi_low_res).
     """
     source_params = source_params[order, :]
     source_seeds = source_seeds[order, :]
@@ -630,7 +649,7 @@ def compute_source_snr(
 ) -> torch.Tensor:
     """Per-source low-resolution SNR (explained variance / residual variance).
 
-    Reconstructs the residual from ``A`` and ``phi``, then for each source sums
+    Reconstructs the residual from A and phi, then for each source sums
     the squared explained signal and squared residual over the superpixels the
     source contributes to.
 
@@ -639,7 +658,7 @@ def compute_source_snr(
     a : torch.Tensor of shape (n_pixels, N)
         Spatial profiles.
     h_mots : list of torch.Tensor
-        Per-motion sparse ``H`` matrices.
+        Per-motion sparse H matrices.
     sel_pix_idxs : ndarray of int
         Flat selected-pixel indices.
     data_for_nmf : torch.Tensor of shape (n_superpixels, n_frames)
@@ -654,7 +673,7 @@ def compute_source_snr(
     Returns
     -------
     torch.Tensor of shape (N,)
-        Per-source SNR (``varExp / varResidual``).
+        Per-source SNR (varExp / varResidual).
     """
     residual_recon = torch.full_like(data_for_nmf, float("nan"))
     for i in range(n_motions):
@@ -708,19 +727,19 @@ def fit_sources(
     Parameters
     ----------
     source_seeds : ndarray of shape (N, 3)
-        Peak seeds ``[z, mu_y, mu_x]`` from :mod:`giant_python.numerics.peaks`.
+        Peak seeds [z, mu_y, mu_x] from :mod:`giant_python.numerics.peaks`.
     residual : ndarray of shape (n_superpixels, n_frames)
         Noise-normalized residual to reconstruct.
     h_mots : list of torch.Tensor
-        Per-motion sparse ``H`` matrices.
+        Per-motion sparse H matrices.
     unique_motion_to_keep_yx : ndarray of shape (n_motions, 2)
         Kept 2-D motion vectors (only its length is used).
     mot_inds_yx : ndarray of shape (n_frames,)
-        Per-frame motion-bin index (``-1`` for dropped frames).
+        Per-frame motion-bin index (-1 for dropped frames).
     sel_pix_idxs : ndarray of int
-        Flat selected-pixel indices into the ``n_pixels`` grid.
+        Flat selected-pixel indices into the n_pixels grid.
     pixel_coords : ndarray of shape (n_sel, 3)
-        Selected-pixel ``[z, row, col]`` coordinates.
+        Selected-pixel [z, row, col] coordinates.
     n_pixels : int
         Total number of image pixels.
     d_xy : float
@@ -738,10 +757,10 @@ def fit_sources(
     verbose : bool
         Show a progress bar over the outer NMF/fit iterations when set.
     temporal_kernel : ndarray, optional
-        Temporal matched-filter kernel, normally from ``decay_kernel_1d``.
-        Applied with the activity image's NaN-aware ``smooth_rho`` before
+        Temporal matched-filter kernel, normally from decay_kernel_1d.
+        Applied with the activity image's NaN-aware smooth_rho before
         motion binning, without compensating for motion differences. Leaves
-        ``residual`` unchanged. Frames with insufficient filter coverage in
+        residual unchanged. Frames with insufficient filter coverage in
         any row are excluded from NMF and SNR; their temporal weights remain
         NaN. Motion bins with no remaining frames are also excluded. NMF,
         low-resolution temporal weights and SNR all use the filtered data.
@@ -749,16 +768,22 @@ def fit_sources(
         unfiltered residual.
     seed : int or None
         Nonnegative seed for the random motion order. Each outer iteration
-        uses a generator seeded from ``(seed, iteration)``, so a change in
+        uses a generator seeded from (seed, iteration), so a change in
         the number of Adam epochs in one iteration does not shift the draws
-        of later iterations. ``None`` uses the global torch RNG.
+        of later iterations. None uses the global torch RNG.
 
     Returns
     -------
     dict
-        ``A`` (n_pixels, N), ``phi_low_res`` (n_frames, N), ``source_params``
-        (N, 6), ``source_seeds`` (N, 3), ``source_snr`` (N,), and
-        ``n_sources``.
+        A (n_pixels, N), phi_low_res (n_frames, N), source_params
+        (N, 6), source_seeds (N, 3), source_snr (N,), and
+        n_sources.
+
+    Raises
+    ------
+    ValueError
+        If temporal_kernel is given and no usable frames remain after NaN-aware temporal
+        filtering.
     """
     n_sources = source_seeds.shape[0]
     n_motions = unique_motion_to_keep_yx.shape[0]

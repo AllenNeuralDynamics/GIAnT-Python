@@ -27,7 +27,13 @@ N_PX, N_SRC, N_T = 9, 4, 50
 
 
 def record(seed: int = 0) -> TrialRecord:
-    """Build a trial's record."""
+    """Build a trial's record.
+
+    Returns
+    -------
+    TrialRecord
+        A record of random frame lines, discard flags and N_T-frame traces, drawn from seed.
+    """
     rng = np.random.default_rng(seed)
     return TrialRecord(
         frame_lines=np.arange(1, N_T + 1) * 40,
@@ -39,7 +45,13 @@ def record(seed: int = 0) -> TrialRecord:
 
 
 def solved(seed: int = 1) -> dict[int, tuple[np.ndarray, np.ndarray, SubproblemResult]]:
-    """Three subproblems' placements and results."""
+    """Three subproblems' placements and results.
+
+    Returns
+    -------
+    dict[int, tuple[np.ndarray, np.ndarray, SubproblemResult]]
+        For each subproblem index, its pixel indices, its source indices and its random result.
+    """
     rng = np.random.default_rng(seed)
     placements = [
         (np.array([0, 1, 2, 3]), np.array([0])),
@@ -65,7 +77,14 @@ def solved(seed: int = 1) -> dict[int, tuple[np.ndarray, np.ndarray, SubproblemR
 
 
 def attrs(**kw: str | float) -> dict[str, str | float]:
-    """Build a results file's attributes."""
+    """Build a results file's attributes.
+
+    Returns
+    -------
+    dict[str, str or float]
+        Default attributes (settings hash, container, path, trial, subproblem, pixel and
+        source counts, photon scale) updated with the keyword overrides.
+    """
     a = dict(
         settings_hash="h",
         container="path1_trial0001.h5",
@@ -206,7 +225,7 @@ def test_subproblem_results() -> None:
         """A subproblem's placement."""
 
         def __init__(self, k: int) -> None:
-            """Pixels and sources of subproblem ``k``."""
+            """Pixels and sources of subproblem k."""
             self.pixels, self.sources = np.array([k]), np.array([k])
 
     res = subproblem_results([Sub(4), Sub(7)], ["a", "b"], [4, 7])

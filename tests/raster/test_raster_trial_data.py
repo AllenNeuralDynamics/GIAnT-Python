@@ -1,7 +1,7 @@
 """Tests of the SLAP2 trial loader (SILo's loadTrial and its helpers).
 
 The helpers are checked against values computed by MATLAB R2024b
-(``data/matlab_trial_data.mat``, made by ``data/make_matlab_trial_data.m``),
+(data/matlab_trial_data.mat, made by data/make_matlab_trial_data.m),
 the frames against slow loops written from the definition, and the whole
 loader on small synthetic recordings of a static scene under known motion.
 """
@@ -55,22 +55,34 @@ DATA = Path(__file__).parent / "data" / "matlab_trial_data.mat"
 MARGIN = 3  # rows and columns of the registered frame around the raster
 
 Recording = tuple[RasterLayout, np.ndarray, np.ndarray]
-"""The ``recording`` fixture: layout, samples and true motion."""
+"""The recording fixture: layout, samples and true motion."""
 OnlineRecording = tuple[
     RasterLayout, np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]
 ]
-"""The ``online_recording`` fixture: layout, samples, true motion and online offsets."""
+"""The online_recording fixture: layout, samples, true motion and online offsets."""
 
 
 @pytest.fixture(scope="module")
 def ref() -> dict[str, Any]:
-    """Values computed by MATLAB."""
+    """Values computed by MATLAB.
+
+    Returns
+    -------
+    dict[str, Any]
+        The variables of MATLAB's reference file.
+    """
     return scipy.io.loadmat(DATA)
 
 
 @pytest.fixture(scope="module")
 def recording(tmp_path_factory: pytest.TempPathFactory) -> Recording:
-    """Layout, samples and true motion of a short recording."""
+    """Layout, samples and true motion of a short recording.
+
+    Returns
+    -------
+    Recording
+        The layout, the raster samples and the true motion of the recording.
+    """
     path = tmp_path_factory.mktemp("rec") / "synthetic_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=500, seed=3)
     truth = write_recording(layout, seed=4, invalid=0.02)
@@ -80,7 +92,13 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> Recording:
 
 @pytest.fixture(scope="module")
 def online_recording(tmp_path_factory: pytest.TempPathFactory) -> OnlineRecording:
-    """Make a recording whose online offsets move the DMD pattern."""
+    """Make a recording whose online offsets move the DMD pattern.
+
+    Returns
+    -------
+    OnlineRecording
+        The layout, the raster samples, the true motion and the online offsets.
+    """
     path = tmp_path_factory.mktemp("rec") / "online_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400, seed=5)
     online = online_offsets(layout.total_lines)
@@ -90,7 +108,7 @@ def online_recording(tmp_path_factory: pytest.TempPathFactory) -> OnlineRecordin
 
 
 class Noiseless:
-    """Stands in for the generator of ``write_recording``.
+    """Stands in for the generator of write_recording.
 
     Samples are 20 times their expected count instead of Poisson draws.
     """
@@ -100,11 +118,23 @@ class Noiseless:
         self._rng = np.random.Generator(np.random.PCG64(seed))
 
     def poisson(self, lam: np.ndarray) -> np.ndarray:
-        """Return the expected count, scaled to keep whole-number rounding small."""
+        """Return the expected count, scaled to keep whole-number rounding small.
+
+        Returns
+        -------
+        np.ndarray
+            20 * lam rounded to whole numbers.
+        """
         return np.round(20 * lam)
 
     def random(self, n: int) -> np.ndarray:
-        """Uniform draws (which samples are invalid)."""
+        """Uniform draws (which samples are invalid).
+
+        Returns
+        -------
+        np.ndarray
+            n uniform random numbers from the kept generator.
+        """
         return self._rng.random(n)
 
 
@@ -114,6 +144,11 @@ def quiet_online_recording(tmp_path_factory: pytest.TempPathFactory) -> RasterLa
 
     What varies in its motion-corrected samples is motion-correction error
     (as GIAnT-MATLAB's TestCompensatedExtraction).
+
+    Returns
+    -------
+    RasterLayout
+        The layout of the noise-free recording.
     """
     from tests.registration import synthetic
 
@@ -184,7 +219,7 @@ def test_upsample_discard_and_block_edges(ref: dict[str, Any]) -> None:
 
 
 def test_frame_lines_are_ceil_of_matlab_colon() -> None:
-    """``ceil(first:dt:last)``, with fractional line ranges."""
+    """ceil(first:dt:last), with fractional line ranges."""
     lines = frame_lines(1.0, 300974.0, 53.43333333333334)
     assert lines.size == 5633 and lines[0] == 1
     assert lines[-1] <= 300974 < lines[-1] + 54
@@ -301,9 +336,16 @@ def raw_reference(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Num and Den images by the definition (slow loops).
 
-    getImages' kernel without the lines exactly ``max(3 dt, P)`` from the
-    frame, invalid samples left out; ``shift(line) -> (dr, dc)`` moves a
-    line's samples. Returns ``(channels, frames, rows, cols)`` arrays.
+    getImages' kernel without the lines exactly max(3 dt, P) from the
+    frame, invalid samples left out; shift(line) -> (dr, dc) moves a
+    line's samples. Returns (channels, frames, rows, cols) arrays.
+
+    Returns
+    -------
+    num : np.ndarray
+        The Num images, (channels, frames, rows, cols).
+    den : np.ndarray
+        The Den images, (channels, frames, rows, cols).
     """
     p, total = layout.lines_per_cycle, layout.total_lines
     reach = max(3 * dt, p)
@@ -338,8 +380,15 @@ def frames_reference(
 ) -> tuple[np.ndarray, np.ndarray]:
     """slap2FramesAt's interpolation by the definition.
 
-    ``num`` and ``den`` are whole-DMD sums. Returns ``(channels, points,
-    frames)`` values and ``(points, frames)`` variance multipliers.
+    num and den are whole-DMD sums. Returns (channels, points,
+    frames) values and (points, frames) variance multipliers.
+
+    Returns
+    -------
+    y : np.ndarray
+        The interpolated values, (channels, points, frames).
+    fq : np.ndarray
+        The variance multipliers, (points, frames).
     """
     rows = slice(trim_rows[0] - 1, trim_rows[-1])
     cols = slice(trim_cols[0] - 1, trim_cols[-1])
@@ -378,7 +427,15 @@ def frames_reference(
 def collect(
     parts: Iterable[tuple[slice, torch.Tensor, torch.Tensor]],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """All parts of :func:`frames_at` as NumPy arrays."""
+    """All parts of :func:`frames_at` as NumPy arrays.
+
+    Returns
+    -------
+    y : np.ndarray
+        The values of all parts, joined along the frame axis.
+    fq : np.ndarray
+        The variance multipliers of all parts, joined along the frame axis.
+    """
     ys, fqs = [], []
     for _, y, fq in parts:
         ys.append(y.numpy())
@@ -387,7 +444,15 @@ def collect(
 
 
 def raster_window(layout: RasterLayout) -> tuple[np.ndarray, np.ndarray]:
-    """One-based DMD rows and columns of the raster's bounding box."""
+    """One-based DMD rows and columns of the raster's bounding box.
+
+    Returns
+    -------
+    rows : np.ndarray
+        The one-based DMD rows of the bounding box.
+    cols : np.ndarray
+        The one-based DMD columns of the bounding box.
+    """
     rows = (layout.slot_pixel - 1) // layout.n_cols + 1
     cols = (layout.slot_pixel - 1) % layout.n_cols + 1
     return (
@@ -444,7 +509,19 @@ def test_pixel_sums_with_shifts_match_shifted_sums(online_recording: OnlineRecor
 def view_points(
     layout: RasterLayout, step: int = 1
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Whole-pixel points of a registered frame around the raster."""
+    """Whole-pixel points of a registered frame around the raster.
+
+    Returns
+    -------
+    trim_rows : np.ndarray
+        The one-based DMD rows of the raster's bounding box.
+    trim_cols : np.ndarray
+        The one-based DMD columns of the raster's bounding box.
+    r : np.ndarray
+        The row of each point, in the registered frame.
+    c : np.ndarray
+        The column of each point, in the registered frame.
+    """
     trim_rows, trim_cols = raster_window(layout)
     r, c = np.meshgrid(
         np.arange(1 - MARGIN, trim_rows.size + MARGIN + 1, step),
@@ -551,7 +628,13 @@ def test_frames_at_compensated_matches_definition(online_recording: OnlineRecord
     assert pad >= 1 and compensation_pad(None, layout, times, dt) == 0
 
     def shift(line: int) -> tuple[int, int]:
-        """Return a line's displacement around the block's reference."""
+        """Return a line's displacement around the block's reference.
+
+        Returns
+        -------
+        tuple[int, int]
+            The row and column displacement of the line's samples.
+        """
         return (
             int(offsets.y_eff[line - 1] - comp_b.ref_offset[1]),
             int(offsets.x[line - 1] - comp_b.ref_offset[0]),
@@ -667,10 +750,25 @@ def loader_inputs(
 
     The registered frame is the raster's bounding box with MARGIN pixels
     around it; registration's motion is the true motion at its frames.
-    Returns also the scene where the trial's ``shift`` reads each pixel of
-    the consensus canvas (``truth``); the mean image is its square / 20
+    Returns also the scene where the trial's shift reads each pixel of
+    the consensus canvas (truth); the mean image is its square / 20
     (and half that in channel 2), so that it has dim and bright parts as a
     recording's, and differs from the data it normalizes.
+
+    Returns
+    -------
+    alignment : TrialAlignment
+        The trial's alignment.
+    sel : np.ndarray
+        The bool mask of the selected pixels of the consensus canvas.
+    mean : np.ndarray
+        The mean image of the consensus canvas, with a channel in its last axis.
+    rois : list[np.ndarray]
+        The ROI masks of the consensus canvas.
+    discard : np.ndarray
+        The bool array of discarded frames.
+    image : np.ndarray
+        The scene where the trial's shift reads each pixel of the consensus canvas.
     """
     trim_rows, trim_cols = raster_window(layout)
     shape = (trim_rows.size + 2 * MARGIN, trim_cols.size + 2 * MARGIN)
@@ -836,7 +934,13 @@ def test_load_trial_with_a_general_warp(
     rigid = load_trial(*args, RigidShift(*shift), *rest, dtype=np.float64)
 
     def as_function(r: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Apply the shift as a general coordinate map."""
+        """Apply the shift as a general coordinate map.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            The shifted rows and columns.
+        """
         return r + shift[0], c + shift[1]
 
     general = load_trial(*args, as_function, *rest, dtype=np.float64)
@@ -849,7 +953,13 @@ def test_load_trial_with_a_general_warp(
     x0 = np.array([12.0, 17.0])
 
     def affine(r: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Apply a stretch and shear about the field's centre, plus a shift."""
+        """Apply a stretch and shear about the field's centre, plus a shift.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            The mapped rows and columns.
+        """
         p = a @ (np.stack([r, c]) - x0[:, None]) + x0[:, None]
         return p[0] + 0.25, p[1] - 0.15
 
@@ -892,7 +1002,13 @@ def test_load_trial_reads_selected_pixels_beyond_the_frame(
     np.testing.assert_allclose(td.y[0, k, keep].mean() * 25.0, image[beyond], rtol=0.1)
 
     def as_function(r: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Apply the shift as a general coordinate map."""
+        """Apply the shift as a general coordinate map.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            The shifted rows and columns.
+        """
         return r + shift[0], c + shift[1]
 
     general = load_trial(*args, as_function, *rest, dtype=np.float64)
@@ -918,7 +1034,13 @@ def test_recording_layout_is_read_once_per_file(
     lock = threading.Lock()
 
     def counted(path: str | Path) -> RasterLayout:
-        """Return the fake layout, counting reads."""
+        """Return the fake layout, counting reads.
+
+        Returns
+        -------
+        RasterLayout
+            The recording's layout.
+        """
         with lock:
             calls.append(str(path))
         return layout
@@ -929,7 +1051,13 @@ def test_recording_layout_is_read_once_per_file(
     path = layout.files[0]
 
     def load(first: float, last: float) -> TrialData:
-        """One line range of the recording."""
+        """One line range of the recording.
+
+        Returns
+        -------
+        TrialData
+            The trial loaded from the line range.
+        """
         return load_trial(path, first, last, alignment, sel, RigidShift(),
                           *rest, dtype=np.float64)  # fmt: skip
 

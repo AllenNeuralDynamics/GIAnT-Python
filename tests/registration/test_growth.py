@@ -102,7 +102,13 @@ def test_seeds_from_consensus() -> None:
 
 @pytest.fixture(scope="module")
 def plain_recording(tmp_path_factory: pytest.TempPathFactory) -> tuple[RasterLayout, np.ndarray]:
-    """Synthetic recording without online offsets."""
+    """Synthetic recording without online offsets.
+
+    Returns
+    -------
+    tuple[RasterLayout, np.ndarray]
+        (layout, truth): the recording's layout and the truth written with it.
+    """
     path = tmp_path_factory.mktemp("rec") / "grow_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400, seed=5)
     truth = write_recording(layout, seed=6)
@@ -188,7 +194,13 @@ def test_sub_round_ends_when_seeds_align_the_last_frame(monkeypatch: pytest.Monk
         """Stands in for a frame cache; only its length is used."""
 
         def __len__(self) -> int:
-            """Five frames."""
+            """Five frames.
+
+            Returns
+            -------
+            int
+                The frame count, 5.
+            """
             return 5
 
     params = multiroi.MultiRoiRegistrationParams(schedule="grow")
@@ -215,7 +227,7 @@ def test_growth_handles_a_frame_without_valid_samples(
 
     It does not stop a realignment chain.
 
-    (``register_grow`` leaves frames without samples out beforehand; this
+    (register_grow leaves frames without samples out beforehand; this
     covers frames whose correlation is undefined for other reasons.)
     """
     from giant_python.registration.growth import FrameCache, Grower
@@ -247,9 +259,9 @@ def test_growth_handles_a_frame_without_valid_samples(
 def test_consensus_seeds_stay_within_maxshift(
     plain_recording: tuple[RasterLayout, np.ndarray], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Seeds start inside the padded template even when the consensus motion exceeds ``maxshift``.
+    """Seeds start inside the padded template even when the consensus motion exceeds maxshift.
 
-    The consensus motion goes up to ``init_search``.
+    The consensus motion goes up to init_search.
     """
     from giant_python.registration.growth import FrameCache, Grower
     from giant_python.registration.multiroi import build_template, open_trial

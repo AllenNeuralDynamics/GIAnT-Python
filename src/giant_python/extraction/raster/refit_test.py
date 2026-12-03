@@ -1,13 +1,13 @@
 """Ground-truth refit test of the subproblem solver on real subproblems.
 
-Port of the core of GIAnT-MATLAB's ``utils/subproblemRefitTest.m``. For
+Port of the core of GIAnT-MATLAB's utils/subproblemRefitTest.m. For
 each subproblem:
 
 1. Fit it and take the fit as the truth: baseline B, footprints H and
    activity X = S * k (the activity channel only).
 2. Draw new data from the truth under the fit's own noise model, with the
    subproblem's variance multiplier F:
-   ``Z = F * Poisson(T / F)``, ``T = max(B + H X, 0)``, so that Z has mean
+   Z = F * Poisson(T / F), T = max(B + H X, 0), so that Z has mean
    T and variance F T.
 3. Fit Z again and compare the refit with the truth.
 
@@ -21,12 +21,12 @@ so the test cannot show a footprint-width or kinetics mismatch; noise is
 drawn independently per sample. MATLAB's event injection is not ported.
 
 **Baseline sensitivity** (the WP6 test of the SILo port). The refit can be
-given an external baseline (``Subproblem.baseline``, for
-``SolverParams.baseline_mode`` other than 'fit'): the true baseline with
-an error of known type and size (``given_baseline``; :func:`scale_error`,
+given an external baseline (Subproblem.baseline, for
+SolverParams.baseline_mode other than 'fit'): the true baseline with
+an error of known type and size (given_baseline; :func:`scale_error`,
 :func:`drift_error`, :func:`blur_error`, :func:`edge_error`), or the
 fit's baseline while the truth carries a fast component shared by the
-pixels that the given baseline lacks (``truth_baseline``:
+pixels that the given baseline lacks (truth_baseline:
 :func:`shared_component`). That gives the event-amplitude and detection
 error per unit of baseline error, for each type.
 """
@@ -56,9 +56,14 @@ def find_events(x0: np.ndarray, lag: int) -> np.ndarray:
     """Event peaks of one source's true activity (zero-based frames).
 
     Local maxima above 2% of the largest, with no other such maximum in
-    the ``lag`` frames before them (a maximum that follows a skipped one
+    the lag frames before them (a maximum that follows a skipped one
     closely is skipped too), not within 5 frames of the start or
-    ``lag + 3`` of the end.
+    lag + 3 of the end.
+
+    Returns
+    -------
+    np.ndarray
+        Zero-based frame index of each event peak.
     """
     n = x0.size
     if n < 3 or not np.any(x0 > 0):
@@ -87,7 +92,7 @@ class RefitTruth:
         The redrawn data.
     b_fit : ndarray of shape (pixels, frames) or None
         The fit's baseline, when the truth's was changed from it
-        (``truth_baseline``).
+        (truth_baseline).
     """
 
     h: np.ndarray
@@ -114,12 +119,22 @@ def draw_refit_data(
 ) -> RefitTruth:
     """Redraw a subproblem's data from a fit of it (steps 1 and 2).
 
-    ``truth`` must hold its baseline (``SolverOptions.keep_baseline``).
-    ``truth_scale`` multiplies the true activity, to map the detection
-    threshold. ``truth_baseline(b, sub, rng)``, if given, changes the true
-    baseline before the data are drawn (with ``baseline_rng``, so that the
-    data's draws stay those of ``rng``); it gets a copy of the fit's
-    baseline, which stays in ``b_fit``. The true F0 follows it.
+    truth must hold its baseline (SolverOptions.keep_baseline).
+    truth_scale multiplies the true activity, to map the detection
+    threshold. truth_baseline(b, sub, rng), if given, changes the true
+    baseline before the data are drawn (with baseline_rng, so that the
+    data's draws stay those of rng); it gets a copy of the fit's
+    baseline, which stays in b_fit. The true F0 follows it.
+
+    Returns
+    -------
+    RefitTruth
+        The truth (footprints, true activity, baseline and F0) and the redrawn data.
+
+    Raises
+    ------
+    ValueError
+        If truth holds no baseline, or if truth_baseline changes the baseline's shape.
     """
     if truth.baseline is None:
         raise ValueError(
@@ -160,20 +175,20 @@ def score_refit(
         The refit's denoised activity, F0 and least-squares activity.
     tau_frames : float
         Decay time constant; event windows run from 2 frames before the
-        peak to ``ceil(2.5 tau)`` after.
+        peak to ceil(2.5 tau) after.
 
     Returns
     -------
     sources : list of dict
-        ``true_mass``, ``recovered`` (refit / true activity mass),
-        ``slope`` (of the refit on the truth, through 0), ``r`` (their
-        correlation; NaN if either is flat), ``f0_ratio``,
-        ``f0_ratio_active`` (where the truth is above 20% of its
-        largest), ``ls_recovered``, ``peak_h`` and ``baseline`` (the true
+        true_mass, recovered (refit / true activity mass),
+        slope (of the refit on the truth, through 0), r (their
+        correlation; NaN if either is flat), f0_ratio,
+        f0_ratio_active (where the truth is above 20% of its
+        largest), ls_recovered, peak_h and baseline (the true
         baseline under the footprint, per pixel and frame).
     events : list of dict
-        ``source``, ``size`` (peak-pixel amplitude), ``true_mass``,
-        ``refit_mass`` and ``found``.
+        source, size (peak-pixel amplitude), true_mass,
+        refit_mass and found.
     """
     lag = math.ceil(2.5 * tau_frames)
     peak_h = truth.h.max(0)
@@ -223,9 +238,15 @@ def score_refit(
 def by_size(events: list[dict], edges: Sequence[float] = SIZE_EDGES) -> list[dict]:
     """Recovery by true event size.
 
-    One row per size bin with events: ``n``, ``share_found``,
-    ``recovered_all`` (refit / true mass over the bin's events) and
-    ``recovered_found`` (over its found events; NaN if none is found).
+    One row per size bin with events: n, share_found,
+    recovered_all (refit / true mass over the bin's events) and
+    recovered_found (over its found events; NaN if none is found).
+
+    Returns
+    -------
+    list of dict
+        One row per size bin with events: size_from, size_to, n, share_found,
+        recovered_all and recovered_found.
     """
     size = np.array([e["size"] for e in events])
     m0 = np.array([e["true_mass"] for e in events])
@@ -251,14 +272,35 @@ def by_size(events: list[dict], edges: Sequence[float] = SIZE_EDGES) -> list[dic
 
 
 def summarize(sources: list[dict], events: list[dict]) -> dict:
-    """Medians and quartiles over sources, and the pooled recovery."""
+    """Medians and quartiles over sources, and the pooled recovery.
+
+    Returns
+    -------
+    dict
+        n_sources and n_events; the median (and first and third quartile, _q1 and
+        _q3) over sources of recovered and slope; the medians of f0_ratio,
+        f0_ratio_active, r and ls_recovered; and pooled (the events' total refit
+        mass over their total true mass, NaN without mass).
+    """
 
     def col(name: str) -> np.ndarray:
-        """Return a column of the sources' rows."""
+        """Return a column of the sources' rows.
+
+        Returns
+        -------
+        np.ndarray
+            The column name of the sources' rows, as float64.
+        """
         return np.array([s[name] for s in sources], dtype=np.float64)
 
     def q(name: str, pct: float) -> float:
-        """Compute a percentile of a column, NaN left out."""
+        """Compute a percentile of a column, NaN left out.
+
+        Returns
+        -------
+        float
+            The pct percentile of the column's finite values; NaN if there are none.
+        """
         v = col(name)
         v = v[np.isfinite(v)]
         return float(np.percentile(v, pct)) if v.size else float("nan")
@@ -332,24 +374,35 @@ def refit_test(
     truth_scale : float
         Multiplies the true activity.
     seed : int
-        Subproblem i is redrawn with ``numpy.random.default_rng(seed + i)``.
+        Subproblem i is redrawn with numpy.random.default_rng(seed + i).
     keep_truths : bool
         Return each subproblem's truth and redrawn data.
     fits : list of SubproblemResult, optional
         The truth fits (with their baselines), if already made with
-        ``params``; they are not fitted again.
+        params; they are not fitted again.
     truth_baseline : callable, optional
-        ``truth_baseline(b, sub, rng) -> b'``: a change of the true
+        truth_baseline(b, sub, rng) -> b': a change of the true
         baseline before the data are drawn (:func:`shared_component`); its
-        generator is ``default_rng((seed + i, 1))``.
+        generator is default_rng((seed + i, 1)).
     given_baseline : callable, optional
-        ``given_baseline(truth, sub, rng) -> b``: the external baseline the
-        refit gets (``Subproblem.baseline``, for a ``baseline_mode`` of
-        ``refit_params`` that uses one), e.g. the true baseline with an
+        given_baseline(truth, sub, rng) -> b: the external baseline the
+        refit gets (Subproblem.baseline, for a baseline_mode of
+        refit_params that uses one), e.g. the true baseline with an
         error (:func:`scale_error` etc.); its generator is
-        ``default_rng((seed + i, 2))``. Default: each subproblem's own
-        ``baseline`` (None if it has none); with ``truth_baseline``, the
+        default_rng((seed + i, 2)). Default: each subproblem's own
+        baseline (None if it has none); with truth_baseline, the
         fit's baseline, without the change.
+
+    Returns
+    -------
+    RefitResult
+        The per-source and per-event rows, their summary and recovery by event size, and the
+        truths if keep_truths.
+
+    Raises
+    ------
+    ValueError
+        If fits is given with a different length than subs.
     """
     opt = replace(options or SolverOptions(), keep_baseline=True)
     refit_params = refit_params or params
@@ -402,32 +455,60 @@ def refit_test(
 
 
 def fit_baseline_given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-    """``given_baseline``: the fit's baseline, before ``truth_baseline`` changed it.
+    """given_baseline: the fit's baseline, before truth_baseline changed it.
 
     It is the true baseline when nothing changed it.
+
+    Returns
+    -------
+    np.ndarray
+        The fit's baseline, or the truth's baseline when it was not changed.
     """
     return truth.b if truth.b_fit is None else truth.b_fit
 
 
 def scale_error(scale: float) -> GivenBaseline:
-    """``given_baseline``: the true baseline times ``1 + scale``."""
+    """given_baseline: the true baseline times 1 + scale.
+
+    Returns
+    -------
+    GivenBaseline
+        The given_baseline function.
+    """
 
     def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-        """Return the scaled true baseline."""
+        """Return the scaled true baseline.
+
+        Returns
+        -------
+        np.ndarray
+            The true baseline times 1 + scale.
+        """
         return truth.b * (1 + scale)
 
     return given
 
 
 def drift_error(drift: float) -> GivenBaseline:
-    """``given_baseline``: the true baseline times a linear drift.
+    """given_baseline: the true baseline times a linear drift.
 
-    The drift goes from ``1 - drift / 2`` at the first frame to ``1 + drift / 2``
+    The drift goes from 1 - drift / 2 at the first frame to 1 + drift / 2
     at the last.
+
+    Returns
+    -------
+    GivenBaseline
+        The given_baseline function.
     """
 
     def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-        """Return the drifting true baseline."""
+        """Return the drifting true baseline.
+
+        Returns
+        -------
+        np.ndarray
+            The true baseline times the linear drift over frames.
+        """
         n = truth.b.shape[1]
         ramp = np.linspace(-0.5, 0.5, n) if n > 1 else np.zeros(1)
         return truth.b * (1 + drift * ramp)[None, :]
@@ -436,14 +517,25 @@ def drift_error(drift: float) -> GivenBaseline:
 
 
 def edge_error(error: float, frames: int) -> GivenBaseline:
-    """``given_baseline``: the true baseline times ``1 + error`` at the trial's edges.
+    """given_baseline: the true baseline times 1 + error at the trial's edges.
 
-    The edges are the first and last ``frames`` frames (a trial-edge error;
+    The edges are the first and last frames frames (a trial-edge error;
     frames in both windows of a short trial are scaled once).
+
+    Returns
+    -------
+    GivenBaseline
+        The given_baseline function.
     """
 
     def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-        """Return the true baseline with its ends scaled."""
+        """Return the true baseline with its ends scaled.
+
+        Returns
+        -------
+        np.ndarray
+            A copy of the true baseline, times 1 + error at the first and last frames.
+        """
         b = truth.b.copy()
         n = b.shape[1]
         ends = np.zeros(n, dtype=bool)
@@ -456,15 +548,26 @@ def edge_error(error: float, frames: int) -> GivenBaseline:
 
 
 def blur_error(sigma: float) -> GivenBaseline:
-    """``given_baseline``: the true baseline blurred in space.
+    """given_baseline: the true baseline blurred in space.
 
-    A Gaussian of ``sigma`` pixels over the subproblem's crop, divided by
+    A Gaussian of sigma pixels over the subproblem's crop, divided by
     the blurred map of the selected pixels, so that a pixel near the edge
     of the selection averages over selected pixels only.
+
+    Returns
+    -------
+    GivenBaseline
+        The given_baseline function.
     """
 
     def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-        """Return the blurred true baseline."""
+        """Return the blurred true baseline.
+
+        Returns
+        -------
+        np.ndarray
+            The spatially blurred true baseline of the selected pixels, (pixels, frames).
+        """
         rows, cols = sel_coords(sub.sel)
         mask = np.zeros(sub.sel.shape)
         mask[rows, cols] = 1
@@ -479,16 +582,27 @@ def blur_error(sigma: float) -> GivenBaseline:
 
 
 def shared_component(rms: float, smooth_frames: int = 5) -> TruthBaseline:
-    """``truth_baseline``: a fast change shared by all pixels.
+    """truth_baseline: a fast change shared by all pixels.
 
-    The true baseline times ``1 + rms * n(t)``, ``n`` white noise smoothed
-    by a moving mean of ``smooth_frames`` frames and scaled to a root mean
+    The true baseline times 1 + rms * n(t), n white noise smoothed
+    by a moving mean of smooth_frames frames and scaled to a root mean
     square of 1 (25 ms at 200 Hz by default: faster than the network's 80 Hz
     frames resolve).
+
+    Returns
+    -------
+    TruthBaseline
+        The truth_baseline function.
     """
 
     def changed(b: np.ndarray, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
-        """Return the baseline with the shared component."""
+        """Return the baseline with the shared component.
+
+        Returns
+        -------
+        np.ndarray
+            The baseline times 1 + rms * n(t), the same factor for every pixel.
+        """
         n = b.shape[1]
         noise = rng.standard_normal(n + smooth_frames - 1)
         kern = np.ones(smooth_frames) / smooth_frames

@@ -1,4 +1,4 @@
-"""Tests of SILo's per-trial F0 images (``f0_im_trim_s``).
+"""Tests of SILo's per-trial F0 images (f0_im_trim_s).
 
 Covers the frames they average, the solver's per-subproblem image, results
 files, assembly over subproblems and the summaries (GIAnT-MATLAB's spine-size
@@ -89,7 +89,13 @@ def test_solver_averages_its_final_baseline(
 
 
 def _with_image(result: SubproblemResult, image: npt.ArrayLike) -> SubproblemResult:
-    """Return ``result`` with an F0 image."""
+    """Return result with an F0 image.
+
+    Returns
+    -------
+    SubproblemResult
+        A copy of result whose f0_image is image as a float array.
+    """
     return replace(result, f0_image=np.asarray(image, float))
 
 
@@ -115,7 +121,13 @@ def test_assembly_averages_shared_pixels() -> None:
 
 
 def _record(n_t: int = 6) -> TrialRecord:
-    """Build a trial record of ``n_t`` frames."""
+    """Build a trial record of n_t frames.
+
+    Returns
+    -------
+    TrialRecord
+        A record of n_t frames with zero fluorescence, no ROIs and no discarded frames.
+    """
     return TrialRecord(
         frame_lines=np.arange(n_t) + 1,
         discard=np.zeros(n_t, bool),
@@ -153,7 +165,13 @@ def test_results_files_keep_the_image(tmp_path: Path) -> None:
 def _f0_outcome(t: int, n_px: int, scale: float) -> TrialOutcome:
     """Build the summary tests' trial outcome with an F0 image.
 
-    The analysis channel ``c`` of pixel ``p`` holds ``scale * (100 c + p + 1)``.
+    The analysis channel c of pixel p holds scale * (100 c + p + 1).
+
+    Returns
+    -------
+    TrialOutcome
+        The summary tests' outcome for trial t and n_px pixels, with that F0 image
+        set on its activity.
     """
     out = summary_outcome(t, n_px)
     img = scale * (100.0 * np.arange(C)[:, None] + np.arange(n_px)[None, :] + 1)
@@ -279,7 +297,14 @@ def test_settings_and_options() -> None:
         SiloParams(f0_im_trim_s=-1.0)
 
     def args(**kw: object) -> argparse.Namespace:
-        """Build a namespace with the F0-image options."""
+        """Build a namespace with the F0-image options.
+
+        Returns
+        -------
+        argparse.Namespace
+            The options f0_im_trim_s (None) and no_f0_images (False), overridden by
+            kw.
+        """
         return argparse.Namespace(**{"f0_im_trim_s": None, "no_f0_images": False, **kw})
 
     assert params_from_args(args()).f0_im_trim_s == 1.0

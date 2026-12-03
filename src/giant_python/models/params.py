@@ -1,8 +1,8 @@
 """Scientific configuration and independent execution and annotation policy.
 
-``BandSiloParams`` contains only band science; ``SiloParams`` is the science
-of raster SILo (SLAP2 multi-ROI) and ``SiloExecution`` how it runs.
-``ExecutionOptions`` controls scheduling/debug limits; ``AnnotationOptions``
+BandSiloParams contains only band science; SiloParams is the science
+of raster SILo (SLAP2 multi-ROI) and SiloExecution how it runs.
+ExecutionOptions controls scheduling/debug limits; AnnotationOptions
 controls ROI use and GUI policy. Resolution copies inputs without retuning
 the existing algorithm.
 """
@@ -26,7 +26,13 @@ if TYPE_CHECKING:
 
 
 def _positive(name: str, value: object, *, integer: bool = False) -> None:
-    """Reject nonfinite, nonpositive, boolean, or nonnumeric values."""
+    """Reject nonfinite, nonpositive, boolean, or nonnumeric values.
+
+    Raises
+    ------
+    ValueError
+        If `value` is not a positive finite number (or integer when `integer` is true).
+    """
     kind = Integral if integer else Real
     if (
         isinstance(value, bool)
@@ -39,7 +45,13 @@ def _positive(name: str, value: object, *, integer: bool = False) -> None:
 
 
 def _nonnegative(name: str, value: object) -> None:
-    """Reject nonfinite, negative, boolean, or nonnumeric values."""
+    """Reject nonfinite, negative, boolean, or nonnumeric values.
+
+    Raises
+    ------
+    ValueError
+        If `value` is not a finite nonnegative number.
+    """
     if (
         isinstance(value, bool)
         or not isinstance(value, Real)
@@ -123,7 +135,14 @@ class BandSiloParams:
     random_seed: int = 0
 
     def __post_init__(self) -> None:
-        """Validate values supported by the existing numerical path."""
+        """Validate values supported by the existing numerical path.
+
+        Raises
+        ------
+        ValueError
+            If a numeric field is not positive/nonnegative as required, `trace_debias` is not a
+            bool, or `random_seed` is not a nonnegative integer.
+        """
         for name in (
             "analyze_hz",
             "decay_tau_s",
@@ -155,8 +174,8 @@ class MultiRoiRegistrationParams:
     """Scientific settings for SLAP2 raster registration.
 
     Field meanings and defaults follow GIAnT-MATLAB
-    ``setParams('MultiRoiRegistration')``; they are saved under their MATLAB
-    names in the trial table's ``motion_correction/align_params``.
+    setParams('MultiRoiRegistration'); they are saved under their MATLAB
+    names in the trial table's motion_correction/align_params.
 
     Attributes
     ----------
@@ -175,7 +194,7 @@ class MultiRoiRegistrationParams:
         this one), and registered again if not.
     save_tif : bool
         Save the registered movie as TIFF, as GIAnT-MATLAB does by default.
-        Otherwise (the default) it is a deflated HDF5 ``/data``, about 7x
+        Otherwise (the default) it is a deflated HDF5 /data, about 7x
         smaller, which GIAnT-MATLAB SILo also reads.
     ref_stack_template, is_revolt, include_integration_rois : bool
         MATLAB options not yet ported; must be False.
@@ -190,29 +209,29 @@ class MultiRoiRegistrationParams:
     min_samples : int
         Contributions a template pixel needs (MATLAB minSamps: 15).
     schedule : str
-        ``'sequential'`` (MATLAB's frame loop, the default) or ``'grow'``
+        'sequential' (MATLAB's frame loop, the default) or 'grow'
         (batched growth from seed frames, see
         :mod:`giant_python.registration.growth`).
     frames_per_front : int
-        ``grow``: frames taken from each island edge per sub-round.
+        grow: frames taken from each island edge per sub-round.
     min_fronts : int
-        ``grow``: add seeds when fewer fronts remain.
+        grow: add seeds when fewer fronts remain.
     seed_accept_quantile : float
-        ``grow``: a seed's peak correlation and margin must reach this
+        grow: a seed's peak correlation and margin must reach this
         quantile of the aligned frames'.
     junction_jump_px : float or None
-        ``grow``: motion jump at a junction that triggers realignment
-        (``None``: max(1, 99.9th percentile of per-frame steps)).
+        grow: motion jump at a junction that triggers realignment
+        (None: max(1, 99.9th percentile of per-frame steps)).
     polish : bool
-        ``grow``: rematch every frame to the final template without itself.
+        grow: rematch every frame to the final template without itself.
     polish_radius : int
-        ``grow``: search radius of the polish pass.
+        grow: search radius of the polish pass.
     var_factor_deflate : int
-        Deflate level (0-9) of ``varFacDS`` in the alignment file; 0 stores
-        it uncompressed, as MATLAB does. MATLAB's ``h5read`` decompresses
+        Deflate level (0-9) of varFacDS in the alignment file; 0 stores
+        it uncompressed, as MATLAB does. MATLAB's h5read decompresses
         transparently.
     movie_deflate : int
-        Deflate level (0-9) of HDF5 movies (``save_tif=False``, the
+        Deflate level (0-9) of HDF5 movies (save_tif=False, the
         default); MATLAB writes 4.
     """
 
@@ -240,7 +259,16 @@ class MultiRoiRegistrationParams:
     movie_deflate: int = 1
 
     def __post_init__(self) -> None:
-        """Validate values and reject options that are not ported."""
+        """Validate values and reject options that are not ported.
+
+        Raises
+        ------
+        ValueError
+            If a numeric field is not positive/nonnegative as required, a flag is not a bool, or
+            the growth-schedule or output-compression settings are invalid.
+        NotImplementedError
+            If `ref_stack_template`, `is_revolt` or `include_integration_rois` is true.
+        """
         _positive("align_hz", self.align_hz)
         for name in (
             "maxshift",
@@ -275,7 +303,15 @@ class MultiRoiRegistrationParams:
                 raise NotImplementedError(f"{name}=True is not supported yet in GIAnT-Python")
 
     def _validate_growth_and_output(self) -> None:
-        """Validate the growth-schedule and output-compression settings."""
+        """Validate the growth-schedule and output-compression settings.
+
+        Raises
+        ------
+        ValueError
+            If `schedule` is not 'sequential' or 'grow', `seed_accept_quantile` is outside
+            [0, 1), `junction_jump_px` is not positive, or a deflate level is not an integer
+            from 0 to 9.
+        """
         if self.schedule not in ("sequential", "grow"):
             raise ValueError("schedule must be 'sequential' or 'grow'")
         if not 0 <= self.seed_accept_quantile < 1:
@@ -288,7 +324,13 @@ class MultiRoiRegistrationParams:
                 raise ValueError(f"{name} must be an integer from 0 to 9")
 
     def to_matlab(self) -> dict:
-        """Return the parameters under GIAnT-MATLAB's ``align_params`` names."""
+        """Return the parameters under GIAnT-MATLAB's align_params names.
+
+        Returns
+        -------
+        dict
+            The parameters keyed by their MATLAB align_params field names.
+        """
         return {
             "alignHz": float(self.align_hz),
             "maxshift": float(self.maxshift),
@@ -328,10 +370,10 @@ class ExecutionOptions:
     verbose : bool
         Enable stage messages and progress bars.
     max_trials : int or None
-        Positive debug limit per DMD. ``None`` processes all trials.
+        Positive debug limit per DMD. None processes all trials.
     device : str
-        Torch device for registration: ``'auto'`` (CUDA when available),
-        ``'cpu'``, ``'cuda'`` or ``'cuda:N'``. Band extraction ignores it.
+        Torch device for registration: 'auto' (CUDA when available),
+        'cpu', 'cuda' or 'cuda:N'. Band extraction ignores it.
     """
 
     max_workers: int = 6
@@ -340,7 +382,14 @@ class ExecutionOptions:
     device: str = "auto"
 
     def __post_init__(self) -> None:
-        """Validate scheduling and debug limits."""
+        """Validate scheduling and debug limits.
+
+        Raises
+        ------
+        ValueError
+            If `max_workers` or `max_trials` is not a positive integer, `verbose` is not a bool,
+            or `device` is not 'auto', 'cpu' or 'cuda[:N]'.
+        """
         _positive("max_workers", self.max_workers, integer=True)
         if self.max_trials is not None:
             _positive("max_trials", self.max_trials, integer=True)
@@ -361,14 +410,20 @@ class AnnotationOptions:
     enabled : bool
         Include user ROIs during extraction.
     interactive : bool or None
-        Allow or forbid drawing; ``None`` retains backend auto-detection.
+        Allow or forbid drawing; None retains backend auto-detection.
     """
 
     enabled: bool = False
     interactive: Optional[bool] = None
 
     def __post_init__(self) -> None:
-        """Validate the explicit and automatic annotation policies."""
+        """Validate the explicit and automatic annotation policies.
+
+        Raises
+        ------
+        ValueError
+            If `enabled` is not a bool or `interactive` is not a bool or None.
+        """
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be a bool")
         if self.interactive is not None and not isinstance(self.interactive, bool):
@@ -394,7 +449,19 @@ def _option_values(
         ]
     ],
 ) -> dict:
-    """Copy a typed option or validate a strictly scoped dictionary."""
+    """Copy a typed option or validate a strictly scoped dictionary.
+
+    Returns
+    -------
+    dict
+        The option's fields as a new dictionary; empty when option is None.
+
+    Raises
+    ------
+    TypeError
+        If a dictionary has fields that `model` does not define, or `option` is not a `model`
+        instance, a dictionary or None.
+    """
     if option is None:
         return {}
     if isinstance(option, model):
@@ -419,7 +486,7 @@ def resolve_band_options(
     ----------
     params : BandSiloParams, dict or None
         Scientific settings only. Routing, execution, annotation and unknown
-        fields raise ``TypeError`` rather than being dispatched elsewhere.
+        fields raise TypeError rather than being dispatched elsewhere.
     execution : ExecutionOptions, dict or None
         Run options or a dictionary containing only execution fields.
     annotations : AnnotationOptions, dict or None
@@ -447,7 +514,7 @@ def resolve_registration_options(
     Parameters
     ----------
     params : MultiRoiRegistrationParams, dict or None
-        Scientific settings only; unknown fields raise ``TypeError``.
+        Scientific settings only; unknown fields raise TypeError.
     execution : ExecutionOptions, dict or None
         Run options.
 
@@ -466,13 +533,25 @@ _SILO_STAGES = ("localize", "plan", "prepare", "solve", "collect")
 
 
 def _odd(name: str, value: int) -> None:
-    """Reject an even integer."""
+    """Reject an even integer.
+
+    Raises
+    ------
+    ValueError
+        If `value` is even.
+    """
     if value % 2 == 0:
         raise ValueError(f"{name} must be odd, not {value}")
 
 
 def _choice(name: str, value: object, allowed: tuple) -> None:
-    """Reject a value that is not one of ``allowed``."""
+    """Reject a value that is not one of allowed.
+
+    Raises
+    ------
+    ValueError
+        If `value` is not in `allowed`.
+    """
     if value not in allowed:
         raise ValueError(f"{name} must be one of {allowed}, not {value!r}")
 
@@ -483,40 +562,40 @@ class SiloParams:
 
     One parameter set for every stage of source extraction (localization,
     plan, trial loading, subproblem solving, collection). The defaults are
-    GIAnT-MATLAB main's ``setParams('SILo')`` for SLAP2 (``isSLAP2``), with
-    its modality defaults resolved (``peakth`` 3, ``minKineticScore`` 0.2,
-    ``photonScale`` 25); the footprint fit's variance term is the solver's
-    default (``footprint_variance='model'`` gives MATLAB's loss), the
-    footprints' support is 5 x 5 (``valid_kernel=3`` is MATLAB's), and the
-    summaries hold per-trial F0 images (``f0_im_trim_s=None`` leaves them
+    GIAnT-MATLAB main's setParams('SILo') for SLAP2 (isSLAP2), with
+    its modality defaults resolved (peakth 3, minKineticScore 0.2,
+    photonScale 25); the footprint fit's variance term is the solver's
+    default (footprint_variance='model' gives MATLAB's loss), the
+    footprints' support is 5 x 5 (valid_kernel=3 is MATLAB's), and the
+    summaries hold per-trial F0 images (f0_im_trim_s=None leaves them
     out, as MATLAB main does). MATLAB's names are given in brackets;
-    :meth:`to_matlab` returns the ``params`` struct that SILo saves. The
+    :meth:`to_matlab` returns the params struct that SILo saves. The
     stages' own parameter types are derived with :meth:`plan_params`,
     :meth:`load_params`, :meth:`solver_params` and
     :meth:`localization_params`.
 
-    ``baseline_source`` chooses the baseline of the whole run, and with it
+    baseline_source chooses the baseline of the whole run, and with it
     the defaults of the settings that go with it (each can still be set):
 
     ============================  ===============  =====================
-    setting                       ``'median'``     ``'network'``
+    setting                       'median'     'network'
     ============================  ===============  =====================
-    ``localization_baseline``     ``'median'``     ``'network'``
-    ``localization_surround``     True             False
-    ``localization_null``         ``'none'``       ``'bootstrap'``
-    ``peak_th``                   3                3
-    ``min_source_event_rate``     0                2
-    ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
+    localization_baseline     'median'     'network'
+    localization_surround     True             False
+    localization_null         'none'       'bootstrap'
+    peak_th                   3                3
+    min_source_event_rate     0                2
+    baseline_mode             'fit' (R0)   'gain' (N1)
     ============================  ===============  =====================
 
-    ``'median'`` is MATLAB's SILo. ``'network'`` uses the F0 network's
-    baselines (``slap2-f0 predict-registered``): localization with the
+    'median' is MATLAB's SILo. 'network' uses the F0 network's
+    baselines (slap2-f0 predict-registered): localization with the
     settings recommended in slap2-F0-network#6 (no surround, the bootstrap
-    null, the variance floor kept), seeding at ``peak_th`` 3 with the
-    evidence test ``min_source_event_rate`` 2 events per minute for the
-    sources seeded below ``peak_th`` + ``evidence_margin`` (2)
-    (GIAnT-Python#51: more of the dim sources; until 2026-11-28 ``peak_th``
-    was 8 with no evidence test, ``peak_th=8, min_source_event_rate=0``),
+    null, the variance floor kept), seeding at peak_th 3 with the
+    evidence test min_source_event_rate 2 events per minute for the
+    sources seeded below peak_th + evidence_margin (2)
+    (GIAnT-Python#51: more of the dim sources; until 2026-11-28 peak_th
+    was 8 with no evidence test, peak_th=8, min_source_event_rate=0),
     and
     extraction with the network's baseline times one gain per pixel (N1),
     the variant that the baseline test of the SILo port (WP6) found within
@@ -530,108 +609,108 @@ class SiloParams:
         files are given at run time. Sets the defaults above. Not a MATLAB
         option.
     activity_channel : int
-        One-based channel of the activity signal (``activityChannel``).
+        One-based channel of the activity signal (activityChannel).
     analyze_hz : float
-        Frame rate of extraction (``analyzeHz``).
+        Frame rate of extraction (analyzeHz).
     sigma_px : float
-        Gaussian sigma of the PSF, pixels (``sigma_px``).
+        Gaussian sigma of the PSF, pixels (sigma_px).
     d_xy : float
-        How large sources can be, pixels (``dXY``); the selected disk around
-        a source has radius ``ceil(2 d_xy)`` (``selRadius``).
+        How large sources can be, pixels (dXY); the selected disk around
+        a source has radius ceil(2 d_xy) (selRadius).
     valid_kernel : int
         Side of the square around each source where the footprint fit may
-        put intensity (odd; default 5; MATLAB's ``validKernel``, which
+        put intensity (odd; default 5; MATLAB's validKernel, which
         MATLAB hard-codes as 3 x 3). One setting for the whole run: it
         sets the
-        plan's grouping zones (radius ``ceil(1.5 sigma_px +
-        (valid_kernel - 1) / 2)``, :class:`PlanParams`) and the solver's
-        footprints (``SolverParams.valid_kernel``) together. The footprint
-        is ``hfilter`` blurring that support, so its width lies between
-        0.9 ``sigma_px`` and ``sqrt((0.9 sigma_px)**2 + r**2)``,
-        r = (valid_kernel - 1) / 2: 1.20 to 1.56 px with 3 at ``sigma_px``
+        plan's grouping zones (radius ceil(1.5 sigma_px +
+        (valid_kernel - 1) / 2), :class:`PlanParams`) and the solver's
+        footprints (SolverParams.valid_kernel) together. The footprint
+        is hfilter blurring that support, so its width lies between
+        0.9 sigma_px and sqrt((0.9 sigma_px)**2 + r**2),
+        r = (valid_kernel - 1) / 2: 1.20 to 1.56 px with 3 at sigma_px
         1.33, up to 2.33 px with 5. 3 is the setting to compare with
         MATLAB.
     tau_s, tau2_s : float
         Decay time constants of the activity channel and of channel 2
-        (``tau_s``, ``tau2_s``).
+        (tau_s, tau2_s).
     baseline_window_s : float
-        Timescale of the baseline (``baselineWindow_Glu_s``).
+        Timescale of the baseline (baselineWindow_Glu_s).
     baseline_window_ca_s : float
-        ``baselineWindow_Ca_s``; recorded only, as in MATLAB's SILo.
+        baselineWindow_Ca_s; recorded only, as in MATLAB's SILo.
     denoise_window_s : float
-        Timescale over which signals may be smoothed (``denoiseWindow_s``).
+        Timescale over which signals may be smoothed (denoiseWindow_s).
     vif : float
-        Variance inflation factor of localization (``VIF``).
+        Variance inflation factor of localization (VIF).
     motion_thresh : float
         Registered frames whose motion error exceeds this are discarded
-        (``motionThresh``).
+        (motionThresh).
     discard_initial_s : float
-        Seconds discarded at the start of each trial (``discardInitial_s``).
+        Seconds discarded at the start of each trial (discardInitial_s).
     nan_thresh : float
         Largest share of missing samples of an included pixel
-        (``nanThresh``).
+        (nanThresh).
     peak_th : float or None
-        Seed threshold, robust SDs of the activity image (``peakth``; 3 for
+        Seed threshold, robust SDs of the activity image (peakth; 3 for
         SLAP2). Used by the plan's seeding and, unless
-        ``localization_peak_th`` is set, by the per-trial peaks. None takes
-        the default of ``baseline_source`` (3 with both; it was 8 with the
+        localization_peak_th is set, by the per-trial peaks. None takes
+        the default of baseline_source (3 with both; it was 8 with the
         network until 2026-11-28).
     min_peak_distance : int
-        Minimum Chebyshev distance of seeds (``minPeakDistance``).
+        Minimum Chebyshev distance of seeds (minPeakDistance).
     localization_baseline : {'median', 'network'} or None
         Baseline of localization: MATLAB's moving median, or the F0
-        network's ``*_BASELINE-80Hz.h5`` files (``slap2-f0
-        predict-registered``), whose folder is given at run time. Not a
-        MATLAB option. None takes ``baseline_source``.
+        network's ``*_BASELINE-80Hz.h5`` files (slap2-f0
+        predict-registered), whose folder is given at run time. Not a
+        MATLAB option. None takes baseline_source.
     localization_surround : bool or None
         Subtract the surround in the localization score (MATLAB's). None
-        takes the default of ``baseline_source`` (True, or False with the
+        takes the default of baseline_source (True, or False with the
         network).
     localization_null : {'none', 'bootstrap'} or None
         Null calibration of the localization score. None takes the default
-        of ``baseline_source`` ('none', or 'bootstrap' with the network).
+        of baseline_source ('none', or 'bootstrap' with the network).
     localization_null_draws, localization_null_seed : int
         Noise movies per trial of the bootstrap null, and the first seed.
     localization_null_scale : {'tail', 'sd'}
         Calibration of the bootstrap null.
     localization_variance_floor : bool
-        Add the variance floor ``Vb`` to the score's variance (MATLAB's).
+        Add the variance floor Vb to the score's variance (MATLAB's).
     localization_score : {'squared_maxima', 'soft_threshold'}
-        Localization score (MATLAB's: ``'squared_maxima'``).
+        Localization score (MATLAB's: 'squared_maxima').
     localization_soft_th : float
         Threshold of the soft-threshold score, robust SDs.
     localization_peak_th : float or None
-        Threshold of the per-trial peaks; None uses ``peak_th``.
+        Threshold of the per-trial peaks; None uses peak_th.
     localization_keep_null : bool or None
         Keep each trial's calibrated null images (the bootstrap null's
         activity images) in its localization file, for the null seed
         thresholds. Each trial-path's null movies are then drawn with its
-        own seed (``localization_null_seed`` plus a trial-path offset,
+        own seed (localization_null_seed plus a trial-path offset,
         :func:`~giant_python.pipeline.silo.trial_null_seed`), so that the
         trials' nulls are independent; the calibration differs from a run
         without kept nulls only by that random draw. None: kept exactly when
-        ``seed_acceptance`` is not 'image'. Not a MATLAB option.
+        seed_acceptance is not 'image'. Not a MATLAB option.
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
-        ``per_trial_act_im_peaks`` and ``per_trial_num_peaks``; False
+        per_trial_act_im_peaks and per_trial_num_peaks; False
         leaves those out of the file.
     inter_trial_alignment : {'rigid', 'affine', 'patchwise'}
-        Across-trial alignment (``interTrialAlignment``): a shift per
+        Across-trial alignment (interTrialAlignment): a shift per
         trial, refined for the valid trials to an affine map or to a
         patchwise displacement field (see
         :mod:`~giant_python.extraction.raster.alignment`). With
-        ``'patchwise'`` (the default; MATLAB's default is ``'rigid'``) the
+        'patchwise' (the default; MATLAB's default is 'rigid') the
         localize stage also stores each trial's half images.
     align_patch_px : int
-        Imaged pixels per patch of the patchwise field (``alignPatchPx``).
+        Imaged pixels per patch of the patchwise field (alignPatchPx).
     peak_method : {'getactimpeaks'}
-        Seeding (``peakMethod``); WMF is not ported yet.
+        Seeding (peakMethod); WMF is not ported yet.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
-        run to convergence (``'local'``, the default: seconds per path
+        run to convergence ('local', the default: seconds per path
         instead of minutes, sources nearer MATLAB's own), or MATLAB's
-        capped joint fits (``'matlab'``). See
+        capped joint fits ('matlab'). See
         :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`.
         None takes the plan stage's default
         (:class:`~giant_python.extraction.raster.plan.PlanParams`).
@@ -641,105 +720,105 @@ class SiloParams:
         from being seeded two or three times; 0 is MATLAB's rule only).
         None takes the plan stage's default.
     seed_acceptance : {'image', 'null', 'null_sd'}
-        How the plan's seed threshold is set: ``peak_th`` robust SDs of the
+        How the plan's seed threshold is set: peak_th robust SDs of the
         combined activity image ('image', MATLAB's); from the null of the
-        combined image so that ``seed_false_per_field`` false seeds are
-        expected per path ('null'; ``peak_th`` then sets only the per-trial
-        peaks); or ``peak_th`` robust SDs of that null ('null_sd'). Both
-        null modes need ``localization_null='bootstrap'``. Not a MATLAB
+        combined image so that seed_false_per_field false seeds are
+        expected per path ('null'; peak_th then sets only the per-trial
+        peaks); or peak_th robust SDs of that null ('null_sd'). Both
+        null modes need localization_null='bootstrap'. Not a MATLAB
         option.
     seed_false_per_field : float
-        Expected false seeds per path with ``seed_acceptance='null'``.
+        Expected false seeds per path with seed_acceptance='null'.
     seed_amplitude_rule : {'matlab', 'pixel'}
         The plan's final test of each fitted seed (see
         :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`):
         MATLAB's (its 2 x 2 pixel mean, which drops sharp peaks) or its
         value on its own pixel ('pixel', not in MATLAB).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
-        ``wmfPeakth``, ``wmfDip``, ``wmfDeblendth`` (WMF only; recorded).
+        wmfPeakth, wmfDip, wmfDeblendth (WMF only; recorded).
     photon_scale : float
-        Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
+        Raw counts per unit of the data (photonScale; 25 for SLAP2).
     lam : float
-        L1 penalty of the activity fit (``lambda``).
+        L1 penalty of the activity fit (lambda).
     phi : float
-        Share of ``lam`` kept in the debias refit (``phi``).
+        Share of lam kept in the debias refit (phi).
     nmf_iter : int
-        Outer iterations of the solver (``nmfIter``).
+        Outer iterations of the solver (nmfIter).
     min_baseline : float
-        Lower bound of the baseline, normalized units (``minBaseline``).
+        Lower bound of the baseline, normalized units (minBaseline).
     baseline_mode : {'fit', 'fixed', 'gain', 'gain_shared', 'fit_from'} or None
         How the solver finds the activity channel's baseline
-        (``SolverParams.baseline_mode``): 'fit' is MATLAB's own fit (R0);
+        (SolverParams.baseline_mode): 'fit' is MATLAB's own fit (R0);
         the others start from the network's baseline (N0-N3 of the baseline
-        test). None takes the default of ``baseline_source`` ('fit', or
+        test). None takes the default of baseline_source ('fit', or
         'gain' with the network). Not a MATLAB option.
     debias_variance : {'fixed', 'model'}
-        Variance term of the debias refit (``debiasVariance``).
+        Variance term of the debias refit (debiasVariance).
     footprint_variance : {'fixed', 'model'} or None
         Variance term of the footprint fit: held at the fit's start
         ('fixed') or following the model as in MATLAB ('model'). Not a
         MATLAB option. None (the default) takes the solver's default,
-        ``SolverParams.footprint_variance`` ('fixed' since
+        SolverParams.footprint_variance ('fixed' since
         GIAnT-Python#23); the resolved value is what the object holds.
     baseline_knot_factor, baseline_penalty : float
         The solver's baseline spline (MATLAB's fixed values).
     min_kinetic_score : float
         Sources whose transients score below this in the kinetics test are
-        removed after extraction (``minKineticScore``; 0 keeps all).
+        removed after extraction (minKineticScore; 0 keeps all).
     min_source_snr : float
         The evidence test (not in MATLAB; 0, the default, turns it off):
         sources whose SNR (the solver's, averaged over the extracted
         trials) is below this are removed after extraction with those the
         kinetics test rejects. Meant for permissive seeding (a lower
-        ``peak_th`` or a larger ``seed_false_per_field``).
+        peak_th or a larger seed_false_per_field).
     min_source_event_rate : float or None
         The evidence test's other criterion (0: off; not in MATLAB):
         sources whose trace has fewer kinetics-test events per minute than
         this (events over the minutes of the trace's frames that were not
         discarded) are removed. A rate, so that it means the same in short
-        and long recordings. None takes the default of ``baseline_source``
+        and long recordings. None takes the default of baseline_source
         (0, or 2 with the network, where it goes with the seed threshold).
     evidence_margin : float or None
-        The evidence test judges only the sources seeded below ``peak_th``
-        + ``evidence_margin`` robust SDs (their seed height,
+        The evidence test judges only the sources seeded below peak_th
+        + evidence_margin robust SDs (their seed height,
         :func:`~giant_python.extraction.raster.seeding.seed_heights`):
         stronger seeds are kept whatever their evidence. Default 2; None
         judges every source, as do the null seed thresholds
-        (``seed_acceptance`` 'null' or 'null_sd', which do not count in
-        the combined image's robust SDs above ``peak_th``). Matters only
+        (seed_acceptance 'null' or 'null_sd', which do not count in
+        the combined image's robust SDs above peak_th). Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
     spot_min_events, spot_min_power, spot_compact_px
         The spot annotation that collect adds to the summary
         (:mod:`~giant_python.pipeline.silo_spots`,
         :mod:`~giant_python.extraction.raster.spots`): kept sources within
-        ``spot_link_px`` form a spot. With ``spot_event_test`` single
-        events of each multi-source spot (peaks ``spot_min_snr`` robust
+        spot_link_px form a spot. With spot_event_test single
+        events of each multi-source spot (peaks spot_min_snr robust
         SDs high) are localized in the registered movie; with at least
-        ``spot_min_events`` (at least 5) of them their positions decide
+        spot_min_events (at least 5) of them their positions decide
         between
         separate clusters ('close_pair') and one cloud. A spot is 'merge'
         (one source cut in two) when its sources' event trains correlate at
-        ``spot_split_corr`` or more or its one cloud is no wider than
-        ``spot_compact_px``; 'continuum' when one cloud was found although
-        the test had ``spot_min_power`` to see the sources as separate
+        spot_split_corr or more or its one cloud is no wider than
+        spot_compact_px; 'continuum' when one cloud was found although
+        the test had spot_min_power to see the sources as separate
         points; 'undecided' otherwise. The annotation does not change the
         sources or their traces. Not MATLAB options.
     min_frames : int
         Trials with fewer frames are loaded but not source-extracted
-        (MATLAB's ``minFrames``).
+        (MATLAB's minFrames).
     f0_im_trim_s : float or None
         Per-trial F0 images: each selected pixel's final baseline averaged
         over the trial's kept frames, leaving out this many seconds at
         each end, where the baseline fit is biased (a trial too short for
         the trim is averaged whole). The summaries then hold
-        ``visualizations/per_trial_F0_im`` and ``F0_im`` and the user
-        ROIs' ``per_trial_F0`` (GIAnT-MATLAB's spine-size branch,
-        ``F0imTrim_s``), the resting brightness that spine sizes are read
+        visualizations/per_trial_F0_im and F0_im and the user
+        ROIs' per_trial_F0 (GIAnT-MATLAB's spine-size branch,
+        F0imTrim_s), the resting brightness that spine sizes are read
         from. None: no F0 images (GIAnT-MATLAB main). Default 1.
     user_rois : bool
-        Read the session's ``annotations/annotations.h5`` (soma masks and
-        user ROIs; ``drawUserRois``). ROIs are never drawn here: without a
+        Read the session's annotations/annotations.h5 (soma masks and
+        user ROIs; drawUserRois). ROIs are never drawn here: without a
         file the session has no user ROIs, as MATLAB's SILo without the
         GUI.
     """
@@ -810,7 +889,16 @@ class SiloParams:
     user_rois: bool = True
 
     def __post_init__(self) -> None:
-        """Validate values; reject modes that are not ported."""
+        """Validate values; reject modes that are not ported.
+
+        Raises
+        ------
+        ValueError
+            If a numeric field is not positive/nonnegative (or odd, for `valid_kernel`) as
+            required, a flag is not a bool, a choice is not allowed, or `nan_thresh` is above 1.
+        NotImplementedError
+            If `peak_method` is not 'getactimpeaks'.
+        """
         self._baseline_defaults()
         for name in (
             "analyze_hz",
@@ -893,7 +981,14 @@ class SiloParams:
         self.solver_params()
 
     def _check_spots(self) -> None:
-        """Check the spot annotation's settings."""
+        """Check the spot annotation's settings.
+
+        Raises
+        ------
+        ValueError
+            If `spot_min_events` is below 5, or `spot_split_corr` or `spot_min_power` is not a
+            number in [0, 1].
+        """
         for name in ("spot_link_px", "spot_min_snr", "spot_compact_px"):
             _positive(name, getattr(self, name))
         _positive("spot_min_events", self.spot_min_events, integer=True)
@@ -905,7 +1000,7 @@ class SiloParams:
                 raise ValueError(f"{name} must lie in [0, 1]")
 
     def _baseline_defaults(self) -> None:
-        """Fill the settings left at None from ``baseline_source``."""
+        """Fill the settings left at None from baseline_source."""
         _choice("baseline_source", self.baseline_source, ("median", "network"))
         for name, value in BASELINE_SOURCE_DEFAULTS[self.baseline_source].items():
             if getattr(self, name) is None:
@@ -917,7 +1012,14 @@ class SiloParams:
             _nonnegative("f0_im_trim_s", self.f0_im_trim_s)
 
     def _seed_defaults(self) -> None:
-        """Take the seed fit's defaults from the plan stage (one default)."""
+        """Take the seed fit's defaults from the plan stage (one default).
+
+        Raises
+        ------
+        ValueError
+            If `localization_keep_null` is not a bool, or the null-based seed acceptance modes
+            are used without `localization_null='bootstrap'` or `localization_keep_null`.
+        """
         from ..extraction.raster.plan import PlanParams
 
         for name in ("seed_fit", "seed_merge_px"):
@@ -964,7 +1066,14 @@ class SiloParams:
         _choice("footprint_variance", self.footprint_variance, ("model", "fixed"))
 
     def _check_localization(self) -> None:
-        """Check the localization options in ways that their type cannot."""
+        """Check the localization options in ways that their type cannot.
+
+        Raises
+        ------
+        ValueError
+            If `localization_variance_floor` is false without `localization_baseline='network'`,
+            or `localization_null_seed` is not a nonnegative integer.
+        """
         _choice(
             "localization_baseline",
             self.localization_baseline,
@@ -983,7 +1092,7 @@ class SiloParams:
     def evidence_test(self) -> bool:
         """Whether the evidence test runs.
 
-        It runs when ``min_source_snr`` or ``min_source_event_rate`` is above 0.
+        It runs when min_source_snr or min_source_event_rate is above 0.
         """
         return self.min_source_snr > 0 or self.min_source_event_rate > 0
 
@@ -991,9 +1100,9 @@ class SiloParams:
     def evidence_judge_below(self) -> Optional[float]:
         """Seed height below which the evidence test judges a source.
 
-        That is ``peak_th + evidence_margin``; None judges every source: without
+        That is peak_th + evidence_margin; None judges every source: without
         a margin, and with the null seed thresholds (their threshold and scale
-        are not the combined image's ``peak_th`` and robust SD).
+        are not the combined image's peak_th and robust SD).
         """
         if self.evidence_margin is None or self.seed_acceptance != "image":
             return None
@@ -1001,13 +1110,18 @@ class SiloParams:
 
     @property
     def sel_radius(self) -> int:
-        """Radius of a source's selected pixels (``selRadius``)."""
+        """Radius of a source's selected pixels (selRadius)."""
         return math.ceil(2 * self.d_xy)
 
     def plan_params(self) -> PlanParams:
         """Build the plan stage's parameters.
 
         A :class:`~giant_python.extraction.raster.plan.PlanParams`.
+
+        Returns
+        -------
+        PlanParams
+            The plan stage's parameters, taken from these settings.
         """
         from ..extraction.raster.plan import PlanParams
 
@@ -1032,6 +1146,11 @@ class SiloParams:
         """Build the trial loader's parameters.
 
         A :class:`~giant_python.extraction.raster.trial_data.TrialLoadParams`.
+
+        Returns
+        -------
+        TrialLoadParams
+            The trial loader's parameters, taken from these settings.
         """
         from ..extraction.raster.trial_data import TrialLoadParams
 
@@ -1047,6 +1166,11 @@ class SiloParams:
         """Build the subproblem solver's parameters.
 
         A :class:`~giant_python.extraction.raster.solver_setup.SolverParams`.
+
+        Returns
+        -------
+        SolverParams
+            The subproblem solver's parameters, taken from these settings.
         """
         from ..extraction.raster.solver_setup import SolverParams
 
@@ -1088,6 +1212,11 @@ class SiloParams:
         ----------
         align_hz : float
             Frame rate of the registered movies (from the alignment files).
+
+        Returns
+        -------
+        RasterLocalizationParams
+            The per-trial localization's parameters, taken from these settings and align_hz.
         """
         from ..extraction.raster.localization import RasterLocalizationParams
 
@@ -1150,34 +1279,34 @@ class SiloParams:
         end_time: str = "",
         save_subproblems_dir: str = "",
     ) -> dict:
-        """Build the ``params`` struct that GIAnT-MATLAB's SILo saves.
+        """Build the params struct that GIAnT-MATLAB's SILo saves.
 
-        Names, values and classes as in ``experiment_summary.h5``'s
-        ``/params`` (and the trial table's
-        ``source_extraction/analysis_params``), including the fields that
-        SILo and ``setParamsExtractTrial`` derive (filters, kernels,
+        Names, values and classes as in experiment_summary.h5's
+        /params (and the trial table's
+        source_extraction/analysis_params), including the fields that
+        SILo and setParamsExtractTrial derive (filters, kernels,
         windows in frames). Numbers are doubles, logicals ``np.bool_``
-        (saved as int8), strings ``str``; arrays are in MATLAB's
+        (saved as int8), strings str; arrays are in MATLAB's
         orientation. A setting without a MATLAB name is added (in
         camelCase) when it differs from MATLAB's algorithm, so that a run
         with MATLAB's algorithm has MATLAB's fields exactly. With the
-        defaults that is ``footprintVariance`` alone while the solver's
-        default is ``'fixed'``. ``validKernel`` is MATLAB's own field and
+        defaults that is footprintVariance alone while the solver's
+        default is 'fixed'. validKernel is MATLAB's own field and
         has the run's size (5 x 5 by default; MATLAB's is 3 x 3).
 
         Parameters
         ----------
         num_channels : int
-            Channels of the recording (``numChannels``).
+            Channels of the recording (numChannels).
         align_hz : float
-            Frame rate of the registered movies (``alignHz``).
+            Frame rate of the registered movies (alignHz).
         n_workers : int
-            ``nWorkers`` (recorded).
+            nWorkers (recorded).
         start_time, end_time : str
-            ``startTime`` and ``endTime`` (ISO 8601 with milliseconds and
+            startTime and endTime (ISO 8601 with milliseconds and
             the UTC offset, as MATLAB writes them).
         save_subproblems_dir : str
-            ``saveSubproblemsDir``.
+            saveSubproblemsDir.
 
         Returns
         -------
@@ -1423,7 +1552,7 @@ class SiloExecution:
     solver_workers : int
         Processes that solve subproblems at once.
     solver_threads : int
-        Threads of each solver process (``OMP_NUM_THREADS`` and torch's);
+        Threads of each solver process (OMP_NUM_THREADS and torch's);
         with several processes, 4 to 8 each.
     device : str
         Torch device of the solver ('cpu', 'cuda', 'cuda:N').
@@ -1442,15 +1571,15 @@ class SiloExecution:
     load_workers : int
         Trials the streamed run loads at once (threads of this process;
         default 4): 1 loads each trial while the previous one is solved, as
-        MATLAB's ``processAllTrials_Async``; more load later trials ahead,
+        MATLAB's processAllTrials_Async; more load later trials ahead,
         so that loading no longer sets the pace while the solver keeps up
         (on 32 cores 4 shortened extraction 1.8-2.3x; 8 gained nothing
         more, GIAnT-Python#52). Each
         loaded trial waiting for the solver holds its data (about
-        ``(channels + 1) * pixels * frames * 4`` bytes, twice while its
+        (channels + 1) * pixels * frames * 4 bytes, twice while its
         subproblems are cut out). The prepare stage loads one at a time.
     load_memory_gb : float or None
-        With ``load_workers`` above 1: load ahead only while the trials
+        With load_workers above 1: load ahead only while the trials
         loaded and not yet handed to the solver are estimated below this
         many GB (from the bytes per line of the extracted trials loaded so
         far; until one has been, and always when none waits, one trial
@@ -1473,7 +1602,14 @@ class SiloExecution:
     load_memory_gb: Optional[float] = None
 
     def __post_init__(self) -> None:
-        """Validate the options."""
+        """Validate the options.
+
+        Raises
+        ------
+        ValueError
+            If a worker, thread or memory setting is not positive, `device` or `loader_device`
+            is not 'cpu', 'cuda' or 'cuda:N', `dtype` is not allowed, or a flag is not a bool.
+        """
         for name in (
             "workers",
             "solver_workers",
@@ -1498,6 +1634,11 @@ class SiloExecution:
         """Build the solver's options.
 
         A :class:`~giant_python.extraction.raster.solver.SolverOptions`.
+
+        Returns
+        -------
+        SolverOptions
+            The solver's device, dtype and batch size, taken from these settings.
         """
         from ..extraction.raster.solver import SolverOptions
 
@@ -1517,9 +1658,9 @@ def resolve_silo_options(
     Parameters
     ----------
     params : SiloParams, dict or None
-        Scientific settings; unknown fields raise ``TypeError``.
+        Scientific settings; unknown fields raise TypeError.
     execution : SiloExecution, dict or None
-        Run options; unknown fields raise ``TypeError``.
+        Run options; unknown fields raise TypeError.
 
     Returns
     -------

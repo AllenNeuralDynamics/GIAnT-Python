@@ -32,7 +32,16 @@ from .synthetic import (
 def _exporter_weights(
     lines200: np.ndarray, disc: np.ndarray, ds: np.ndarray, dt: float, half: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Run the exporter's loop (exportF0TrainingData.m), as a dense matrix."""
+    """Run the exporter's loop (exportF0TrainingData.m), as a dense matrix.
+
+    Returns
+    -------
+    weights : np.ndarray
+        (lines200.size, ds.size) weights of the kept 200 Hz lines in each frame,
+        each column normalized to sum to 1 (all zero when every line is discarded).
+    share : np.ndarray
+        Share of each frame's kernel weight that falls on discarded lines.
+    """
     wk = np.zeros((lines200.size, ds.size))
     share = np.zeros(ds.size)
     for j in range(ds.size):
@@ -107,7 +116,14 @@ def test_affine_map_inverse_is_exact() -> None:
 
 
 def _fp_tuple(img: np.ndarray, s: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Convert a canvas footprint image to ``(rows, cols, sources, values)``."""
+    """Convert a canvas footprint image to (rows, cols, sources, values).
+
+    Returns
+    -------
+    tuple of np.ndarray
+        The row and column of each non-zero pixel, the source index s repeated
+        for each pixel, and the pixel values.
+    """
     r, c = np.nonzero(img)
     return r, c, np.full(r.size, s), img[r, c]
 
@@ -257,8 +273,13 @@ def test_kernels_follow_each_runs_frame_lines(tmp_path: Path) -> None:
 def _formed(x: np.ndarray, at: np.ndarray, dt: float, reach: float) -> np.ndarray:
     """Frames formed from a densely sampled signal as weighted means.
 
-    One sample per line, line ``i + 1`` holds ``x[i]``; the weights are
-    ``exp(-|dline| / dt)`` within ``reach`` lines of each frame's line.
+    One sample per line, line i + 1 holds x[i]; the weights are
+    ``exp(-|dline| / dt)`` within reach lines of each frame's line.
+
+    Returns
+    -------
+    np.ndarray
+        One weighted-mean value per entry of at.
     """
     lines = np.arange(1, x.size + 1, dtype=float)
     out = np.empty(at.size)

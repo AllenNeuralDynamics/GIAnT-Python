@@ -26,9 +26,19 @@ def _collect_interp_columns(
 ) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray], list[tuple[np.ndarray, int]]]:
     """Group a motion bin's reference pixels by column for interpolation.
 
-    Columns with a single reference pixel become ``single_points`` (copied
-    verbatim); columns with several become sorted ``(rows, source-index)``
+    Columns with a single reference pixel become single_points (copied
+    verbatim); columns with several become sorted (rows, source-index)
     entries for linear interpolation.
+
+    Returns
+    -------
+    rows_by_col : dict[int, np.ndarray]
+        For each multi-point column, its reference rows sorted ascending.
+    idxs_by_col : dict[int, np.ndarray]
+        For each multi-point column, the source indices matching rows_by_col.
+    single_points : list[tuple[np.ndarray, int]]
+        For each single-reference-pixel column, the selected-pixel indices at that
+        row paired with the source index of the reference pixel.
     """
     rows_by_col = {}
     idxs_by_col = {}
@@ -74,6 +84,11 @@ def _interp_columns(  # noqa: C901
     to all complete frames in one matrix multiplication. Linear interpolation
     is retained for columns with fewer than three samples and frames containing
     missing source values.
+
+    Raises
+    ------
+    ValueError
+        If `method` is neither "linear" nor "cubic".
     """
     if method not in {"linear", "cubic"}:
         raise ValueError(f"interpolation method must be 'linear' or 'cubic', got {method!r}")
@@ -185,17 +200,17 @@ def build_interp_data(
     ref_r, ref_c : ndarray
         Reference-pixel row/column indices for this plane.
     sel_pixels_2d : ndarray of shape (n_sel, 2)
-        Selected-pixel ``[row, col]`` coordinates for this plane.
+        Selected-pixel [row, col] coordinates for this plane.
     unique_motion_to_keep_yx : ndarray of shape (n_yx_bins, 2)
         Kept 2-D motion vectors.
     mot_inds_yx : ndarray of shape (n_frames,)
-        Per-frame motion-bin index (``-1`` for dropped frames).
+        Per-frame motion-bin index (-1 for dropped frames).
     height, width : int
         Sensor row/column extents used to window valid shifts.
     dtype : numpy dtype
         Working/output dtype.
     method : {"linear", "cubic"}
-        Interpolation along each column (default ``"cubic"``). Cubic mode uses
+        Interpolation along each column (default "cubic"). Cubic mode uses
         a natural spline with precomputed geometry weights and falls back to
         linear for columns with fewer than three samples or frames with missing
         samples.
@@ -205,9 +220,14 @@ def build_interp_data(
     out : ndarray of shape (n_sel, n_frames)
         Interpolated background estimate (NaN where unsampled).
     row_bounds : tuple of int
-        ``(r0, r1)`` inclusive row window.
+        (r0, r1) inclusive row window.
     col_bounds : tuple of int
-        ``(c0, c1)`` inclusive column window.
+        (c0, c1) inclusive column window.
+
+    Raises
+    ------
+    ValueError
+        If `method` is neither "linear" nor "cubic".
     """
     ref_r = np.asarray(ref_r, dtype=np.int32)
     ref_c = np.asarray(ref_c, dtype=np.int32)
@@ -278,7 +298,7 @@ def baseline_window_frames(align_hz: float, baseline_window_s: float) -> int:
     Returns
     -------
     int
-        ``int(align_hz * baseline_window_s)``.
+        int(align_hz * baseline_window_s).
     """
     return int(align_hz * baseline_window_s)
 
@@ -294,8 +314,8 @@ def compute_rolling_baseline(interp_data: np.ndarray, baseline_window: int) -> n
 
     The heavy lifting uses :func:`bottleneck.move_median` (a C sliding-window
     median whose cost is close to the moving mean) when available, falling back
-    to pandas' skip-list rolling median otherwise. ``bottleneck`` computes a
-    *trailing* window, so the data is right-padded with NaNs by ``window // 2``
+    to pandas' skip-list rolling median otherwise. bottleneck computes a
+    *trailing* window, so the data is right-padded with NaNs by window // 2
     and the result is sliced back to center each window on its frame.
 
     Parameters
@@ -362,7 +382,7 @@ def assemble_background(
     """Map the selected-pixel background back onto superpixels per motion bin.
 
     For each kept motion bin and its frames, each superpixel's motion-shifted
-    reference pixel is looked up in ``sel_pix_idxs`` and its background trace
+    reference pixel is looked up in sel_pix_idxs and its background trace
     is copied onto that superpixel.
 
     Parameters
@@ -372,7 +392,7 @@ def assemble_background(
     unique_motion_to_keep_yx : ndarray of shape (n_yx_bins, 2)
         Kept 2-D motion vectors.
     mot_inds_yx : ndarray of shape (n_frames,)
-        Per-frame motion-bin index (``-1`` for dropped frames).
+        Per-frame motion-bin index (-1 for dropped frames).
     sel_pix_idxs : ndarray of int
         Sorted flat selected-pixel indices.
     ref_d, ref_r, ref_c : ndarray
@@ -421,7 +441,7 @@ def fit_noise_variance_model(
 ) -> Tuple[np.ndarray, float, float]:
     """Calibrate an affine noise-variance model and return per-sample std.
 
-    Fits ``Var ~= Vk * (background * vIM) + Vb`` from the brightest pixels over
+    Fits Var ~= Vk * (background * vIM) + Vb from the brightest pixels over
     the first valid frames, then returns the predicted standard deviation for
     every sample.
 
@@ -432,7 +452,7 @@ def fit_noise_variance_model(
     background : ndarray of shape (n_superpixels, n_frames)
         Per-superpixel background estimate.
     v_im : ndarray of shape (n_superpixels, n_frames)
-        Inverse count image (``1 / lowResDataCt``).
+        Inverse count image (1 / lowResDataCt).
     vif : float
         Variance inflation factor.
 
@@ -476,6 +496,6 @@ def compute_residual(
     Returns
     -------
     ndarray
-        ``(low_res_data_norm - background) / data_std``.
+        (low_res_data_norm - background) / data_std.
     """
     return (low_res_data_norm - background) / data_std

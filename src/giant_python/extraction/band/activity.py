@@ -19,7 +19,16 @@ def _plane_column_maps(
 
     Returns three lists (one entry per z): the boolean column mask, the column
     indices of that plane's selected pixels, and a remap from global to local
-    (per-plane) column index (``-1`` outside the plane).
+    (per-plane) column index (-1 outside the plane).
+
+    Returns
+    -------
+    z_masks : list
+        Per-z boolean column masks over the selected pixels.
+    z_col_idxs : list
+        Per-z column indices of that plane's selected pixels.
+    z_remaps : list
+        Per-z remap from global to local (per-plane) column index (-1 outside the plane).
     """
     sel_pix_z = sel_pix_idxs // plane_size
     z_masks = [torch.from_numpy(sel_pix_z == z) for z in range(num_fast_zs)]
@@ -48,8 +57,14 @@ def _valid_sel_cols_for_motion(
     """Return a per-selected-pixel mask of columns valid for one motion bin.
 
     The valid region is the PSF-dilated reference support minus its
-    horizontally-eroded border (erosion width ``2 * psf_w - 1``), evaluated at
+    horizontally-eroded border (erosion width 2 * psf_w - 1), evaluated at
     this bin's motion shift.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask with one entry per selected pixel, True where the pixel's column is
+        valid for this motion bin.
     """
     plane_size = dmd_pixels_per_column * dmd_pixels_per_row
     valid_pix_mask = np.zeros((num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row), dtype=bool)
@@ -91,22 +106,22 @@ def compute_rho(
     psf2d: np.ndarray,
     verbose: bool = False,
 ) -> np.ndarray:
-    """Compute the ``rho`` matched-filter response on the selected pixels.
+    """Compute the rho matched-filter response on the selected pixels.
 
-    For each motion bin and z-plane, restricts ``H`` to that plane, forms the
-    normalized ``HD`` and ``HD_expanded`` projections, and projects the
-    residual onto ``HD - HD_expanded`` over the plane's valid columns.
+    For each motion bin and z-plane, restricts H to that plane, forms the
+    normalized HD and HD_expanded projections, and projects the
+    residual onto HD - HD_expanded over the plane's valid columns.
 
     Parameters
     ----------
     residual : ndarray of shape (n_superpixels, n_frames)
         Noise-normalized residual from :func:`compute_residual`.
     mot_inds_yx : ndarray of shape (n_frames,)
-        Per-frame motion-bin index (``-1`` for dropped frames).
+        Per-frame motion-bin index (-1 for dropped frames).
     unique_motion_to_keep_yx : ndarray of shape (n_yx_bins, 2)
         Kept 2-D motion vectors.
     h_mots : list of torch.Tensor
-        Per-motion sparse ``H`` from :func:`build_motion_h_matrices`.
+        Per-motion sparse H from :func:`build_motion_h_matrices`.
     d_mats, d_mats_expanded : list of torch.Tensor
         Per-plane base/expanded convolution matrices from
         :func:`build_convolution_matrix`.
@@ -124,7 +139,7 @@ def compute_rho(
     Returns
     -------
     ndarray of shape (n_sel, n_frames), float32
-        The ``rho`` response (NaN where not computed).
+        The rho response (NaN where not computed).
     """
     plane_size = dmd_pixels_per_column * dmd_pixels_per_row
     z_masks, z_col_idxs, z_remaps = _plane_column_maps(sel_pix_idxs, num_fast_zs, plane_size)
@@ -217,9 +232,9 @@ def compute_rho(
 
 
 def mask_high_nan_rho(rho: np.ndarray, thresh: float = 0.5) -> np.ndarray:
-    """NaN-out rows of ``rho`` that are mostly NaN and return the NaN fraction.
+    """NaN-out rows of rho that are mostly NaN and return the NaN fraction.
 
-    ``rho`` is modified in place. Rows whose NaN fraction exceeds ``thresh``
+    rho is modified in place. Rows whose NaN fraction exceeds thresh
     are set entirely to NaN.
 
     Parameters
@@ -252,7 +267,7 @@ def decay_kernel_1d(decay_tau_s: float, align_hz: float) -> np.ndarray:
     Returns
     -------
     ndarray
-        A 1-D kernel spanning ``3 * tau`` frames, summing to 1.
+        A 1-D kernel spanning 3 * tau frames, summing to 1.
     """
     decay_tau_frames = decay_tau_s * align_hz
     k1d = np.exp(
@@ -267,12 +282,12 @@ def decay_kernel_1d(decay_tau_s: float, align_hz: float) -> np.ndarray:
 
 
 def smooth_rho(rho: np.ndarray, k1d: np.ndarray, verbose: bool = False) -> np.ndarray:
-    """NaN-aware temporal smoothing of ``rho`` with a 1-D decay kernel.
+    """NaN-aware temporal smoothing of rho with a 1-D decay kernel.
 
     Convolves along time only, dividing the smoothed values by the smoothed
     valid-sample count and NaN-ing samples whose effective count drops below
-    ``0.75``. Rows are processed in chunks to bound temporary memory.
-    ``rho`` is modified in place and also returned.
+    0.75. Rows are processed in chunks to bound temporary memory.
+    rho is modified in place and also returned.
 
     Parameters
     ----------
@@ -286,7 +301,7 @@ def smooth_rho(rho: np.ndarray, k1d: np.ndarray, verbose: bool = False) -> np.nd
     Returns
     -------
     ndarray
-        The smoothed ``rho``.
+        The smoothed rho.
     """
     k2d = np.expand_dims(k1d, 0)
     n_time = rho.shape[1]

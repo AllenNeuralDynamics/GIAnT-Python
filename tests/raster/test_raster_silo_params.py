@@ -398,7 +398,13 @@ def test_execution_options() -> None:
 
 
 def _trial(sel: np.ndarray, n_frames: int = 30, seed: int = 0) -> TrialData:
-    """Build a trial with random data at the selected pixels of ``sel``."""
+    """Build a trial with random data at the selected pixels of sel.
+
+    Returns
+    -------
+    TrialData
+        The trial, with random data at the pixels of sel and no discarded frames.
+    """
     rng = np.random.default_rng(seed)
     cols, rows = np.nonzero(sel.T)
     rc = np.stack([rows, cols], 1)

@@ -33,6 +33,18 @@ def _gradient_movie(
     Brightness is the given photons per column, if any. The noise is filtered
     as image formation does (correlations in time and space); with a margin of
     unimaged (NaN) pixels around it, as SLAP2 frames have.
+
+    Returns
+    -------
+    movie : np.ndarray
+        The float32 noisy movie, shape (t, rows + 2 * margin, cols + 2 * margin).
+    base : np.ndarray
+        The noise-free baseline movie of the same shape (NaN in the margin).
+    noise : dict
+        The noise model the movie was drawn with (gain, kernels kt, kr, kc,
+        q and W2).
+    photons : np.ndarray
+        The brightness in photons of each column.
     """
     if photons is None:
         photons = np.exp(np.linspace(np.log(0.03), np.log(30), cols))
@@ -106,7 +118,15 @@ def test_null_mean_is_the_baseline_and_skew_is_poisson() -> None:
 
 
 def _tail(x: np.ndarray) -> tuple[float, float]:
-    """Median and (99.5th percentile - median) of an image's pixels."""
+    """Median and (99.5th percentile - median) of an image's pixels.
+
+    Returns
+    -------
+    median : float
+        Median of the image's finite pixels.
+    tail : float
+        The 99.5th percentile of those pixels minus their median.
+    """
     x = x[np.isfinite(x)]
     m = np.median(x)
     return m, np.quantile(x, 0.995) - m
@@ -141,7 +161,13 @@ def test_bootstrap_calibrates_dim_and_bright_pixels() -> None:
 
 
 def _ar1(rng: np.random.Generator, t: int, n: int, rho: float = 0.6) -> np.ndarray:
-    """Independent AR(1) series (one per column) with lag-1 correlation."""
+    """Independent AR(1) series (one per column) with lag-1 correlation.
+
+    Returns
+    -------
+    np.ndarray
+        The series, shape (t, n), each column unit-variance AR(1) with coefficient rho.
+    """
     e = rng.standard_normal((t, n))
     r = np.empty((t, n))
     r[0] = e[0]
@@ -252,7 +278,7 @@ def test_bootstrap_on_a_uniform_baseline() -> None:
 def test_temporal_kernel_stays_finite_for_negative_lag2() -> None:
     """A negative lag-2 correlation whose best unconstrained taps sum to 0 gives a finite kernel.
 
-    The taps are ``[-0.4, -0.1, 0, 1, 0, -0.1, -0.4]``.
+    The taps are [-0.4, -0.1, 0, 1, 0, -0.1, -0.4].
     """
     k = temporal_kernel(0.08 / 1.34, -0.2 / 1.34)
     assert np.isfinite(k).all() and np.isclose(k.sum(), 1)
@@ -370,14 +396,26 @@ def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch: pytest.Monkey
     def spy_model(
         resid: np.ndarray, baseline: np.ndarray, var_factor: np.ndarray, *a: object, **k: object
     ) -> dict:
-        """Record the variance factor given to the noise model."""
+        """Record the variance factor given to the noise model.
+
+        Returns
+        -------
+        dict
+            The result of the real noise_model called with the same arguments.
+        """
         seen["model"] = np.array(var_factor)
         return real_model(resid, baseline, var_factor, *a, **k)
 
     def spy_movie(
         baseline: np.ndarray, var_factor: np.ndarray, *a: object, **k: object
     ) -> np.ndarray:
-        """Record the variance factor given to the null movie."""
+        """Record the variance factor given to the null movie.
+
+        Returns
+        -------
+        np.ndarray
+            The result of the real null_movie called with the same arguments.
+        """
         seen["movie"] = np.array(var_factor)
         return real_movie(baseline, var_factor, *a, **k)
 

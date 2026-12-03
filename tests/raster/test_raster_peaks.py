@@ -67,7 +67,18 @@ def test_fit_falls_back_when_svd_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     real = peaks.least_squares
 
     def flaky(*args: Any, **kwargs: Any) -> OptimizeResult:  # noqa: ANN401 - forwards to scipy
-        """least_squares whose default (SVD) solver always fails."""
+        """least_squares whose default (SVD) solver always fails.
+
+        Returns
+        -------
+        OptimizeResult
+            The result of the real least_squares when tr_solver is given.
+
+        Raises
+        ------
+        numpy.linalg.LinAlgError
+            If the default solver (no tr_solver) is used.
+        """
         calls.append(kwargs.get("tr_solver"))
         if kwargs.get("tr_solver") is None:
             raise np.linalg.LinAlgError("SVD did not converge")
@@ -149,7 +160,17 @@ def test_rounding_is_matlabs() -> None:
 def _windowed(
     shape: tuple[int, int], starts: np.ndarray, window: int, rows: np.ndarray | None = None
 ) -> tuple[_WindowedGaussians, np.ndarray, np.ndarray]:
-    """Build a windowed model on a gap-free image, and the edges it uses."""
+    """Build a windowed model on a gap-free image, and the edges it uses.
+
+    Returns
+    -------
+    model : _WindowedGaussians
+        The windowed model over the pixels in rows.
+    ys : np.ndarray
+        Row coordinates (1-based) of those pixels.
+    xs : np.ndarray
+        Column coordinates (1-based) of those pixels.
+    """
     cols, rws = np.nonzero(np.ones(shape, bool).T)
     idx = np.full(shape, -1, np.int64)
     idx[rws, cols] = np.arange(rws.size)
@@ -217,6 +238,11 @@ def _split_prone_image() -> np.ndarray:
     """Two sources as activity images show them.
 
     A peak narrower than a pixel on a wider base, on unit noise.
+
+    Returns
+    -------
+    np.ndarray
+        A 30 x 30 image with two such sources.
     """
     rng = np.random.default_rng(0)
     yy, xx = np.mgrid[:30, :30]
@@ -238,7 +264,18 @@ def test_local_fit_falls_back_when_svd_fails(monkeypatch: pytest.MonkeyPatch) ->
     real = peaks.least_squares
 
     def flaky(*args: Any, **kwargs: Any) -> OptimizeResult:  # noqa: ANN401 - forwards to scipy
-        """least_squares whose dense (SVD) solver always fails."""
+        """least_squares whose dense (SVD) solver always fails.
+
+        Returns
+        -------
+        OptimizeResult
+            The result of the real least_squares when the dense solver is not requested.
+
+        Raises
+        ------
+        numpy.linalg.LinAlgError
+            If the dense solver (tr_solver="exact") is used.
+        """
         calls.append(kwargs.get("tr_solver"))
         if kwargs.get("tr_solver") == "exact":
             raise np.linalg.LinAlgError("SVD did not converge")

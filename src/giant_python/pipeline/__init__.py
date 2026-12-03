@@ -1,6 +1,6 @@
 """Trial tables, registration, band annotation/extraction and a facade.
 
-``register_multiroi`` imports PyTorch only when called.
+register_multiroi imports PyTorch only when called.
 """
 
 from .annotate import annotate_rois

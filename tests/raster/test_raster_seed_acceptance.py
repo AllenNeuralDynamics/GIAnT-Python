@@ -1,6 +1,6 @@
 """Tests of the seed threshold set from the combined image's null.
 
-That is ``seed_acceptance='null'`` (GIAnT-Python#51); also tests of the null
+That is seed_acceptance='null' (GIAnT-Python#51); also tests of the null
 images that carry it from the localize stage to the plan stage.
 """
 
@@ -34,7 +34,13 @@ from giant_python.models.params import SiloParams
 def _noise_field(
     rng: np.random.Generator, shape: tuple[int, int] = (120, 140), sigma: float = 1.3
 ) -> np.ndarray:
-    """Smoothed Gaussian noise: a stand-in for a null activity image."""
+    """Smoothed Gaussian noise: a stand-in for a null activity image.
+
+    Returns
+    -------
+    np.ndarray
+        The noise image of the given shape.
+    """
     return ndimage.gaussian_filter(rng.standard_normal(shape), sigma)
 
 
@@ -160,7 +166,14 @@ def _trials(
     shape: tuple[int, int] = (48, 52),
     null: bool = True,
 ) -> list[TrialImages]:
-    """Trials of one structured mean image with noise activity images."""
+    """Trials of one structured mean image with noise activity images.
+
+    Returns
+    -------
+    list of TrialImages
+        n trials sharing a mean image, each with a noise activity image
+        and, when null is true, a noise null image.
+    """
     base = ndimage.gaussian_filter(rng.random(shape), 2) * 100 + 10
     out = []
     for _ in range(n):

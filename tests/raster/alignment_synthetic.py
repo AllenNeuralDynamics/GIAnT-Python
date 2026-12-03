@@ -1,6 +1,6 @@
 """Synthetic trials for the across-trial alignment tests.
 
-A port of the scenario of GIAnT-MATLAB's ``TestTrialAlignment.m``, with numpy's
+A port of the scenario of GIAnT-MATLAB's TestTrialAlignment.m, with numpy's
 random numbers: a labeled neuron (dendrites with spines, an unscanned band and a
 hole) seen through known affine maps and, optionally, smooth bends, with
 shot-like noise in two halves per trial.
@@ -19,10 +19,16 @@ SIZE = (180, 260)
 N_TRIALS = 6
 
 
-def neuron(
-    rng: np.random.Generator, size: tuple[int, int] = SIZE
-) -> tuple[np.ndarray, np.ndarray]:
-    """Mean image of a labeled neuron and its scanned pixels (NaN outside them)."""
+def neuron(rng: np.random.Generator, size: tuple[int, int] = SIZE) -> tuple[np.ndarray, np.ndarray]:
+    """Mean image of a labeled neuron and its scanned pixels (NaN outside them).
+
+    Returns
+    -------
+    truth : np.ndarray
+        The neuron's mean image, NaN outside the scanned pixels.
+    scan : np.ndarray
+        Boolean mask of the scanned pixels.
+    """
     h, w = size
     rr, cc = np.mgrid[0:h, 0:w].astype(np.float64)
     truth = np.full(size, 5.0)
@@ -59,9 +65,20 @@ def trials(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Trial mean images, their halves, the true fields and the rigid starting maps.
 
-    Mean images ``(trials, rows, cols)``, halves ``(trials, 2, rows, cols)``,
-    true fields ``(trials, 2, rows, cols)`` (consensus pixel ``x`` is at
-    ``x + U(x)`` in the trial) and rigid starting maps ``(trials, 2, 3)``.
+    Mean images (trials, rows, cols), halves (trials, 2, rows, cols),
+    true fields (trials, 2, rows, cols) (consensus pixel x is at
+    x + U(x) in the trial) and rigid starting maps (trials, 2, 3).
+
+    Returns
+    -------
+    m : np.ndarray
+        Trial mean images (trials, rows, cols).
+    mh : np.ndarray
+        Each trial's two halves (trials, 2, rows, cols).
+    u : np.ndarray
+        The true fields (trials, 2, rows, cols).
+    a0 : np.ndarray
+        The rigid starting maps (trials, 2, 3).
     """
     h, w = truth.shape
     rr, cc = np.mgrid[0:h, 0:w].astype(np.float64)
@@ -115,7 +132,14 @@ def field_error(
     """RMS error of fitted maps relative to the trials' mean map.
 
     Weighted by image structure; and the same for the rigid start.
-    ``coords(t, r, c)`` gives the fitted positions.
+    coords(t, r, c) gives the fitted positions.
+
+    Returns
+    -------
+    fitted : float
+        Structure-weighted RMS error of the fitted maps.
+    rigid : float
+        The same for the rigid start.
     """
     n_trials = u.shape[0]
     sel = ndimage.binary_erosion(scan, np.ones((5, 5)), border_value=0)
@@ -134,11 +158,23 @@ def field_error(
     wgt[np.isnan(wgt)] = 0
 
     def rel(x: np.ndarray) -> np.ndarray:
-        """Relative to the trials' mean."""
+        """Relative to the trials' mean.
+
+        Returns
+        -------
+        np.ndarray
+            x minus its mean over trials.
+        """
         return x - x.mean(axis=0)
 
     def wrms(e: np.ndarray) -> float:
-        """Structure-weighted RMS over trials and pixels."""
+        """Structure-weighted RMS over trials and pixels.
+
+        Returns
+        -------
+        float
+            The RMS of e, weighted by image structure.
+        """
         return np.sqrt(np.sum((e**2).sum(axis=2).mean(axis=0) * wgt) / wgt.sum())
 
     return wrms(rel(est) - rel(tru)), wrms(rel(rig) - rel(tru))

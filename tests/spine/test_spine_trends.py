@@ -1,7 +1,7 @@
 """Tests of the trend tests (:mod:`giant_python.spine.trends`).
 
-They test against direct transcriptions of GIAnT-MATLAB's ``spineTrends.m`` and
-``spineTrendsResid.m``.
+They test against direct transcriptions of GIAnT-MATLAB's spineTrends.m and
+spineTrendsResid.m.
 """
 
 import math
@@ -24,7 +24,17 @@ from giant_python.spine.trends import (
 
 
 def _step_loop(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``stepStat2`` as written in MATLAB (rows = series)."""
+    """stepStat2 as written in MATLAB (rows = series).
+
+    Returns
+    -------
+    t : np.ndarray
+        The best step statistic of each series.
+    k : np.ndarray
+        The split index of that step in each series.
+    d : np.ndarray
+        The step size (difference of means) of each series.
+    """
     n, T = x.shape
     tb, kb, db = np.zeros(n), np.ones(n, int), np.zeros(n)
     for k in range(1, T):
@@ -42,7 +52,19 @@ def _step_loop(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 def _brief_loop(
     x: np.ndarray, blk: np.ndarray, max_w: int
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """``briefStat`` as written in MATLAB, zero-based, with np.median."""
+    """``briefStat`` as written in MATLAB, zero-based, with np.median.
+
+    Returns
+    -------
+    t : np.ndarray
+        The best brief-event statistic of each series.
+    start : np.ndarray
+        The start index of that event in each series.
+    width : np.ndarray
+        The width of that event in each series.
+    d : np.ndarray
+        The event size, relative to the mean of its two sides, of each series.
+    """
     n, T = x.shape
     tb, db = np.zeros(n), np.zeros(n)
     sb, wb = np.zeros(n, int), np.ones(n, int)
@@ -276,6 +298,11 @@ def _session(
 
     Noise, a shared drift (most of the variance, as in real sessions) and
     one source with a step after trial 9.
+
+    Returns
+    -------
+    np.ndarray
+        The (trials, sources) sizes, with each source's mean removed.
     """
     drift = np.linspace(-0.2, 0.2, T)
     x = rng.normal(size=(T, n_src)) * 0.05 + drift[:, None] * rng.normal(size=n_src)

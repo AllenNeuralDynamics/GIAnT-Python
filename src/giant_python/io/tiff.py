@@ -11,6 +11,11 @@ def read_tiff(path: Union[str, Path]) -> np.ndarray:
 
     Reference intensity scaling, channel reshaping and PSF cropping are
     caller policies, not generic TIFF decoding. Import tifffile only on use.
+
+    Returns
+    -------
+    np.ndarray
+        The TIFF pages as read by tifffile.imread, with native dtype.
     """
     import tifffile
 

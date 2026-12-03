@@ -33,7 +33,18 @@ from .rois import compute_user_roi_geometry, resolve_annotation_records
 
 
 def first_valid_trial(keep_trials: np.ndarray, dmd_ix: int) -> int:
-    """Return this 0-based DMD's first kept trial, or raise ValueError."""
+    """Return this 0-based DMD's first kept trial, or raise ValueError.
+
+    Returns
+    -------
+    int
+        Index of the first kept trial for the DMD.
+
+    Raises
+    ------
+    ValueError
+        If the DMD has no kept trial.
+    """
     indexes = np.flatnonzero(np.asarray(keep_trials)[dmd_ix])
     if indexes.size == 0:
         raise ValueError(f"No valid trials for DMD {dmd_ix + 1}")
@@ -41,7 +52,13 @@ def first_valid_trial(keep_trials: np.ndarray, dmd_ix: int) -> int:
 
 
 def motion_median_from_adata(a_data: dict) -> tuple:
-    """Round internal band motion then take per-axis (row,column,z) medians."""
+    """Round internal band motion then take per-axis (row,column,z) medians.
+
+    Returns
+    -------
+    tuple
+        Integer (row, column, z) median motion.
+    """
     return (
         int(np.nanmedian(np.round(a_data["motionDSr"]))),
         int(np.nanmedian(np.round(a_data["motionDSc"]))),
@@ -50,12 +67,24 @@ def motion_median_from_adata(a_data: dict) -> tuple:
 
 
 def _stdin_is_tty() -> bool:
-    """Check for interactive stdin without importing a GUI toolkit."""
+    """Check for interactive stdin without importing a GUI toolkit.
+
+    Returns
+    -------
+    bool
+        True when stdin is attached to a terminal.
+    """
     return bool(getattr(sys.stdin, "isatty", lambda: False)())
 
 
 def resolve_interactivity(override: Optional[bool] = None) -> bool:
-    """Resolve override, then GIANT_HEADLESS, then terminal detection."""
+    """Resolve override, then GIANT_HEADLESS, then terminal detection.
+
+    Returns
+    -------
+    bool
+        True when interactive drawing is permitted.
+    """
     if override is not None:
         return bool(override)
     if os.environ.get("GIANT_HEADLESS"):
@@ -64,7 +93,14 @@ def resolve_interactivity(override: Optional[bool] = None) -> bool:
 
 
 def _empty_user_rois(n_dmds: int) -> dict:
-    """Create neutral per-path ROI selections without implying annotations."""
+    """Create neutral per-path ROI selections without implying annotations.
+
+    Returns
+    -------
+    dict
+        Empty user_roi_masks, user_roi_superpixels, user_roi_labels and
+        roi_records lists keyed DMD1..DMD<n_dmds>, plus annotated=False.
+    """
     keys = [f"DMD{d + 1}" for d in range(n_dmds)]
     return {
         "user_roi_masks": {k: [] for k in keys},
@@ -80,6 +116,12 @@ def load_annotations_h5(annotations_path: str, n_dmds: int, user_roi_geo: dict) 
 
     Missing/unreadable files and selections with no usable ROIs return
     (False, {}, {}, {}, {}). Geometry validation is delegated to pure helpers.
+
+    Returns
+    -------
+    tuple
+        (skip, masks, superpixels, labels, records): whether usable annotations were
+        found, then the per-DMD ROI masks, superpixels, labels and ROI records.
     """
     if not os.path.exists(annotations_path):
         return False, {}, {}, {}, {}
@@ -99,7 +141,20 @@ def resolve_user_rois(
     interactive: bool,
     ref_files: Optional[dict] = None,
 ) -> dict:
-    """Load usable annotations, or draw interactively or fail promptly."""
+    """Load usable annotations, or draw interactively or fail promptly.
+
+    Returns
+    -------
+    dict
+        ROI selection with user_roi_masks, user_roi_superpixels, user_roi_labels,
+        roi_records and annotated (True), loaded from file or freshly drawn.
+
+    Raises
+    ------
+    RuntimeError
+        If no usable ROIs are found at annotations.h5 and the process is not
+        interactive.
+    """
     path = os.path.join(str(annotation_dir), "annotations.h5")
     skip, masks, superpixels, labels, records = load_annotations_h5(path, n_dmds, user_roi_geo)
     if skip:
@@ -126,7 +181,13 @@ def _draw_and_save_user_rois(
     user_roi_geo: dict,
     ref_files: Optional[dict],
 ) -> dict:
-    """Launch the lazy ROI editor and save its records and masks."""
+    """Launch the lazy ROI editor and save its records and masks.
+
+    Returns
+    -------
+    dict
+        The editor's ROI selection, with annotated set to True.
+    """
     from ...gui.roi_editor import run_user_roi_selection
 
     os.makedirs(str(annotation_dir), exist_ok=True)
@@ -143,7 +204,14 @@ def _draw_and_save_user_rois(
 
 
 def build_user_roi_geometry(trial_table: dict, lookup: dict) -> tuple:
-    """Prepare per-DMD reference geometry and reference-file provenance."""
+    """Prepare per-DMD reference geometry and reference-file provenance.
+
+    Returns
+    -------
+    tuple
+        (user_roi_geo, ref_files): per-DMD reference geometry and the reference file
+        each DMD's geometry was built from, both keyed DMD1, DMD2, ...
+    """
     user_roi_geo, ref_files = {}, {}
     datadr = str(trial_table["datadr"])
     keep_trials = trial_table["keep_trials"]
@@ -179,8 +247,13 @@ def annotate_band_rois(
     Existing usable annotations are loaded headlessly. No extraction or
     source fitting occurs and in-memory trial tables are never reloaded.
     Science, execution and annotation inputs are independently validated.
-    This explicit step requests annotation regardless of ``enabled``;
-    ``interactive`` still controls whether drawing is permitted.
+    This explicit step requests annotation regardless of enabled;
+    interactive still controls whether drawing is permitted.
+
+    Returns
+    -------
+    str
+        Path to annotations.h5 inside the trial table's annotation directory.
     """
     _, run, policy = resolve_band_options(params, execution, annotations)
     log(f"Loading trial table {input}", run.verbose)

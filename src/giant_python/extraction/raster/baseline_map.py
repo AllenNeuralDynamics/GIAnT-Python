@@ -1,45 +1,45 @@
 """The F0 network's baseline on the data of source extraction.
 
-``slap2-f0 predict-registered`` writes one ``<trial>_BASELINE-80Hz.h5`` per
+slap2-f0 predict-registered writes one <trial>_BASELINE-80Hz.h5 per
 trial-path: the baseline of the trial's registered 80 Hz movie, in movie
 counts, on the trial's registered frame. Source extraction works at 200 Hz,
 at the selected pixels of the path's consensus frame, in counts /
-``photon_scale``
+photon_scale
 (:class:`~giant_python.extraction.raster.trial_data.TrialData`).
 :func:`map_baseline` carries the one to the other:
 
 1. **Space.** Each selected pixel is sampled at its position in the trial's
-   registered frame (``TrialData.trial_rc``: the across-trial map that the
+   registered frame (TrialData.trial_rc: the across-trial map that the
    data were read through), bilinearly on the registered frame's pixel
    grid (pixel centres at whole numbers, zero-based).
 2. **Time.** Linear interpolation in line number, from the lines of the
-   registered frames (``DSframes`` of the alignment file) to the lines of
-   the extraction's frames (``TrialData.frame_lines``). Extraction frames
+   registered frames (DSframes of the alignment file) to the lines of
+   the extraction's frames (TrialData.frame_lines). Extraction frames
    before the first or after the last registered frame take that frame's
    value.
-3. **Units.** Division by ``photon_scale``.
+3. **Units.** Division by photon_scale.
 
 Where the network gives no value:
 
 - **Pixels.** The network's baseline is NaN outside the trial's valid
-  pixels (those imaged in at least ``1 - nanThresh`` of the frames). A
+  pixels (those imaged in at least 1 - nanThresh of the frames). A
   selected pixel is sampled from those of its four neighbours that have a
   value, the bilinear weights renormalized, if they carry at least
-  ``min_weight`` of the weight (a neighbour outside the registered frame
+  min_weight of the weight (a neighbour outside the registered frame
   has none). Otherwise the pixel has no network baseline: it is flagged in
   :attr:`MappedBaseline.missing`, and gets the data's own starting baseline
-  (``splitFreq``, as MATLAB's solver starts from) when the data are given,
+  (splitFreq, as MATLAB's solver starts from) when the data are given,
   or NaN.
 - **Frames.** The network gives a value at every registered frame,
   including those that SiLo discards for motion (its input is NaN there,
   so the value comes from the neighbouring frames). Those values are kept
-  unless ``drop_frames`` names the frames. A registered frame at which a
+  unless drop_frames names the frames. A registered frame at which a
   pixel has no value (NaN, or dropped) is left out of that pixel's time
   interpolation. The extraction's discarded frames hold filled-in data
   with a large variance multiplier, so their baseline barely enters the
   fits.
 
-The pipeline (``prepare`` and the streaming run of ``giant silo``) does the
+The pipeline (prepare and the streaming run of giant silo) does the
 same in two steps: :func:`read_trial_baseline` (space and units, stored in
 the container at the registration's frames) and :func:`subproblem_baseline`
 (time and the fallback, per subproblem).
@@ -71,11 +71,16 @@ def baseline_file(baseline_dir: str | Path, movie_or_stem: str) -> Path:
     Parameters
     ----------
     baseline_dir : str or Path
-        Folder of ``slap2-f0 predict-registered``'s outputs.
+        Folder of slap2-f0 predict-registered's outputs.
     movie_or_stem : str
         The registered movie's file name
-        (``<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5``) or the trial's stem
-        (``E1T1DMD1``).
+        (<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5) or the trial's stem
+        (E1T1DMD1).
+
+    Returns
+    -------
+    Path
+        baseline_dir joined with <stem>_BASELINE-80Hz.h5 for the trial.
     """
     name = Path(movie_or_stem).name
     stem = name[: name.index(_REGISTERED)] if _REGISTERED in name else name
@@ -83,10 +88,10 @@ def baseline_file(baseline_dir: str | Path, movie_or_stem: str) -> Path:
 
 
 def read_network_baseline(path: str | Path) -> tuple[np.ndarray, dict]:
-    """Read a network baseline file as ``(frames, rows, cols)`` float32 counts.
+    """Read a network baseline file as (frames, rows, cols) float32 counts.
 
-    ``slap2-f0`` writes ``/baseline`` as (frame, MATLAB column, MATLAB
-    row), so that MATLAB's ``h5read`` gives SiLo's rows x cols x frames;
+    slap2-f0 writes /baseline as (frame, MATLAB column, MATLAB
+    row), so that MATLAB's h5read gives SiLo's rows x cols x frames;
     here it is transposed to (frame, row, col), the orientation of
     :func:`~giant_python.extraction.raster.trial.load_registered_trial`'s
     movie. NaN outside the trial's valid pixels.
@@ -96,6 +101,11 @@ def read_network_baseline(path: str | Path) -> tuple[np.ndarray, dict]:
     values : ndarray of float32, shape (frames, rows, cols)
     attrs : dict
         The file's attributes (checkpoint, gain, ...).
+
+    Raises
+    ------
+    ValueError
+        If /baseline is not three-dimensional.
     """
     with h5py.File(path, "r") as f:
         values = np.asarray(f["baseline"][()], dtype=np.float32)
@@ -112,7 +122,7 @@ class MappedBaseline:
     Attributes
     ----------
     values : ndarray of float64, shape (pixels, frames)
-        Baseline in counts / ``photon_scale`` (the data's units), at the
+        Baseline in counts / photon_scale (the data's units), at the
         extraction's frames. Pixels without a network baseline hold the
         fallback (or NaN without one).
     missing : ndarray of bool, shape (pixels,)
@@ -133,12 +143,12 @@ def sample_bilinear(
     min_weight: float = 0.5,
     block: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sample a ``(frames, rows, cols)`` stack at sub-pixel positions.
+    """Sample a (frames, rows, cols) stack at sub-pixel positions.
 
     Bilinear on the stack's pixel grid; per frame, the neighbours without
     a value (NaN, or outside the stack) are left out and the others'
     weights renormalized. A sample whose neighbours with a value carry
-    less than ``min_weight`` of the weight is NaN.
+    less than min_weight of the weight is NaN.
 
     Parameters
     ----------
@@ -155,6 +165,12 @@ def sample_bilinear(
     values : ndarray of float64, shape (n, frames)
     weight : ndarray of float64, shape (n,)
         Share of the weight with a value, smallest over frames.
+
+    Raises
+    ------
+    ValueError
+        If `min_weight` is outside (0, 1], `stack` is not three-dimensional, or
+        `rc` has nonfinite positions.
     """
     if not 0 < min_weight <= 1:
         raise ValueError("min_weight must lie in (0, 1]")
@@ -206,7 +222,7 @@ def interp_frames(
     dst_lines: np.ndarray,
     block: int = 512,
 ) -> np.ndarray:
-    """Linear interpolation in line number, per row of ``values``.
+    """Linear interpolation in line number, per row of values.
 
     NaN samples are left out of their row's interpolation; destinations
     beyond the first or last source line with a value take that value. A
@@ -224,6 +240,12 @@ def interp_frames(
     Returns
     -------
     ndarray of float64, shape (n, frames)
+
+    Raises
+    ------
+    ValueError
+        If `values` is not (n, sources) matching the number of source lines, or
+        the source lines are empty or not increasing.
     """
     values = np.asarray(values, dtype=np.float64)
     src = np.asarray(src_lines, dtype=np.float64).ravel()
@@ -273,14 +295,14 @@ def map_baseline(
         (:func:`read_network_baseline`).
     trial_rc : ndarray of shape (pixels, 2)
         Zero-based positions of the selected pixels in the trial's
-        registered frame (``TrialData.trial_rc``).
+        registered frame (TrialData.trial_rc).
     ds_lines : ndarray of shape (registered frames,)
-        One-based line of each registered frame (``DSframes``,
-        ``TrialAlignment.ds_frames``).
+        One-based line of each registered frame (DSframes,
+        TrialAlignment.ds_frames).
     frame_lines : ndarray of shape (frames,)
-        One-based line of each extraction frame (``TrialData.frame_lines``).
+        One-based line of each extraction frame (TrialData.frame_lines).
     photon_scale : float
-        Counts per unit of the data (``TrialData.photon_scale``).
+        Counts per unit of the data (TrialData.photon_scale).
     min_weight : float
         Least share of a pixel's bilinear weight that must fall on pixels
         with a network value (see :func:`sample_bilinear`).
@@ -288,7 +310,7 @@ def map_baseline(
         Registered frames whose network values are not used (they are
         interpolated over instead).
     fallback_data : ndarray of shape (pixels, frames), optional
-        The activity channel's data (``TrialData.y[0]``). Pixels without a
+        The activity channel's data (TrialData.y[0]). Pixels without a
         network baseline get its starting baseline
         (:func:`~giant_python.extraction.raster.solver_baseline.initial_baseline`).
     solver_params : SolverParams, optional
@@ -297,6 +319,13 @@ def map_baseline(
     Returns
     -------
     MappedBaseline
+
+    Raises
+    ------
+    ValueError
+        If the baseline's frame count does not match `ds_lines`, `photon_scale`
+        is not positive and finite, `drop_frames` has the wrong size or drops
+        every frame, or `fallback_data` does not match the mapped baseline's shape.
     """
     baseline = np.asarray(baseline)
     ds_lines = np.asarray(ds_lines, dtype=np.float64).ravel()
@@ -354,15 +383,15 @@ _IDENTITY_ATTRS = ("checkpoint", "step", "gain", "n_frames", "source")
 class TrialBaseline:
     """The network's baseline at a trial's selected pixels, at the registration's frames.
 
-    What a container stores in ``/baseline``.
+    What a container stores in /baseline.
 
     Attributes
     ----------
     values : ndarray of float32, shape (pixels, registered frames)
-        Space and units mapped (bilinear at ``TrialData.trial_rc``, divided
-        by ``photon_scale``); NaN where a pixel has no network value.
+        Space and units mapped (bilinear at TrialData.trial_rc, divided
+        by photon_scale); NaN where a pixel has no network value.
     lines : ndarray of float64, shape (registered frames,)
-        One-based line of each registered frame (``DSframes``).
+        One-based line of each registered frame (DSframes).
     weight : ndarray of float64, shape (pixels,)
         Share of each pixel's bilinear weight on pixels with a value.
     identity : dict
@@ -377,7 +406,14 @@ class TrialBaseline:
 
 
 def _attr_value(v: object) -> object:
-    """Convert an HDF5 attribute to a JSON type."""
+    """Convert an HDF5 attribute to a JSON type.
+
+    Returns
+    -------
+    object
+        str for bytes (decoded as UTF-8), list for arrays, a Python scalar for
+        NumPy scalars, otherwise v unchanged.
+    """
     if isinstance(v, bytes):
         return v.decode("utf-8", "replace")
     if isinstance(v, np.ndarray):
@@ -406,9 +442,9 @@ def read_trial_baseline(
         The trial's ``*_BASELINE-80Hz.h5``.
     trial_rc : ndarray of shape (pixels, 2)
         Zero-based positions of the selected pixels in the trial's
-        registered frame (``TrialData.trial_rc``).
+        registered frame (TrialData.trial_rc).
     ds_lines : ndarray of shape (registered frames,)
-        One-based line of each registered frame (``DSframes``).
+        One-based line of each registered frame (DSframes).
     photon_scale : float
         Counts per unit of the data.
     min_weight : float
@@ -417,6 +453,13 @@ def read_trial_baseline(
     Returns
     -------
     TrialBaseline
+
+    Raises
+    ------
+    ValueError
+        If `photon_scale` is not positive and finite, `ds_lines` is empty or not
+        increasing, the file's baseline does not match `ds_lines`, or `trial_rc`
+        has nonfinite positions.
     """
     path = Path(path)
     trial_rc = np.asarray(trial_rc, dtype=np.float64).reshape(-1, 2)
@@ -490,7 +533,13 @@ def subproblem_baseline(
     Returns
     -------
     ndarray of float32, shape (pixels, frames)
-        The baseline in the data's units (``Subproblem.baseline``).
+        The baseline in the data's units (Subproblem.baseline).
+
+    Raises
+    ------
+    ValueError
+        If a pixel lacks a network value and `data` does not match the shape of
+        the interpolated baseline.
     """
     out = interp_frames(values, lines, frame_lines)
     missing = ~np.isfinite(out).any(1)

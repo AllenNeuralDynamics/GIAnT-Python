@@ -1,20 +1,20 @@
-"""Codec for ``experiment_summary.h5``.
+"""Codec for experiment_summary.h5.
 
-The canonical interface is ``write_summary(summary, path) -> None`` and
-``read_summary(path) -> ExperimentSummary``.
+The canonical interface is write_summary(summary, path) -> None and
+read_summary(path) -> ExperimentSummary.
 
-``read_summary`` reads the files of both extraction pipelines: BandSILo's
-(``/row_major`` 1) and raster SILo's (``/row_major`` 0, GIAnT-MATLAB's
+read_summary reads the files of both extraction pipelines: BandSILo's
+(/row_major 1) and raster SILo's (/row_major 0, GIAnT-MATLAB's
 layout), whose arrays :func:`~giant_python.io.hdf5.load_struct_h5` returns
 in the same dimension order. Parts that a file may lack are None (or empty)
 in the model, and raster SILo's own fields are carried as the model's
 optional attributes (see :mod:`~giant_python.models.experiment_summary`).
 
-``write_summary`` writes BandSILo's row-major schema. A model read from a
+write_summary writes BandSILo's row-major schema. A model read from a
 raster SILo file is written in that schema too, with its raster fields
-(kinetics, spot annotation, rejected sources, ``F0_im``, across-trial maps,
+(kinetics, spot annotation, rejected sources, F0_im, across-trial maps,
 root attributes) written beside it, so that reading the new file gives the
-same model; parts the model lacks (``Z_depths``, ``offlineZshifts``, ...)
+same model; parts the model lacks (Z_depths, offlineZshifts, ...)
 are left out of the file. It refuses to add paths to a column-major file.
 There is no motion-sign conversion here. Existing params/row_major are left
 untouched; supplied paths are replaced, and unrelated paths are retained.
@@ -56,13 +56,25 @@ T = TypeVar("T")
 
 
 def _row(assembled: dict, key: str, j: int) -> np.ndarray | None:
-    """Row ``j`` of a per-source or per-ROI array, None without it."""
+    """Row j of a per-source or per-ROI array, None without it.
+
+    Returns
+    -------
+    np.ndarray or None
+        Row j of assembled[key], or None when the key is absent or has no row j.
+    """
     arr = assembled.get(key)
     return None if arr is None or j >= arr.shape[0] else arr[j]
 
 
 def _scalar(assembled: dict, key: str, j: int, cast: Callable[[Any], T]) -> T | None:
-    """Source ``j``'s value of a ``(sources, 1)`` array, None without it."""
+    """Source j's value of a (sources, 1) array, None without it.
+
+    Returns
+    -------
+    T or None
+        The value cast with cast, or None when the key is absent.
+    """
     arr = assembled.get(key)
     if arr is None:
         return None
@@ -74,8 +86,13 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
 
     This schema-only adapter does not concatenate traces or compute baselines.
     Empty-array templates preserve dimensions/dtypes absent from empty lists.
-    Parts the file lacks are None: per-source traces, ``SNR`` (raster SILo
+    Parts the file lacks are None: per-source traces, SNR (raster SILo
     writes none when no trial gave one), the raster-only fields.
+
+    Returns
+    -------
+    PathSummary
+        The decoded path with its sources, user ROIs, visualizations and frame information.
     """
     n_sources = assembled["profiles"].shape[0] if "profiles" in assembled else 0
     sources = [
@@ -135,7 +152,18 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
 
 
 def _stack_required_arrays(arrays: Iterable[np.ndarray | None], field: str) -> np.ndarray:
-    """Stack arrays; identify missing fields by their 0-based index."""
+    """Stack arrays; identify missing fields by their 0-based index.
+
+    Returns
+    -------
+    np.ndarray
+        The arrays stacked along a new first axis.
+
+    Raises
+    ------
+    ValueError
+        If any entry is None.
+    """
     required: list[np.ndarray] = []
     for index, array in enumerate(arrays):
         if array is None:
@@ -145,7 +173,18 @@ def _stack_required_arrays(arrays: Iterable[np.ndarray | None], field: str) -> n
 
 
 def _optional_array(array: np.ndarray | None, reference: np.ndarray, field: str) -> np.ndarray:
-    """Validate a supplied trace, or mark unavailable samples with NaNs."""
+    """Validate a supplied trace, or mark unavailable samples with NaNs.
+
+    Returns
+    -------
+    np.ndarray
+        The supplied trace, or an all-NaN array shaped like reference when it is None.
+
+    Raises
+    ------
+    ValueError
+        If the supplied trace's shape differs from that of reference.
+    """
     if array is None:
         dtype = reference.dtype if np.issubdtype(reference.dtype, np.inexact) else np.dtype(float)
         return np.full(reference.shape, np.nan, dtype=dtype)
@@ -158,7 +197,13 @@ def _optional_array(array: np.ndarray | None, reference: np.ndarray, field: str)
 def _stack_optional_arrays(
     arrays: Iterable[np.ndarray | None], reference: np.ndarray, field: str
 ) -> np.ndarray:
-    """Check each optional entry against its corresponding required trace."""
+    """Check each optional entry against its corresponding required trace.
+
+    Returns
+    -------
+    np.ndarray
+        The validated entries stacked along a new first axis, NaN where an entry is None.
+    """
     return np.stack([
         _optional_array(array, reference[index], f"{field}[{index}]")
         for index, array in enumerate(arrays)
@@ -169,7 +214,19 @@ def _empty_geometry(path: PathSummary, field: str) -> tuple[tuple[int, ...], np.
     """Infer empty tensor dimensions from the saved images and global trace.
 
     Without a global trace, as for a raster path without frames: channels
-    from ``mean_im``, frames from ``trial_num_frames``.
+    from mean_im, frames from trial_num_frames.
+
+    Returns
+    -------
+    spatial_shape : tuple[int, ...]
+        The dimensions of mean_im after its first (channel) axis.
+    global_f : np.ndarray
+        The global trace, or an empty (channels, frames) template when the path has none.
+
+    Raises
+    ------
+    ValueError
+        If mean_im is not 4-D or the global trace is not 2-D.
     """
     mean = np.asarray(path.visualizations.mean_im)
     counts = path.frame_info.trial_num_frames
@@ -183,10 +240,20 @@ def _empty_geometry(path: PathSummary, field: str) -> tuple[tuple[int, ...], np.
 
 
 def _source_scalars(path: PathSummary) -> dict:
-    """Raster SILo's per-source scalars as ``(sources, 1)`` arrays.
+    """Raster SILo's per-source scalars as (sources, 1) arrays.
 
     Only the fields every source has; a field only some sources have is an
     error.
+
+    Returns
+    -------
+    dict
+        The (sources, 1) array of each field every source has, keyed by dataset name.
+
+    Raises
+    ------
+    ValueError
+        If a field is set for some sources but not all.
     """
     out = {}
     for name, _, key, dtype in _RASTER_SOURCE_FIELDS:
@@ -201,7 +268,14 @@ def _source_scalars(path: PathSummary) -> dict:
 
 
 def _source_arrays(path: PathSummary) -> dict:
-    """Stack the populated sources' arrays (and raster SILo's fields)."""
+    """Stack the populated sources' arrays (and raster SILo's fields).
+
+    Returns
+    -------
+    dict
+        The stacked arrays by name: profiles, coords, dF_ls, F0, dF_denoised,
+        events, SNR (unless absent) and raster SILo's per-source scalars.
+    """
     out = {
         "profiles": _stack_required_arrays((s.profile for s in path.sources), "Source.profile"),
         "coords": _stack_required_arrays((s.coords for s in path.sources), "Source.coords"),
@@ -230,8 +304,13 @@ def _roi_arrays(rois: list) -> dict:
     """Stack the ROIs' arrays.
 
     Without any trace (raster SILo's path without frames writes labels and
-    masks only) ``F`` and ``Fsvd`` are left out; a trace missing for only
+    masks only) F and Fsvd are left out; a trace missing for only
     some ROIs is an error.
+
+    Returns
+    -------
+    dict
+        mask and labels, plus F and Fsvd when the ROIs have traces.
     """
     out = {
         "mask": _stack_required_arrays((roi.mask for roi in rois), "UserRoi.mask"),
@@ -252,6 +331,16 @@ def _encode_path(path: PathSummary) -> dict:
     Missing optional traces are NaN, never inferred from other signals.
     Required fields and optional shapes are checked before path replacement.
     Raster SILo's fields are added when the model has them.
+
+    Returns
+    -------
+    dict
+        The path's arrays by dataset name, ready to be written to its group.
+
+    Raises
+    ------
+    ValueError
+        If the path has user ROIs but annotation_enabled is not set.
     """
     out = {
         "Z_depths": path.z_depths,
@@ -305,7 +394,7 @@ def _encode_path(path: PathSummary) -> dict:
 def _write_spots(sources: h5py.Group, spots: dict) -> None:
     """Write the spot annotation.
 
-    Its arrays as datasets, and ``labels`` and ``settings`` as JSON
+    Its arrays as datasets, and labels and settings as JSON
     attributes.
     """
     group = sources.create_group("spots")
@@ -317,7 +406,7 @@ def _write_spots(sources: h5py.Group, spots: dict) -> None:
 
 
 def _write_sources(group: h5py.Group, assembled: dict, path: PathSummary) -> None:
-    """Write a path's ``sources`` group.
+    """Write a path's sources group.
 
     First the band schema's datasets, then raster SILo's fields that the
     model has.
@@ -382,14 +471,20 @@ def write_summary(summary: ExperimentSummary, path: Union[str, Path]) -> None:
     replacing each existing path group. Disabled annotations still emit empty
     ROI datasets; their state is recorded in a group attribute.
 
-    The file is BandSILo's row-major schema (``/row_major`` 1). Raster SILo's
+    The file is BandSILo's row-major schema (/row_major 1). Raster SILo's
     fields of a model read from a raster file are written beside it (see the
-    module docstring), and ``summary.attrs`` become root attributes. Parts
-    the model lacks (``z_depths``, frame fields, ``act_im_peaks``,
-    ``global_f``, ``SNR`` that a raster file did not have) are left out.
-    Adding paths to a column-major file (``/row_major`` 0: raster SILo's or
+    module docstring), and summary.attrs become root attributes. Parts
+    the model lacks (z_depths, frame fields, act_im_peaks,
+    global_f, SNR that a raster file did not have) are left out.
+    Adding paths to a column-major file (/row_major 0: raster SILo's or
     GIAnT-MATLAB's) or to a nonempty file without the flag (read as
     column-major) is refused, since its arrays have the other layout.
+
+    Raises
+    ------
+    ValueError
+        If the summary has duplicate path_index values, or if the existing file is
+        column-major or nonempty without a /row_major flag.
     """
     indexes = [item.path_index for item in summary.paths]
     if len(set(indexes)) != len(indexes):
@@ -421,7 +516,13 @@ def write_summary(summary: ExperimentSummary, path: Union[str, Path]) -> None:
 
 
 def _decoded(value: Any) -> Any:  # noqa: ANN401  # any HDF5 attribute, returned as is
-    """Convert an HDF5 attribute to a plain value (bytes decoded)."""
+    """Convert an HDF5 attribute to a plain value (bytes decoded).
+
+    Returns
+    -------
+    Any
+        The UTF-8 decoded string when value is bytes, otherwise value unchanged.
+    """
     if isinstance(value, (bytes, np.bytes_)):
         return value.decode("utf-8", "replace")
     return value
@@ -430,8 +531,14 @@ def _decoded(value: Any) -> Any:  # noqa: ANN401  # any HDF5 attribute, returned
 def _spots(arrays: Optional[dict], attrs: Optional[dict]) -> Optional[dict]:
     """Read the spot annotation; None without it.
 
-    Its arrays, plus ``labels`` (list) and ``settings`` (dict) from its JSON
+    Its arrays, plus labels (list) and settings (dict) from its JSON
     attributes.
+
+    Returns
+    -------
+    dict or None
+        The spot arrays with labels and settings added when present in attrs, or None
+        when there are no arrays.
     """
     if arrays is None:
         return None
@@ -445,20 +552,25 @@ def _spots(arrays: Optional[dict], attrs: Optional[dict]) -> Optional[dict]:
 def read_summary(path: Union[str, Path]) -> ExperimentSummary:
     """Read an experiment summary eagerly, from BandSILo or raster SILo.
 
-    Both layouts are read (``/row_major`` 1 or 0); arrays come back in the
+    Both layouts are read (/row_major 1 or 0); arrays come back in the
     README's dimension order. Unrecognized root groups are ignored. Paths are
     sorted by their numeric identity, not lexical order, and a path the file
-    leaves out is not in ``paths``. Parts a raster SILo file may lack are
-    None or empty: ``z_depths`` (unknown depth), ``offlineZshifts`` (no
-    axial motion estimate), ``user_rois`` (no annotations), the sources and
-    ``act_im_peaks`` (no kept source), ``SNR``, ``global_f`` (no frames).
+    leaves out is not in paths. Parts a raster SILo file may lack are
+    None or empty: z_depths (unknown depth), offlineZshifts (no
+    axial motion estimate), user_rois (no annotations), the sources and
+    act_im_peaks (no kept source), SNR, global_f (no frames).
     Raster SILo's own fields are read into the model's optional attributes
-    (``Source.kinetic_score``, ``kinetic_n_events``, ``spot_id``;
-    ``PathSummary.rejected`` and ``spots``; ``Visualizations.f0_im``; the
-    ``trial_alignment_*`` maps in ``FrameInfo``; the root attributes in
-    ``ExperimentSummary.attrs``).
+    (Source.kinetic_score, kinetic_n_events, spot_id;
+    PathSummary.rejected and spots; Visualizations.f0_im; the
+    trial_alignment_* maps in FrameInfo; the root attributes in
+    ExperimentSummary.attrs).
     Legacy missing optional traces remain None; without annotation metadata,
     ROI group presence retains its historical enabled/disabled meaning.
+
+    Returns
+    -------
+    ExperimentSummary
+        The summary with its root params, attrs and paths.
     """
     raw = load_struct_h5(path)
     names = sorted(

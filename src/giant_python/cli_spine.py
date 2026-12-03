@@ -1,13 +1,13 @@
-"""``giant spine``: spine-size readout from a SILo run.
+"""giant spine: spine-size readout from a SILo run.
 
-``giant spine readout RUN_DIR --table TABLE [--baseline-dir DIR --moco-dir
-DIR]`` reads out every source's (and user ROI's) size in every trial and
-writes a ``spine_summary_<key>.h5`` file (:mod:`giant_python.spine`),
+giant spine readout RUN_DIR --table TABLE [--baseline-dir DIR --moco-dir
+DIR] reads out every source's (and user ROI's) size in every trial and
+writes a spine_summary_<key>.h5 file (:mod:`giant_python.spine`),
 with the trend tests of the normalized sizes;
-``giant spine images`` only builds the network's per-trial F0 images (the
-slow part), which ``readout`` then reuses from its cache. ``giant spine
-view`` shows summaries in the browser (and writes marks), ``giant spine
-export-html`` writes one self-contained page of a summary.
+giant spine images only builds the network's per-trial F0 images (the
+slow part), which readout then reuses from its cache. giant spine
+view shows summaries in the browser (and writes marks), giant spine
+export-html writes one self-contained page of a summary.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
 
 
 def add_spine_commands(subparsers: argparse._SubParsersAction) -> None:
-    """Add ``giant spine`` and its subcommands."""
+    """Add giant spine and its subcommands."""
     spine = subparsers.add_parser("spine", help="Spine-size readout from a SILo run.")
     sub = spine.add_subparsers(dest="spine_command")
     readout = sub.add_parser(
@@ -191,7 +191,20 @@ def add_spine_commands(subparsers: argparse._SubParsersAction) -> None:
 
 
 def run_spine_command(args: argparse.Namespace) -> int:
-    """Run a ``giant spine`` subcommand; print a JSON report."""
+    """Run a giant spine subcommand; print a JSON report.
+
+    Returns
+    -------
+    int
+        Process exit code: that of the view or export-html subcommand, or 0 after
+        the JSON report of readout or images is printed.
+
+    Raises
+    ------
+    ValueError
+        If the subcommand is not one of readout, images, view or export-html, or if
+        images is run without --baseline-dir.
+    """
     from .spine.pipeline import make_spine_summary
 
     if args.spine_command == "view":

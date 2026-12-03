@@ -121,7 +121,18 @@ def test_localize_trial_retries_numerical_failures(monkeypatch: pytest.MonkeyPat
     seen = []
 
     def flaky(mov: np.ndarray, *args: object, **kwargs: object) -> str:
-        """Fails like a numerical error unless the edges are NaN."""
+        """Fails like a numerical error unless the edges are NaN.
+
+        Returns
+        -------
+        str
+            "ok", when the movie's edge columns are all NaN.
+
+        Raises
+        ------
+        ValueError
+            If the movie's edge columns are not all NaN.
+        """
         seen.append(bool(np.isnan(mov[:, 0, :]).all()))
         if not seen[-1]:
             raise ValueError("non-finite residuals")
@@ -240,7 +251,7 @@ def test_load_registered_trial_half_images(tmp_path: Path) -> None:
 def test_channel_means_equal_the_joint_nanmean() -> None:
     """The mean image and the missing pixels, one channel at a time, match the joint ones.
 
-    They are those of ``nanmean`` and ``isnan(...).mean`` over all channels
+    They are those of nanmean and isnan(...).mean over all channels
     at once, bit for bit (pixels without samples included).
     """
     from giant_python.extraction.raster.trial import _channel_means

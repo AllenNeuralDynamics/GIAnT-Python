@@ -1,4 +1,4 @@
-"""End-to-end tests of ``giant spine`` on a synthetic session."""
+"""End-to-end tests of giant spine on a synthetic session."""
 
 import json
 from pathlib import Path
@@ -23,7 +23,13 @@ from . import synthetic as syn
 
 @pytest.fixture
 def session(tmp_path: Path) -> dict[str, Path]:
-    """Make the synthetic session's folders."""
+    """Make the synthetic session's folders.
+
+    Returns
+    -------
+    dict[str, Path]
+        The session's folders and files by name (including run and table).
+    """
     return syn.make_session(tmp_path)
 
 
@@ -129,7 +135,7 @@ def test_readout_writes_a_product(session: dict[str, Path], tmp_path: Path) -> N
 def test_cli_readout_and_images(
     session: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``giant spine images`` fills the cache that ``readout`` reuses."""
+    """``giant spine images`` fills the cache that readout reuses."""
     out = tmp_path / "cli"
     common = [
         str(session["run"]),
@@ -173,7 +179,7 @@ def test_baselines_need_the_moco_folder(session: dict[str, Path], tmp_path: Path
 
 
 def test_activity_uses_the_activity_channel(tmp_path: Path) -> None:
-    """Activity comes from ``params/activityChannel``.
+    """Activity comes from params/activityChannel.
 
     A trial without traces is NaN, not inactive.
     """
@@ -235,7 +241,13 @@ def test_write_atomic_gives_each_writer_its_own_file(tmp_path: Path) -> None:
     assert [p.name for p in dest.parent.iterdir()] == ["x.txt"]
 
     def fail(tmp: Path) -> NoReturn:
-        """Write partially, then fail."""
+        """Write partially, then fail.
+
+        Raises
+        ------
+        RuntimeError
+            Always, after writing the partial file.
+        """
         tmp.write_text("partial")
         raise RuntimeError("stop")
 
@@ -256,7 +268,7 @@ def test_stem_strips_windows_folders() -> None:
 def test_network_images_follow_the_runs_discards(tmp_path: Path) -> None:
     """Without overrides the network images leave out the frames the run discarded.
 
-    These are ``params/discardInitial_s``; an explicit value wins.
+    These are params/discardInitial_s; an explicit value wins.
     """
     s = syn.make_session(tmp_path, discard_initial_s=0.5)
     kw = dict(baseline_dir=s["baselines"], moco_dir=s["moco"], trim_s=0.1)
@@ -574,7 +586,15 @@ def test_trials_without_numbers_are_noted(
     real = pl.table_trials
 
     def no_number(table: Path, path: int) -> tuple[list, np.ndarray]:
-        """Return the table's trials with trial 2 unnumbered."""
+        """Return the table's trials with trial 2 unnumbered.
+
+        Returns
+        -------
+        stems : list
+            The trial stems of the table.
+        acq : np.ndarray
+            The acquisition numbers, with trial 2's set to -1.
+        """
         stems, acq = real(table, path)
         acq = acq.copy()
         acq[1] = -1

@@ -202,7 +202,13 @@ def _write_matlab_subproblem(
     row0: int,
     col0: int,
 ) -> Path:
-    """sub_001.mat and trial.mat as extractTrial saves them (v7.3)."""
+    """sub_001.mat and trial.mat as extractTrial saves them (v7.3).
+
+    Returns
+    -------
+    Path
+        The sub_001.mat file written in folder.
+    """
     full = np.zeros((sel.shape[0] + row0 + 2, sel.shape[1] + col0 + 1), bool)
     full[0, 0] = full[1, 0] = True  # two pixels of another subproblem
     full[row0 : row0 + sel.shape[0], col0 : col0 + sel.shape[1]] = sel

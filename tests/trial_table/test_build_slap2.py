@@ -3,7 +3,7 @@
 The per-file reader is replaced by a table of line counts and first-line
 times, so no SLAP2 data are needed; reference stacks are small TIFFs with
 SLAP2's per-page JSON descriptions. A separate test builds a MATLAB v7.3
-``datetime`` by hand to check the ``.meta`` decoder.
+datetime by hand to check the .meta decoder.
 """
 
 import datetime
@@ -36,7 +36,13 @@ START = datetime.datetime(2024, 2, 1, 12, 0, 0)
 
 
 def datenum(t: datetime.datetime) -> float:
-    """MATLAB datenum of a naive local datetime."""
+    """MATLAB datenum of a naive local datetime.
+
+    Returns
+    -------
+    float
+        Days since MATLAB's datenum origin, with the time of day as a fraction.
+    """
     midnight = t.replace(hour=0, minute=0, second=0, microsecond=0)
     return t.toordinal() + 366 + (t - midnight).total_seconds() / 86400
 
@@ -52,7 +58,13 @@ class FakeSession:
         monkeypatch.setattr(tt, "read_dat_info", self.read)
 
     def read(self, path: str | Path) -> DatInfo:
-        """Read a file's line count and first-line time (the fake reader)."""
+        """Read a file's line count and first-line time (the fake reader).
+
+        Returns
+        -------
+        DatInfo
+            The line count, first-line time and line period registered for the file.
+        """
         lines, first = self.info[Path(path).name]
         return DatInfo(lines, first, LINE_PERIOD_S)
 
@@ -74,7 +86,15 @@ class FakeSession:
     def triggered(
         self, lines1: Sequence[int], lines2: Sequence[int]
     ) -> tuple[list[str], list[str]]:
-        """Add triggered recordings of both paths with the given line counts."""
+        """Add triggered recordings of both paths with the given line counts.
+
+        Returns
+        -------
+        dmd1 : list of str
+            File names of path 1's recordings.
+        dmd2 : list of str
+            File names of path 2's recordings.
+        """
         dmd1 = [f"acq_DMD1-TRIAL{k:06d}.dat" for k in range(1, len(lines1) + 1)]
         dmd2 = [f"acq_DMD2-TRIAL{k:06d}.dat" for k in range(1, len(lines2) + 1)]
         for k, (name, n) in enumerate(zip(dmd1, lines1), start=1):
@@ -103,17 +123,35 @@ class FakeSession:
                         tw.write(page, description=json.dumps(desc), metadata=None)
 
     def mtimes(self, names: Sequence[str]) -> np.ndarray:
-        """Return the files' modification times as MATLAB datenums."""
+        """Return the files' modification times as MATLAB datenums.
+
+        Returns
+        -------
+        np.ndarray
+            One datenum per file name, in the order given.
+        """
         return np.array([tt._mtime_datenum(self.dir / n) for n in names])
 
     def build(self, save_dir: Path, **kw: float | bool | None) -> dict:
-        """Build the trial table of this folder."""
+        """Build the trial table of this folder.
+
+        Returns
+        -------
+        dict
+            The trial table built by build_trial_table_slap2.
+        """
         return build_trial_table_slap2(self.dir, save_dir, **kw)
 
 
 @pytest.fixture
 def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeSession:
-    """Provide a fake session in a temporary folder."""
+    """Provide a fake session in a temporary folder.
+
+    Returns
+    -------
+    FakeSession
+        A session whose reader is replaced by a fake one.
+    """
     return FakeSession(tmp_path, monkeypatch)
 
 
@@ -480,10 +518,10 @@ def test_acquisition_order() -> None:
 
 
 def _write_mat_datetime(path: Path, ms: complex, tz: str = "") -> None:
-    """Write a v7.3 MAT file holding ``fpgaTimeReference`` as MATLAB writes it.
+    """Write a v7.3 MAT file holding fpgaTimeReference as MATLAB writes it.
 
     The ``FileWrapper__`` blob lists strings, one class (datetime) and one
-    object whose properties are ``data`` (cell 0) and, when given, ``tz``
+    object whose properties are data (cell 0) and, when given, tz
     (cell 1).
     """
     strings = [b"data", b"datetime", b"fmt", b"tz"]

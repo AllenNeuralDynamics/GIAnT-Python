@@ -1,4 +1,4 @@
-"""Tests of the pixels a trial did not image and of their place in ``giant spine readout``.
+"""Tests of the pixels a trial did not image and of their place in giant spine readout.
 
 See :mod:`giant_python.spine.coverage`.
 """
@@ -18,7 +18,13 @@ from . import synthetic as syn
 
 
 def _stack(T: int = 6, H: int = 12, W: int = 16, level: float = 10.0) -> np.ndarray:
-    """Mean images with a NaN margin on the right (outside the scan)."""
+    """Mean images with a NaN margin on the right (outside the scan).
+
+    Returns
+    -------
+    np.ndarray
+        Array (T, H, W) filled with `level`, NaN from column 14 on.
+    """
     a = np.full((T, H, W), level)
     a[:, :, 14:] = np.nan
     return a
@@ -85,14 +91,24 @@ def banded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
 
     The band is as left by a step of online motion correction, in every
     per-trial image.
+
+    Returns
+    -------
+    dict[str, Path]
+        The synthetic session's folders and table, as from syn.make_session.
     """
     s = syn.make_session(tmp_path)
     real = RunSummary.per_trial_images
 
-    def with_band(
-        self: RunSummary, path: int, name: str, channel: int | None
-    ) -> np.ndarray:
-        """Return the run's per-trial images with the band."""
+    def with_band(self: RunSummary, path: int, name: str, channel: int | None) -> np.ndarray:
+        """Return the run's per-trial images with the band.
+
+        Returns
+        -------
+        np.ndarray
+            The per-trial images as float32, with the finite pixels of trials 3 onward at
+            columns 17 and beyond set to 0.02.
+        """
         a = np.array(real(self, path, name, channel), dtype=np.float32)
         band = a[2:, :, 17:]
         a[2:, :, 17:] = np.where(np.isfinite(band), 0.02, band)

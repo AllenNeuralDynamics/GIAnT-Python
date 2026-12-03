@@ -21,7 +21,14 @@ N80 = 600
 def session(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> dict[str, Any]:
-    """Build a synthetic session (rigid or patchwise maps) of 600 frames."""
+    """Build a synthetic session (rigid or patchwise maps) of 600 frames.
+
+    Returns
+    -------
+    dict[str, Any]
+        The session written by write_session: its run, motion-correction and baseline
+        folders.
+    """
     root = tmp_path_factory.mktemp(f"syn_{request.param}")
     return write_session(root, request.param, n80=N80)
 
@@ -31,7 +38,13 @@ def _export(
     out: Path,
     **kw: Any,  # noqa: ANN401 - forwarded to ExportOptions, whose fields differ in type
 ) -> dict:
-    """Export the synthetic run with the given options."""
+    """Export the synthetic run with the given options.
+
+    Returns
+    -------
+    dict
+        The export summary from export_run, including the per-trial records (trials).
+    """
     return export_run(
         syn["run"],
         out,
@@ -244,7 +257,15 @@ def test_selectors_outside_the_run_are_refused(
 
 @pytest.fixture(scope="module")
 def exported(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Any], Path]:
-    """Export a synthetic session once (default options)."""
+    """Export a synthetic session once (default options).
+
+    Returns
+    -------
+    syn : dict[str, Any]
+        The synthetic session.
+    out : Path
+        The folder the session was exported to.
+    """
     root = tmp_path_factory.mktemp("bad_options")
     syn = write_session(root / "syn", "rigid", n80=200)
     _export(syn, root / "out")
@@ -373,7 +394,7 @@ def _two_channels(syn: dict[str, Any]) -> None:
     """Rewrite the synthetic movies with a second channel.
 
     The second channel is 2 x the first + 5, interleaved by frame; also set
-    ``numChannels`` 2.
+    numChannels 2.
     """
     for mf in sorted(syn["moco"].glob("*_REGISTERED_DOWNSAMPLED-80Hz.h5")):
         with h5py.File(mf, "r+") as f:
@@ -482,7 +503,7 @@ def test_channels_outside_the_movie_are_refused(tmp_path: Path, channels: tuple[
 
 
 def _noisy_traces(syn: dict[str, Any], sd: float = 2.0) -> None:
-    """Give the synthetic run noisy dF_ls (noise SD ``sd`` around dF_denoised).
+    """Give the synthetic run noisy dF_ls (noise SD sd around dF_denoised).
 
     Also give it an events trace at the denoised trace's jumps.
     """
@@ -501,7 +522,7 @@ def _plan_file(
 ) -> None:
     """Write a minimal SILo plan file for path 1.
 
-    It holds the sources' seeds plus ``unused`` seeds without a source (as
+    It holds the sources' seeds plus unused seeds without a source (as
     giant silo keeps it in source_extraction/silo/plan).
     """
     plan = syn["run"] / "source_extraction" / "silo" / "plan" / "path1.h5"
@@ -539,9 +560,9 @@ def test_temporal_mask_rule() -> None:
 
 
 def test_mask_widening_uses_the_activity_channel_decay() -> None:
-    """The widening's decay constant is the activity channel's, not channel 2's ``tau2``.
+    """The widening's decay constant is the activity channel's, not channel 2's tau2.
 
-    The activity channel's is SILo's ``tau_full``, else ``tau_s`` times the
+    The activity channel's is SILo's tau_full, else tau_s times the
     frame rate.
     """
     from types import SimpleNamespace
@@ -556,7 +577,13 @@ def test_mask_widening_uses_the_activity_channel_decay() -> None:
             self.params = params
 
         def param(self, name: str, default: object = None) -> object:
-            """Return a param, the default when missing or empty."""
+            """Return a param, the default when missing or empty.
+
+            Returns
+            -------
+            object
+                The named param, or `default` if it is missing, None or an empty string.
+            """
             v = self.params.get(name, default)
             return default if v is None or v == "" else v
 
@@ -738,7 +765,13 @@ def test_exact_kernel_refused_when_200hz_frames_are_wider(tmp_path: Path) -> Non
 
 
 def _trial_frames(syn: dict[str, Any]) -> np.ndarray:
-    """SILo's 200 Hz frames per trial of the synthetic run."""
+    """SILo's 200 Hz frames per trial of the synthetic run.
+
+    Returns
+    -------
+    np.ndarray
+        Integer number of frames of each trial, from Path1/frame_info/trial_num_frames.
+    """
     es = syn["run"] / "source_extraction" / "experiment_summary.h5"
     with h5py.File(es, "r") as f:
         return np.ravel(f["Path1/frame_info/trial_num_frames"][()]).astype(int)

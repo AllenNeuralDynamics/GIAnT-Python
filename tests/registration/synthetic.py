@@ -1,7 +1,7 @@
 """A small synthetic SLAP2 raster recording with known motion.
 
-The file mimics the raw layout that ``giant_python.io.slap2_raster`` reads:
-a header, then cycles of ``P`` lines, each line a header (with online-motion
+The file mimics the raw layout that giant_python.io.slap2_raster reads:
+a header, then cycles of P lines, each line a header (with online-motion
 fields) followed by its samples, channel by channel. The parse-plan side is
 given directly as a :class:`RasterLayout`.
 """
@@ -30,8 +30,13 @@ def make_layout(
 
     Pixels of the raster block (rows 8-27, columns 10-39 of a 36 x 50 DMD)
     are each assigned to 1-3 of the lines 2..p (line 1 has no samples), in
-    random order within a line. ``curtain`` ([c1, c2]) and ``shear`` (per
+    random order within a line. curtain ([c1, c2]) and shear (per
     DMD row, default zeros) set the layout's DMD curtain.
+
+    Returns
+    -------
+    RasterLayout
+        The layout of the synthetic recording.
     """
     rng = np.random.default_rng(seed)
     n_rows, n_cols, n_ch = 36, 50, 2
@@ -80,7 +85,13 @@ def make_layout(
 
 
 def scene(layout: RasterLayout, seed: int = 1) -> np.ndarray:
-    """Smooth random brightness pattern over the DMD (photons/sample)."""
+    """Smooth random brightness pattern over the DMD (photons/sample).
+
+    Returns
+    -------
+    np.ndarray
+        The brightness of each DMD pixel, of shape (n_rows, n_cols), from 2 to 62.
+    """
     rng = np.random.default_rng(seed)
     img = gaussian_filter(rng.random((layout.n_rows, layout.n_cols)), 1.5)
     img = (img - img.min()) / (img.max() - img.min())
@@ -88,7 +99,13 @@ def scene(layout: RasterLayout, seed: int = 1) -> np.ndarray:
 
 
 def motion(n_lines: int, seed: int = 2) -> np.ndarray:
-    """Known tissue motion ``(lines, 2)`` [rows, cols], within +-2 px."""
+    """Known tissue motion (lines, 2) [rows, cols], within +-2 px.
+
+    Returns
+    -------
+    np.ndarray
+        The motion of each line, of shape (n_lines, 2): rows, then columns.
+    """
     t = np.arange(n_lines) / n_lines
     rng = np.random.default_rng(seed)
     ph = rng.random(2) * 2 * np.pi
@@ -111,7 +128,7 @@ def online_offsets(n_lines: int, seed: int = 4) -> tuple[np.ndarray, np.ndarray,
     Returns
     -------
     x, y_header, y_dmd : ndarray of int
-        Per line (index ``line - 1``).
+        Per line (index line - 1).
     """
     rng = np.random.default_rng(seed)
     x = np.zeros(n_lines, dtype=np.int64)
@@ -147,16 +164,21 @@ def write_recording(
     """Write Poisson samples of the moving scene; return the true motion.
 
     The sample of pixel (r, c) on line l is the scene at
-    ``(r - m_r(l), c - m_c(l))``; channel 2 sees 0.5 x the scene. Line
+    (r - m_r(l), c - m_c(l)); channel 2 sees 0.5 x the scene. Line
     headers record online offsets x = cycle % 3, y = -(cycle % 2) and
-    z = 0.25 * cycle. A fraction ``invalid`` of samples is -32768.
+    z = 0.25 * cycle. A fraction invalid of samples is -32768.
 
-    With ``online = (x, y_header, y_dmd)`` (see :func:`online_offsets`) the
+    With online = (x, y_header, y_dmd) (see :func:`online_offsets`) the
     headers record those offsets and the DMD pattern moves with them, as in
     GIAnT-MATLAB's transplant recordings: the sample is the scene at
-    ``(r + y_dmd(l) - m_r(l), c + x(l) - m_c(l))``. With a DMD curtain in
-    the layout, samples whose mirror ``(r + y_dmd(l), c + x(l))`` is
+    (r + y_dmd(l) - m_r(l), c + x(l) - m_c(l)). With a DMD curtain in
+    the layout, samples whose mirror (r + y_dmd(l), c + x(l)) is
     behind it get no light (expected count 0).
+
+    Returns
+    -------
+    np.ndarray
+        The true motion of each line, of shape (lines, 2) [rows, cols].
     """
     rng = np.random.default_rng(seed)
     p = layout.lines_per_cycle

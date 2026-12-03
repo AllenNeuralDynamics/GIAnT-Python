@@ -12,11 +12,11 @@ def fast_dilation(
     kernel: Optional[np.ndarray] = None,
     iterations: int = 1,
 ) -> np.ndarray:
-    """Binary-dilate the trailing two axes of ``mask``.
+    """Binary-dilate the trailing two axes of mask.
 
     The common 3x3 / single-iteration case is handled with a pure-numpy shift
     accumulation (fast, no OpenCV); other cases fall back to per-slice
-    ``cv2.dilate`` over all leading axes.
+    cv2.dilate over all leading axes.
 
     Parameters
     ----------

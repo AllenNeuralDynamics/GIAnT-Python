@@ -36,7 +36,13 @@ def _blobs(
     sigma: float,
     shift: Sequence[float] | np.ndarray,
 ) -> np.ndarray:
-    """Gaussian blobs at ``centres + shift``."""
+    """Gaussian blobs at centres + shift.
+
+    Returns
+    -------
+    np.ndarray
+        The image of shape: the blobs' sum, each of amplitude from amps.
+    """
     rr, cc = np.mgrid[: shape[0], : shape[1]].astype(float)
     im = np.zeros(shape)
     for (r0, c0), a in zip(centres, amps):
@@ -51,14 +57,25 @@ def _peaks(
     sigma: float,
     shift: Sequence[float] | np.ndarray,
 ) -> np.ndarray:
-    """Narrow peaks at ``centres + shift``: Gaussians integrated over each pixel.
+    """Narrow peaks at centres + shift: Gaussians integrated over each pixel.
 
     This is the model that seeding fits (activity images are sharper than
     the PSF, and a sampled Gaussian would leave residual peaks).
+
+    Returns
+    -------
+    np.ndarray
+        The image of shape: the peaks' sum, each of amplitude amp.
     """
 
     def axis(n: int, mu: float) -> np.ndarray:
-        """Integral of the Gaussian over each of n pixels."""
+        """Integral of the Gaussian over each of n pixels.
+
+        Returns
+        -------
+        np.ndarray
+            The n integrals, for a Gaussian centred on mu.
+        """
         edges = (np.arange(n + 1) - 0.5 - mu) / (np.sqrt(2) * sigma)
         return np.sqrt(np.pi / 2) * sigma * np.diff(erf(edges))
 
@@ -73,6 +90,11 @@ def _synthetic_trials(shape: tuple[int, int] = (64, 84), seed: int = 0) -> list[
 
     With an imaged region, two channels, and activity images that peak at
     SOURCES.
+
+    Returns
+    -------
+    list
+        The five TrialImages, one per shift in SHIFTS.
     """
     rng = np.random.default_rng(seed)
     scene_c = rng.uniform([6, 6], [shape[0] - 6, shape[1] - 6], (40, 2))
@@ -99,7 +121,15 @@ def _synthetic_trials(shape: tuple[int, int] = (64, 84), seed: int = 0) -> list[
 
 @pytest.fixture(scope="module")
 def synthetic_plan() -> tuple[ExtractionPlan, dict]:
-    """Plan the synthetic path, and keep its intermediates."""
+    """Plan the synthetic path, and keep its intermediates.
+
+    Returns
+    -------
+    plan : ExtractionPlan
+        The plan of the synthetic trials.
+    details : dict
+        The intermediates plan_path records.
+    """
     details = {}
     plan = plan_path(_synthetic_trials(), params=PlanParams(peak_th=12.0), details=details)
     return plan, details
@@ -438,8 +468,17 @@ def _matlab_case(case: str) -> tuple[list[TrialImages | None], PlanParams, dict]
     """Read the inputs of one fixture case and MATLAB's results on them.
 
     The fixture holds a 72 x 96 window of five trials of one imaging path
-    (780125) and what ``SILo.m`` and ``extractTrial.m`` (GIAnT-MATLAB main
+    (780125) and what SILo.m and extractTrial.m (GIAnT-MATLAB main
     5a0673b) compute from it, in Python's orientation and zero-based.
+
+    Returns
+    -------
+    trials : list
+        The case's trials as TrialImages; None for a trial MATLAB left out.
+    params : PlanParams
+        The plan parameters of MATLAB's algorithm.
+    ref : dict
+        MATLAB's results (and attributes) for the case.
     """
     with h5py.File(FIXTURE, "r") as f:
         mean = f["inputs/mean_ims"][()].astype(np.float64)
@@ -467,7 +506,13 @@ def _matlab_case(case: str) -> tuple[list[TrialImages | None], PlanParams, dict]
 
 
 def _lists(ref: dict, name: str) -> list[np.ndarray]:
-    """Index lists of the fixture (``<name>_index`` and ``<name>_ptr``)."""
+    """Index lists of the fixture (<name>_index and <name>_ptr).
+
+    Returns
+    -------
+    list
+        One index array per list, split from <name>_index at the offsets <name>_ptr.
+    """
     index, ptr = ref[f"{name}_index"], ref[f"{name}_ptr"]
     return [index[a:b] for a, b in zip(ptr[:-1], ptr[1:])]
 

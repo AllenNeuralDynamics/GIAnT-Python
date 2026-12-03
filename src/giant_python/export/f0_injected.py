@@ -1,33 +1,33 @@
 """GFP kind of the F0 network's training data.
 
-Trials of a copy with injected events, whose ``activity`` is the injected
+Trials of a copy with injected events, whose activity is the injected
 photons as drawn.
 
 A copy made by :func:`giant_python.simulation.injection.inject_session`
-and registered (``giant register``) holds the original recording plus
+and registered (giant register) holds the original recording plus
 injected events. Its activity here is the copy's raw samples minus the
 original's, formed into the copy's registered 80 Hz frames exactly as
-registration forms the movie (kernel ``ceil(line rate / alignHz)`` lines,
-resampling weights from channel 0's valid samples), so that ``movie -
-activity`` is the original recording on the copy's grid, noise included:
+registration forms the movie (kernel ceil(line rate / alignHz) lines,
+resampling weights from channel 0's valid samples), so that movie -
+activity is the original recording on the copy's grid, noise included:
 the training target is the recording itself and the injected events are in
 the input only. No SILo run is involved.
 
 Per trial the file has the layout of :mod:`~giant_python.export.
 f0_training` (slap2-f0's reader reads it unchanged), with:
 
-* ``activity``: the drawn injected photons at every pixel of the crop
+* activity: the drawn injected photons at every pixel of the crop
   (activity channel; zero in other written channels);
-* ``activity_expected`` (``expected=True``): the noiseless expectation of
+* activity_expected (expected=True): the noiseless expectation of
   this trial's events (footprints rebuilt from the truth; image footprints
   cannot be and are refused);
-* ``mask/footprint_support``: pixels within each injected footprint's radius
-  plus sqrt(2) px (bilinear interpolation); ``sources/peak_row``, ``_col``:
+* mask/footprint_support: pixels within each injected footprint's radius
+  plus sqrt(2) px (bilinear interpolation); sources/peak_row, _col:
   each footprint's peak pixel;
-* attributes ``kind`` = ``gfp_injected``, ``injectionTruth``,
-  ``originalTrial``, ``injectedSources``, ``injectedEvents``,
-  ``movieDtLines`` (the kernel) and, with the expectation,
-  ``drawnOverExpected`` (summed photons over frames whose kernel stays in
+* attributes kind = gfp_injected, injectionTruth,
+  originalTrial, injectedSources, injectedEvents,
+  movieDtLines (the kernel) and, with the expectation,
+  drawnOverExpected (summed photons over frames whose kernel stays in
   the trial; 1 within Poisson noise). The SILo QC attributes are NaN.
 """
 
@@ -74,7 +74,13 @@ KIND = "gfp_injected"
 
 
 def _injection_settings(truth: dict) -> InjectionSettings:
-    """Build the truth's :class:`~giant_python.simulation.injection.InjectionSettings`."""
+    """Build the truth's :class:`~giant_python.simulation.injection.InjectionSettings`.
+
+    Returns
+    -------
+    InjectionSettings
+        The injection settings recorded in truth["settings"].
+    """
     from ..simulation import injection as inj
 
     return inj.InjectionSettings(**{
@@ -85,8 +91,19 @@ def _injection_settings(truth: dict) -> InjectionSettings:
 def injected_footprints(truth_path: dict, need_model: bool) -> list[GaussianFootprint | None]:
     """Each injected source's footprint, rebuilt from the truth's recorded parameters (Gaussians).
 
-    With ``need_model`` an image footprint, which the truth keeps only as a
+    With need_model an image footprint, which the truth keeps only as a
     sampled patch, is refused.
+
+    Returns
+    -------
+    list[GaussianFootprint | None]
+        One footprint per injected source; None for a non-Gaussian footprint when
+        need_model is not set.
+
+    Raises
+    ------
+    ValueError
+        If need_model is set and a footprint is not a Gaussian.
     """
     from ..simulation import injection as inj
 
@@ -115,8 +132,13 @@ def injected_footprints(truth_path: dict, need_model: bool) -> list[GaussianFoot
 def kernel_lines(layout: RasterLayout, align_hz: float) -> int:
     """Return the registration's frame kernel in lines.
 
-    The kernel is ``ceil(line rate / alignHz)``
+    The kernel is ceil(line rate / alignHz)
     (:func:`giant_python.registration.multiroi.open_trial`).
+
+    Returns
+    -------
+    int
+        The frame kernel, in lines.
     """
     return int(math.ceil((1.0 / layout.line_period_s) / float(align_hz)))
 
@@ -134,16 +156,27 @@ def injected_frames(
     expected: bool = False,
     copy_raw: str | Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None, tuple[int, int] | None, int]:
-    """Return the injected photons of path ``d``, original trial ``t``, as drawn.
+    """Return the injected photons of path d, original trial t, as drawn.
 
     The photons as drawn (copy minus original raw samples) and, with
-    ``expected``, their noiseless expectation (this trial's events), formed
+    expected, their noiseless expectation (this trial's events), formed
     into the copy's registered frames as registration forms the movie (kernel
     :func:`kernel_lines`, resampling weights from channel 0's valid
-    samples) at the frame lines ``ds_lines``, read at full-frame pixels
-    ``flat``. Returns ``(drawn, expected or None, grid, dt)``: ``(frames,
-    pixels)`` float32 arrays, the frame grid ``(rows, cols)`` and the
+    samples) at the frame lines ds_lines, read at full-frame pixels
+    flat. Returns (drawn, expected or None, grid, dt): (frames,
+    pixels) float32 arrays, the frame grid (rows, cols) and the
     kernel in lines.
+
+    Returns
+    -------
+    drawn : np.ndarray
+        The injected photons as drawn, (frames, pixels) float32.
+    expected : np.ndarray or None
+        Their noiseless expectation, (frames, pixels) float32; None unless expected.
+    grid : tuple[int, int] or None
+        The registered frame grid (rows, cols); None when no frame was formed.
+    dt : int
+        The registration's frame kernel in lines.
     """
     from ..io.slap2_raster import (
         INVALID_SAMPLE,
@@ -230,6 +263,12 @@ def _settings(settings: InjectionSettings, alignment_file: str | Path) -> dict:
 
     SILo's SLAP2 defaults; channels and frame rate from the trial's
     alignment file; the activity channel is the injected one.
+
+    Returns
+    -------
+    dict
+        The frame settings: num_channels, activity_channel (one-based), motion_thresh,
+        discard_initial_s, nan_thresh, ratio, align_hz and photon_scale.
     """
     import h5py
 
@@ -249,10 +288,15 @@ def _settings(settings: InjectionSettings, alignment_file: str | Path) -> dict:
 
 
 def peak_positions(truth_path: dict, pos: np.ndarray) -> np.ndarray:
-    """Each injected footprint's peak on the copy's grid ``(sources, 2)``.
+    """Each injected footprint's peak on the copy's grid (sources, 2).
 
-    The peak is its position ``pos`` plus the recorded peak pixel's offset
+    The peak is its position pos plus the recorded peak pixel's offset
     from the source (zero for Gaussians; image footprints may peak off centre).
+
+    Returns
+    -------
+    np.ndarray
+        The peak positions on the copy's grid, (sources, 2) float64.
     """
     pos = np.asarray(pos, np.float64).reshape(-1, 2)
     off = np.asarray(truth_path["peak_pixel_rc"], np.float64).reshape(-1, 2) - np.asarray(
@@ -267,7 +311,13 @@ def peak_positions(truth_path: dict, pos: np.ndarray) -> np.ndarray:
 def _support(
     pos: np.ndarray, radii: Sequence[float], crop: tuple, valid_crop: np.ndarray
 ) -> np.ndarray:
-    """Crop pixels within each injected source's radius (valid ones)."""
+    """Crop pixels within each injected source's radius (valid ones).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask over the crop, True for valid pixels within any source's radius.
+    """
     r0, r1, c0, c1 = crop
     qr, qc = np.mgrid[r0:r1, c0:c1]
     sup = np.zeros(qr.shape, bool)
@@ -284,7 +334,19 @@ def _export_trial(
     device: str,
     expected: bool,
 ) -> dict:
-    """One trial of the GFP kind (see the module's description)."""
+    """One trial of the GFP kind (see the module's description).
+
+    Returns
+    -------
+    dict
+        The trial's record (as written to the summary), with drawnOverExpected when
+        expected is set.
+
+    Raises
+    ------
+    TrialSkipped
+        If the copy's frame grid differs from the movie's.
+    """
     st = job.settings
     stack, al, disc, valid = _load(job)
     T, _, R, C = stack.shape
@@ -396,8 +458,13 @@ def _run_trial(
 ) -> dict:
     """One trial's record.
 
-    The record has ``error`` instead when the trial was not exported; a
+    The record has error instead when the trial was not exported; a
     failed trial loses its earlier file.
+
+    Returns
+    -------
+    dict
+        The trial's record, with seconds when exported or error when not.
     """
     t0 = time.time()
     try:
@@ -415,6 +482,18 @@ def _selection(options: ExportOptions, truth: dict, originals: list) -> tuple:
     """Return the copy's paths and trial columns to export, each once.
 
     Refuses numbers the copy does not have.
+
+    Returns
+    -------
+    paths : list[int]
+        The copy's one-based paths to export, sorted.
+    cols : list[int]
+        The copy's one-based trial columns to export, sorted.
+
+    Raises
+    ------
+    ValueError
+        If a requested path or trial is not among the copy's.
     """
     paths = sorted(int(d) for d in truth["paths"])
     if options.paths:
@@ -446,25 +525,25 @@ def export_injected(
     Parameters
     ----------
     copy_dir : str or Path
-        The copy's folder: ``trial_table.h5`` (registered), ``raw/``,
-        ``motion_correction/`` and ``injection_truth.h5``.
+        The copy's folder: trial_table.h5 (registered), raw/,
+        motion_correction/ and injection_truth.h5.
     out_dir : str or Path
-        Output folder (``Path<k>/trial_<NNN>.h5`` numbered by the copy's
-        trials, ``export_summary.json``).
+        Output folder (Path<k>/trial_<NNN>.h5 numbered by the copy's
+        trials, export_summary.json).
     options : ExportOptions, optional
-        ``channels``, ``var_fac``, ``deflate``, ``label``, ``giant_ref``,
-        ``paths`` and ``trials`` (the copy's one-based trials) apply; the
+        channels, var_fac, deflate, label, giant_ref,
+        paths and trials (the copy's one-based trials) apply; the
         kernel, placement, blur, mask and event options do not (no SILo).
     device : str
-        Where the copy's frames are formed (``cpu`` or ``cuda``).
+        Where the copy's frames are formed (cpu or cuda).
     expected : bool
-        Also write ``activity_expected`` and ``drawnOverExpected``.
+        Also write activity_expected and drawnOverExpected.
     log : callable
 
     Returns
     -------
     dict
-        The summary written to ``export_summary.json``.
+        The summary written to export_summary.json.
     """
     from ..simulation import injection as inj
 
@@ -541,7 +620,7 @@ def export_injected(
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
-    """``giant export-f0-injected``'s arguments."""
+    """Add arguments for ``giant export-f0-injected``."""
     p.add_argument(
         "copy",
         help="the injected copy's folder (trial_table.h5 registered, raw/, "
@@ -585,7 +664,13 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 
 
 def run_command(args: argparse.Namespace) -> int:
-    """Handle ``giant export-f0-injected``; nonzero if any trial failed."""
+    """Handle giant export-f0-injected; nonzero if any trial failed.
+
+    Returns
+    -------
+    int
+        1 if any trial failed to export, else 0.
+    """
     options = ExportOptions(
         channels=tuple(args.channels) if args.channels else None,
         var_fac=args.var_fac,

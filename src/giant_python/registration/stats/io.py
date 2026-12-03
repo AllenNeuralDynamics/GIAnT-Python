@@ -1,10 +1,10 @@
-"""The statistics file of a registered trial (``<stem>_REGSTATS-80Hz.h5``).
+"""The statistics file of a registered trial (<stem>_REGSTATS-80Hz.h5).
 
 A sidecar next to the registered movie, so that no reader of the movie or
 the alignment file changes. Arrays are stored in GIAnT's MATLAB layout, as
-the movie is: a map that is ``(channels, rows, cols)`` in Python is the
-HDF5 dataset ``(channels, cols, rows)``, which MATLAB's ``h5read`` returns
-as ``rows x cols x channels``. :func:`read_stats` returns Python's
+the movie is: a map that is (channels, rows, cols) in Python is the
+HDF5 dataset (channels, cols, rows), which MATLAB's h5read returns
+as rows x cols x channels. :func:`read_stats` returns Python's
 orientation.
 """
 
@@ -37,9 +37,14 @@ _REGISTERED = "_REGISTERED_DOWNSAMPLED-"
 def stats_path(movie_path: Union[str, Path]) -> Path:
     """Return the statistics file of a registered movie.
 
-    ``<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5`` (or ``.tif``) gives
-    ``<stem>_REGSTATS-80Hz.h5`` in the same folder; any other name
-    ``<name>_REGSTATS.h5``.
+    <stem>_REGISTERED_DOWNSAMPLED-80Hz.h5 (or .tif) gives
+    <stem>_REGSTATS-80Hz.h5 in the same folder; any other name
+    <name>_REGSTATS.h5.
+
+    Returns
+    -------
+    Path
+        The statistics file's path, in the same folder as the movie.
     """
     p = Path(movie_path)
     if _REGISTERED in p.name:
@@ -53,6 +58,11 @@ def alignment_digest(ds_frames: ArrayLike, motion_r: ArrayLike, motion_c: ArrayL
     """SHA-256 of the frame times and motion (float64).
 
     These identify the registration the statistics were made from.
+
+    Returns
+    -------
+    str
+        Hex digest of the SHA-256 hash.
     """
     h = hashlib.sha256()
     for a in (ds_frames, motion_r, motion_c):
@@ -61,7 +71,13 @@ def alignment_digest(ds_frames: ArrayLike, motion_r: ArrayLike, motion_c: ArrayL
 
 
 def _to_file(a: np.ndarray) -> np.ndarray:
-    """Python ``(..., rows, cols)`` to the file's ``(..., cols, rows)``."""
+    """Python (..., rows, cols) to the file's (..., cols, rows).
+
+    Returns
+    -------
+    np.ndarray
+        a with its last two axes swapped, as a contiguous array.
+    """
     return np.ascontiguousarray(np.swapaxes(a, -1, -2))
 
 
@@ -107,7 +123,14 @@ def write_stats(path: Union[str, Path], result: dict, attrs: dict) -> None:
 
 
 def _attr(v: object) -> object:
-    """Convert a file attribute to a Python value (JSON decoded where it is)."""
+    """Convert a file attribute to a Python value (JSON decoded where it is).
+
+    Returns
+    -------
+    object
+        The attribute as a Python value: bytes decoded, JSON-encoded lists and dicts parsed,
+        numpy scalars converted.
+    """
     if isinstance(v, bytes):
         v = v.decode()
     if isinstance(v, str) and v[:1] in "[{":
@@ -121,13 +144,13 @@ def _attr(v: object) -> object:
 
 
 def read_stats(path: Union[str, Path]) -> dict:
-    """Read a statistics file, with maps as ``(channels, rows, cols)``.
+    """Read a statistics file, with maps as (channels, rows, cols).
 
     Returns
     -------
     dict
-        ``attrs``, ``maps``, ``svd`` (weights ``(channels, components,
-        rows, cols)``) and ``gain``.
+        attrs, maps, svd (weights (channels, components,
+        rows, cols)) and gain.
     """
     out = {"maps": {}, "svd": {}, "gain": {}}
     with h5py.File(path, "r") as f:

@@ -1,23 +1,23 @@
 """Users' ROIs of a raster session.
 
-``annotations.h5`` is read, and its ROIs moved into the consensus frame.
+annotations.h5 is read, and its ROIs moved into the consensus frame.
 
-Port of the non-GUI path of GIAnT-MATLAB's ``loadOrCreateAnnotations.m``
-(main 5a0673b): an existing ``<savedr>/annotations/annotations.h5`` is read
-(``loadAnnotationsH5.m``) and each path's ROIs are moved from the trial they
-were drawn on into SILo's consensus frame (``roisToConsensusFrame.m``,
-``shiftRoiData.m``). ROIs whose label contains ``SOMA`` mask seeding; every
+Port of the non-GUI path of GIAnT-MATLAB's loadOrCreateAnnotations.m
+(main 5a0673b): an existing <savedr>/annotations/annotations.h5 is read
+(loadAnnotationsH5.m) and each path's ROIs are moved from the trial they
+were drawn on into SILo's consensus frame (roisToConsensusFrame.m,
+shiftRoiData.m). ROIs whose label contains SOMA mask seeding; every
 ROI gets a trace. The GUI that draws ROIs, and the import of
 post-acquisition annotations, are not ported: without a file a session has
 no user ROIs, as MATLAB's SILo when the GUI is not available.
 
-The file's layout (written by ``saveAnnotationsH5.m``): ``/Path<n>`` with
-``dr`` and ``fn`` (the annotation trial's registered file stem), ``n_rois``
-and ``roi_###`` groups holding ``type``, ``label``, ``mask`` and optional
-``position``, ``center``, ``semi_axes``, ``rotation_angle``, ``radius``.
+The file's layout (written by saveAnnotationsH5.m): /Path<n> with
+dr and fn (the annotation trial's registered file stem), n_rois
+and roi_### groups holding type, label, mask and optional
+position, center, semi_axes, rotation_angle, radius.
 Strings are stored as UTF-16 code units, arrays column-major (MATLAB's
-``h5write``); ``/coords_zero_indexed`` (1 in current files) says whether
-``position`` and ``center`` are zero-based ``[row, col]``.
+h5write); /coords_zero_indexed (1 in current files) says whether
+position and center are zero-based [row, col].
 """
 
 from __future__ import annotations
@@ -41,13 +41,13 @@ class UserRoi:
     Attributes
     ----------
     label : str
-        The ROI's label (``Label``); ``SOMA`` in it marks a soma.
+        The ROI's label (Label); SOMA in it marks a soma.
     type : str
-        ``'polygon'``, ``'circle'``, ``'ellipse'`` or as stored.
+        'polygon', 'circle', 'ellipse' or as stored.
     mask : ndarray of bool, shape (rows, cols)
         Pixels of the ROI (MATLAB's orientation).
     center, position : ndarray or None
-        Geometry in MATLAB's ``images.roi`` convention: ``[x, y]`` (column,
+        Geometry in MATLAB's images.roi convention: [x, y] (column,
         row), one-based. Moved with the mask into the consensus frame.
     radius, rotation_angle : float or None
     semi_axes : ndarray or None
@@ -70,7 +70,7 @@ class UserRoi:
 
 @dataclass
 class PathAnnotations:
-    """One imaging path's ROIs (an entry of MATLAB's ``ROIs``).
+    """One imaging path's ROIs (an entry of MATLAB's ROIs).
 
     Attributes
     ----------
@@ -81,7 +81,7 @@ class PathAnnotations:
         The folder of that file when it was annotated.
     rois : list of UserRoi
     path : int
-        The path's number in the file (``Path<n>`` or ``DMD<n>``; 0 if not
+        The path's number in the file (Path<n> or DMD<n>; 0 if not
         read from a file).
     """
 
@@ -92,7 +92,13 @@ class PathAnnotations:
 
 
 def _text(f: h5py.File, path: str, default: str = "") -> str:
-    """Read a string stored as MATLAB character codes (``uint16``)."""
+    """Read a string stored as MATLAB character codes (uint16).
+
+    Returns
+    -------
+    str
+        The decoded text, or default when path is not in the file.
+    """
     if path not in f:
         return default
     raw = np.asarray(f[path][()])
@@ -105,7 +111,14 @@ def _text(f: h5py.File, path: str, default: str = "") -> str:
 
 
 def _array(f: h5py.File, path: str) -> Optional[np.ndarray]:
-    """Read a numeric array in MATLAB's orientation, or None."""
+    """Read a numeric array in MATLAB's orientation, or None.
+
+    Returns
+    -------
+    np.ndarray or None
+        The array (transposed when it has two or more dimensions), or None
+        when path is not in the file.
+    """
     if path not in f:
         return None
     a = np.asarray(f[path][()])
@@ -113,7 +126,14 @@ def _array(f: h5py.File, path: str) -> Optional[np.ndarray]:
 
 
 def _coords(a: Optional[np.ndarray], zero_indexed: bool) -> np.ndarray | None:
-    """H5 coordinates as ``images.roi`` ``[x, y]`` (one-based)."""
+    """H5 coordinates as images.roi [x, y] (one-based).
+
+    Returns
+    -------
+    np.ndarray or None
+        The [x, y] coordinates, one row per point (a single point is
+        returned as a 1-D [x, y] array), or None when a is None.
+    """
     if a is None:
         return None
     a = np.asarray(a, dtype=np.float64).reshape(-1, 2)
@@ -122,18 +142,30 @@ def _coords(a: Optional[np.ndarray], zero_indexed: bool) -> np.ndarray | None:
 
 
 def _scalar(a: Optional[np.ndarray]) -> Optional[float]:
-    """First element of an array as a float, or None."""
+    """First element of an array as a float, or None.
+
+    Returns
+    -------
+    float or None
+        The first element, or None when a is None or empty.
+    """
     return None if a is None or a.size == 0 else float(a.ravel()[0])
 
 
 def _type(raw: str) -> str:
-    """Return the ROI type without MATLAB's ``images.roi.`` prefix."""
+    """Return the ROI type without MATLAB's images.roi. prefix.
+
+    Returns
+    -------
+    str
+        The stripped, lower-case type name.
+    """
     t = raw.strip().lower()
     return t[len("images.roi.") :] if t.startswith("images.roi.") else t
 
 
 def read_annotations(path: str | Path) -> list:
-    """Read a SILo ``annotations.h5`` (``loadAnnotationsH5.m``).
+    """Read a SILo annotations.h5 (loadAnnotationsH5.m).
 
     Parameters
     ----------
@@ -143,8 +175,8 @@ def read_annotations(path: str | Path) -> list:
     Returns
     -------
     list of PathAnnotations
-        One entry per ``Path<n>`` (or ``DMD<n>``) group, in the order of
-        their numbers (``PathAnnotations.path``).
+        One entry per Path<n> (or DMD<n>) group, in the order of
+        their numbers (PathAnnotations.path).
     """
     with h5py.File(path, "r") as f:
         zero = True
@@ -190,15 +222,15 @@ def read_annotations(path: str | Path) -> list:
 def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
     """Find the zero-based trial an annotation was drawn on, if it is known.
 
-    As ``roisToConsensusFrame.m``: ``fn`` is matched whole against the
+    As roisToConsensusFrame.m: fn is matched whole against the
     stems of the registered files, then without its extension.
 
     Parameters
     ----------
     fn : str
-        The annotation's file name (``PathAnnotations.fn``).
+        The annotation's file name (PathAnnotations.fn).
     fn_reg_ds : sequence of str
-        The path's registered files (trial table ``fn_reg_ds``), in trial
+        The path's registered files (trial table fn_reg_ds), in trial
         order.
 
     Returns
@@ -216,10 +248,15 @@ def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
 
 
 def _geometry_to_consensus(xy: np.ndarray, warp: TrialWarp, trial: int) -> np.ndarray:
-    """``images.roi`` points of a trial's image in the consensus frame.
+    """images.roi points of a trial's image in the consensus frame.
 
-    The points (``[x, y]``, one-based) are moved through the inverse of the
-    trial's map (MATLAB's ``trialWarpInverse`` in ``roisToConsensusFrame``).
+    The points ([x, y], one-based) are moved through the inverse of the
+    trial's map (MATLAB's trialWarpInverse in roisToConsensusFrame).
+
+    Returns
+    -------
+    np.ndarray
+        The points in the consensus frame, with the shape of xy.
     """
     pts = xy.reshape(-1, 2)
     rows, cols = warp.inverse(trial, pts[:, 1] - 1, pts[:, 0] - 1)
@@ -233,14 +270,14 @@ def rois_to_consensus(
     warp: TrialWarp,
     shape: tuple,
 ) -> list:
-    """Move a path's ROIs into the consensus frame (``roisToConsensusFrame``).
+    """Move a path's ROIs into the consensus frame (roisToConsensusFrame).
 
     Each mask is moved by minus its trial's shift, rounded, and cropped or
-    padded to ``shape``; geometry (``center``, ``position``) is moved by
+    padded to shape; geometry (center, position) is moved by
     the exact shift. Through an affine map or a patchwise field, each
     consensus pixel takes the mask's value at the nearest pixel of its
     position in the trial, and geometry goes through the map's inverse
-    (MATLAB's ``warpRoiData``). If the annotation trial is not in the table
+    (MATLAB's warpRoiData). If the annotation trial is not in the table
     or was not aligned, the ROIs are only cropped or padded, with a
     warning, as in MATLAB.
 
@@ -253,7 +290,7 @@ def rois_to_consensus(
     warp : TrialWarp
         The plan's across-trial alignment.
     shape : tuple of int
-        ``(rows, cols)`` of the consensus frame.
+        (rows, cols) of the consensus frame.
 
     Returns
     -------
@@ -298,7 +335,13 @@ def rois_to_consensus(
 
 
 def soma_mask(rois: Sequence[UserRoi], shape: tuple) -> np.ndarray:
-    """Pixels of the ROIs labelled as somata (SILo's ``somaMask``)."""
+    """Pixels of the ROIs labelled as somata (SILo's somaMask).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of shape that is True inside any soma ROI.
+    """
     out = np.zeros(tuple(shape), bool)
     for roi in rois:
         if roi.is_soma and roi.mask.size:
@@ -314,17 +357,17 @@ def session_annotations(path: Optional[Path], n_paths: int) -> list[Optional[Pat
     Parameters
     ----------
     path : Path or None
-        ``annotations.h5``; None or a missing file gives no ROIs.
+        annotations.h5; None or a missing file gives no ROIs.
     n_paths : int
         Imaging paths of the session.
 
     Returns
     -------
     list of (PathAnnotations or None)
-        Index ``d`` holds the annotations of the file's ``Path<d + 1>``;
+        Index d holds the annotations of the file's Path<d + 1>;
         None where the file has none for that path. (MATLAB's
-        ``loadAnnotationsH5`` numbers the groups it finds in order, which
-        is the same for the files its ``saveAnnotationsH5`` writes, with
+        loadAnnotationsH5 numbers the groups it finds in order, which
+        is the same for the files its saveAnnotationsH5 writes, with
         every path.)
     """
     out: list = [None] * n_paths

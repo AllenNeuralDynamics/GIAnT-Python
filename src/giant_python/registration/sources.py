@@ -2,16 +2,16 @@
 
 A frame source returns, for given frame times, each window pixel's value per
 channel (NaN where it has no valid sample) and its freshness (0 there), as
-MultiRoiRegistration's ``getImageWrapper`` does after trimming:
+MultiRoiRegistration's getImageWrapper does after trimming:
 
-* :class:`PlainFrames`: ``slap2Frames`` frames, trimmed to the bounding box
+* :class:`PlainFrames`: slap2Frames frames, trimmed to the bounding box
   of the pixels valid in the first initial frame (if it has none, of those
   valid in any initial frame; MATLAB's window would be empty). Samples
   behind the DMD curtain count as valid here (they were taken, only
   unlit; see :mod:`giant_python.io.slap2_raster`), so that the window does
   not depend on the online offsets.
-* :class:`CompensatedFrames`: ``slap2Frames(..., CompensateOnline=true,
-  RefOffset=<frame offset>)`` frames, trimmed to the raster's extent. A
+* :class:`CompensatedFrames`: slap2Frames(..., CompensateOnline=true,
+  RefOffset=<frame offset>) frames, trimmed to the raster's extent. A
   sample moved by its line's online offset can land on a pixel the raster
   does not sample; the window's pixel list is the union of every position
   the trial's samples reach.
@@ -41,13 +41,13 @@ def has_samples(values: torch.Tensor) -> np.ndarray:
     Parameters
     ----------
     values : torch.Tensor
-        ``(channels, frames, pixels)`` frame values, NaN where a pixel has
+        (channels, frames, pixels) frame values, NaN where a pixel has
         no valid sample.
 
     Returns
     -------
     ndarray of bool
-        ``(frames,)``.
+        (frames,).
     """
     return (~torch.isnan(values.sum(0))).any(-1).cpu().numpy()
 
@@ -72,11 +72,18 @@ class Window:
 
     @property
     def shape(self) -> tuple:
-        """Window ``(rows, cols)``."""
+        """Window (rows, cols)."""
         return self.trim_rows.size, self.trim_cols.size
 
     def image(self, values: torch.Tensor, fill: float) -> torch.Tensor:
-        """Place per-pixel values ``(..., pixels)`` into window images."""
+        """Place per-pixel values (..., pixels) into window images.
+
+        Returns
+        -------
+        torch.Tensor
+            The values scattered into images of the window's shape, with fill where the
+            window has no pixel.
+        """
         flat = self.rows * self.shape[1] + self.cols
         return window_image(values, flat, self.shape, fill)
 
@@ -98,7 +105,13 @@ class PlainFrames:
     compensation: Optional[LineOffsets] = None
 
     def __init__(self, former: FrameFormer, valid: np.ndarray, dt: int) -> None:
-        """Trim the window to the valid pixels' bounding box."""
+        """Trim the window to the valid pixels' bounding box.
+
+        Raises
+        ------
+        ValueError
+            If valid has no valid pixel.
+        """
         if not valid.any():
             raise ValueError("the first initial frame has no samples")
         dev = former.device
@@ -118,15 +131,28 @@ class PlainFrames:
         )
 
     def frames(self, times: ArrayLike) -> tuple[torch.Tensor, torch.Tensor]:
-        """Form ``(channels, frames, pixels)`` values and ``(frames, pixels)`` freshness.
+        """Form (channels, frames, pixels) values and (frames, pixels) freshness.
 
         Both are at the window's pixels.
+
+        Returns
+        -------
+        values : torch.Tensor
+            Pixel values, shape (channels, frames, pixels).
+        fresh : torch.Tensor
+            Freshness of each pixel, shape (frames, pixels).
         """
         vals, fresh = self.former.frames(times, self.dt)
         return vals[:, :, self.pixels], fresh[:, self.pixels]
 
     def references(self, times: ArrayLike) -> Optional[np.ndarray]:
-        """Frame reference offsets (none without compensation)."""
+        """Frame reference offsets (none without compensation).
+
+        Returns
+        -------
+        None
+            Always, as uncompensated frames have no reference offsets.
+        """
         return None
 
 
@@ -171,7 +197,13 @@ class CompensatedFrames:
         )
 
     def references(self, times: ArrayLike) -> np.ndarray:
-        """``(frames, 2)`` [x, y] offset each frame mostly saw."""
+        """(frames, 2) [x, y] offset each frame mostly saw.
+
+        Returns
+        -------
+        np.ndarray
+            The [x, y] line offset each frame mostly saw, shape (frames, 2).
+        """
         return frame_offsets(
             self.compensation,
             times,
@@ -180,7 +212,13 @@ class CompensatedFrames:
         )
 
     def _displacements(self, times: ArrayLike) -> np.ndarray:
-        """Every (dr, dc) a sample of these frames can be moved by."""
+        """Every (dr, dc) a sample of these frames can be moved by.
+
+        Returns
+        -------
+        np.ndarray
+            The distinct (dr, dc) row and column displacements, one per row.
+        """
         times = np.asarray(times, dtype=np.int64).ravel()
         refs = self.references(times)
         p = self.former.layout.lines_per_cycle
@@ -195,7 +233,14 @@ class CompensatedFrames:
         return np.unique(np.concatenate(pairs), axis=0)
 
     def _landing(self, dr: int, dc: int) -> np.ndarray:
-        """Window flat index of each former pixel moved by (dr, dc)."""
+        """Window flat index of each former pixel moved by (dr, dc).
+
+        Returns
+        -------
+        np.ndarray
+            The flat index in the window image of each former pixel; -1 where the moved pixel
+            lies outside the window.
+        """
         h, w = self._shape
         r = self.former.rows - self._r0 + dr
         c = self.former.cols - self._c0 + dc
@@ -203,7 +248,21 @@ class CompensatedFrames:
         return np.where(inside, r * w + c, -1)
 
     def _destination(self, dr: int, dc: int) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pixel-list index of each former pixel moved by (dr, dc)."""
+        """Pixel-list index of each former pixel moved by (dr, dc).
+
+        Returns
+        -------
+        keep : torch.Tensor
+            Indices of the former pixels that land inside the frame.
+        dest : torch.Tensor
+            The pixel-list index each of those pixels lands on.
+
+        Raises
+        ------
+        ValueError
+            If a pixel moved by (dr, dc) lands inside the frame on a pixel that is not in
+            the pixel list.
+        """
         key = (dr, dc)
         if key not in self._dest:
             flat = self._landing(dr, dc)
@@ -219,9 +278,16 @@ class CompensatedFrames:
         return self._dest[key]
 
     def frames(self, times: ArrayLike) -> tuple[torch.Tensor, torch.Tensor]:
-        """Form ``(channels, frames, pixels)`` values and ``(frames, pixels)`` freshness.
+        """Form (channels, frames, pixels) values and (frames, pixels) freshness.
 
         Both are at the window's pixels, samples moved per line.
+
+        Returns
+        -------
+        values : torch.Tensor
+            Pixel values, shape (channels, frames, pixels).
+        fresh : torch.Tensor
+            Freshness of each pixel, shape (frames, pixels).
         """
         times = np.asarray(times, dtype=np.int64).ravel()
         refs = self.references(times)
@@ -232,7 +298,13 @@ class CompensatedFrames:
         den = torch.zeros_like(num)
 
         def shifts(lines: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            """Displacement of each sample's line for its frame."""
+            """Displacement of each sample's line for its frame.
+
+            Returns
+            -------
+            tuple[np.ndarray, np.ndarray]
+                The row and column displacement of each sample's line.
+            """
             return line_shifts(self.compensation, lines, refs)
 
         for (dr, dc), sel, num_g, den_g in self.former.shifted_sums(times, self.dt, shifts):
@@ -255,6 +327,12 @@ def _window_pixels(former: FrameFormer, init: np.ndarray, dt: int) -> np.ndarray
     samples may cover only part of the raster. When no initial frame has
     samples, the whole raster. Samples behind the DMD curtain count as
     valid (:func:`_sampled`).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask over the former's pixels: those valid in the first initial frame, else
+        in any initial frame, else every pixel.
     """
     valid = _sampled(former, init[:1], dt)[0]
     if valid.any():
@@ -268,13 +346,18 @@ def _window_pixels(former: FrameFormer, init: np.ndarray, dt: int) -> np.ndarray
 def _sampled(former: FrameFormer, times: ArrayLike, dt: int) -> np.ndarray:
     """Whether each frame has a valid sample of each of the former's pixels in every channel.
 
-    Returns ``(frames, pixels)``, counting the samples taken behind the DMD
+    Returns (frames, pixels), counting the samples taken behind the DMD
     curtain.
 
     The former's samples behind the curtain are marked invalid (see
     :func:`giant_python.io.slap2_raster.unlit_samples`); with a curtain,
     each frame is formed again from the raw samples of its cycles, as
     without the mask.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of shape (frames, pixels).
     """
     times = np.asarray(times, dtype=np.int64).ravel()
     lay = former.layout

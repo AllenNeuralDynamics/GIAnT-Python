@@ -42,13 +42,27 @@ SubproblemFixture = tuple[Subproblem, dict[str, np.ndarray]]
 
 
 def _corr(a: np.ndarray, b: np.ndarray) -> float:
-    """Pearson correlation of two traces."""
+    """Pearson correlation of two traces.
+
+    Returns
+    -------
+    float
+        The correlation coefficient of the flattened traces.
+    """
     return float(np.corrcoef(np.ravel(a), np.ravel(b))[0, 1])
 
 
 @pytest.fixture(scope="module")
 def fixture() -> SubproblemFixture:
-    """Load a real two-source subproblem and MATLAB's outputs for it."""
+    """Load a real two-source subproblem and MATLAB's outputs for it.
+
+    Returns
+    -------
+    sub : Subproblem
+        The subproblem.
+    out : dict[str, np.ndarray]
+        MATLAB's outputs for it, by name.
+    """
     with h5py.File(SUBPROBLEM, "r") as f:
         sub = Subproblem(
             y=f["in/y"][()].astype(np.float64),
@@ -62,14 +76,26 @@ def fixture() -> SubproblemFixture:
 
 @pytest.fixture(scope="module")
 def solved(fixture: SubproblemFixture) -> SubproblemResult:
-    """Return the solver's result on the fixture, with its baseline."""
+    """Return the solver's result on the fixture, with its baseline.
+
+    Returns
+    -------
+    SubproblemResult
+        The result of solve_subproblem with the default test parameters.
+    """
     sub, _ = fixture
     return solve_subproblem(sub, PARAMS, SolverOptions(keep_baseline=True))
 
 
 @pytest.fixture(scope="module")
 def solved_matlab_loss(fixture: SubproblemFixture) -> SubproblemResult:
-    """Return the result with MATLAB's loss for the footprint fit."""
+    """Return the result with MATLAB's loss for the footprint fit.
+
+    Returns
+    -------
+    SubproblemResult
+        The result of solve_subproblem with MATLAB_LOSS, with its baseline.
+    """
     sub, _ = fixture
     opt = SolverOptions(keep_baseline=True)
     return solve_subproblem(sub, MATLAB_LOSS, opt)
@@ -367,7 +393,14 @@ def test_photon_scale_matches_matlab() -> None:
 
 
 def _result(n_px: int, n_src: int, n_t: int, value: float, n_ch: int = 2) -> SubproblemResult:
-    """Build a subproblem result filled with a constant."""
+    """Build a subproblem result filled with a constant.
+
+    Returns
+    -------
+    SubproblemResult
+        Footprints equal to value, events value, least squares 2 * value,
+        F0 3 * value and SNR 10 * value.
+    """
     return SubproblemResult(
         footprints=np.full((n_px, n_src), value),
         events=np.full((n_ch, n_src, n_t), value),
@@ -378,7 +411,13 @@ def _result(n_px: int, n_src: int, n_t: int, value: float, n_ch: int = 2) -> Sub
 
 
 def _placed(pixels: list[int], sources: list[int], n_t: int) -> Subproblem:
-    """Build a subproblem that only says where its results go."""
+    """Build a subproblem that only says where its results go.
+
+    Returns
+    -------
+    Subproblem
+        A subproblem with zero data whose pixels and sources are those given.
+    """
     n_px = len(pixels)
     return Subproblem(
         y=np.zeros((2, n_px, n_t), np.float32),
@@ -486,7 +525,13 @@ def test_conv_same_is_matlabs() -> None:
 
 
 def _rms_width(h: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> float:
-    """RMS width per axis of a footprint about its centroid."""
+    """RMS width per axis of a footprint about its centroid.
+
+    Returns
+    -------
+    float
+        The root mean square width per axis of the clipped, normalised footprint.
+    """
     h = np.clip(h, 0, None) / np.clip(h, 0, None).sum()
     m = np.array([h @ rows, h @ cols])
     return float(np.sqrt((h @ ((rows - m[0]) ** 2 + (cols - m[1]) ** 2)) / 2))

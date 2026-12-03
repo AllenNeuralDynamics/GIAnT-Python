@@ -46,7 +46,7 @@ def test_masks_roiset_needs_one_label_per_mask() -> None:
 
 
 def test_project_is_the_matlab_formula() -> None:
-    """``F = (h . x) / (h . h)`` with h normalized over the valid pixels."""
+    """F = (h . x) / (h . h) with h normalized over the valid pixels."""
     rng = np.random.default_rng(2)
     fp = syn.footprints()
     imgs = 100 + rng.random((5, syn.H, syn.W))
@@ -104,7 +104,7 @@ def test_mask_mean_and_coverage() -> None:
 def test_norm_log_matches_spinetrends() -> None:
     """Log F, minus each trial's median over the ok ROIs, minus each ROI's mean.
 
-    This is ``normLog`` of ``spineTrends.m``.
+    This is normLog of spineTrends.m.
     """
     rng = np.random.default_rng(3)
     f = np.exp(rng.normal(size=(7, 9)))

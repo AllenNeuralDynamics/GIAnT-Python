@@ -13,20 +13,20 @@ through the same filters and score:
   1 row and column, and the skew, from the residual (movie - baseline) of the
   dimmer half of the valid pixels;
 * :func:`null_movie` draws filtered compound Poisson noise with that model,
-  ``y = b + s (k * (N - lambda))``, ``N ~ Poisson(lambda)`` per voxel and ``k``
+  y = b + s (k * (N - lambda)), N ~ Poisson(lambda) per voxel and k
   a separable kernel with the measured correlations; its mean is the baseline,
-  its variance ``gain * b * v`` (scaled per voxel where the rate varies across
-  the kernel, in space or time), and its skew ``q`` times that of filtered
+  its variance gain * b * v (scaled per voxel where the rate varies across
+  the kernel, in space or time), and its skew q times that of filtered
   Poisson noise at that gain (larger photon events, as in
-  ``slap2_f0.simulate``);
+  slap2_f0.simulate);
 * :func:`null_calibration` scores the null movies like the trial and returns
-  ``(act_im - m0) / s0``, with ``m0`` and ``s0`` the null image's centre and
+  (act_im - m0) / s0, with m0 and s0 the null image's centre and
   scale among pixels of similar brightness (12 equal-count bins of log photons
   per frame, fewer if a bin would hold under 500 null values). By default
-  (``null_scale="tail"``) they are the median and the distance from it to
+  (null_scale="tail") they are the median and the distance from it to
   the 99.5th percentile in Gaussian units, so every
   brightness has the same upper tail: at 0.03-0.3 photons the null image is
-  so heavy-tailed that a bin's SD hangs on a few pixels. ``"sd"`` uses the
+  so heavy-tailed that a bin's SD hangs on a few pixels. "sd" uses the
   mean and SD.
 """
 
@@ -55,7 +55,14 @@ _TAIL_Z = 2.5758293035489004  # standard normal quantile at 0.995
 
 
 def _pooled_corr(a: np.ndarray, b: np.ndarray) -> float:
-    """Pooled correlation of centred values (sum of products over norms)."""
+    """Pooled correlation of centred values (sum of products over norms).
+
+    Returns
+    -------
+    float
+        The correlation of a and b over the pairs where both are finite, 0 when
+        undefined.
+    """
     ok = ~np.isnan(a) & ~np.isnan(b)
     a = np.where(ok, a, 0.0)
     b = np.where(ok, b, 0.0)
@@ -65,7 +72,13 @@ def _pooled_corr(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def spatial_kernel(rho: float) -> np.ndarray:
-    """Return ``[a, 1, a] / (1 + 2a)``, whose neighbour correlation is ``rho``."""
+    """Return [a, 1, a] / (1 + 2a), whose neighbour correlation is rho.
+
+    Returns
+    -------
+    np.ndarray
+        The three taps of the spatial kernel, summing to 1.
+    """
     rho = float(np.clip(rho, 0.0, 0.7))
     a = 0.0 if rho == 0 else (1 - np.sqrt(1 - 2 * rho**2)) / (2 * rho)
     return np.array([a, 1.0, a]) / (1 + 2 * a)
@@ -74,9 +87,14 @@ def spatial_kernel(rho: float) -> np.ndarray:
 def temporal_kernel(t1: float, t2: float) -> np.ndarray:
     """Seven symmetric taps fitted to the correlations at 1 and 2 frames.
 
-    As ``slap2_f0.simulate.noise_kernels`` without its long-average term; short
+    As slap2_f0.simulate.noise_kernels without its long-average term; short
     kernels are preferred where the two lags leave taps free. Sums to 1; only
     taps whose raw sum is at least 0.5 are considered, so it stays finite.
+
+    Returns
+    -------
+    np.ndarray
+        The seven normalised, symmetric taps of the temporal kernel.
     """
     t1 = float(np.clip(t1, 0.0, 0.9))
     t2 = float(np.clip(t2, -0.2, 0.8))
@@ -116,7 +134,7 @@ def noise_model(
         Movie minus baseline, the baseline (counts) and the variance factor
         at the valid pixels (NaN where not imaged).
     vidx : ndarray of int
-        Flat index of each valid pixel in the frame (``shape2d``).
+        Flat index of each valid pixel in the frame (shape2d).
     shape2d : tuple
         Frame shape (rows, cols).
     frames : ndarray of int, optional
@@ -125,11 +143,16 @@ def noise_model(
     Returns
     -------
     dict
-        ``gain`` (single-frame variance / (baseline x variance factor)),
-        ``rho`` (correlations at 1, 2 frames, 1 row, 1 column), kernels ``kt``,
-        ``kr``, ``kc``, their ``W2 = sum k^2``, ``q`` (photon event size
-        against Poisson, 1-3) and the medians ``skew_measured`` and
-        ``skew_poisson``.
+        gain (single-frame variance / (baseline x variance factor)),
+        rho (correlations at 1, 2 frames, 1 row, 1 column), kernels kt,
+        kr, kc, their W2 = sum k^2, q (photon event size
+        against Poisson, 1-3) and the medians skew_measured and
+        skew_poisson.
+
+    Raises
+    ------
+    NullUnavailable
+        If fewer than 10 pixels can be used to measure the model.
     """
     sel = slice(None) if frames is None else frames
     r = resid[sel].astype(np.float64)
@@ -196,7 +219,13 @@ def noise_model(
 
 
 def _filter_rows_cols(d: np.ndarray, kr: np.ndarray, kc: np.ndarray) -> np.ndarray:
-    """Zero-padded 'same' convolution of each frame with ``kr`` and ``kc``."""
+    """Zero-padded 'same' convolution of each frame with kr and kc.
+
+    Returns
+    -------
+    np.ndarray
+        The filtered frames, with the shape of d.
+    """
     from scipy import ndimage
 
     out = ndimage.correlate1d(d, kr, axis=1, mode="constant", cval=0.0)
@@ -208,6 +237,11 @@ def _fill_unobserved(lam: np.ndarray) -> np.ndarray:
 
     The nearest earlier observed frame of the same pixel (the next later one
     before the first); 0 if never.
+
+    Returns
+    -------
+    np.ndarray
+        The rates lam with every non-finite voxel filled.
     """
     ok = np.isfinite(lam)
     if ok.all():
@@ -237,15 +271,20 @@ def _variance_factor(
 ) -> np.ndarray:
     """Per-voxel factor (frames a..b-1).
 
-    It gives each voxel the variance ``gain * b * v``.
+    It gives each voxel the variance gain * b * v.
 
     The kernels mix the neighbouring voxels' Poisson fluctuations into a
     voxel, in space and time, so where the rate changes across the kernel
     (next to bright structures, or where the baseline changes within a few
     frames) the variance would follow the neighbours' rates. This scales each
-    voxel by ``sqrt(sum(k^2) lam / (k^2 * lam))`` (1 where the rates are
+    voxel by sqrt(sum(k^2) lam / (k^2 * lam)) (1 where the rates are
     uniform, 0 at a zero rate), with zero rates outside the trial as in the
     draw.
+
+    Returns
+    -------
+    np.ndarray
+        The per-voxel factor for frames a to b - 1, shape (b - a, n_valid).
     """
     n_t = lam.shape[0]
     lo, hi = max(0, a - h), min(n_t, b + h)
@@ -298,8 +337,8 @@ def null_movie(
 
     Returns
     -------
-    ndarray of float32, shape of ``nans``
-        ``(y - baseline) / std``: what the localization sees after its
+    ndarray of float32, shape of nans
+        (y - baseline) / std: what the localization sees after its
         high-pass if the trial held only noise.
     """
     rng = np.random.default_rng(seed)
@@ -351,17 +390,24 @@ def null_movie(
 
 
 def _brightness_bins(lp: np.ndarray, draws: int) -> tuple[np.ndarray, np.ndarray]:
-    """Bins of log brightness, each holding at least ``_MIN_BIN_VALUES`` null values.
+    """Bins of log brightness, each holding at least _MIN_BIN_VALUES null values.
 
     Null values are pixels x draws; the minimum holds when there are that many
     in all.
 
-    Up to ``_N_BINS`` equal-count bins by value, so tied pixels stay
+    Up to _N_BINS equal-count bins by value, so tied pixels stay
     together; a bin left under the minimum (ties collapse edges, or a few
     pixels sit below a tied block) is merged with its smaller neighbour until
     none is. With few values, a bin's 99.5th percentile would be its maximum.
 
     Returns each pixel's bin and the null values per bin.
+
+    Returns
+    -------
+    bins : np.ndarray
+        The bin index of each pixel.
+    counts : np.ndarray
+        The number of null values in each bin.
     """
     n0 = int(np.clip(lp.size * draws // _MIN_BIN_VALUES, 1, _N_BINS))
     edges = np.unique(np.quantile(lp, np.linspace(0, 1, n0 + 1)))
@@ -369,7 +415,15 @@ def _brightness_bins(lp: np.ndarray, draws: int) -> tuple[np.ndarray, np.ndarray
         edges = np.repeat(edges, 2)
 
     def assign(edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Bin of each pixel and values per bin; the top value goes last."""
+        """Bin of each pixel and values per bin; the top value goes last.
+
+        Returns
+        -------
+        b : np.ndarray
+            The bin index of each pixel.
+        counts : np.ndarray
+            The number of null values in each bin.
+        """
         b = np.clip(np.searchsorted(edges, lp, side="right") - 1, 0, None)
         b = np.minimum(b, edges.size - 2)
         return b, np.bincount(b, minlength=edges.size - 1) * draws
@@ -393,6 +447,13 @@ def _calibration_maps(
     Linear in log photons between the bins' centres, constant beyond the outer
     ones. Zero or negative brightness takes the dimmest bin; undefined (NaN)
     the middle one.
+
+    Returns
+    -------
+    m_map : np.ndarray
+        The null centre of each pixel.
+    s_map : np.ndarray
+        The null scale of each pixel.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         lp = np.log(photons)
@@ -420,17 +481,32 @@ def null_calibration(
 ) -> tuple[np.ndarray, dict]:
     """Calibrate a trial's activity image per pixel brightness.
 
-    Runs ``params.null_draws`` null movies (:func:`null_movie`) through the
-    trial's activity score (with the trial's ``sd_u``) and returns
-    ``(act_im - m0) / s0``: ``m0`` and ``s0`` are the null image's centre and
+    Runs params.null_draws null movies (:func:`null_movie`) through the
+    trial's activity score (with the trial's sd_u) and returns
+    (act_im - m0) / s0: m0 and s0 are the null image's centre and
     scale among pixels of similar brightness (12 equal-count bins of the log
     mean photons per frame, fewer if a bin would hold under 500 null values;
     linear in between, constant beyond the outer bins'
-    centres): with ``params.null_scale`` "tail" the median and
-    ``(q99.5 - median) / 2.576``, with "sd" the mean and SD. Also returns
-    the noise model, bin brightness (photons per frame), ``m0``, ``s0``,
-    the null images calibrated the same way (``null_im``, ``(draws, rows,
-    cols)`` float32, NaN outside the valid pixels) and the seconds taken.
+    centres): with params.null_scale "tail" the median and
+    (q99.5 - median) / 2.576, with "sd" the mean and SD. Also returns
+    the noise model, bin brightness (photons per frame), m0, s0,
+    the null images calibrated the same way (null_im, (draws, rows,
+    cols) float32, NaN outside the valid pixels) and the seconds taken.
+
+    Returns
+    -------
+    out : np.ndarray
+        The calibrated activity image (act_im - m0) / s0.
+    info : dict
+        noise, photons (bin brightness), m0, s0, counts (null values in each
+        bin used), draws, null_im and seconds.
+
+    Raises
+    ------
+    NullUnavailable
+        If fewer than 2 imaged pixels can set the scale.
+    ValueError
+        If no brightness bin of the null activity image has a spread.
     """
     from .localization import activity_score
 

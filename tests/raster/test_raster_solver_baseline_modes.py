@@ -2,7 +2,7 @@
 
 These are the variants R0, N0-N3 of the SILo port's baseline test: an external
 baseline held, scaled per pixel, scaled by a shared time course, or corrected
-by ``fitB``.
+by fitB.
 """
 
 from dataclasses import replace
@@ -37,7 +37,13 @@ KEEP = SolverOptions(keep_baseline=True)
 
 
 def _corr(a: np.ndarray, b: np.ndarray) -> float:
-    """Pearson correlation of two traces."""
+    """Pearson correlation of two traces.
+
+    Returns
+    -------
+    float
+        The correlation coefficient of the flattened a and b.
+    """
     return float(np.corrcoef(np.ravel(a), np.ravel(b))[0, 1])
 
 
@@ -46,6 +52,13 @@ def real() -> tuple[Subproblem, SubproblemResult]:
     """Load a real two-source subproblem (activity channel only) and solve it.
 
     Returns it with the default solver's result on it, with its baseline.
+
+    Returns
+    -------
+    sub : Subproblem
+        The real subproblem.
+    result : SubproblemResult
+        The default solver's result on it, with its baseline kept.
     """
     with h5py.File(SUBPROBLEM, "r") as f:
         sub = Subproblem(
@@ -65,12 +78,21 @@ def _synthetic(
 ) -> tuple[Subproblem, np.ndarray, np.ndarray]:
     """Draw a one-source subproblem from a known baseline and events.
 
-    The baseline is a bright stripe times a slow drift (and ``shared``, a
-    time course common to all pixels, if given); the data are ``F``
-    times Poisson counts of mean ``T / F``, with the variance multiplier
-    ``F`` 0.2. Returns the subproblem (with the true
-    baseline times ``scale`` as its external baseline, without the shared
+    The baseline is a bright stripe times a slow drift (and shared, a
+    time course common to all pixels, if given); the data are F
+    times Poisson counts of mean T / F, with the variance multiplier
+    F 0.2. Returns the subproblem (with the true
+    baseline times scale as its external baseline, without the shared
     course), the true baseline and the true events.
+
+    Returns
+    -------
+    sub : Subproblem
+        The subproblem, with the true baseline times scale as its external baseline.
+    b_true : np.ndarray
+        The true baseline (including shared if given).
+    s : np.ndarray
+        The true events.
     """
     rng = np.random.default_rng(seed)
     sel = np.ones((13, 13), bool)
@@ -156,7 +178,13 @@ def test_fixed_mode_holds_the_baseline(real: tuple[Subproblem, SubproblemResult]
 
 
 def _mean_error(b: np.ndarray, truth: np.ndarray) -> float:
-    """Mean absolute error of the pixels' time means, over the truth's mean."""
+    """Mean absolute error of the pixels' time means, over the truth's mean.
+
+    Returns
+    -------
+    float
+        The relative error.
+    """
     return float(np.abs(b.mean(1) - truth.mean(1)).mean() / truth.mean())
 
 
@@ -377,6 +405,11 @@ def _paired_noise(rng: np.random.Generator, q: np.ndarray, true: np.ndarray) -> 
     """Poisson data whose noise neighbouring pixel pairs share (as on resampled frames).
 
     Each pair's pixels are the mean of two draws.
+
+    Returns
+    -------
+    np.ndarray
+        Data of shape (n_px, n_t) with each pixel pair sharing its values.
     """
     n_px, n_t = q.shape
     draws = rng.poisson(q * true[None]).astype(np.float64)

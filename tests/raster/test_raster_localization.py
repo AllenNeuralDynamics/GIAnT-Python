@@ -24,6 +24,18 @@ def _fixture() -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, dict[str, 
     """Read the synthetic trial and GIAnT-MATLAB's results on it.
 
     HDF5 holds MATLAB's (rows, cols, frames) arrays as (frames, cols, rows).
+
+    Returns
+    -------
+    movie : np.ndarray
+        Synthetic movie, transposed to (frames, rows, cols).
+    vf : np.ndarray
+        Variance-factor array, same layout as movie.
+    base : np.ndarray
+        Baseline array, same layout as movie.
+    ref : dict[str, dict[str, Any]]
+        MATLAB results keyed by "movmedian" and "external", each holding act_im,
+        summary and peaks (a dict of seed arrays keyed by threshold 3, 5 and 8).
     """
     with h5py.File(FIXTURE, "r") as f:
         movie = f["movie"][()].transpose(0, 2, 1)
@@ -41,7 +53,13 @@ def _fixture() -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, dict[str, 
 
 
 def _seed_offsets(py: np.ndarray, ml: np.ndarray) -> np.ndarray:
-    """Distance from each MATLAB seed (1-based) to the nearest Python seed."""
+    """Distance from each MATLAB seed (1-based) to the nearest Python seed.
+
+    Returns
+    -------
+    np.ndarray
+        One distance per MATLAB seed, or an empty array when either seed set is empty.
+    """
     if ml.size == 0 or py.size == 0:
         return np.array([])
     d = np.hypot(ml[:, 1:2] - 1 - py[None, :, 1], ml[:, 2:3] - 1 - py[None, :, 2])
@@ -208,7 +226,7 @@ def test_no_floor_with_a_uniform_external_baseline() -> None:
 
 
 def test_no_valid_pixels_keeps_find_peaks_false() -> None:
-    """The early return for a trial without valid pixels honours ``find_peaks``.
+    """The early return for a trial without valid pixels honours find_peaks.
 
     Peaks are None when seeding was not requested.
     """
@@ -223,7 +241,7 @@ def test_no_valid_pixels_keeps_find_peaks_false() -> None:
 def test_pixels_mostly_missing_leave_the_variance_model() -> None:
     """Valid pixels missing more than 40% of frames do not change Vb.
 
-    As MATLAB (``varIM(nanFrac > 0.4) = nan``).
+    As MATLAB (varIM(nanFrac > 0.4) = nan).
     """
     rng = np.random.default_rng(5)
     t = 600

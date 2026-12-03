@@ -29,7 +29,13 @@ Recording = tuple[RasterLayout, np.ndarray]
 
 @pytest.fixture(scope="module")
 def recording(tmp_path_factory: pytest.TempPathFactory) -> Recording:
-    """Layout, data file and true motion of a 6-second recording."""
+    """Layout, data file and true motion of a 6-second recording.
+
+    Returns
+    -------
+    Recording
+        The recording's layout and its true motion.
+    """
     path = tmp_path_factory.mktemp("rec") / "synthetic_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400)
     truth = write_recording(layout, invalid=0.002)
@@ -39,7 +45,15 @@ def recording(tmp_path_factory: pytest.TempPathFactory) -> Recording:
 def frames_reference(
     layout: RasterLayout, samples: np.ndarray, times: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Per-pixel weighted means by the definition (slow loops)."""
+    """Per-pixel weighted means by the definition (slow loops).
+
+    Returns
+    -------
+    num : np.ndarray
+        Weighted sums of the valid samples, (channels, frames, pixels).
+    den : np.ndarray
+        The corresponding sums of the weights, same shape.
+    """
     p, total = layout.lines_per_cycle, layout.total_lines
     pix = np.unique(layout.slot_pixel)
     dt_read = max(3 * dt, p)
@@ -126,7 +140,13 @@ def test_register_trial_recovers_motion(
 
 
 def digests(*paths: str | Path) -> list[str]:
-    """SHA-256 of each file."""
+    """SHA-256 of each file.
+
+    Returns
+    -------
+    list[str]
+        The hex digest of each of `paths`, in order.
+    """
     return [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths]
 
 
@@ -153,13 +173,30 @@ def test_failed_rerun_keeps_the_previous_outputs(
         var_factor: torch.Tensor,
         *rest: object,
     ) -> torch.Tensor:
-        """Write 50 frames, then fail."""
+        """Write 50 frames, then fail.
+
+        Returns
+        -------
+        torch.Tensor
+            The sum of the frame's registered channels, from the original add.
+
+        Raises
+        ------
+        OSError
+            At frame 50.
+        """
         if k == 50:
             raise OSError("disk full")
         return add(self, k, regs, var_factor, *rest)
 
     def fail_at_the_end(*args: object, **kwargs: object) -> NoReturn:
-        """Fail after the movie is complete."""
+        """Fail after the movie is complete.
+
+        Raises
+        ------
+        OSError
+            Always.
+        """
         raise OSError("disk full")
 
     for target, name, fail in (
@@ -191,7 +228,13 @@ def test_interrupted_publish_leaves_no_alignment_file(
     replace = os.replace
 
     def refuse_alignment_file(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
-        """Fail to move the alignment file into place."""
+        """Fail to move the alignment file into place.
+
+        Raises
+        ------
+        PermissionError
+            If the destination is the alignment file.
+        """
         if Path(dst) == adata:
             raise PermissionError("in use")
         replace(src, dst)
@@ -209,9 +252,9 @@ def blank_frames(
     blank: Callable[[np.ndarray], np.ndarray],
     half: Callable[[np.ndarray], np.ndarray] | None = None,
 ) -> None:
-    """Frames formed at times where ``blank(times)`` holds have no samples.
+    """Frames formed at times where blank(times) holds have no samples.
 
-    Where ``half(times)`` holds, the lower half of the raster has none.
+    Where half(times) holds, the lower half of the raster has none.
     """
     from giant_python.registration.frames import FrameFormer
 
@@ -220,7 +263,16 @@ def blank_frames(
     def blanked(
         self: FrameFormer, times: ArrayLike, dt: int, channels: Sequence[int] | None = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Form the frames, with the selected ones emptied."""
+        """Form the frames, with the selected ones emptied.
+
+        Returns
+        -------
+        vals : torch.Tensor
+            The frame values, NaN in the emptied frames (and in the lower half where
+            half(times) holds).
+        fresh : torch.Tensor
+            The per-pixel freshness, zero where emptied.
+        """
         vals, fresh = frames(self, times, dt, channels)
         t = np.asarray(times).ravel()
         lower = self.rows > np.median(self.rows)
@@ -342,8 +394,8 @@ def test_register_trial_keeps_fractional_lines(
 ) -> None:
     """Fractional trial edges set the frame times, as in MATLAB.
 
-    Trial tables of continuous recordings cut trials at ``linspace`` edges;
-    MultiRoiRegistration uses them unrounded: ``ceil(first:dt:last)``.
+    Trial tables of continuous recordings cut trials at linspace edges;
+    MultiRoiRegistration uses them unrounded: ceil(first:dt:last).
     """
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -408,7 +460,13 @@ def test_register_multiroi_updates_trial_table(
 
 
 def one_trial_table(layout: RasterLayout, tmp_path: Path) -> Path:
-    """Write a MATLAB-style trial table with one 3000-line trial."""
+    """Write a MATLAB-style trial table with one 3000-line trial.
+
+    Returns
+    -------
+    Path
+        The trial table file.
+    """
     dat = Path(layout.files[0])
     table = tmp_path / "trial_table.h5"
     save_struct_h5(
@@ -512,7 +570,13 @@ def test_failed_rerun_does_not_name_the_old_outputs(
     before = digests(*files)
 
     def fail(*args: object, **kwargs: object) -> NoReturn:
-        """Fail before anything is published."""
+        """Fail before anything is published.
+
+        Raises
+        ------
+        OSError
+            Always.
+        """
         raise OSError("disk full")
 
     monkeypatch.setattr(multiroi, "register_trial", fail)
@@ -652,13 +716,25 @@ def test_trial_table_update_keeps_other_entries(
     write = register.write_matlab_value
 
     def fail_on_align_params(grp: h5py.Group, key: str, value: dict | ArrayLike) -> None:
-        """Fail while writing the last field."""
+        """Fail while writing the last field.
+
+        Raises
+        ------
+        OSError
+            If key starts with align_params.
+        """
         if key.startswith("align_params"):
             raise OSError("disk full")
         write(grp, key, value)
 
     def entries() -> set[str]:
-        """Every entry under motion_correction."""
+        """Every entry under motion_correction.
+
+        Returns
+        -------
+        set[str]
+            The names of all groups and datasets under motion_correction in the table.
+        """
         names = []
         with h5py.File(table) as f:
             f["motion_correction"].visit(names.append)
@@ -831,7 +907,13 @@ def test_cycle_split_names() -> None:
 
 
 def split_recording(layout: RasterLayout, k: int, tmp_path: Path) -> RasterLayout:
-    """Write the recording as two files, split before cycle ``k``."""
+    """Write the recording as two files, split before cycle k.
+
+    Returns
+    -------
+    RasterLayout
+        `layout` with its files replaced by the two split files.
+    """
     raw = np.fromfile(layout.files[0], dtype=np.int16)
     head = raw[:HEADER_WORDS]
     body = raw[HEADER_WORDS:].reshape(layout.num_cycles, -1)

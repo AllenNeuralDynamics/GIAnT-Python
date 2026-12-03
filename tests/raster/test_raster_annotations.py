@@ -34,7 +34,13 @@ def _matlab(f: h5py.File, path: str, value: np.ndarray) -> None:
 
 
 def write_annotations(path: Path, zero_indexed: bool | None = True) -> list[np.ndarray]:
-    """Write a file with two paths in MATLAB's layout and return the masks."""
+    """Write a file with two paths in MATLAB's layout and return the masks.
+
+    Returns
+    -------
+    list[np.ndarray]
+        The boolean ROI masks written to the first path, in ROI order.
+    """
     masks = []
     with h5py.File(path, "w") as f:
         _matlab(f, "row_major", np.uint8([[0]]))

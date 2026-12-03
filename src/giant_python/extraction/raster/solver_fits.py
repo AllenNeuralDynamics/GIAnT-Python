@@ -1,12 +1,12 @@
 """The iterative fits of SiLo's subproblem solver, on one loss, in torch.
 
-GIAnT-MATLAB's ``extractSources`` fits the activity (``fitS``), the
-footprints (``objfun_Hs``) and the debias refit on one loss,
+GIAnT-MATLAB's extractSources fits the activity (fitS), the
+footprints (objfun_Hs) and the debias refit on one loss,
 
     sum((Z - T)^2 / (F (T + 1))),    T = H (S * k) + B,
 
 the squared residual over a variance that follows the model (or, in the
-debias refit, a variance held at ``F s0``). :func:`variance_loss` is that
+debias refit, a variance held at F s0). :func:`variance_loss` is that
 loss with its first and second derivatives in T; the activity and the
 footprint problems put their own linear maps around it, and
 :func:`projected_newton` minimizes either within bounds.
@@ -44,16 +44,16 @@ def variance_loss(
     w : Tensor of the same shape
         Weights 1 / F (the freshness); 0 for padding.
     s0 : Tensor of the same shape, optional
-        If given, the variance term ``T + 1`` is held at ``s0``.
+        If given, the variance term T + 1 is held at s0.
     order : {0, 1, 2}
         Highest derivative to return.
 
     Returns
     -------
     f : Tensor of shape (batch,)
-        ``sum(w (z - t)^2 / (t + 1))``, summed in float64.
+        sum(w (z - t)^2 / (t + 1)), summed in float64.
     g, c : Tensor or None
-        First and second derivative of each sample's term in ``t``.
+        First and second derivative of each sample's term in t.
     """
     e = z - t
     if s0 is None:
@@ -75,15 +75,27 @@ def variance_loss(
 
 
 def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool) -> torch.Tensor:
-    """``sum_d a^d x[t - d]`` over d < taps (``x[t + d]`` if not back).
+    """sum_d a^d x[t - d] over d < taps (x[t + d] if not back).
 
     By doubling: the sum over 2m taps is the sum over m plus a^m times
     itself shifted by m, so a kernel of n taps costs about 2 log2(n)
     shifted additions instead of n.
+
+    Returns
+    -------
+    torch.Tensor
+        The geometric sum, same shape as x.
     """
 
     def shifted_add(y: torch.Tensor, z: torch.Tensor, m: int, c: float) -> torch.Tensor:
-        """Y + c * (z shifted by m frames, zero-filled)."""
+        """Y + c * (z shifted by m frames, zero-filled).
+
+        Returns
+        -------
+        torch.Tensor
+            y plus c times z shifted by m frames; y itself if m is at
+            least the number of frames.
+        """
         if m >= y.shape[-1]:
             return y
         if y.requires_grad or z.requires_grad:
@@ -111,17 +123,23 @@ def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool) -> torch.Te
 
 
 class TimeKernel:
-    """MATLAB ``convn(x, k, 'same')`` along the last axis, and its adjoint.
+    """MATLAB convn(x, k, 'same') along the last axis, and its adjoint.
 
-    ``k`` has an odd length, as the solver's kernels do. Only its nonzero
+    k has an odd length, as the solver's kernels do. Only its nonzero
     stretch is applied (the kernels are causal: their first half is zero).
-    A causal exponential (``gain * decay^d`` from the centre on, as
-    ``setParamsExtractTrial`` builds them) is applied by shifted
-    additions (:func:`_geometric_sum`), other kernels by ``conv1d``.
+    A causal exponential (gain * decay^d from the centre on, as
+    setParamsExtractTrial builds them) is applied by shifted
+    additions (:func:`_geometric_sum`), other kernels by conv1d.
     """
 
     def __init__(self, k: torch.Tensor) -> None:
-        """Find the kernel's nonzero stretch and whether it is exponential."""
+        """Find the kernel's nonzero stretch and whether it is exponential.
+
+        Raises
+        ------
+        ValueError
+            If the kernel's length is even.
+        """
         k = k.flatten()
         if k.numel() % 2 != 1:
             raise ValueError("the kernel must have an odd length")
@@ -145,7 +163,13 @@ class TimeKernel:
                 self.decay = a
 
     def conv(self, x: torch.Tensor) -> torch.Tensor:
-        """``convn(x, k, 'same')`` along the last axis."""
+        """convn(x, k, 'same') along the last axis.
+
+        Returns
+        -------
+        torch.Tensor
+            The convolution of x with the kernel, same shape as x.
+        """
         if self.decay is not None:
             y = _geometric_sum(x, self.decay, self.lag + 1, True)
             return self.gain * y
@@ -153,7 +177,13 @@ class TimeKernel:
         return y.reshape(x.shape)
 
     def conv_adj(self, x: torch.Tensor) -> torch.Tensor:
-        """``convn(x, flip(k), 'same')``: the adjoint of :meth:`conv`."""
+        """convn(x, flip(k), 'same'): the adjoint of :meth:`conv`.
+
+        Returns
+        -------
+        torch.Tensor
+            The adjoint convolution of x, same shape as x.
+        """
         if self.decay is not None:
             y = _geometric_sum(x, self.decay, self.lag + 1, False)
             return self.gain * y
@@ -166,6 +196,13 @@ def _overlap_pairs(o: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
     Pairs whose overlap is above 1e-12 of the geometric mean of their own
     (in any batch member), and every (j, j).
+
+    Returns
+    -------
+    jj : torch.Tensor
+        First (row) index j of each kept pair.
+    ll : torch.Tensor
+        Second (column) index l of each kept pair, with j <= l.
     """
     d = torch.sqrt(torch.diagonal(o, dim1=-2, dim2=-1))
     keep = (o > 1e-12 * d[:, :, None] * d[:, None, :]).any(0)
@@ -185,7 +222,13 @@ class _PairSum:
         self.self_idx = torch.nonzero(jj == ll).flatten()
 
     def apply(self, m: torch.Tensor, x: torch.Tensor, dim: int = -1) -> torch.Tensor:
-        """``m`` holds the pairs along ``dim``, ``x`` the sources."""
+        """``m`` holds the pairs along dim, x the sources.
+
+        Returns
+        -------
+        torch.Tensor
+            The sums y_j = sum_l M_jl x_l, same shape as x.
+        """
         y = torch.zeros_like(x)
         y.index_add_(dim, self.jj, m * x.index_select(dim, self.ll))
         if self.off.numel():
@@ -200,9 +243,9 @@ class _PairSum:
 class ActivityProblem:
     """The activity fit: events S given footprints H and baseline B.
 
-    Minimizes ``sum(w (Z - T)^2 / (T + 1)) + lam sum(S)`` with
-    ``T = H (S * k) + B`` (MATLAB's ``fitS``); with ``s0`` the variance
-    term is held at ``s0`` (the debias refit).
+    Minimizes sum(w (Z - T)^2 / (T + 1)) + lam sum(S) with
+    T = H (S * k) + B (MATLAB's fitS); with s0 the variance
+    term is held at s0 (the debias refit).
 
     Parameters
     ----------
@@ -243,16 +286,36 @@ class ActivityProblem:
         self._tail = None
 
     def model(self, s: torch.Tensor) -> torch.Tensor:
-        """T = H (S * k) + B."""
+        """T = H (S * k) + B.
+
+        Returns
+        -------
+        torch.Tensor
+            The model T for the events s, shaped like the data.
+        """
         return self.h @ self.kernel.conv(s) + self.b
 
     def value(self, s: torch.Tensor) -> torch.Tensor:
-        """Return the loss at S, per batch member."""
+        """Return the loss at S, per batch member.
+
+        Returns
+        -------
+        torch.Tensor
+            Loss of shape (batch,), including the L1 penalty on s.
+        """
         f, _, _ = variance_loss(self.z, self.model(s), self.w, self.s0, 0)
         return f + self.lam * s.sum((-2, -1), dtype=torch.float64)
 
     def value_grad(self, s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Loss and gradient at S; keeps the curvature for the products."""
+        """Loss and gradient at S; keeps the curvature for the products.
+
+        Returns
+        -------
+        f : torch.Tensor
+            Loss of shape (batch,), including the L1 penalty on s.
+        grad : torch.Tensor
+            Gradient of the loss in s, in S's layout.
+        """
         fixed_q = self.s0 is not None and self.q is not None
         f, g, c = variance_loss(self.z, self.model(s), self.w, self.s0, 1 if fixed_q else 2)
         if not fixed_q:
@@ -263,21 +326,39 @@ class ActivityProblem:
         return f + self.lam * s.sum((-2, -1), dtype=torch.float64), grad
 
     def hess_mult(self, v: torch.Tensor) -> torch.Tensor:
-        """Hessian product at the point of the last :meth:`value_grad`."""
+        """Hessian product at the point of the last :meth:`value_grad`.
+
+        Returns
+        -------
+        torch.Tensor
+            The Hessian times v, in S's layout.
+        """
         y = self.pairs.apply(self.q, self.kernel.conv(v), dim=1)
         return self.kernel.conv_adj(y)
 
     def hess_diag(self) -> torch.Tensor:
-        """Return the Hessian's diagonal, in S's layout."""
+        """Return the Hessian's diagonal, in S's layout.
+
+        Returns
+        -------
+        torch.Tensor
+            The diagonal of the Hessian in s.
+        """
         return self.kernel_sq.conv_adj(self.q[:, self.pairs.self_idx])
 
     def _tail_curvature(self) -> torch.Tensor:
         """Each source's curvature summed over the decay that follows.
 
-        ``sum_v m[v] decay^(2 (v - u))`` over v >= u, for every frame u,
+        sum_v m[v] decay^(2 (v - u)) over v >= u, for every frame u,
         with m the curvature of the source's own activity; from a
         cumulative sum in the log domain, which neither overflows nor
         cancels.
+
+        Returns
+        -------
+        torch.Tensor
+            The curvature tail per source and frame (float64), with a zero column appended
+            after the last frame; cached after the first call.
         """
         if self._tail is None:
             m = self.q[:, self.pairs.self_idx]
@@ -308,6 +389,12 @@ class ActivityProblem:
         passes over the frames. It is exact for one source up to the
         kernel's truncation; the coupling between sources is left to the
         conjugate gradients. Other kernels get the Hessian's diagonal.
+
+        Returns
+        -------
+        Callable[[torch.Tensor], torch.Tensor]
+            Function mapping a residual to the approximate inverse Hessian applied to it,
+            nonzero only on the free events.
         """
         fm = free.to(diag.dtype)
         a = self.kernel.decay
@@ -333,7 +420,13 @@ class ActivityProblem:
         scale = scale.to(diag.dtype)
 
         def apply(r: torch.Tensor) -> torch.Tensor:
-            """D M^-1 D^T on the free events."""
+            """D M^-1 D^T on the free events.
+
+            Returns
+            -------
+            torch.Tensor
+                D M^-1 D^T applied to r, zero off the free events.
+            """
             u = (r - cn * r.gather(-1, nxt)) * scale
             return fm * (u - cp * u.gather(-1, prv))
 
@@ -343,10 +436,10 @@ class ActivityProblem:
 class FootprintProblem:
     """The footprint fit: super-resolved footprints Hs given the activity.
 
-    Minimizes ``sum(w (Z - T)^2 / (T + 1))`` with ``T = (G Hs) X + B``,
+    Minimizes sum(w (Z - T)^2 / (T + 1)) with T = (G Hs) X + B,
     where G applies the footprint filter on the selected pixels (MATLAB's
-    ``objfun_Hs`` and ``hessmult_Hs``); with ``s0`` the variance term is
-    held at ``s0``.
+    objfun_Hs and hessmult_Hs); with s0 the variance term is
+    held at s0.
 
     Parameters
     ----------
@@ -383,16 +476,36 @@ class FootprintProblem:
         self.p = None
 
     def footprints(self, hs: torch.Tensor) -> torch.Tensor:
-        """H = G Hs."""
+        """H = G Hs.
+
+        Returns
+        -------
+        torch.Tensor
+            The footprints G Hs on the selected pixels.
+        """
         return self.g @ hs
 
     def value(self, hs: torch.Tensor) -> torch.Tensor:
-        """Return the loss at Hs, per batch member."""
+        """Return the loss at Hs, per batch member.
+
+        Returns
+        -------
+        torch.Tensor
+            Loss of shape (batch,).
+        """
         t = (self.g @ hs) @ self.x + self.b
         return variance_loss(self.z, t, self.w, self.s0, 0)[0]
 
     def value_grad(self, hs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Loss and gradient at Hs; keeps the curvature for the products."""
+        """Loss and gradient at Hs; keeps the curvature for the products.
+
+        Returns
+        -------
+        f : torch.Tensor
+            Loss of shape (batch,).
+        grad : torch.Tensor
+            Gradient of the loss in hs, in Hs's layout.
+        """
         t = (self.g @ hs) @ self.x + self.b
         f, g, c = variance_loss(self.z, t, self.w, self.s0, 2)
         # curvature summed over frames: pixels x source pairs
@@ -400,17 +513,36 @@ class FootprintProblem:
         return f, self.gt @ (g @ self.xt)
 
     def hess_mult(self, v: torch.Tensor) -> torch.Tensor:
-        """Hessian product at the point of the last :meth:`value_grad`."""
+        """Hessian product at the point of the last :meth:`value_grad`.
+
+        Returns
+        -------
+        torch.Tensor
+            The Hessian times v, in Hs's layout.
+        """
         return self.gt @ self.pairs.apply(self.p, self.g @ v)
 
     def hess_diag(self) -> torch.Tensor:
-        """Return the Hessian's diagonal, in Hs's layout."""
+        """Return the Hessian's diagonal, in Hs's layout.
+
+        Returns
+        -------
+        torch.Tensor
+            The diagonal of the Hessian in hs.
+        """
         return self.g2t @ self.p[:, :, self.pairs.self_idx]
 
     def preconditioner(
         self, free: torch.Tensor, diag: torch.Tensor
     ) -> Callable[[torch.Tensor], torch.Tensor]:
-        """Build the inverse of the Hessian's diagonal on the free entries."""
+        """Build the inverse of the Hessian's diagonal on the free entries.
+
+        Returns
+        -------
+        Callable[[torch.Tensor], torch.Tensor]
+            Function mapping a residual to its product with the inverse diagonal, nonzero
+            only on the free entries.
+        """
         minv = free.to(diag.dtype) / diag
         return lambda r: minv * r
 
@@ -451,17 +583,35 @@ class FitInfo:
 
 
 def _dot(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-    """Inner product of each batch member, in float64."""
+    """Inner product of each batch member, in float64.
+
+    Returns
+    -------
+    torch.Tensor
+        Inner products of shape (batch,), in float64.
+    """
     return (a * b).flatten(1).sum(1, dtype=torch.float64)
 
 
 def _per_member(v: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
-    """Reshape a per-member vector to broadcast against ``like``."""
+    """Reshape a per-member vector to broadcast against like.
+
+    Returns
+    -------
+    torch.Tensor
+        v reshaped to (batch, 1, ..., 1), with as many dimensions as like.
+    """
     return v.reshape(-1, *([1] * (like.dim() - 1)))
 
 
 def _scale(s: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
-    """Each batch member of ``a`` times its own scalar."""
+    """Each batch member of a times its own scalar.
+
+    Returns
+    -------
+    torch.Tensor
+        a with each batch member multiplied by its entry of s.
+    """
     return _per_member(s.to(a.dtype), a) * a
 
 
@@ -472,7 +622,15 @@ def _pcg(
     tol: torch.Tensor,
     max_iter: int,
 ) -> tuple[torch.Tensor, int]:
-    """Preconditioned conjugate gradients for a batch of systems."""
+    """Preconditioned conjugate gradients for a batch of systems.
+
+    Returns
+    -------
+    x : torch.Tensor
+        The approximate solution, shaped like rhs.
+    n : int
+        Number of iterations run.
+    """
     x = torch.zeros_like(rhs)
     r = rhs.clone()
     zv = precond(r)
@@ -515,11 +673,24 @@ def _arc_search(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int]:
     """Backtracking search on the model along a projected step.
 
-    From the step ``d`` (model value ``q``, ``hd`` = H d), tries
-    ``clamp(d + t delta)`` for the members in ``search``, halving ``t``
-    until the model decreases enough. Returns the new ``d``, ``hd``,
-    ``q``, the unprojected step taken, the step lengths and the number
-    of Hessian products used.
+    From the step d (model value q, hd = H d), tries
+    clamp(d + t delta) for the members in search, halving t
+    until the model decreases enough.
+
+    Returns
+    -------
+    d : torch.Tensor
+        The new step.
+    hd : torch.Tensor
+        H d for the new step.
+    q : torch.Tensor
+        The model value at the new step, per member.
+    raw : torch.Tensor
+        The unprojected step taken.
+    t : torch.Tensor
+        The step lengths.
+    n_prod : int
+        Number of Hessian products used.
     """
     grad_q = g + hd
     d_old, raw = d, d
@@ -556,7 +727,7 @@ def _model_step(
 ) -> tuple[torch.Tensor, torch.Tensor, int]:
     """Compute a step that lowers the quadratic model within the bounds.
 
-    Minimizes ``q(d) = g.d + d.Hd / 2`` over ``lo <= d <= hi``
+    Minimizes q(d) = g.d + d.Hd / 2 over lo <= d <= hi
     approximately, as trust-region Newton methods for bound constraints
     do: a projected, diagonally scaled gradient step picks the variables
     that no bound holds; then conjugate gradients on those, a backtracking
@@ -564,8 +735,14 @@ def _model_step(
     reached a bound held there, until none does. Each search starts from
     twice the step length that the round before accepted.
 
-    Returns the step, the model's value there (per member) and the
-    number of Hessian products.
+    Returns
+    -------
+    d : torch.Tensor
+        The step.
+    q : torch.Tensor
+        The model's value at the step, per member.
+    n_prod : int
+        Number of Hessian products.
     """
     zero = torch.zeros_like(g)
     q = torch.zeros(g.shape[0], dtype=torch.float64, device=g.device)
@@ -633,13 +810,13 @@ def projected_newton(  # noqa: C901
     Parameters
     ----------
     problem : object
-        With ``value(x)``, ``value_grad(x)`` (which keeps the curvature),
-        ``hess_mult(v)``, ``hess_diag()`` and ``preconditioner(free,
-        diag)``; values are per batch member.
+        With value(x), value_grad(x) (which keeps the curvature),
+        hess_mult(v), hess_diag() and preconditioner(free,
+        diag); values are per batch member.
     x0 : Tensor of shape (batch, ...)
         Start; it is projected into the bounds.
     lb, ub : Tensor or float
-        Bounds, broadcastable to ``x0``. Variables with ``lb == ub`` stay
+        Bounds, broadcastable to x0. Variables with lb == ub stay
         there.
     max_iter : int
         Cap on the Newton iterations.
@@ -758,7 +935,7 @@ def fit_activity(
     free: torch.Tensor | None = None,
     **options: float | bool | None,
 ) -> tuple[torch.Tensor, FitInfo]:
-    """Fit the events S >= 0 (MATLAB's ``fitS``), to convergence.
+    """Fit the events S >= 0 (MATLAB's fitS), to convergence.
 
     Parameters
     ----------
@@ -778,6 +955,13 @@ def fit_activity(
         Entries of S to fit; the others are held at 0.
     **options
         Passed to :func:`projected_newton`.
+
+    Returns
+    -------
+    s : Tensor
+        The fitted events, of shape (batch, sources, frames).
+    info : FitInfo
+        How the fit ended, per batch member.
     """
     problem = ActivityProblem(z, h, b, k, w, lam, s0)
     ub = torch.full_like(s_start, float("inf"))
@@ -801,7 +985,7 @@ def fit_footprints(
 ) -> tuple[torch.Tensor, FitInfo]:
     """Fit the super-resolved footprints Hs >= 0 on their support.
 
-    MATLAB's footprint fit (``objfun_Hs``), to convergence.
+    MATLAB's footprint fit (objfun_Hs), to convergence.
 
     Parameters
     ----------
@@ -818,6 +1002,13 @@ def fit_footprints(
         Fixed variance term (see :class:`FootprintProblem`).
     **options
         Passed to :func:`projected_newton`.
+
+    Returns
+    -------
+    hs : Tensor
+        The fitted footprints, of shape (batch, pixels, sources).
+    info : FitInfo
+        How the fit ended, per batch member.
     """
     problem = FootprintProblem(z, x, b, g, w, valid, s0)
     ub = torch.where(

@@ -1,4 +1,4 @@
-"""``ExperimentSummary.from_h5`` / ``to_h5`` on raster SILo's and BandSILo's summaries.
+"""ExperimentSummary.from_h5 / to_h5 on raster SILo's and BandSILo's summaries.
 
 Raster SILo's experiment summary is column-major (GIAnT-MATLAB's layout);
 BandSILo's schema is also covered.
@@ -46,7 +46,13 @@ TOTAL = sum(FRAMES.values())
 
 
 def _children(a: object, b: object, where: str) -> list[tuple[object, object, str]]:
-    """Pairs of the members of two containers (dataclass, dict, list)."""
+    """Pairs of the members of two containers (dataclass, dict, list).
+
+    Returns
+    -------
+    list[tuple[object, object, str]]
+        One (member of a, member of b, location) triple per member.
+    """
     if dataclasses.is_dataclass(a):
         assert type(a) is type(b), where
         return [
@@ -131,7 +137,13 @@ def test_paths_without_sources_rois_or_depth(tmp_path: Path) -> None:
     n_px = plan.n_pixels
 
     def result(keep: list[bool]) -> PathResult:
-        """One path of the plan, with the kinetics' keep."""
+        """One path of the plan, with the kinetics' keep.
+
+        Returns
+        -------
+        PathResult
+            The path's result, with a kinetics test whose keep is keep.
+        """
         r = PathResult(
             plan=plan,
             trials=[None, outcome(1, n_px), outcome(2, n_px)],
@@ -266,7 +278,13 @@ def test_raster_round_trip(
 
 
 def _band_summary() -> ExperimentSummary:
-    """Build a BandSILo-like model: every band field, no raster field."""
+    """Build a BandSILo-like model: every band field, no raster field.
+
+    Returns
+    -------
+    ExperimentSummary
+        A summary of one path with two sources and random values.
+    """
     rng = np.random.default_rng(9)
     n, frames, ch = 2, 12, 2
     sources = [

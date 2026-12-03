@@ -31,19 +31,24 @@ def annotate_rois(
     params : BandSiloParams, dict or None
         Scientific configuration only.
     microscope : str
-        Currently only ``'slap2'`` is supported.
+        Currently only 'slap2' is supported.
     scan_mode : str or None
-        Same routing policy as ``extract_sources``.
+        Same routing policy as extract_sources.
     execution : ExecutionOptions, dict or None
         Run policy, including logging.
     annotations : AnnotationOptions, dict or None
         ROI inclusion and GUI policy. Calling this explicit annotation
-        step enables ROI handling for this call even if ``enabled=False``.
+        step enables ROI handling for this call even if enabled=False.
 
     Returns
     -------
     str
         Path to the written or existing annotation file.
+
+    Raises
+    ------
+    ValueError
+        If input is None.
     """
     _require_band_mode(microscope, scan_mode)
     if input is None:

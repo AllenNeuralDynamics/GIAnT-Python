@@ -214,7 +214,13 @@ def test_localization_file_keeps_half_images(tmp_path: Path) -> None:
 
 
 def _bent_warp(n_trials: int = 2, shape: tuple[int, int] = (40, 50)) -> TrialWarp:
-    """Build an affine map with a bent field on top, per trial."""
+    """Build an affine map with a bent field on top, per trial.
+
+    Returns
+    -------
+    TrialWarp
+        The per-trial affine maps, with the displacements of six random nodes.
+    """
     rng = np.random.default_rng(1)
     nodes = rng.uniform([5, 5], [shape[0] - 5, shape[1] - 5], (6, 2))
     affine = np.zeros((n_trials, 2, 3))

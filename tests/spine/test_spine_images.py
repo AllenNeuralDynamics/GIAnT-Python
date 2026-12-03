@@ -43,7 +43,7 @@ def test_kept_frames_drops_motion_discards() -> None:
 
 
 def _baseline_file(path: Path, frames: np.ndarray) -> None:
-    """Write ``frames`` ``(frame, rows, cols)`` as a baseline file."""
+    """Write frames (frame, rows, cols) as a baseline file."""
     with h5py.File(path, "w") as f:
         f["baseline"] = np.transpose(frames, (0, 2, 1)).astype(np.float32)
 

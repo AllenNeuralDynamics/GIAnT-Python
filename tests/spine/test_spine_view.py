@@ -33,7 +33,13 @@ from . import synthetic as syn
 
 @pytest.fixture
 def product(tmp_path: Path) -> str:
-    """Make a synthetic session's spine summary (with network images)."""
+    """Make a synthetic session's spine summary (with network images).
+
+    Returns
+    -------
+    str
+        Path of the spine summary file.
+    """
     s = syn.make_session(tmp_path)
     rep = make_spine_summary(
         s["run"],
@@ -187,7 +193,13 @@ def test_product_is_read_again_when_it_changes(product: str, tmp_path: Path) -> 
 
 
 def _get(url: str) -> dict | np.ndarray:
-    """GET and decode JSON or float32."""
+    """GET and decode JSON or float32.
+
+    Returns
+    -------
+    dict or np.ndarray
+        The parsed JSON for a JSON response, else the float32 array shaped by X-Shape.
+    """
     with urllib.request.urlopen(url) as r:
         body = r.read()
         if r.headers.get("Content-Type") == "application/json":
@@ -234,7 +246,13 @@ def test_server_answers_the_api(product: str, tmp_path: Path) -> None:
 
 
 def _static(page: str) -> dict:
-    """Extract the data embedded in an exported page."""
+    """Extract the data embedded in an exported page.
+
+    Returns
+    -------
+    dict
+        The page's decoded static data.
+    """
     m = re.search(
         r'<script id="spine-static" type="application/octet-stream">'
         r"([^<]*)</script>",
@@ -244,7 +262,13 @@ def _static(page: str) -> dict:
 
 
 def _unpack(e: dict) -> np.ndarray:
-    """Decode an embedded array (as the page's ``unpack``)."""
+    """Decode an embedded array (as the page's unpack).
+
+    Returns
+    -------
+    np.ndarray
+        The decoded layers (NaN where the code is 255), shaped as e["shape"].
+    """
     parts = []
     for layer in e["layers"]:
         q = np.frombuffer(base64.b64decode(layer["b64"]), np.uint8)
@@ -632,7 +656,13 @@ def test_cache_makes_a_value_once_for_concurrent_requests() -> None:
     calls = []
 
     def make() -> str:
-        """Make a slow value."""
+        """Make a slow value.
+
+        Returns
+        -------
+        str
+            The value, "v".
+        """
         calls.append(1)
         _t.sleep(0.2)
         return "v"
@@ -677,7 +707,13 @@ def test_cache_lock_stays_while_requests_wait() -> None:
     peak = []
 
     def make() -> np.ndarray:
-        """Make a slow value that records how many are being made at once."""
+        """Make a slow value that records how many are being made at once.
+
+        Returns
+        -------
+        np.ndarray
+            A zero array of 10 values.
+        """
         running.append(1)
         peak.append(len(running))
         _t.sleep(0.05)

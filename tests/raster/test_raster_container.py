@@ -30,6 +30,19 @@ def make_trial(
 
     Returns the trial, the sources and each subproblem's pixels and
     sources: the two blobs' subproblems share the pixels of column 7.
+
+    Returns
+    -------
+    trial : TrialData
+        The trial.
+    sources_rc : np.ndarray
+        (3, 2) row/column positions of the sources.
+    pixels : list of np.ndarray
+        Each subproblem's pixels, as indices into the trial's selected pixels.
+    sources : list of np.ndarray
+        Each subproblem's source indices.
+    sel : np.ndarray
+        Boolean mask of the selected pixels in the consensus frame.
     """
     rng = np.random.default_rng(seed)
     sel = np.zeros(SHAPE, dtype=bool)
@@ -246,9 +259,7 @@ def test_empty_grouping_and_foreign_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("compression", ["lzf", None])
-def test_trial_without_selected_pixels_round_trips(
-    tmp_path: Path, compression: str | None
-) -> None:
+def test_trial_without_selected_pixels_round_trips(tmp_path: Path, compression: str | None) -> None:
     """A path without sources has no selected pixels.
 
     Its container holds the frames and traces, and empty data.
@@ -300,7 +311,13 @@ def test_interrupted_write_leaves_the_old_container(
     from giant_python.extraction.raster import container
 
     def fail(*args: object, **kwargs: object) -> NoReturn:
-        """Stand in for a failure late in the write."""
+        """Stand in for a failure late in the write.
+
+        Raises
+        ------
+        OSError
+            Always, to simulate a full disk.
+        """
         raise OSError("disk full")
 
     monkeypatch.setattr(container, "_reserve_baseline", fail)

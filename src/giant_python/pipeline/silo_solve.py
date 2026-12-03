@@ -23,7 +23,7 @@ Job file (JSON)::
                 "work": 1.2e9}, ...],
      "work": 5.0e9, "estimated_seconds": 4000.0}
 
-``span`` is ``[first, stop)`` in the container's subproblem order; names
+span is [first, stop) in the container's subproblem order; names
 are relative to the containers' and results' folders given at run time.
 """
 
@@ -63,7 +63,7 @@ SECONDS_PER_WORK = 8e-7
 """Estimated solve time per unit of :func:`subproblem_work` for one solver
 process of 4 threads on the CPU (780125 on a 16-core Threadripper: about
 120 s per trial-path of 5.9e8 work with 4 such processes, the trial loader
-running beside them). A job's ``estimated_seconds`` is for one such
+running beside them). A job's estimated_seconds is for one such
 process; P processes take about 1/P of it. A guide for shard sizes only."""
 
 
@@ -72,6 +72,11 @@ def subproblem_work(n_pixels: npt.ArrayLike, n_sources: npt.ArrayLike, n_frames:
 
     The fits' arrays are pixels x frames, and the footprint and activity
     fits grow with the sources.
+
+    Returns
+    -------
+    np.ndarray
+        Estimated work per subproblem (broadcast of n_pixels and n_sources), as float64.
     """
     return (
         np.asarray(n_pixels, np.float64)
@@ -83,10 +88,15 @@ def subproblem_work(n_pixels: npt.ArrayLike, n_sources: npt.ArrayLike, n_frames:
 def effective_batch(options: SolverOptions) -> Optional[float]:
     """Return the batch size the solver uses.
 
-    That is ``batch_bytes``, or on a GPU its default of 2e8
-    (``solve_subproblems``); None (one subproblem at a time) on the CPU.
+    That is batch_bytes, or on a GPU its default of 2e8
+    (solve_subproblems); None (one subproblem at a time) on the CPU.
     Subproblems are batched exactly when this is not None, whatever the number
     of processes.
+
+    Returns
+    -------
+    float or None
+        The batch size in bytes, or None when subproblems are solved one at a time.
     """
     if options.batch_bytes is not None:
         return float(options.batch_bytes)
@@ -94,7 +104,14 @@ def effective_batch(options: SolverOptions) -> Optional[float]:
 
 
 def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
-    """Collect what a results file depends on besides its container and range."""
+    """Collect what a results file depends on besides its container and range.
+
+    Returns
+    -------
+    dict
+        The stage, the solve-stage settings and the solver options (device,
+        dtype, effective batch bytes, iteration limits and tolerances).
+    """
     return {
         "stage": "solve",
         "settings": params.stage_settings("solve"),
@@ -114,7 +131,12 @@ def solve_settings(params: SiloParams, options: SolverOptions) -> str:
     """Hash of how subproblems are solved.
 
     The same for every results file of one run; recorded as
-    ``solve_settings``.
+    solve_settings.
+
+    Returns
+    -------
+    str
+        The settings hash.
     """
     return stage_hash(_solve_record(params, options))
 
@@ -125,6 +147,11 @@ def solve_hash(
     """Hash the settings of a results file.
 
     How, which container, which subproblems.
+
+    Returns
+    -------
+    str
+        The hash over the solve record, container_hash and span.
     """
     return stage_hash({
         **_solve_record(params, options),
@@ -137,7 +164,12 @@ def with_f0_frames(subs: list, discard: npt.ArrayLike, params: SiloParams) -> li
     """Give a trial's subproblems the frames their F0 images average.
 
     See :func:`~giant_python.extraction.raster.solver_setup.f0_image_frames`;
-    only when the run makes F0 images (``params.f0_im_trim_s``).
+    only when the run makes F0 images (params.f0_im_trim_s).
+
+    Returns
+    -------
+    list
+        subs, with f0_frames set on each subproblem when F0 images are made.
     """
     from ..extraction.raster.solver_setup import f0_image_frames
 
@@ -150,7 +182,13 @@ def with_f0_frames(subs: list, discard: npt.ArrayLike, params: SiloParams) -> li
 
 
 def _solve_one(sub: Subproblem, params: SolverParams, options: SolverOptions) -> SubproblemResult:
-    """Solve one subproblem (a pool task)."""
+    """Solve one subproblem (a pool task).
+
+    Returns
+    -------
+    SubproblemResult
+        The solved subproblem.
+    """
     from ..extraction.raster.solver import solve_subproblem
 
     return solve_subproblem(sub, params, options)
@@ -168,6 +206,11 @@ def solve_subproblem_list(
     they are solved together here, with or without a pool, so the results
     do not depend on the number of processes. Larger subproblems are
     submitted first.
+
+    Returns
+    -------
+    list
+        One result per subproblem, in input order (empty when there are none).
     """
     from ..extraction.raster.solver import solve_subproblems
 
@@ -186,7 +229,12 @@ def solve_subproblem_list(
 def solve_science(params: SiloParams) -> str:
     """Hash of the scientific solve settings alone.
 
-    Recorded as ``solve_science``; the collect stage checks it against its own.
+    Recorded as solve_science; the collect stage checks it against its own.
+
+    Returns
+    -------
+    str
+        The settings hash.
     """
     return stage_hash({"solve": params.stage_settings("solve")})
 
@@ -205,11 +253,18 @@ def results_attrs(
     """Attributes of a results file.
 
     Besides the settings hash and the container's identity it records
-    ``solve_settings`` (:func:`solve_settings`), ``solve_science``
-    (:func:`solve_science`) and ``plan_hash`` (the plan the container was
+    solve_settings (:func:`solve_settings`), solve_science
+    (:func:`solve_science`) and plan_hash (the plan the container was
     made from), which the collect stage checks, and, when the solver used
-    the container's network baseline (a ``baseline_mode`` other than
-    'fit'), ``network_baseline`` (JSON: its identity).
+    the container's network baseline (a baseline_mode other than
+    'fit'), network_baseline (JSON: its identity).
+
+    Returns
+    -------
+    dict
+        The attributes: settings hash, solve hashes, plan hash, container name and hash,
+        source path and trial, subproblem/pixel/source counts, photon scale, extracted
+        flag and span, plus network_baseline when it applies.
     """
     src = getattr(container, "source", {}) or {}
     cparams = getattr(container, "params", {}) or {}
@@ -242,6 +297,13 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
 
     That is, other baseline settings or another footprint support, or without
     the baseline the solver's mode needs.
+
+    Raises
+    ------
+    ValueError
+        If the container was prepared with another baseline_source or valid_kernel
+        than params, lacks the network baseline that the solver's mode needs, or has
+        one that mode 'fit' does not use.
     """
     used = (container.params or {}).get("baseline_source", "median")
     if used != params.baseline_source:
@@ -296,7 +358,7 @@ def solve_container(
     options : SolverOptions
         How the fits run.
     span : (int, int), optional
-        Subproblems ``first`` to ``stop - 1`` (default: all).
+        Subproblems first to stop - 1 (default: all).
     pool : Executor, optional
         Workers to solve subproblems in.
     overwrite : bool
@@ -305,7 +367,12 @@ def solve_container(
     Returns
     -------
     dict or None
-        ``seconds`` and the number solved; None if skipped (up to date).
+        seconds and the number solved; None if skipped (up to date).
+
+    Raises
+    ------
+    ValueError
+        If span is not within the container's subproblems.
     """
     from ..extraction.raster.container import read_container
     from ..extraction.raster.results import (
@@ -355,7 +422,18 @@ def solve_container(
 
 
 def _containers(session: SiloSession) -> list:
-    """Containers of the session's planned, valid trial-paths."""
+    """Containers of the session's planned, valid trial-paths.
+
+    Returns
+    -------
+    list
+        ((path, trial), container_file) pairs for the containers to solve.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a trial-path's container does not exist (it was not prepared).
+    """
     from .silo import _valid_units
 
     out = []
@@ -372,9 +450,14 @@ def _containers(session: SiloSession) -> list:
 
 
 def _partition(costs: np.ndarray, n: int) -> list:
-    """Cut a sequence into at most ``n`` contiguous parts of about equal total cost.
+    """Cut a sequence into at most n contiguous parts of about equal total cost.
 
-    Returns the parts' ``[start, stop)``.
+    Returns the parts' [start, stop).
+
+    Returns
+    -------
+    list
+        (start, stop) index pairs of the parts (empty when costs is empty).
     """
     total = float(costs.sum())
     if costs.size == 0:
@@ -407,7 +490,7 @@ def dispatch(
     """Write job files: shards of about equal estimated work.
 
     The session's subproblems (containers in path and trial order, each
-    container's in its order) are cut into ``machines`` contiguous parts
+    container's in its order) are cut into machines contiguous parts
     of about equal :func:`subproblem_work`; each part is a job, holding a
     range of subproblems of each container it touches. Earlier job files
     in the folder are removed.
@@ -425,6 +508,11 @@ def dispatch(
     -------
     list of Path
         The job files.
+
+    Raises
+    ------
+    ValueError
+        If machines is less than 1.
     """
     from ..extraction.raster.container import read_container
 
@@ -497,7 +585,13 @@ def dispatch(
 
 
 def _n_sub(entries: list, name: str) -> int:
-    """Subproblems of a container in the dispatch list."""
+    """Subproblems of a container in the dispatch list.
+
+    Returns
+    -------
+    int
+        The container's subproblem count, or 0 if it is not in entries.
+    """
     for f, _, n_sub, _, _ in entries:
         if f.name == name:
             return n_sub
@@ -505,7 +599,18 @@ def _n_sub(entries: list, name: str) -> int:
 
 
 def read_job(path: str | Path) -> dict:
-    """Read and check a job file."""
+    """Read and check a job file.
+
+    Returns
+    -------
+    dict
+        The parsed job.
+
+    Raises
+    ------
+    ValueError
+        If the file is not a SILo job file or its job format is newer than supported.
+    """
     job = json.loads(Path(path).read_text(encoding="utf-8"))
     if job.get("format") != JOB_FORMAT:
         raise ValueError(f"{path} is not a SILo job file")
@@ -520,7 +625,7 @@ def solve_job(
     results_dir: str | Path | None = None,
     execution: Optional[SiloExecution] = None,
 ) -> dict:
-    """Run one job file (stage ``solve`` on one machine).
+    """Run one job file (stage solve on one machine).
 
     Parameters
     ----------
@@ -528,7 +633,7 @@ def solve_job(
         The job.
     containers_dir, results_dir : str or Path, optional
         Where the containers are and the results go (default: the job
-        folder's siblings ``containers`` and ``results``).
+        folder's siblings containers and results).
     execution : SiloExecution, optional
         Processes and threads to solve with (the job's device, precision
         and batch size are used).
@@ -537,6 +642,11 @@ def solve_job(
     -------
     dict
         Per item: seconds (None if up to date); total seconds.
+
+    Raises
+    ------
+    ValueError
+        If a container's settings hash differs from the one the job was made for.
     """
     from ..extraction.raster.solver import SolverOptions
 
@@ -582,7 +692,13 @@ def solve_containers(
     params: SiloParams,
     execution: Optional[SiloExecution] = None,
 ) -> dict:
-    """Solve every container of a session here, one results file each."""
+    """Solve every container of a session here, one results file each.
+
+    Returns
+    -------
+    dict
+        The solve_container outcome of each container, keyed by container file name.
+    """
     ex = execution or SiloExecution()
     options = ex.solver_options()
     done = {}
@@ -608,7 +724,12 @@ def _pool(ex: SiloExecution, options: SolverOptions) -> cf.ProcessPoolExecutor |
     """Make a pool of solver processes, or None to solve here.
 
     None when one process is asked for, or with batches; this process's
-    threads are then set to ``solver_threads``.
+    threads are then set to solver_threads.
+
+    Returns
+    -------
+    cf.ProcessPoolExecutor or None
+        The pool, or None to solve in this process.
     """
     if ex.solver_workers > 1 and effective_batch(options) is None:
         return make_pool(ex.solver_workers, ex.solver_threads)

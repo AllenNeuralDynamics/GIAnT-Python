@@ -1,9 +1,9 @@
 """Tests of the kinetics test (sourceKinetics, rejectFastSources).
 
-``data/matlab_kinetics.h5`` holds GIAnT-MATLAB's results (main 5a0673b,
-MATLAB R2024b) on the inputs of ``data/make_matlab_kinetics.m`` (converted
-by ``data/make_matlab_kinetics_h5.py``): rows with
-and without runs of equal values for ``islocalmax``, and three trials of
+data/matlab_kinetics.h5 holds GIAnT-MATLAB's results (main 5a0673b,
+MATLAB R2024b) on the inputs of data/make_matlab_kinetics.m (converted
+by data/make_matlab_kinetics_h5.py): rows with
+and without runs of equal values for islocalmax, and three trials of
 ten sources (four with the sensor's kinetics, three with one-frame
 transients, three in between; discarded frames; a source without data in
 one trial; a trial without traces).
@@ -28,7 +28,13 @@ DATA = Path(__file__).parent / "data" / "matlab_kinetics.h5"
 
 @pytest.fixture(scope="module")
 def ref() -> dict[str, Any]:
-    """MATLAB's inputs and results."""
+    """MATLAB's inputs and results.
+
+    Returns
+    -------
+    dict[str, Any]
+        Every dataset of the reference file, by name.
+    """
     with h5py.File(DATA, "r") as f:
         return {k: f[k][()] for k in f}
 

@@ -9,10 +9,10 @@ baseline, SILo's F0) has a dark band that looks imaged. A window that
 reaches into the band reads a size that drops in those trials.
 
 :func:`unimaged_pixels` finds the band from the per-trial mean images: in a
-trial, pixels below ``frac`` of their usual level (the 75th percentile over
+trial, pixels below frac of their usual level (the 75th percentile over
 trials, so that a band in most trials still stands out) in every mean
 channel, connected (8 neighbours) to that trial's pixels without a value or
-to the frame's border (the edge of the scan), and then ``dilate`` pixels
+to the frame's border (the edge of the scan), and then dilate pixels
 around them (registration's interpolation smears the band's edge). The
 connection to the edge keeps real dimming inside an ROI from being taken
 as a band, and requiring every channel keeps activity or a change in one
@@ -53,7 +53,7 @@ def unimaged_pixels(
         brightness scale (the 75th percentile, over the pixels every trial
         with values has, of each pixel's ratio to its usual level, so that
         a change of the whole field's brightness is not dark), it is below
-        ``frac`` of its usual level, its 75th percentile over trials, in
+        frac of its usual level, its 75th percentile over trials, in
         every channel (0 finds nothing).
     dilate : int
         Pixels added around each trial's band (within its pixels with
@@ -66,15 +66,20 @@ def unimaged_pixels(
         brightness, cannot be told apart from a change of the scene in the
         images alone.
     with_skipped : bool
-        Also return the trials skipped for ``max_share``.
+        Also return the trials skipped for max_share.
 
     Returns
     -------
     ndarray of bool, shape (trials, rows, cols)
         True where a trial has values but did not image the pixel.
     skipped : ndarray of int
-        Only with ``with_skipped``: the trials (zero-based) whose band was
+        Only with with_skipped: the trials (zero-based) whose band was
         too large to mark.
+
+    Raises
+    ------
+    ValueError
+        If no channel is given, or the channels' image stacks differ in shape.
     """
     chans = [np.asarray(c, dtype=np.float64) for c in channels]
     if not chans:
@@ -84,7 +89,13 @@ def unimaged_pixels(
     skipped: list = []
 
     def result() -> np.ndarray | tuple[np.ndarray, np.ndarray]:
-        """Return the mask, and the skipped trials if asked for."""
+        """Return the mask, and the skipped trials if asked for.
+
+        Returns
+        -------
+        np.ndarray or tuple[np.ndarray, np.ndarray]
+            The mask; with with_skipped, the pair (mask, skipped).
+        """
         if with_skipped:
             return out, np.asarray(skipped, np.int64)
         return out
@@ -105,7 +116,19 @@ def unimaged_pixels(
 
 
 def _missing(chans: list) -> np.ndarray:
-    """Pixels missing in any channel (the channels must share a shape)."""
+    """Pixels missing in any channel (the channels must share a shape).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of the channels' image-stack shape, true where a pixel is not finite
+        in any channel.
+
+    Raises
+    ------
+    ValueError
+        If the channels' image stacks differ in shape.
+    """
     shape = chans[0].shape
     missing = np.zeros(shape, bool)
     for c in chans:
@@ -116,7 +139,7 @@ def _missing(chans: list) -> np.ndarray:
 
 
 def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
-    """Pixels below ``frac`` of their usual level in every channel.
+    """Pixels below frac of their usual level in every channel.
 
     The usual level is a pixel's 75th percentile over trials, so that a band
     present in up to ~75% of the trials still stands out. Each trial is
@@ -125,6 +148,11 @@ def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
     every trial with values has, of each pixel's ratio to its usual level.
     A band, whose ratios are low, does not set the scale unless it covers
     most of those pixels.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of the image-stack shape, true where a pixel is dark in every channel.
     """
     shape = missing.shape
     # the pixels every trial with values has (a trial without any value,
@@ -158,8 +186,13 @@ def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int) -> np.ndarray
     """One trial's dark pixels at the scan's edge, dilated.
 
     The dark pixels connected (8 neighbours) to its missing pixels or to the
-    frame's border, and ``dilate`` pixels around them, without the missing
+    frame's border, and dilate pixels around them, without the missing
     pixels.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean (rows, cols) mask of the dilated edge band, excluding missing pixels.
     """
     from scipy import ndimage
 
@@ -175,9 +208,14 @@ def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int) -> np.ndarray
 
 
 def window_weight_kept(rois: RoiSet, valid: np.ndarray) -> np.ndarray:
-    """Share of each window's weight on the ``valid`` pixels.
+    """Share of each window's weight on the valid pixels.
 
     The share is 0 for a window without weight.
+
+    Returns
+    -------
+    np.ndarray
+        One share per window, in 0 to 1.
     """
     vflat = np.asarray(valid, bool).ravel()
     out = np.zeros(len(rois))

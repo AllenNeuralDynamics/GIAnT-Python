@@ -24,15 +24,26 @@ NAN = np.nan
 def _scene(
     shape: tuple[int, int] = (60, 80), n_blobs: int = 25, seed: int = 0
 ) -> Callable[..., np.ndarray]:
-    """Build a smooth image of Gaussian blobs, with a function to shift it."""
+    """Build a smooth image of Gaussian blobs, with a function to shift it.
+
+    Returns
+    -------
+    Callable
+        render(shift), the scene image moved by shift.
+    """
     rng = np.random.default_rng(seed)
     centres = rng.uniform([8, 8], [shape[0] - 8, shape[1] - 8], (n_blobs, 2))
     amps = rng.uniform(1, 3, n_blobs)
 
     def render(shift: Sequence[float] | np.ndarray = (0.0, 0.0)) -> np.ndarray:
-        """Render the scene moved by ``shift``.
+        """Render the scene moved by shift.
 
         Pixel p shows scene point p - shift.
+
+        Returns
+        -------
+        np.ndarray
+            The scene image of shape, moved by shift.
         """
         rr, cc = np.mgrid[: shape[0], : shape[1]].astype(float)
         im = np.full(shape, 0.2)
@@ -159,7 +170,7 @@ def test_dftregistration_clipped_whole_shifts() -> None:
 def test_dftregistration_clipped_odd_sizes_as_matlab() -> None:
     """On an odd axis MATLAB returns a shift of half the axis as its negative alias.
 
-    MATLAB's midpoint test (``rloc > fix(m/2)`` on the one-based index) does
+    MATLAB's midpoint test (rloc > fix(m/2) on the one-based index) does
     this: values of dftregistration_clipped.m (R2024b) for a 5 x 7 and a 6 x 8
     image moved circularly.
     """

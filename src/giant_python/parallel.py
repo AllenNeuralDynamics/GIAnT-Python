@@ -1,7 +1,7 @@
 """Per-trial parallelism helper (replacement for MATLAB parfor/parfeval).
 
 Centralizes the choice of parallel backend (e.g. joblib /
-``concurrent.futures``) so stages can map a pure per-trial function over
+concurrent.futures) so stages can map a pure per-trial function over
 trials without each stage reimplementing the plumbing.
 """
 
@@ -12,7 +12,13 @@ R = TypeVar("R")
 
 
 def _maybe_bar(trials: list[T], desc: Optional[str]) -> Iterable[T]:
-    """Wrap ``trials`` in a tqdm bar when ``desc`` is set, else as-is."""
+    """Wrap trials in a tqdm bar when desc is set, else as-is.
+
+    Returns
+    -------
+    Iterable[T]
+        The tqdm-wrapped trials when desc is set, otherwise trials unchanged.
+    """
     if desc is None:
         return trials
     from tqdm import tqdm
@@ -28,7 +34,7 @@ def map_trials(
 ) -> List[R]:
     """Apply *func* to each trial, optionally in parallel.
 
-    Runs serially when ``n_workers <= 1`` (or a single trial), otherwise fans
+    Runs serially when n_workers <= 1 (or a single trial), otherwise fans
     the trials out over a joblib process pool. Results are returned in input
     order regardless of backend.
 
@@ -39,10 +45,10 @@ def map_trials(
     trials : iterable
         The trials to process.
     n_workers : int
-        Number of parallel workers. ``1`` runs serially.
+        Number of parallel workers. 1 runs serially.
     desc : str, optional
         When set, display a tqdm progress bar with this label as the trials are
-        dispatched (used by the verbose band pipeline). ``None`` shows nothing.
+        dispatched (used by the verbose band pipeline). None shows nothing.
 
     Returns
     -------

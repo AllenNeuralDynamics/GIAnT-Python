@@ -1,6 +1,6 @@
 """A small synthetic SILo run for the viewer's tests.
 
-Writes what ``giant view`` reads, in the layout ``giant silo`` writes it
+Writes what giant view reads, in the layout giant silo writes it
 (the summaries in MATLAB's orientation, h5py's axes reversed): a trial
 table, two trials of one path with registered 80 Hz movies (HDF5) and
 alignment files, network baselines, and both summaries. The movie is a
@@ -32,7 +32,14 @@ BASELINE = 10.0
 
 
 def make_warp(mode: str) -> TrialWarp:
-    """Each trial's map from the canvas to its registered frame."""
+    """Each trial's map from the canvas to its registered frame.
+
+    Returns
+    -------
+    TrialWarp
+        The two trials' maps: shifts only for "rigid", otherwise with a patchwise displacement
+        field.
+    """
     shifts = np.array([[0.3, -0.4], [-0.6, 0.5]])
     if mode == "rigid":
         return TrialWarp.from_shifts(shifts)
@@ -53,13 +60,24 @@ def gaussian(
 ) -> np.ndarray:
     """Build a Gaussian image summing to 1 on the canvas grid (zero beyond 3 sigma).
 
-    With ``at = (rows, cols)``, the same function evaluated at those canvas
+    With at = (rows, cols), the same function evaluated at those canvas
     positions instead of the grid.
+
+    Returns
+    -------
+    np.ndarray
+        The Gaussian image, normalized by its sum on the grid.
     """
     rr, cc = np.mgrid[: shape[0], : shape[1]]
 
     def f(r: np.ndarray, c: np.ndarray) -> np.ndarray:
-        """Evaluate the truncated, unnormalized Gaussian."""
+        """Evaluate the truncated, unnormalized Gaussian.
+
+        Returns
+        -------
+        np.ndarray
+            The Gaussian at (r, c), zero beyond 3 sigma from the centre.
+        """
         d2 = (r - centre[0]) ** 2 + (c - centre[1]) ** 2
         return np.where(d2 > (3 * sigma) ** 2, 0.0, np.exp(-d2 / (2 * sigma**2)))
 
@@ -68,7 +86,13 @@ def gaussian(
 
 
 def traces(n200: int, n_src: int) -> np.ndarray:
-    """Denoised traces ``(n200, sources)``: decaying events."""
+    """Denoised traces (n200, sources): decaying events.
+
+    Returns
+    -------
+    np.ndarray
+        The (n200, n_src) traces: six random events per source, each decaying exponentially.
+    """
     rng = np.random.default_rng(2)
     x = np.zeros((n200, n_src))
     k = np.exp(-np.arange(40) / 4.8)
@@ -80,21 +104,31 @@ def traces(n200: int, n_src: int) -> np.ndarray:
 
 
 def _put(g: h5py.Group, name: str, a: npt.ArrayLike) -> None:
-    """Write ``a`` as MATLAB would (h5py shows the axes reversed)."""
+    """Write a as MATLAB would (h5py shows the axes reversed)."""
     a = np.asarray(a)
     g.create_dataset(name, data=a.T if a.ndim > 1 else a)
 
 
 def _strings(a: npt.ArrayLike) -> np.ndarray:
-    """Convert to a string array for the trial table."""
+    """Convert to a string array for the trial table.
+
+    Returns
+    -------
+    np.ndarray
+        The values as an object array with h5py's string dtype.
+    """
     return np.asarray(a, dtype=object).astype(h5py.string_dtype())
 
 
 def write_session(root: Path, mode: str = "rigid", n80: int = 120) -> dict[str, Any]:
-    """Write the synthetic session under ``root``.
+    """Write the synthetic session under root.
 
-    Returns a dict of its folders, the warp and the true trial-frame
-    footprints and traces.
+    Returns
+    -------
+    dict
+        Its folders (run, moco, base), the warp, the true trial-frame footprints
+        (true_fp) and the movies, the 200 Hz traces (x200), their frame lines and
+        the 80 Hz frame times (ds).
     """
     root = Path(root)
     moco, base, run = (root / x for x in ("moco", "base", "run"))

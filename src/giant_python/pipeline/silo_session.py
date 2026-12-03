@@ -3,10 +3,10 @@
 What every SILo stage needs to find its inputs and outputs: the trial
 table's fields (read without its reference stack), the folders (raw data,
 motion correction, source extraction, the stages' work folder), which
-trial-paths pass file verification (``verifyFiles.m``), and the name of
+trial-paths pass file verification (verifyFiles.m), and the name of
 every stage file.
 
-Work folder layout (default ``<savedr>/source_extraction/silo``; trial and
+Work folder layout (default <savedr>/source_extraction/silo; trial and
 path numbers one-based, as in MATLAB's file names)::
 
     localize/path<d>_trial<tttt>.h5     per-trial localization
@@ -56,7 +56,13 @@ _THREAD_VARS = (
 
 
 def stage_hash(record: dict) -> str:
-    """Compute the settings hash of a stage's unit."""
+    """Compute the settings hash of a stage's unit.
+
+    Returns
+    -------
+    str
+        The settings hash of `record` together with the stage version.
+    """
     from ..extraction.raster.container import settings_hash
 
     return settings_hash({"stage_version": STAGE_VERSION, **record})
@@ -70,6 +76,11 @@ def file_id(path: Path) -> dict:
     A changed or replaced input gets a new identity; so does a copied one
     (a copy has a new modification time), which only costs a rerun.
     Reading every input for a content hash would cost minutes per trial.
+
+    Returns
+    -------
+    dict
+        name, size (bytes) and mtime_ns of the file.
     """
     st = Path(path).stat()
     return {
@@ -82,13 +93,18 @@ def file_id(path: Path) -> dict:
 def recording_ids(dat: Path) -> list:
     """Identities (:func:`file_id`) of the files a raw recording is read from.
 
-    These are its ``.dat`` file (all files of a CYCLE-split recording) and the
-    ``.meta`` files whose names begin its name.
+    These are its .dat file (all files of a CYCLE-split recording) and the
+    .meta files whose names begin its name.
+
+    Returns
+    -------
+    list
+        The :func:`file_id` of each .dat file followed by those of the .meta files.
 
     Raises
     ------
     FileNotFoundError
-        If the ``.dat`` file is not there (also for a CYCLE-split one).
+        If the .dat file is not there (also for a CYCLE-split one).
     """
     import re
 
@@ -109,12 +125,25 @@ def recording_ids(dat: Path) -> list:
 
 
 def now() -> str:
-    """Return the time as MATLAB's SILo records it."""
+    """Return the time as MATLAB's SILo records it.
+
+    Returns
+    -------
+    str
+        The current local time as an ISO 8601 string with millisecond precision.
+    """
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 def attr(path: Path, name: str) -> Any:  # noqa: ANN401 - an HDF5 attribute has any type
-    """Read an attribute of an HDF5 file, or None if absent or unreadable."""
+    """Read an attribute of an HDF5 file, or None if absent or unreadable.
+
+    Returns
+    -------
+    Any
+        The attribute's value (bytes decoded to str), or None if the attribute is absent or
+        the file cannot be read.
+    """
     try:
         with h5py.File(path, "r") as f:
             v = f.attrs.get(name)
@@ -136,19 +165,30 @@ def _worker_init(threads: int) -> None:
 
 
 def _warm(_: int) -> int:
-    """Run a first task, so that the pool starts all its workers at once."""
+    """Run a first task, so that the pool starts all its workers at once.
+
+    Returns
+    -------
+    int
+        The process id of the worker that ran the task.
+    """
     time.sleep(0.5)
     return os.getpid()
 
 
 def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
-    """Make a process pool whose workers use ``threads`` threads each.
+    """Make a process pool whose workers use threads threads each.
 
     The thread variables are set while the workers start, so that the
     numerical libraries see them when they load. The workers are spawned
     on every platform: a forked worker (Linux's default) inherits the
     parent's numerical libraries already loaded with the parent's thread
     count (OpenBLAS: all cores), which the variables can no longer change.
+
+    Returns
+    -------
+    cf.ProcessPoolExecutor
+        The started pool, with all its workers already running.
     """
     saved = {k: os.environ.get(k) for k in _THREAD_VARS}
     for k in _THREAD_VARS:
@@ -171,7 +211,13 @@ def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
 
 
 def run_jobs(func: Callable[[_T], _R], jobs: list[_T], workers: int, threads: int) -> list[_R]:
-    """Run tasks in a process pool (or here, for one worker)."""
+    """Run tasks in a process pool (or here, for one worker).
+
+    Returns
+    -------
+    list
+        The result of `func` for each job, in the order of `jobs` (empty if there are no jobs).
+    """
     if not jobs:
         return []
     if workers <= 1 or len(jobs) == 1:
@@ -181,14 +227,27 @@ def run_jobs(func: Callable[[_T], _R], jobs: list[_T], workers: int, threads: in
 
 
 def _decode(value: object) -> str:
-    """Decode a string element of an HDF5 dataset."""
+    """Decode a string element of an HDF5 dataset.
+
+    Returns
+    -------
+    str
+        `value` decoded from UTF-8 if it is bytes (undecodable bytes replaced), else str(value).
+    """
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
     return str(value)
 
 
 def _read(f: h5py.File, name: str, row_major: bool) -> np.ndarray | None:
-    """Read a dataset in MATLAB orientation (strings decoded), or None."""
+    """Read a dataset in MATLAB orientation (strings decoded), or None.
+
+    Returns
+    -------
+    np.ndarray or None
+        The dataset `name` (transposed unless `row_major` when it has two or more dimensions,
+        string elements decoded), or None if the file has no such dataset.
+    """
     if name not in f:
         return None
     ds = f[name]
@@ -202,7 +261,18 @@ def _read(f: h5py.File, name: str, row_major: bool) -> np.ndarray | None:
 
 
 def _grid(value: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """Reshape a value to a per-path, per-trial grid of the table's shape."""
+    """Reshape a value to a per-path, per-trial grid of the table's shape.
+
+    Returns
+    -------
+    np.ndarray
+        `value` reshaped to `shape`.
+
+    Raises
+    ------
+    ValueError
+        If the value does not have as many entries as the grid.
+    """
     a = np.asarray(value)
     if a.size == shape[0] * shape[1]:
         return a.reshape(shape)
@@ -218,21 +288,21 @@ class SiloSession:
     table_path : Path
         The trial table.
     datadr : Path
-        Folder of the raw ``.dat`` files.
+        Folder of the raw .dat files.
     savedr : Path
-        The session's output folder (trial table ``savedr``).
+        The session's output folder (trial table savedr).
     moco_dir : Path
-        Motion-correction folder (``<savedr>/motion_correction``).
+        Motion-correction folder (<savedr>/motion_correction).
     out_dir : Path
-        Where the summaries go (``<savedr>/source_extraction``).
+        Where the summaries go (<savedr>/source_extraction).
     work_dir : Path
         The stages' files (see the module docstring).
     annotations : Path or None
-        ``annotations.h5`` (``<savedr>/annotations/annotations.h5``).
+        annotations.h5 (<savedr>/annotations/annotations.h5).
     filename, fn_reg_ds, fn_adata : ndarray of object, (paths, trials)
         Raw, registered-movie and alignment file names.
     first_line, last_line : ndarray of float, (paths, trials)
-        Each trial's lines in its raw file (``slap2_info``).
+        Each trial's lines in its raw file (slap2_info).
     registration_failed : ndarray of bool, (paths, trials)
     keep : ndarray of bool, (paths, trials)
         Trial-paths that pass file verification.
@@ -284,14 +354,14 @@ class SiloSession:
         Parameters
         ----------
         table : str or Path
-            ``trial_table.h5``, or the folder holding it.
+            trial_table.h5, or the folder holding it.
         moco_dir, data_dir, out_dir, work_dir : str or Path, optional
-            Overrides of ``<savedr>/motion_correction``, the table's
-            ``datadr``, ``<savedr>/source_extraction`` and
-            ``<out_dir>/silo``.
+            Overrides of <savedr>/motion_correction, the table's
+            datadr, <savedr>/source_extraction and
+            <out_dir>/silo.
         annotations : str or Path, optional
             The annotations file (default:
-            ``<savedr>/annotations/annotations.h5`` if it exists).
+            <savedr>/annotations/annotations.h5 if it exists).
         inputs : {'all', 'collect'}
             Which inputs a trial needs to be kept (see :meth:`verify`).
 
@@ -366,7 +436,14 @@ class SiloSession:
         return session
 
     def movie(self, d: int, t: int) -> Optional[Path]:
-        """Trial-path ``(d, t)``'s registered movie (``.tif`` or ``.h5``), if it exists."""
+        """Trial-path (d, t)'s registered movie (.tif or .h5), if it exists.
+
+        Returns
+        -------
+        Path or None
+            The movie file, or None if the trial-path has no registered movie name or no such
+            file exists.
+        """
         name = str(self.fn_reg_ds[d, t] or "")
         if not name:
             return None
@@ -378,25 +455,43 @@ class SiloSession:
         return None
 
     def alignment(self, d: int, t: int) -> Path:
-        """Trial-path ``(d, t)``'s alignment file."""
+        """Trial-path (d, t)'s alignment file.
+
+        Returns
+        -------
+        Path
+            The .h5 alignment file in the motion-correction folder.
+        """
         name = PurePath(str(self.fn_adata[d, t]).replace("\\", "/")).stem
         return self.moco_dir / (name + ".h5")
 
     def raw(self, d: int, t: int) -> Path:
-        """Trial-path ``(d, t)``'s raw ``.dat`` file."""
+        """Trial-path (d, t)'s raw .dat file.
+
+        Returns
+        -------
+        Path
+            The raw file, in the data folder.
+        """
         return self.datadr / str(self.filename[d, t])
 
     def verify(self, inputs: str = "all") -> None:
-        """Set :attr:`keep` as ``verifyFiles.m`` does.
+        """Set :attr:`keep` as verifyFiles.m does.
 
         A trial-path is kept if the registered movie, the alignment file and
         the raw file exist, and registration did not fail; read the channels
         and frame rate of the first kept trial.
 
-        With ``inputs='collect'`` only the alignment files are required
+        With inputs='collect' only the alignment files are required
         (and registration must not have failed): the dispatch and collect
         stages need neither the registered movies nor the raw data, and
         take the trials to collect from the stages' files.
+
+        Raises
+        ------
+        ValueError
+            If inputs is not 'all' or 'collect', or if no trial passes the file
+            verification.
         """
         if inputs not in ("all", "collect"):
             raise ValueError("inputs must be 'all' or 'collect'")
@@ -422,25 +517,55 @@ class SiloSession:
 
     # stage files
     def localize_file(self, d: int, t: int) -> Path:
-        """Localization file of trial-path ``(d, t)`` (zero-based)."""
+        """Localization file of trial-path (d, t) (zero-based).
+
+        Returns
+        -------
+        Path
+            The localization .h5 file in the work folder.
+        """
         return self.work_dir / "localize" / f"path{d + 1}_trial{t + 1:04d}.h5"
 
     def plan_file(self, d: int) -> Path:
-        """Plan file of path ``d`` (zero-based)."""
+        """Plan file of path d (zero-based).
+
+        Returns
+        -------
+        Path
+            The plan .h5 file in the work folder.
+        """
         return self.work_dir / "plan" / f"path{d + 1}.h5"
 
     def container_file(self, d: int, t: int) -> Path:
-        """Container of trial-path ``(d, t)``."""
+        """Container of trial-path (d, t).
+
+        Returns
+        -------
+        Path
+            The container .h5 file in the work folder.
+        """
         return self.work_dir / "containers" / f"path{d + 1}_trial{t + 1:04d}.h5"
 
     def skip_file(self, d: int, t: int) -> Path:
-        """Marker of a trial-path that is not extracted."""
+        """Marker of a trial-path that is not extracted.
+
+        Returns
+        -------
+        Path
+            The .skip.json file next to the trial-path's container.
+        """
         return self.container_file(d, t).with_suffix(".skip.json")
 
     def results_file(self, d: int, t: int, span: tuple[int, int] | None = None) -> Path:
-        """Results file of trial-path ``(d, t)``.
+        """Results file of trial-path (d, t).
 
-        Or of subproblems ``span = (a, b)``, ``a`` to ``b - 1``.
+        Or of subproblems span = (a, b), a to b - 1.
+
+        Returns
+        -------
+        Path
+            The results .h5 file in the results folder; its name includes the subproblem
+            range when `span` is given.
         """
         stem = f"path{d + 1}_trial{t + 1:04d}"
         if span is not None:
@@ -461,7 +586,7 @@ class SiloSession:
     def baselines_dir(self) -> Path:
         """Default folder of the network's baselines.
 
-        This is where ``--f0-ckpt`` writes them when no ``--baseline-dir`` is given.
+        This is where --f0-ckpt writes them when no --baseline-dir is given.
         """
         return self.work_dir / "baselines"
 
@@ -486,7 +611,13 @@ def write_skip(path: Path, reason: str, settings_hash: str, plan_hash: str = "")
 def skip_hash(path: Path, key: str = "settings_hash") -> Optional[str]:
     """Read a hash recorded in a skip marker.
 
-    The hash is ``settings_hash`` or ``plan_hash``; None if there is no marker.
+    The hash is settings_hash or plan_hash; None if there is no marker.
+
+    Returns
+    -------
+    str or None
+        The recorded hash under `key`, or None if the marker is missing, unreadable or lacks
+        the key.
     """
     try:
         return json.loads(path.read_text(encoding="utf-8"))[key]

@@ -16,7 +16,14 @@ def _ask_roi_label(
     path_num: int,
     plane_num: int,
 ) -> str:
-    """Prompt for one ROI label, defaulting to ROI{n} on cancel or failure."""
+    """Prompt for one ROI label, defaulting to ROI{n} on cancel or failure.
+
+    Returns
+    -------
+    str
+        The stripped label the user typed, or ROI{roi_num} when the prompt
+        is cancelled, left blank or fails.
+    """
     import tkinter as tk
     from tkinter import simpledialog
 
@@ -39,7 +46,15 @@ def _ask_roi_label(
 
 
 def run_user_roi_selection(user_roi_geo: dict, n_dmds: int) -> dict:
-    """Select ROIs on reference images and return per-DMD selections."""
+    """Select ROIs on reference images and return per-DMD selections.
+
+    Returns
+    -------
+    dict
+        Keys user_roi_masks, user_roi_superpixels, user_roi_labels and
+        roi_records, each a dict keyed by "DMD<n>" holding that DMD's
+        selected masks, superpixel lists, labels and ROI records.
+    """
     import cv2
 
     out = {
@@ -64,7 +79,13 @@ def run_user_roi_selection(user_roi_geo: dict, n_dmds: int) -> dict:
 def _normalize_plane(
     plane: np.ndarray,
 ) -> np.ndarray:
-    """Percentile-normalize a reference plane to an 8-bit image."""
+    """Percentile-normalize a reference plane to an 8-bit image.
+
+    Returns
+    -------
+    np.ndarray
+        The plane scaled between its 1st and 99.5th percentiles, as uint8.
+    """
     im = np.nan_to_num(plane, nan=0.0)
     vmin = np.percentile(im, 1)
     vmax = np.percentile(im, 99.5)
@@ -81,7 +102,15 @@ def _normalize_plane(
 def _select_rois_for_dmd(
     cv2: ModuleType, dmd_ix: int, g: dict
 ) -> tuple[list[np.ndarray], list[dict]]:
-    """Run the per-DMD interactive loop, returning masks and records."""
+    """Run the per-DMD interactive loop, returning masks and records.
+
+    Returns
+    -------
+    roi_masks : list of np.ndarray
+        One boolean mask per selected ROI, of shape ``(num_fast_z, *yx_shape)``.
+    roi_records : list of dict
+        One polygon record (type, label, position) per selected ROI.
+    """
     ref = g["ref"]
     num_ref_z = g["num_ref_z"]
     yx_shape = g["yx_shape"]
@@ -137,7 +166,13 @@ def _select_rois_for_dmd(
 def _compose_display(
     cv2: ModuleType, im8: np.ndarray, sp_plane: np.ndarray, roi_plane: np.ndarray
 ) -> np.ndarray:
-    """Overlay the superpixel mask in green and ROI union in red."""
+    """Overlay the superpixel mask in green and ROI union in red.
+
+    Returns
+    -------
+    np.ndarray
+        The BGR display image.
+    """
     disp = cv2.cvtColor(im8, cv2.COLOR_GRAY2BGR)
     if np.any(sp_plane):
         sp_color = np.zeros_like(disp)

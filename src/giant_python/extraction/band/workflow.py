@@ -56,7 +56,13 @@ def _resolve_session_user_rois(
     lookup: dict,
     annotations: AnnotationOptions,
 ) -> Optional[dict]:
-    """Load session annotations or invoke the configured drawing fallback."""
+    """Load session annotations or invoke the configured drawing fallback.
+
+    Returns
+    -------
+    dict or None
+        The session's user ROIs, or None when annotations are disabled.
+    """
     if not annotations.enabled:
         return None
     user_roi_geo, ref_files = build_user_roi_geometry(trial_table, lookup)
@@ -82,6 +88,18 @@ def extract_band_sources(
     conventional filename. Channel inference is local; caller scientific and
     policy objects remain unchanged. Results are persisted under the table's
     savedr/source_extraction directory and returned with every path intact.
+
+    Returns
+    -------
+    ExperimentSummary
+        The extraction output, with one entry in paths per DMD path and the serialized
+        parameters in params.
+
+    Raises
+    ------
+    ValueError
+        If the number of channels cannot be determined from the alignment data (for example,
+        when no trials are kept).
     """
     params, run, roi = resolve_band_options(params, execution, annotations)
     log(f"Loading trial table {input}", run.verbose)
@@ -145,7 +163,13 @@ def _params_dict(
     acquisition: ResolvedAcquisition,
     annotations: AnnotationOptions,
 ) -> dict:
-    """Historical persisted parameter names, with locally resolved metadata."""
+    """Historical persisted parameter names, with locally resolved metadata.
+
+    Returns
+    -------
+    dict
+        The parameters to persist under their historical names.
+    """
     return {
         "numChannels": acquisition.num_channels,
         "analyzeHz": params.analyze_hz,
@@ -180,7 +204,13 @@ def _process_dmd(
     execution: ExecutionOptions,
     annotations: AnnotationOptions,
 ) -> PathResult:
-    """Read, localize and extract one path without changing numerical order."""
+    """Read, localize and extract one path without changing numerical order.
+
+    Returns
+    -------
+    PathResult
+        The path's sources, images, trial trace results and geometry.
+    """
     key = f"DMD{dmd_ix + 1}"
     log(f"Processing {key}", execution.verbose)
     soma_masks, soma_labels, soma_sps = _dmd_user_rois(user_rois, key)
@@ -211,7 +241,13 @@ def _process_dmd(
     ref_d, ref_c, ref_r = geo.ref_pixs_to_drc(smi[:, 0], dmd_pixels_per_column, dmd_pixels_per_row)
 
     def _read(trial_ix: int) -> Optional[dict]:
-        """Read one low-resolution trial in acquisition order."""
+        """Read one low-resolution trial in acquisition order.
+
+        Returns
+        -------
+        dict or None
+            The trial's low-resolution data.
+        """
         return td.read_band_trial_data(
             trial_ix,
             bool(keep_trials[dmd_ix, trial_ix]),
@@ -329,7 +365,13 @@ def _process_dmd(
     )
 
     def _traces(trial_ix: int) -> TrialTraceResult:
-        """Extract high-res traces using this trial's background slice."""
+        """Extract high-res traces using this trial's background slice.
+
+        Returns
+        -------
+        TrialTraceResult
+            The trial's extracted high-resolution traces.
+        """
         return get_high_res_traces(
             (
                 trial_ix,
@@ -404,7 +446,14 @@ def _estimate_background(
     *,
     execution: ExecutionOptions | None = None,
 ) -> np.ndarray:
-    """Compose interpolation and rolling baseline on the original grid."""
+    """Compose interpolation and rolling baseline on the original grid.
+
+    Returns
+    -------
+    np.ndarray
+        The background estimate on the original grid, as assembled from the interpolated
+        rolling baseline.
+    """
     execution = ExecutionOptions() if execution is None else execution
     log("Estimating background", execution.verbose)
     interp_data = np.full(
@@ -472,7 +521,21 @@ def _localize(
     execution: ExecutionOptions | None = None,
     exclusion_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, Tensor, Tensor, np.ndarray]:
-    """Compose rho, activity and localization; preserve DoG and RNG order."""
+    """Compose rho, activity and localization; preserve DoG and RNG order.
+
+    Returns
+    -------
+    act_im : np.ndarray
+        The finalized activity image.
+    act_im_peaks : np.ndarray
+        The detected source seeds (peaks of the activity image).
+    a : Tensor
+        The fitted source footprints, (n_pixels, N).
+    source_params : Tensor
+        The fitted source parameters [z, y, x, sigma_y, sigma_x, tilt], (N, 6).
+    source_snr : np.ndarray
+        The signal-to-noise ratio of each source, (N,).
+    """
     execution = ExecutionOptions() if execution is None else execution
     log("Computing activity image and localizing sources", execution.verbose)
     h_mots = operators.build_motion_h_matrices(

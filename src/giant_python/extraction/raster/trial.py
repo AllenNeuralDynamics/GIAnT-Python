@@ -1,16 +1,16 @@
 """Load and localize one registered SLAP2 trial as SiLo does.
 
-Port of GIAnT-MATLAB's ``loadAndProcessTrialAsync.m``: the registered 80 Hz
-movie (``*_REGISTERED_DOWNSAMPLED-80Hz.h5`` or ``.tif``, channels
+Port of GIAnT-MATLAB's loadAndProcessTrialAsync.m: the registered 80 Hz
+movie (``*_REGISTERED_DOWNSAMPLED-80Hz.h5`` or .tif, channels
 interleaved by frame) and its ``*_ALIGNMENTDATA.h5`` give the activity
-channel, NaN at the frames discarded for motion (from ``recNegErr``) and at
-the first ``discardInitial_s``, the variance factor ``slap2.varFacDS`` and
+channel, NaN at the frames discarded for motion (from recNegErr) and at
+the first discardInitial_s, the variance factor slap2.varFacDS and
 the trial's mean image; :func:`localize_trial` then runs
 :func:`~giant_python.extraction.raster.localization.localize_sources`, with
-the F0 network's ``<trial>_BASELINE-80Hz.h5`` when a baseline folder is
-given (GIAnT-MATLAB branch ``localization-network-baseline``).
+the F0 network's <trial>_BASELINE-80Hz.h5 when a baseline folder is
+given (GIAnT-MATLAB branch localization-network-baseline).
 
-Arrays are ``(frames, rows, cols)`` in MATLAB's row and column orientation
+Arrays are (frames, rows, cols) in MATLAB's row and column orientation
 (the TIFF pages are transposed, as MATLAB's reader returns them).
 """
 
@@ -34,9 +34,14 @@ from .localization import (
 
 
 def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
-    """MATLAB ``medfilt1(x, n)``: zero padding.
+    """MATLAB medfilt1(x, n): zero padding.
 
-    For even n, the median of ``x(k - n/2 : k + n/2 - 1)``.
+    For even n, the median of x(k - n/2 : k + n/2 - 1).
+
+    Returns
+    -------
+    np.ndarray
+        Running median of x over a window of n samples, same length as x.
     """
     lo = n // 2 if n % 2 == 0 else (n - 1) // 2
     hi = n - 1 - lo
@@ -45,14 +50,26 @@ def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
 
 
 def _dilate(b: np.ndarray, w: int) -> np.ndarray:
-    """1-D binary dilation with a window of w (outside counts as false)."""
+    """1-D binary dilation with a window of w (outside counts as false).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array, same length as b, true where any sample in the window is true.
+    """
     h = w // 2
     p = np.concatenate([np.zeros(h, bool), b, np.zeros(h, bool)])
     return np.lib.stride_tricks.sliding_window_view(p, w).any(1)
 
 
 def _erode(b: np.ndarray, w: int) -> np.ndarray:
-    """1-D binary erosion with a window of w (outside counts as true)."""
+    """1-D binary erosion with a window of w (outside counts as true).
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array, same length as b, true where every sample in the window is true.
+    """
     h = w // 2
     p = np.concatenate([np.ones(h, bool), b, np.ones(h, bool)])
     return np.lib.stride_tricks.sliding_window_view(p, w).all(1)
@@ -64,12 +81,17 @@ def discard_frames(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
 ) -> np.ndarray:
-    """SiLo's motion discards from the alignment's ``recNegErr``.
+    """SiLo's motion discards from the alignment's recNegErr.
 
-    ``recNegErr`` minus its 4 s median, normalized by the larger of its 5th
-    percentile's magnitude and 0.005, above ``motion_thresh`` (dilated by
+    recNegErr minus its 4 s median, normalized by the larger of its 5th
+    percentile's magnitude and 0.005, above motion_thresh (dilated by
     about 50 ms, kept where above half the threshold, then closed); plus the
-    first ``discard_initial_s``.
+    first discard_initial_s.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array with one entry per frame, true for discarded frames.
     """
     rne = np.asarray(rec_neg_err, dtype=np.float64).ravel()
     tmp = rne - _medfilt1_zeropad(rne, int(math.floor(4 * align_hz + 0.5)))
@@ -90,16 +112,16 @@ class RegisteredTrial:
     movie : ndarray of shape (frames, rows, cols)
         The activity channel, NaN at discarded frames.
     var_factor : ndarray of the same shape, or None
-        ``slap2.varFacDS`` (None for raster imaging).
+        slap2.varFacDS (None for raster imaging).
     mean_im : ndarray of shape (rows, cols, channels)
-        Mean over all frames, NaN where more than ``nan_thresh`` is missing.
+        Mean over all frames, NaN where more than nan_thresh is missing.
     discard : ndarray of bool
         Discarded frames.
     align_hz : float
         Frame rate of the registered movie.
     half_ims : ndarray of shape (2, rows, cols, channels), or None
         Mean images of two independent halves of the frames (MATLAB's
-        ``halfIMs``, for the patchwise across-trial alignment); only when
+        halfIMs, for the patchwise across-trial alignment); only when
         asked for.
     """
 
@@ -114,7 +136,7 @@ class RegisteredTrial:
 def trial_halves(n_frames: int, block_len: int) -> np.ndarray:
     """Split a trial's frames into two halves of equal size.
 
-    Port of ``trialHalves.m``: alternating blocks of ``block_len`` frames
+    Port of trialHalves.m: alternating blocks of block_len frames
     (neighbouring frames share noise); the larger half's last frames move to
     the other half until the two are equal to a frame.
 
@@ -133,7 +155,7 @@ def trial_halves(n_frames: int, block_len: int) -> np.ndarray:
 
 
 def half_mean_images(stack: np.ndarray, half: np.ndarray, nan_thresh: float) -> np.ndarray:
-    """Mean images of the two halves of a trial (MATLAB's ``halfIMs``).
+    """Mean images of the two halves of a trial (MATLAB's halfIMs).
 
     Parameters
     ----------
@@ -174,10 +196,10 @@ def half_mean_images(stack: np.ndarray, half: np.ndarray, nan_thresh: float) -> 
 def _channel_means(stack: np.ndarray, nan_thresh: float) -> tuple:
     """Compute the mean image of each channel (NaN ignored) and the pixels missing.
 
-    The pixels missing are those missing in more than ``nan_thresh`` of the
+    The pixels missing are those missing in more than nan_thresh of the
     frames, averaged over channels.
 
-    ``np.nanmean(stack, axis=0)`` and ``np.isnan(stack).mean(axis=(0, 1))``
+    np.nanmean(stack, axis=0) and np.isnan(stack).mean(axis=(0, 1))
     one channel at a time: the same values (the frames are summed in the
     same order per pixel; the missing samples are counted exactly), with a
     copy of one channel at a time instead of all of them.
@@ -206,7 +228,14 @@ def _channel_means(stack: np.ndarray, nan_thresh: float) -> tuple:
 
 
 def _check_channels(num_channels: int, activity_channel: int) -> None:
-    """Reject channel arguments that would deinterleave or select wrongly."""
+    """Reject channel arguments that would deinterleave or select wrongly.
+
+    Raises
+    ------
+    ValueError
+        If a channel argument is not an integer, num_channels is below 1, or
+        activity_channel is not within the num_channels channels (1-based).
+    """
     for name, v in (
         ("num_channels", num_channels),
         ("activity_channel", activity_channel),
@@ -223,11 +252,16 @@ def _check_channels(num_channels: int, activity_channel: int) -> None:
 
 
 def _read_tiff_pages(path: str | Path) -> np.ndarray:
-    """All pages of a registered TIFF as one ``(pages, rows, cols)`` array.
+    """All pages of a registered TIFF as one (pages, rows, cols) array.
 
-    MATLAB's ``Fast_BigTiff_Write`` gives one series of all pages, but
-    GIAnT-Python's registration writes one page per ``TiffWriter.write``, a
-    series each; ``tifffile.imread`` would return only the first.
+    MATLAB's Fast_BigTiff_Write gives one series of all pages, but
+    GIAnT-Python's registration writes one page per TiffWriter.write, a
+    series each; tifffile.imread would return only the first.
+
+    Returns
+    -------
+    np.ndarray
+        All pages stacked as (pages, rows, cols).
     """
     import tifffile
 
@@ -253,21 +287,21 @@ def load_registered_trial(
     nan_thresh: float = 0.33,
     half_ims: bool = False,
 ) -> RegisteredTrial:
-    """Read a registered trial as ``loadAndProcessTrialAsync`` does.
+    """Read a registered trial as loadAndProcessTrialAsync does.
 
     Parameters
     ----------
     moco_dir : str or Path
         GIAnT's motion-correction folder.
     fn : str
-        The registered movie's file name (``..._REGISTERED_DOWNSAMPLED-80Hz``
-        ``.tif`` or ``.h5``).
+        The registered movie's file name (..._REGISTERED_DOWNSAMPLED-80Hz
+        .tif or .h5).
     num_channels : int
         Channels interleaved in the movie.
     activity_channel : int
-        1-based channel of the activity signal (``activityChannel``).
+        1-based channel of the activity signal (activityChannel).
     motion_thresh, discard_initial_s, nan_thresh : float
-        SiLo's ``motionThresh``, ``discardInitial_s`` and ``nanThresh``.
+        SiLo's motionThresh, discardInitial_s and nanThresh.
     half_ims : bool
         Also return the mean images of two halves of the frames
         (alternating 0.5 s blocks), which the patchwise across-trial
@@ -277,16 +311,10 @@ def load_registered_trial(
     -------
     RegisteredTrial
 
-    Raises
-    ------
-    ValueError
-        If ``num_channels`` is not a positive integer or ``activity_channel``
-        not one of its 1-based channels (0 would select the last one).
-
     Warns
     -----
     UserWarning
-        If the page count is not a multiple of ``num_channels`` (the pages
+        If the page count is not a multiple of num_channels (the pages
         after the last full frame are left out).
     """
     _check_channels(num_channels, activity_channel)
@@ -351,23 +379,30 @@ def localize_trial(
 ) -> tuple[RasterLocalization, RegisteredTrial]:
     """Load one registered trial and localize it (SiLo's per-trial step).
 
-    With ``baseline_dir``, ``<trial>_BASELINE-80Hz.h5`` (``slap2-f0
-    predict-registered``) replaces the moving median. As in MATLAB, a failed
+    With baseline_dir, <trial>_BASELINE-80Hz.h5 (slap2-f0
+    predict-registered) replaces the moving median. As in MATLAB, a failed
     localization is retried with the first and last rows and columns set to
     NaN (invalid inputs, such as a wrong baseline size, are not retried).
-    With ``half_ims`` the trial also carries the mean images of two halves
-    of its frames (MATLAB's ``hIM``, for the patchwise alignment). Without
-    ``find_peaks`` the per-trial Gaussian peak fit is left out
-    (``localization.peaks`` is None); :func:`~giant_python.extraction.
-    raster.peaks.get_act_im_peaks` on ``localization.summary`` gives them
+    With half_ims the trial also carries the mean images of two halves
+    of its frames (MATLAB's hIM, for the patchwise alignment). Without
+    find_peaks the per-trial Gaussian peak fit is left out
+    (localization.peaks is None); :func:`~giant_python.extraction.
+    raster.peaks.get_act_im_peaks` on localization.summary gives them
     later.
 
-    Against MATLAB's ``loadAndProcessTrialAsync``: ``mIM`` is
-    ``trial.mean_im``, ``aIM`` is ``localization.act_im``, ``peaks`` is
-    ``localization.peaks`` (``[amplitude, row, col, sigma]``, zero-based),
-    ``discardFrames`` is ``trial.discard`` and ``hIM`` is
-    ``trial.half_ims``. The alignment data (``aData``) is not returned;
+    Against MATLAB's loadAndProcessTrialAsync: mIM is
+    trial.mean_im, aIM is localization.act_im, peaks is
+    localization.peaks ([amplitude, row, col, sigma], zero-based),
+    discardFrames is trial.discard and hIM is
+    trial.half_ims. The alignment data (aData) is not returned;
     extraction reads what it needs from the file.
+
+    Returns
+    -------
+    localization : RasterLocalization
+        The trial's localization result.
+    trial : RegisteredTrial
+        The loaded registered trial.
     """
     p = params or RasterLocalizationParams()
     trial = load_registered_trial(

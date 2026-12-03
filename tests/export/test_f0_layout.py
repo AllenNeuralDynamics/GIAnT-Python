@@ -32,7 +32,13 @@ Registered = tuple[RasterLayout, Path, Path]
 
 
 def _table(tmp_path: Path, dat: Path, last: float = 3000.0) -> Path:
-    """Write a one-trial trial table of the recording ``dat``."""
+    """Write a one-trial trial table of the recording dat.
+
+    Returns
+    -------
+    Path
+        The path of the written trial table.
+    """
     table = tmp_path / "trial_table.h5"
     save_struct_h5(
         table,
@@ -56,6 +62,11 @@ def registered(tmp_path_factory: pytest.TempPathFactory) -> Registered:
     """Register a synthetic trial (moving scene, some invalid samples).
 
     Gives the layout, its trial table and its output folder.
+
+    Returns
+    -------
+    Registered
+        The layout, its trial table and its output folder, as (layout, table, root).
     """
     from giant_python.pipeline.register import register_multiroi
 
@@ -76,13 +87,25 @@ def registered(tmp_path_factory: pytest.TempPathFactory) -> Registered:
 
 @pytest.fixture
 def patched(registered: Registered, monkeypatch: pytest.MonkeyPatch) -> Registered:
-    """Serve the recording's layout to the exporter."""
+    """Serve the recording's layout to the exporter.
+
+    Returns
+    -------
+    Registered
+        The registered fixture's value, unchanged.
+    """
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: registered[0])
     return registered
 
 
 def _movie(path: Path, n_channels: int) -> np.ndarray:
-    """Read a registered movie as ``(channels, frames, rows, cols)``."""
+    """Read a registered movie as (channels, frames, rows, cols).
+
+    Returns
+    -------
+    np.ndarray
+        The movie's pages, reshaped and transposed to (channels, frames, rows, cols).
+    """
     with h5py.File(path, "r") as f:
         pages = f[next(iter(f.keys()))][()]
     pages = pages.reshape(-1, n_channels, *pages.shape[1:])
@@ -153,7 +176,7 @@ def test_slots_and_their_statistics(patched: Registered, tmp_path: Path) -> None
 
 
 def test_existing_files_are_kept_and_selection(patched: Registered, tmp_path: Path) -> None:
-    """A second run keeps the file; ``--overwrite`` and the selection."""
+    """A second run keeps the file; --overwrite and the selection."""
     from giant_python.cli import main
 
     _, table, _ = patched
@@ -298,10 +321,15 @@ def _shared_pulses(
     k: float = 5.0,
     theta: float = 22.0,
 ) -> np.ndarray:
-    """Compound-Poisson samples ``(slots, cycles)`` with pulses shared with the next slot.
+    """Compound-Poisson samples (slots, cycles) with pulses shared with the next slot.
 
     The pulses (gamma heights) are split with the next slot on the line with
-    probability ``p_split``, by a uniform fraction.
+    probability p_split, by a uniform fraction.
+
+    Returns
+    -------
+    np.ndarray
+        Rounded samples of shape (slots, cycles).
     """
     n_slots, n_cycles = rate.shape
     out = np.zeros((n_slots, n_cycles))
@@ -416,9 +444,9 @@ def test_run_starts_are_not_measured() -> None:
 
 
 def test_layout_file_marks_line_ends(patched: Registered, tmp_path: Path) -> None:
-    """``slots/next`` links consecutive samples of neighbouring pixels.
+    """slots/next links consecutive samples of neighbouring pixels.
 
-    ``slots/line_end`` marks the slots that nothing follows which could share
+    slots/line_end marks the slots that nothing follows which could share
     a pulse: a line's last sample, or one before a jump.
     """
     from giant_python.export.f0_layout import LAYOUT_VERSION, sharing_slots
@@ -529,10 +557,15 @@ def _bursts(
     rng: np.random.Generator,
     lengths: tuple[float, ...] = (0.5, 0.35, 0.12, 0.03),
 ) -> np.ndarray:
-    """Draw samples ``(slots, cycles)`` of events that occupy 1-4 consecutive slots.
+    """Draw samples (slots, cycles) of events that occupy 1-4 consecutive slots.
 
     The lengths have the given probabilities, every part 40 + 10 x its place
     in the burst (so that a part tells where in its burst it is).
+
+    Returns
+    -------
+    np.ndarray
+        Samples of shape (slots, cycles).
     """
     n_slots, n_cycles = rate.shape
     out = np.zeros((n_slots, n_cycles))
@@ -647,10 +680,23 @@ def test_burst_library_and_counts_by_stratum(patched: Registered, tmp_path: Path
 def _level_case(
     rng: np.random.Generator, visits: int, n_cycles: int = 3000
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Simulate a raster whose pixels are sampled ``visits`` times per cycle.
+    """Simulate a raster whose pixels are sampled visits times per cycle.
 
     It has lines of two brightnesses that change together from cycle to cycle;
     also returns the moments its events have per unit of mean.
+
+    Returns
+    -------
+    x : np.ndarray
+        Simulated samples of shape (slots, cycles).
+    nxt : np.ndarray
+        Index of the next slot on the line for each slot.
+    pixel : np.ndarray
+        Pixel index of each slot.
+    slot_line : np.ndarray
+        Line number of each slot.
+    moments : np.ndarray
+        The moments the events have per unit of mean.
     """
     per_line, n_pairs = 60, 24
     n_lines = n_pairs * visits

@@ -1,33 +1,33 @@
-"""The network's baseline as rescaled by SILo's gain fit (``net·gain``).
+"""The network's baseline as rescaled by SILo's gain fit (net·gain).
 
 In the 'gain' baseline mode (N1, the default with the network's baseline)
 the solver fits one gain per selected pixel in each subproblem, after the
-first activity fit: ``B = max(min_baseline, g * b_net)``. The final ``B`` is
-not saved, but each subproblem's gains are, in its results file's ``info``
-record (``baseline_step.gain``, one per subproblem pixel). A trial's mean of
-``B`` is therefore ``g`` times the trial's mean of the network's baseline
+first activity fit: B = max(min_baseline, g * b_net). The final B is
+not saved, but each subproblem's gains are, in its results file's info
+record (baseline_step.gain, one per subproblem pixel). A trial's mean of
+B is therefore g times the trial's mean of the network's baseline
 (apart from the floor, which the network's baseline rarely reaches), and
-the per-trial F0 image of the rescaled baseline is ``g`` times the network's
+the per-trial F0 image of the rescaled baseline is g times the network's
 per-trial F0 image, at the selected pixels.
 
 A pixel that belongs to overlapping subproblems has one gain in each; the
 image takes their mean, and :func:`gain_maps` also returns their spread so
 that the disagreement can be checked.
 
-Results files: ``<work_dir>/results/path<d>_trial<tttt>[_s...].h5`` (path
-and trial one-based); the plan ``<work_dir>/plan/path<d>.h5`` gives the
-selected pixels (``sources/sel``, listed column by column, as MATLAB's
-``find(selPix)``). As in SILo's collect stage, only results made from the
+Results files: <work_dir>/results/path<d>_trial<tttt>[_s...].h5 (path
+and trial one-based); the plan <work_dir>/plan/path<d>.h5 gives the
+selected pixels (sources/sel, listed column by column, as MATLAB's
+find(selPix)). As in SILo's collect stage, only results made from the
 current plan are read. A work folder that holds results of more than one
 solve for a trial (other solve settings or inputs) is an error, since the
 summaries do not record which solve they used, and so are a trial's files
 that leave out some of its subproblems (an incomplete set of shards), which
 the collect stage also refuses.
 
-Only the gain modes whose baseline is ``g * b_net`` are read: 'gain' (N1),
+Only the gain modes whose baseline is g * b_net are read: 'gain' (N1),
 and 'gain_shared' (N2) subproblems whose shared time course stayed at 1.
 The gains apply only to the baseline files they were fitted against: each
-results file records that file's identity (``network_baseline``), and
+results file records that file's identity (network_baseline), and
 :func:`check_gain_baselines` compares it with the files of the network's F0
 images, as SILo's extraction compares the localization's baseline.
 """
@@ -47,6 +47,15 @@ def selected_pixels(plan_path: str | Path) -> tuple[np.ndarray, np.ndarray, tupl
     """Read the rows and columns of a plan's selected-pixel list.
 
     Also returns the frame shape.
+
+    Returns
+    -------
+    rows : np.ndarray
+        Row index of each selected pixel, in the plan's column-by-column order.
+    cols : np.ndarray
+        Column index of each selected pixel, in the same order.
+    shape : tuple
+        Shape of the plan's selection mask (the frame shape).
     """
     with h5py.File(plan_path, "r") as f:
         sel = f["sources/sel"][()].astype(bool)
@@ -55,7 +64,13 @@ def selected_pixels(plan_path: str | Path) -> tuple[np.ndarray, np.ndarray, tupl
 
 
 def _attr(f: h5py.File, name: str) -> str | None:
-    """Read a file's attribute as a string (None if absent)."""
+    """Read a file's attribute as a string (None if absent).
+
+    Returns
+    -------
+    str or None
+        The attribute decoded to a string, or None if the file does not have it.
+    """
     v = f.attrs.get(name)
     if v is None:
         return None
@@ -63,14 +78,30 @@ def _attr(f: h5py.File, name: str) -> str | None:
 
 
 def plan_file(work_dir: str | Path, path: int) -> Path:
-    """Return the work folder's plan of a path."""
+    """Return the work folder's plan of a path.
+
+    Returns
+    -------
+    Path
+        <work_dir>/plan/path<path>.h5.
+    """
     return Path(work_dir) / "plan" / f"path{path}.h5"
 
 
 def plan_hash(plan_path: str | Path) -> str:
     """Read the plan's settings hash.
 
-    Its results files record it as ``plan_hash``.
+    Its results files record it as plan_hash.
+
+    Returns
+    -------
+    str
+        The plan's settings_hash.
+
+    Raises
+    ------
+    ValueError
+        If the plan has no settings_hash.
     """
     with h5py.File(plan_path, "r") as f:
         h = _attr(f, "settings_hash")
@@ -82,14 +113,19 @@ def plan_hash(plan_path: str | Path) -> str:
 def current_results(files: Iterable[str | Path], plan: str) -> list[str | Path]:
     """Select the results files of one trial-path that belong to the plan.
 
-    The plan is the one with settings hash ``plan``; files are selected as
+    The plan is the one with settings hash plan; files are selected as
     SILo's collect stage selects them.
 
     Files of other plans are left out. The rest must come from one solve
-    (one ``solve_science``, ``solve_settings`` and ``container_hash``, as
+    (one solve_science, solve_settings and container_hash, as
     the collect stage requires of a container's files); otherwise the work
     folder holds results of earlier runs that the summaries may not have
     used.
+
+    Returns
+    -------
+    list[str | Path]
+        The files recorded with plan hash plan, in input order; empty if there are none.
 
     Raises
     ------
@@ -119,8 +155,18 @@ def current_results(files: Iterable[str | Path], plan: str) -> list[str | Path]:
 def _n_subproblems(path: str | Path, f: h5py.File, n_sub: int | None) -> int | None:
     """Read the trial's number of subproblems as the file records it.
 
-    Or ``n_sub`` if it does not; checked against ``n_sub`` from its other
+    Or n_sub if it does not; checked against n_sub from its other
     files.
+
+    Returns
+    -------
+    int or None
+        The n_subproblems attribute of the file, or n_sub if the file has none.
+
+    Raises
+    ------
+    ValueError
+        If the trial's number of subproblems differs from that in another of its results files.
     """
     ns = f.attrs.get("n_subproblems")
     if ns is None:
@@ -137,8 +183,21 @@ def _n_subproblems(path: str | Path, f: h5py.File, n_sub: int | None) -> int | N
 def _subproblem_gains(path: str | Path, k: int, g: h5py.Group) -> tuple[np.ndarray, np.ndarray]:
     """Read a subproblem's pixels and gains.
 
-    The gains are ``baseline_step.gain`` of its ``info`` record, checked as
+    The gains are baseline_step.gain of its info record, checked as
     :func:`trial_gains` describes.
+
+    Returns
+    -------
+    pixels : np.ndarray
+        The subproblem's pixel indices into the plan's selected-pixel list.
+    gains : np.ndarray
+        The matching gains (baseline_step.gain).
+
+    Raises
+    ------
+    ValueError
+        If the subproblem has no gain record, has a shared baseline time course, or has a
+        different number of pixels and gains.
     """
     step = json.loads(g.attrs["info"]).get("baseline_step")
     if not step or "gain" not in step:
@@ -162,7 +221,7 @@ def trial_gains(results_files: Sequence[str | Path]) -> tuple[np.ndarray, np.nda
 
     A subproblem that is in several files (identical copies, which SILo's
     collect stage also allows) counts once. As in the collect stage, every
-    subproblem of the trial (``n_subproblems``, where the files record it)
+    subproblem of the trial (n_subproblems, where the files record it)
     must be in the files.
 
     Returns
@@ -178,7 +237,7 @@ def trial_gains(results_files: Sequence[str | Path]) -> tuple[np.ndarray, np.nda
     ValueError
         If a subproblem has no gain record (the run did not use a 'gain'
         mode), has a shared time course other than 1 ('gain_shared',
-        whose baseline is then not ``g * b_net``), or has two different
+        whose baseline is then not g * b_net), or has two different
         copies; or if the files disagree on the trial's number of
         subproblems or leave some out.
     """
@@ -221,9 +280,15 @@ def trial_gains(results_files: Sequence[str | Path]) -> tuple[np.ndarray, np.nda
 def results_files(work_dir: str | Path, path: int, trial: int) -> list:
     """Find a trial-path's results files of the work folder's current plan.
 
-    ``trial`` is zero-based. The files are ``path<d>_trial<tttt>.h5`` and its
-    ``_s...`` shards, selected as SILo's collect stage does
+    trial is zero-based. The files are path<d>_trial<tttt>.h5 and its
+    _s... shards, selected as SILo's collect stage does
     (:func:`current_results`).
+
+    Returns
+    -------
+    list
+        The trial-path's results files (sorted) that belong to the current plan; empty if
+        there are none.
     """
     d = Path(work_dir) / "results"
     stem = f"path{path}_trial{trial + 1:04d}"
@@ -242,8 +307,14 @@ _ID_KEYS = ("name", "size", "mtime_ns")
 def recorded_baseline(files: Iterable[str | Path]) -> dict[str, Any] | None:
     """Return the baseline file a trial-path's results files record as fitted against.
 
-    That is ``network_baseline``: its name, size and modification time; or
+    That is network_baseline: its name, size and modification time; or
     None. The files are of one solve, so they record the same file.
+
+    Returns
+    -------
+    dict[str, Any] or None
+        The file identity (name, size, modification time) recorded in the first file that
+        has a network_baseline, or None if none does.
     """
     for path in files:
         with h5py.File(path, "r") as f:
@@ -315,6 +386,11 @@ def gain_maps(
         pixel in one subproblem).
     n_files : ndarray of int, shape (trials,)
         Results files read per trial.
+
+    Raises
+    ------
+    ValueError
+        If a pixel index of a trial is beyond the plan's selected pixels.
     """
     rows, cols, shape = selected_pixels(plan_file(work_dir, path))
     gain = np.full((n_trials,) + shape, np.nan, np.float32)
