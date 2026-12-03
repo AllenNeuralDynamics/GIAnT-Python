@@ -510,6 +510,7 @@ def test_predict_baselines(tmp_path, monkeypatch):
     assert args[args.index("--channel") + 1] == "1"
     assert args[args.index("--device") + 1] == "cpu"
     assert "--sd" in args
+    assert "--fast" in args
     # nothing missing: nothing run
     calls.clear()
     assert (
@@ -854,6 +855,7 @@ def test_predict_units_may_be_a_generator(tmp_path, monkeypatch):
     assert rec["predicted"] == [[2, 2]]
     args = rec_args[-1]
     assert args[args.index("--out_frames") + 1] == "512"
+    assert "--fast" not in args
     assert _args("silo", "t.h5", "--f0-out-frames", "256").f0_out_frames == 256
 
 
