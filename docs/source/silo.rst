@@ -242,30 +242,53 @@ centred on the source reads of the source's own activity. As long as the
 footprint has the right shape in its core, it does not depend on how far
 the footprint reaches. It divides any of the traces (``dF_ls / F0_core``,
 ``dF_denoised / F0_core``) and is about 1.3-1.4 times ``dF / F0`` with
-5 x 5 footprints. On runs that differ only in the support (GIAnT-Python#50;
-the median over sources of the ratio 5 x 5 / 3 x 3 of each source's dF/F):
+5 x 5 footprints.
 
-=====================================  ===========  ================
-runs                                   ``dF / F0``  ``dF / F0_core``
-=====================================  ===========  ================
-GFP copy, 120 injected sources         0.98         1.00
-=====================================  ===========  ================
+The median over sources of the ratio 5 x 5 / 3 x 3 of each source's dF/F
+(GIAnT-Python#50; network baseline ``s6_ft`` or the fitted one, "median";
+the Code Ocean pairs also changed from rigid to patchwise alignment):
 
-The candidates compared were the peak pixel alone (1-3% high with 5 x 5),
-the 21 pixels within 2.25 px of the peak (up to 5% high), the pixels where
-the footprint is at least half its peak (1-2% low, and its area follows the
-footprint's width) and the 3 x 3 core, which came closest to 1 with the
-least noise of the small cores. Against injected ground truth (the true
-footprint and the true baseline at each injected event's peak) every
-definition reads its own true value within a few percent for events of
-twice the standard size and more, with either support.
+.. list-table::
+   :header-rows: 1
+   :widths: 52 16 16
+
+   * - runs
+     - ``dF / F0``
+     - ``dF / F0_core``
+   * - GFP copy, 120 injected sources, network / median
+     - 0.98 / 0.97
+     - 1.00 / 1.00
+   * - close pairs (1-6 px), network
+     - 0.98
+     - 1.00
+   * - 878030, 885233, 780125 (Code Ocean), network
+     - 0.95, 0.95, 0.94
+     - 1.00, 1.00, 1.02
+   * - the same, median
+     - 0.95, 0.96, 0.93
+     - 1.03, 1.01, 1.02
+
+The other candidates were the peak pixel alone (1-3.5% high with 5 x 5,
+and its F0 the noisiest across trials), the 21 pixels within 2.25 px of the
+peak (up to 5% high) and the pixels where the footprint is at least half its
+peak (1-2% low, noisier, and its area follows the footprint's width). The
+3 x 3 core came closest to 1; its F0 varies across trials no more than
+``F0`` does. Against injected ground truth (the true footprint and the true
+baseline at each injected event's peak frame) every definition reads its
+own true value within a few percent for events of twice the standard size
+and more, with either support.
 
 Like any dF/F of a region of interest it depends on the point spread and
 the pixel grid (a source centred between pixels has a lower peak pixel).
 A close neighbour's activity is in its own trace, but its resting
-fluorescence is in the baseline of the core, as in ``F0``. Results files
-written before ``F0_core`` existed have none, and summaries collected from
-them leave it out; solving such a run again (``--overwrite``) adds it.
+fluorescence is in the baseline of the core, as in ``F0``. Where the
+baseline takes up some of a source's activity (the network's baseline at
+sources closer than about 2 px), a small region is hit harder than the
+whole footprint: on 1 px pairs the core's dF/F reads 0.63 of the truth and
+``dF / F0`` 0.80. Results files written before ``F0_core`` existed have
+none, and summaries collected from them leave it out; solving such a run
+again adds it (remove its results files, ``<work>/results``, and run it
+again: the stages before the solve are current and are not redone).
 
 The F0 network's baseline
 -------------------------
