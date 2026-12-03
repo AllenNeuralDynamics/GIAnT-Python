@@ -9,7 +9,10 @@ import pytest
 from giant_python.extraction.raster.alignment import matlab_round
 from giant_python.extraction.raster.wmf import (
     _candidates,
+    _combine_trials,
     _keep_candidates,
+    _source_kernel,
+    _trial_images,
     find_sources_wmf,
 )
 
@@ -279,6 +282,32 @@ def test_partial_nan_dip_requires_measured_half_endpoints():
     np.testing.assert_array_equal(
         _keep_candidates(cand, f, (f, half), 3), cand[:1]
     )
+
+
+def test_empty_trial_and_activity_padding():
+    """An empty trial counts toward missing coverage and skips zero padding."""
+    act = np.full((4, 11, 13), np.nan)
+    act[:3, 5, 6] = 1
+    z_t, z_a = _trial_images(act)
+    assert np.isneginf(z_a[3]).all()
+    assert (z_a[:3, 0, 0] == 0).all()
+    assert np.isnan(z_t[:, 4, 5]).all() and (z_a[:3, 4, 5] == 0).all()
+    assert _combine_trials(z_t, 0.25)[5, 6] == 0
+    assert np.isnan(_combine_trials(z_t, 0.24)[5, 6])
+
+
+def test_empirical_kernel_uses_matlab_asymmetric_border():
+    """Flipping the fifth isolated source across the frame changes K."""
+    z = np.zeros((50, 60))
+    for r, c in ((5, 12), (18, 12), (18, 32), (34, 12), (34, 32)):
+        z[r, c] = 40
+        z[r - 1, c] = z[r + 1, c] = 8
+        z[r, c - 1] = z[r, c + 1] = 12
+    # Row 5 (zero-based) qualifies for a 9x9 empirical patch. The
+    # mirrored row 44 fails MATLAB's strict upper bound, leaving four
+    # eligible patches. The Gaussian fallback fills the diagonal.
+    assert _source_kernel(z, 4)[3, 3] == 0
+    assert _source_kernel(z[::-1], 4)[3, 3] > 0
 
 
 @pytest.mark.parametrize(
