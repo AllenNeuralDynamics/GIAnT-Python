@@ -642,8 +642,10 @@ class SiloParams:
         localize stage also stores each trial's half images.
     align_patch_px : int
         Imaged pixels per patch of the patchwise field (``alignPatchPx``).
-    peak_method : {'getactimpeaks'}
-        Seeding (``peakMethod``); WMF is not ported yet.
+    peak_method : {'getactimpeaks', 'wmf'}
+        Seed the combined activity image with Gaussian fits or the aligned
+        trials with a whitened matched filter (``peakMethod``). WMF falls
+        back to Gaussian seeding with fewer than four imaged valid trials.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence (``'local'``, the default: seconds per path
@@ -658,7 +660,7 @@ class SiloParams:
         from being seeded two or three times; 0 is MATLAB's rule only).
         None takes the plan stage's default.
     seed_acceptance : {'image', 'null', 'null_sd'}
-        How the plan's seed threshold is set: ``peak_th`` robust SDs of the
+        How the Gaussian seed threshold is set: ``peak_th`` robust SDs of the
         combined activity image ('image', MATLAB's); from the null of the
         combined image so that ``seed_false_per_field`` false seeds are
         expected per path ('null'; ``peak_th`` then sets only the per-trial
@@ -673,7 +675,9 @@ class SiloParams:
         MATLAB's (its 2 x 2 pixel mean, which drops sharp peaks) or its
         value on its own pixel ('pixel', not in MATLAB).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
-        ``wmfPeakth``, ``wmfDip``, ``wmfDeblendth`` (WMF only; recorded).
+        Minimum WMF peak, intervening dip and deblending residual peak in
+        robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Set
+        ``wmf_deblend_th`` to positive infinity to skip the fit.
     photon_scale : float
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
     lam : float
@@ -721,9 +725,8 @@ class SiloParams:
         + ``evidence_margin`` robust SDs (their seed height,
         :func:`~giant_python.extraction.raster.seeding.seed_heights`):
         stronger seeds are kept whatever their evidence. Default 2; None
-        judges every source, as do the null seed thresholds
-        (``seed_acceptance`` 'null' or 'null_sd', which do not count in
-        the combined image's robust SDs above ``peak_th``). Matters only
+        judges every source, as do WMF and the null seed thresholds
+        (``seed_acceptance`` 'null' or 'null_sd'). Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
     spot_min_events, spot_min_power, spot_compact_px
@@ -895,10 +898,11 @@ class SiloParams:
             "min_source_event_rate",
             "wmf_peak_th",
             "wmf_dip",
-            "wmf_deblend_th",
             "localization_soft_th",
         ):
             _nonnegative(name, getattr(self, name))
+        if self.wmf_deblend_th != math.inf:
+            _nonnegative("wmf_deblend_th", self.wmf_deblend_th)
         if self.localization_peak_th is not None:
             _positive("localization_peak_th", self.localization_peak_th)
         if self.evidence_margin is not None:
@@ -930,11 +934,6 @@ class SiloParams:
             self.inter_trial_alignment,
             ("rigid", "affine", "patchwise"),
         )
-        if self.peak_method != "getactimpeaks":
-            raise NotImplementedError(
-                f"peakMethod {self.peak_method!r} is not ported yet; only "
-                "'getactimpeaks'"
-            )
         if not self.nan_thresh <= 1:
             # a share of missing samples: above 1 pixels without any sample
             # would pass
@@ -979,7 +978,9 @@ class SiloParams:
     def _seed_defaults(self) -> None:
         """Take the seed fit's defaults from the plan stage (one default)."""
         from ..extraction.raster.plan import PlanParams
+        from ..extraction.raster.seeding import SEEDING_METHODS
 
+        _choice("peak_method", self.peak_method, SEEDING_METHODS)
         for name in ("seed_fit", "seed_merge_px"):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, getattr(PlanParams, name))
@@ -1068,9 +1069,12 @@ class SiloParams:
     def evidence_judge_below(self) -> Optional[float]:
         """Seed height below which the evidence test judges a source
         (``peak_th + evidence_margin``); None judges every source: without
-        a margin, and with the null seed thresholds (their threshold and
-        scale are not the combined image's ``peak_th`` and robust SD)."""
-        if self.evidence_margin is None or self.seed_acceptance != "image":
+        a margin, with WMF, or with the null seed thresholds."""
+        if (
+            self.evidence_margin is None
+            or self.peak_method == "wmf"
+            or self.seed_acceptance != "image"
+        ):
             return None
         return float(self.peak_th) + float(self.evidence_margin)
 
@@ -1089,6 +1093,9 @@ class SiloParams:
             inter_trial_alignment=self.inter_trial_alignment,
             align_patch_px=float(self.align_patch_px),
             peak_method=self.peak_method,
+            wmf_peak_th=self.wmf_peak_th,
+            wmf_dip=self.wmf_dip,
+            wmf_deblend_th=self.wmf_deblend_th,
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
@@ -1210,6 +1217,12 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "plan" and self.peak_method == "wmf":
+            out.update(
+                wmf_peak_th=self.wmf_peak_th,
+                wmf_dip=self.wmf_dip,
+                wmf_deblend_th=self.wmf_deblend_th,
+            )
         if stage == "localize" and self.localization_baseline == "network":
             # before /sd was wired in, network localization behaved as
             # localization_sd=False; median localization never reads /sd

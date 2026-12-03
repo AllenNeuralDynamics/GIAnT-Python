@@ -1,6 +1,7 @@
 """Tests of SILo's one parameter set and the types shared by its stages."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -36,6 +37,7 @@ from giant_python.models.params import (
     SiloParams,
     resolve_silo_options,
 )
+from giant_python.pipeline.silo import _plan_hash, check_plan_seeding
 
 # GIAnT-MATLAB's /params of a SLAP2 SILo run (main 5a0673b): name, MATLAB
 # size and class. Values of the scalars are checked below.
@@ -281,6 +283,10 @@ def test_python_only_settings_are_recorded_when_not_matlabs():
         # the solver needs a baseline window longer than the denoise window
         {"baseline_window_s": 0.1},
         {"seed_fit": "other"},
+        {"peak_method": "other"},
+        {"wmf_dip": -1},
+        {"wmf_deblend_th": -np.inf},
+        {"wmf_deblend_th": np.nan},
         {"seed_merge_px": -1.0},
         {"valid_kernel": 4},
         {"valid_kernel": 0},
@@ -295,10 +301,51 @@ def test_invalid_values_are_rejected(kwargs):
         SiloParams(**kwargs)
 
 
-def test_modes_not_ported_raise():
-    """WMF seeding is not ported yet."""
-    with pytest.raises(NotImplementedError):
-        SiloParams(peak_method="wmf")
+def test_wmf_thresholds_and_evidence():
+    """WMF thresholds reach the plan and evidence judges every WMF seed."""
+    p = SiloParams(
+        peak_method="wmf",
+        wmf_peak_th=4.0,
+        wmf_dip=2.0,
+        wmf_deblend_th=np.inf,
+        min_source_event_rate=2.0,
+    )
+    pp = p.plan_params()
+    assert pp.peak_method == "wmf"
+    assert (pp.wmf_peak_th, pp.wmf_dip, pp.wmf_deblend_th) == (4, 2, np.inf)
+    assert p.evidence_test and p.evidence_judge_below is None
+    assert replace(p, peak_method="getactimpeaks").evidence_judge_below == 5
+
+
+def test_wmf_hash_only_depends_on_active_seed_settings():
+    """The original plan hash survives and every WMF threshold affects WMF."""
+    session = SimpleNamespace(n_trials=0)
+    default = SiloParams()
+    wmf = replace(default, peak_method="wmf")
+
+    def plan_hash(params):
+        """Hash a plan without any input file identities."""
+        return _plan_hash(session, params, 0, None, None)
+
+    old = "c8097bb03c1ece9987cd0a5904b474785926cde36403f8b886cb65e862939996"
+    assert plan_hash(default) == old  # measured at 98faf75
+    assert plan_hash(wmf) != old
+    for key in ("wmf_peak_th", "wmf_dip", "wmf_deblend_th"):
+        changed = {key: getattr(wmf, key) + 1}
+        assert plan_hash(replace(default, **changed)) == old
+        assert plan_hash(replace(wmf, **changed)) != plan_hash(wmf)
+
+
+def test_collect_checks_wmf_settings_against_the_saved_plan():
+    """Collection uses the same method and active thresholds as the plan."""
+    p = SiloParams(peak_method="wmf")
+    plan = SimpleNamespace(params=p.plan_params())
+    check_plan_seeding("plan", plan, p)
+    with pytest.raises(ValueError, match="peak_method='wmf'"):
+        check_plan_seeding("plan", plan, SiloParams())
+    for name in ("wmf_peak_th", "wmf_dip", "wmf_deblend_th"):
+        with pytest.raises(ValueError, match=name):
+            check_plan_seeding("plan", plan, replace(p, **{name: 10.0}))
 
 
 def test_alignment_modes():

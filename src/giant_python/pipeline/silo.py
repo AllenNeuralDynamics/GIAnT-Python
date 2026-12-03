@@ -188,11 +188,7 @@ def check_plan_alignment(what: str, plan, params: SiloParams) -> None:
 
 
 def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
-    """Refuse to collect with another seed threshold or seed acceptance
-    than the plan's: the summary records them, and the evidence test
-    judges the sources by their height above the threshold, or all of
-    them after the null seed thresholds (a folder made with the network's
-    earlier default, 8, is not collected with today's, 3)."""
+    """Check the seeding settings used by the summary and evidence test."""
     used, given = float(plan.params.peak_th), float(params.peak_th)
     if used != given:
         raise ValueError(
@@ -201,14 +197,17 @@ def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
             f"settings (giant silo redoes them), or collect with "
             f"--peak-th {used:g}"
         )
-    used, given = plan.params.seed_acceptance, params.seed_acceptance
-    if used != given:
-        raise ValueError(
-            f"{what} was seeded with seed_acceptance={used!r}, these "
-            f"settings have {given!r}: run the stages again from the plan "
-            f"with these settings, or collect with --set "
-            f"seed_acceptance={used}"
-        )
+    fields = ("peak_method", "seed_acceptance")
+    if plan.params.peak_method == "wmf":
+        fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")
+    for name in fields:
+        used, given = getattr(plan.params, name), getattr(params, name)
+        if used != given:
+            raise ValueError(
+                f"{what} was seeded with {name}={used!r}, these settings "
+                f"have {given!r}: run the stages again from the plan with "
+                f"these settings, or collect with --set {name}={used}"
+            )
 
 
 def check_plan_support(what: str, plan, params: SiloParams) -> None:
