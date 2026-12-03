@@ -26,7 +26,7 @@ The steps after the trial table depend on the scan mode:
 - **Raster (multi-ROI) recordings** are registered and source-extracted in Python (below) and need no further inputs.
 - **Band Scan recordings** are registered with GIAnT-MATLAB's `BandRegistration`, which is not ported. BandSILo then needs its outputs: each trial's alignment file (`*_ALIGNMENTDATA.h5`) and the band registration lookup table (`bandRegLookupTable.h5`).
 
-Not supported: SILo for recordings other than SLAP2 raster, WMF seeding, standalone deconvolution, trial tables for other microscopes, and config-file loading.
+Not supported: SILo for recordings other than SLAP2 raster, standalone deconvolution, trial tables for other microscopes, and config-file loading.
 
 ## Installation
 
@@ -124,7 +124,9 @@ To inspect runs by eye, `giant view RUN [RUN ...]` serves a local page (http://1
 
 Every run also annotates spots of several sources (sources within 2.5 px) in `experiment_summary.h5`: `merge` (one source cut in two), `continuum` (one object whose events occur at varying positions), `close_pair` (separate sources), `undecided`; the sources and traces are unchanged, so an analysis can merge a spot's sources afterwards. `giant silo-spots TABLE` annotates an existing summary. See [Spots of several sources](docs/source/silo.rst).
 
-Two seeding settings are not MATLAB's and are on by default: `seed_fit='local'` runs the Gaussian seed fits locally and to convergence, which takes seconds per path instead of minutes; `seed_merge_px=1.5` rejects a residual peak that ends within 1.5 pixels of another one, so a source that falls between pixels is not seeded two or three times. `--set seed_fit=matlab --set seed_merge_px=0` gives MATLAB's seeding.
+Two seeding settings are not MATLAB's and are on by default: `seed_fit='local'` runs the Gaussian seed fits locally and to convergence, which takes seconds per path instead of minutes; `seed_merge_px=1.5` rejects a residual peak that ends within 1.5 pixels of another one, so a source that falls between pixels is not seeded two or three times. `--set seed_fit=matlab --set seed_merge_px=0` gives MATLAB's Gaussian seeding.
+
+`--set peak_method=wmf` selects MATLAB's whitened matched-filter seeding from aligned trials. Its peak, dip and residual thresholds are `wmf_peak_th=3`, `wmf_dip=3` and `wmf_deblend_th=8`. A path with fewer than four imaged valid trials uses Gaussian seeding. The optional evidence test judges every source when WMF is selected.
 
 ## Raster SILo localization (multi-ROI)
 
