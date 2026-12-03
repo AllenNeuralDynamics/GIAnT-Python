@@ -167,7 +167,7 @@ Where ``1 / D_t`` introduces bias—and how GIAnT-Python corrects each stage
    and 200 Hz temporal overlap on each source's exact patch.
 
 3. **Pooling-deattenuated F0 network ``/sd`` in localization and NMF
-   (``localization_sd=True``, ``solver_sd=True``)**:
+   (``localization_sd=True``; ``solver_sd``, off by default)**:
    ``slap2-f0 predict-registered --sd`` predicts single-voxel baseline noise SD
    (which includes :math:`\sqrt{\overline{Q_r Q_c}}` as well as local PMT gain
    :math:`g_2(\mu)`, pair covariance, and dark/readout noise).
@@ -184,6 +184,23 @@ Where ``1 / D_t`` introduces bias—and how GIAnT-Python corrects each stage
      scaling ``trial.finv`` (:func:`~giant_python.extraction.raster.baseline_map.apply_trial_sd_finv`),
      delivering the network's readout floor and local gain to the solver
      without over-weighting half-pixel frames.
+
+     ``solver_sd`` is off by default. The solver's variance model is
+     :math:`(T + 1)\,\operatorname{finv}` with the prediction :math:`T` in
+     units of ``photon_scale`` (25 counts), and its event penalty ``lam`` is
+     tuned to that model. On GFP recording 847983 the network's variance
+     agrees with the variance measured in the registered movie to within 4%
+     at every brightness, and it is 0.2 times the model's variance on the
+     dimmest pixels and 4 to 5 times on the brightest. With the network's
+     variance and the same ``lam`` the solver finds far fewer false events,
+     and it also drops real events on bright structures: of injected events
+     of size 4 and 8 at the sources on the brightest structures (15% of the
+     sources) it found 37%, against 98% without the option. At pixels with
+     activity the network's variance also takes in part of the events' own
+     variance (20% higher where injected events raise the mean by 7%), which
+     adds to the effect. A penalty tuned to the network's
+     variance has not been tested; ``--set solver_sd=true`` switches the
+     scaling on.
 
 Where cubic interpolation helps—and where bilinear must stay
 ------------------------------------------------------------

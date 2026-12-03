@@ -775,7 +775,11 @@ class SiloParams:
         ``'cubic'``, or MATLAB's ``'linear'``.
     solver_sd : bool
         Scale ``finv`` by pooling-deattenuated network ``/sd`` when
-        extracting with a network baseline that has ``/sd`` (default True).
+        extracting with a network baseline that has ``/sd``. Default
+        False: the solver's event penalty ``lam`` is tuned to its own
+        variance model in units of ``photon_scale``, and with the
+        network's larger variance on bright pixels it drops real events
+        there (see ``docs/source/variance_and_interpolation.rst``).
     """
 
     activity_channel: int = 1
@@ -846,7 +850,7 @@ class SiloParams:
     variance_mode: str = "kernel"
     snr_mode: str = "projected"
     warp_interp: str = "cubic_clamped"
-    solver_sd: bool = True
+    solver_sd: bool = False
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported."""
@@ -1501,7 +1505,7 @@ _PYTHON_ONLY = {
     "variance_mode": ("varianceMode", "freshness"),
     "snr_mode": ("snrMode", "diagonal"),
     "warp_interp": ("warpInterp", "linear"),
-    "solver_sd": ("solverSd", True),
+    "solver_sd": ("solverSd", False),
 }
 
 
