@@ -19,7 +19,11 @@ from giant_python.export.f0_layout import (
     slot_statistics,
 )
 from giant_python.io.hdf5 import save_struct_h5
-from giant_python.io.slap2_raster import INVALID_SAMPLE, RasterLayout, read_raster_samples
+from giant_python.io.slap2_raster import (
+    INVALID_SAMPLE,
+    RasterLayout,
+    read_raster_samples,
+)
 from giant_python.registration import multiroi
 from giant_python.registration.stats.gain import next_slots
 
@@ -286,7 +290,7 @@ def test_version_3_files_are_read(patched: Registered, tmp_path: Path) -> None:
     Version 3 has no slot positions (registrations without online
     compensation); such a file gives the same frames.
     """
-    layout, table, root = patched
+    layout, table, _root = patched
     export_layouts(table, tmp_path)
     out = tmp_path / "E1T1DMD1_F0LAYOUT.h5"
     new = read_layout(out)

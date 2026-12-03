@@ -14,7 +14,6 @@ import hashlib
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Union
 
 import h5py
 import numpy as np
@@ -34,7 +33,7 @@ LAYOUT = (
 _REGISTERED = "_REGISTERED_DOWNSAMPLED-"
 
 
-def stats_path(movie_path: Union[str, Path]) -> Path:
+def stats_path(movie_path: str | Path) -> Path:
     """Return the statistics file of a registered movie.
 
     <stem>_REGISTERED_DOWNSAMPLED-80Hz.h5 (or .tif) gives
@@ -86,11 +85,11 @@ def _dataset(grp: h5py.Group, name: str, data: np.ndarray) -> None:
     data = np.asarray(data)
     opts = {}
     if data.size >= 4096:
-        opts = dict(compression="gzip", compression_opts=1, shuffle=True)
+        opts = {"compression": "gzip", "compression_opts": 1, "shuffle": True}
     grp.create_dataset(name, data=data, **opts)
 
 
-def write_stats(path: Union[str, Path], result: dict, attrs: dict) -> None:
+def write_stats(path: str | Path, result: dict, attrs: dict) -> None:
     """Write a trial's statistics.
 
     Parameters
@@ -143,7 +142,7 @@ def _attr(v: object) -> object:
     return v
 
 
-def read_stats(path: Union[str, Path]) -> dict:
+def read_stats(path: str | Path) -> dict:
     """Read a statistics file, with maps as (channels, rows, cols).
 
     Returns

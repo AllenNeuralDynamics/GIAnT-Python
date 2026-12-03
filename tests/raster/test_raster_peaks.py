@@ -1,7 +1,5 @@
 """Tests of the getActImPeaks port (raster SiLo seeds)."""
 
-from typing import Any
-
 import numpy as np
 import pytest
 from scipy.optimize import OptimizeResult
@@ -61,12 +59,12 @@ def test_finds_separated_gaussians() -> None:
 
 def test_fit_falls_back_when_svd_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A LAPACK SVD failure in the default solver retries with lsmr."""
-    import giant_python.extraction.raster.peaks as peaks
+    from giant_python.extraction.raster import peaks
 
     calls = []
     real = peaks.least_squares
 
-    def flaky(*args: Any, **kwargs: Any) -> OptimizeResult:  # noqa: ANN401 - forwards to scipy
+    def flaky(*args: object, **kwargs: object) -> OptimizeResult:
         """least_squares whose default (SVD) solver always fails.
 
         Returns
@@ -219,7 +217,7 @@ def test_local_fit_finds_separated_gaussians(
     With the dense (SVD) solver of small fits and with the sparse (lsmr) one
     of large fits.
     """
-    import giant_python.extraction.raster.peaks as peaks
+    from giant_python.extraction.raster import peaks
 
     monkeypatch.setattr(peaks, "_LOCAL_DENSE_MAX", dense_max)
     rng = np.random.default_rng(0)
@@ -258,12 +256,12 @@ def test_local_fit_falls_back_when_svd_fails(monkeypatch: pytest.MonkeyPatch) ->
 
     And the seeds are found.
     """
-    import giant_python.extraction.raster.peaks as peaks
+    from giant_python.extraction.raster import peaks
 
     calls = []
     real = peaks.least_squares
 
-    def flaky(*args: Any, **kwargs: Any) -> OptimizeResult:  # noqa: ANN401 - forwards to scipy
+    def flaky(*args: object, **kwargs: object) -> OptimizeResult:
         """least_squares whose dense (SVD) solver always fails.
 
         Returns

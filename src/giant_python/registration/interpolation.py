@@ -9,7 +9,6 @@ variance factor is the reciprocal of the summed weights.
 """
 
 import math
-from typing import Tuple
 
 import numpy as np
 import torch
@@ -37,7 +36,7 @@ def interp_frame(
     motion_r: float,
     motion_c: float,
     margin: int,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Resample one frame onto the padded output grid.
 
     Parameters

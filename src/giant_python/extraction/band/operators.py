@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Tuple, cast
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -13,7 +13,7 @@ from .geometry import ref_pixs_to_drc
 
 def expand_psf(
     psf2d: np.ndarray, ex_fac: int = 2
-) -> Tuple[torch.Tensor, Tuple[int, int], torch.Tensor, Tuple[int, int]]:
+) -> tuple[torch.Tensor, tuple[int, int], torch.Tensor, tuple[int, int]]:
     """Normalize a PSF and build a center-aligned higher-resolution copy.
 
     The expanded PSF is an ex_facx up-sampled cubic-spline interpolation
@@ -103,7 +103,7 @@ def shrink_psf(psf2d: np.ndarray, scale_y: float = 1.0, scale_x: float = 0.75) -
     return shrunk
 
 
-def gaussian_kernel_2d(sigma: float, truncate: float = 4.0) -> Tuple[torch.Tensor, Tuple[int, int]]:
+def gaussian_kernel_2d(sigma: float, truncate: float = 4.0) -> tuple[torch.Tensor, tuple[int, int]]:
     """Build a sum-normalized isotropic 2-D Gaussian kernel (TEMPORARY).
 
     Used by the temporary difference-of-Gaussians activity-image experiment,
@@ -137,7 +137,7 @@ def gaussian_kernel_2d(sigma: float, truncate: float = 4.0) -> Tuple[torch.Tenso
 def build_convolution_matrix(
     sel_pixels_2d: np.ndarray,
     psf_tensor: torch.Tensor,
-    psf_center: Tuple[int, int],
+    psf_center: tuple[int, int],
 ) -> torch.Tensor:
     """Build a dense PSF-convolution matrix for one plane's selected pixels.
 
@@ -185,7 +185,7 @@ def build_motion_h_matrices(
     sel_pix_idxs: np.ndarray,
     num_super_pixels: int,
     dmd_pixels_per_row: int,
-) -> List[torch.Tensor]:
+) -> list[torch.Tensor]:
     """Build one sparse superpixel<-selected-pixel H per motion bin.
 
     Each motion bin shifts the base H columns (image pixels) by its 2-D
@@ -212,7 +212,7 @@ def build_motion_h_matrices(
         One sparse COO (num_super_pixels, n_sel) tensor per motion bin.
     """
     n_mot = len(unique_motion_to_keep_yx)
-    h_mots: List[torch.Tensor | None] = [None] * n_mot
+    h_mots: list[torch.Tensor | None] = [None] * n_mot
     base_sparse_rows = sparse_h_inds[0]
     base_sparse_cols = sparse_h_inds[1]
     motion_shifts = unique_motion_to_keep_yx[:, 0].astype(
@@ -231,7 +231,7 @@ def build_motion_h_matrices(
             dtype=torch.float32,
         )
     # Every slot is populated by the corresponding motion shift above.
-    return cast(List[torch.Tensor], h_mots)
+    return cast(list[torch.Tensor], h_mots)
 
 
 def build_sparse_h(
@@ -239,7 +239,7 @@ def build_sparse_h(
     psf2d: np.ndarray,
     dmd_pixels_per_column: int,
     dmd_pixels_per_row: int,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Build the sparse H PSF-convolution matrix (COO index/value arrays).
 
     H projects image space (flattened z*(rows*cols) + row*cols + col)

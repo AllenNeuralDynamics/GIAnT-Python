@@ -225,9 +225,7 @@ class RunSummary:
             raise ValueError(f"no {EXPERIMENT_SUMMARY} in {self.run_dir}")
         with h5py.File(self.experiment_path, "r") as f:
             self._row_major = _row_major(f)
-            self.paths = sorted(
-                int(k[4:]) for k in f.keys() if k.startswith("Path") and k[4:].isdigit()
-            )
+            self.paths = sorted(int(k[4:]) for k in f if k.startswith("Path") and k[4:].isdigit())
 
     def _exp(self) -> h5py.File:
         """Open the experiment summary for reading.

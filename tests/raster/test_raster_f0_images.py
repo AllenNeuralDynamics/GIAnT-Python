@@ -268,14 +268,14 @@ def test_trial_outcome_carries_the_image() -> None:
             self.attrs = attrs
 
     a = _with_image(_result(3, 1, 6, 1.0), [[1, 2, 3], [4, 5, 6]])
-    attrs = dict(
-        n_subproblems=1,
-        n_pixels=3,
-        n_sources=1,
-        photon_scale=2.0,
-        container="c",
-        container_hash="h",
-    )
+    attrs = {
+        "n_subproblems": 1,
+        "n_pixels": 3,
+        "n_sources": 1,
+        "photon_scale": 2.0,
+        "container": "c",
+        "container_hash": "h",
+    }
     out = trial_outcome(
         [File({0: (np.arange(3), np.array([0]), a)}, attrs)],
         replace(PARAMS),

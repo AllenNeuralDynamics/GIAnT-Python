@@ -26,7 +26,6 @@ from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional, Union
 
 import h5py
 import numpy as np
@@ -167,7 +166,7 @@ class _ChunkedFrames:
         self.level = int(level)
         opts = {}
         if self.level:
-            opts = dict(compression="gzip", compression_opts=self.level)
+            opts = {"compression": "gzip", "compression_opts": self.level}
         self.ds = group.create_dataset(
             name,
             shape=(n_frames, cols, rows),
@@ -230,7 +229,7 @@ class MovieWriter:
 
     def __init__(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         shape: tuple[int, int],
         n_pages: int,
         tiff: bool = True,
@@ -320,7 +319,7 @@ class AlignmentFile:
 
     def __init__(
         self,
-        path: Union[str, Path],
+        path: str | Path,
         var_shape: tuple[int, int],
         n_frames: int,
         deflate: int = 1,
@@ -344,7 +343,7 @@ class AlignmentFile:
         """Queue frame index's (rows, cols) variance factor."""
         self._bg.submit(self._var.store, index, self._var.prepare(var_factor))
 
-    def finish(self, fields: dict, settings: Optional[dict] = None) -> None:
+    def finish(self, fields: dict, settings: dict | None = None) -> None:
         """Write the remaining fields and close the (still temporary) file.
 
         Parameters
@@ -385,8 +384,8 @@ class AlignmentFile:
 def publish(
     movie: MovieWriter,
     adata: AlignmentFile,
-    stats_tmp: Optional[Path] = None,
-    stats_path: Optional[Path] = None,
+    stats_tmp: Path | None = None,
+    stats_path: Path | None = None,
 ) -> None:
     """Move a finished movie and alignment file into place, as a pair.
 
@@ -417,7 +416,7 @@ def publish(
     os.replace(adata.tmp, adata.path)
 
 
-def _publish_stats(stats_tmp: Optional[Path], stats_path: Path) -> None:
+def _publish_stats(stats_tmp: Path | None, stats_path: Path) -> None:
     """Move the statistics file into place, or remove an earlier one.
 
     The statistics are optional: if the file cannot be moved, the trial is

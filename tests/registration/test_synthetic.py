@@ -16,7 +16,11 @@ from numpy.typing import ArrayLike
 
 from giant_python.io.hdf5 import load_struct_h5, save_struct_h5
 from giant_python.io.slap2 import is_cycle_split
-from giant_python.io.slap2_raster import RasterLayout, read_line_offsets, read_raster_samples
+from giant_python.io.slap2_raster import (
+    RasterLayout,
+    read_line_offsets,
+    read_raster_samples,
+)
 from giant_python.io.trial_table import read_trial_table
 from giant_python.registration import multiroi
 from giant_python.registration.frames import FrameFormer
@@ -495,10 +499,10 @@ def test_rerun_keeps_the_saved_failure_flag(
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     table = one_trial_table(layout, tmp_path)
-    run = dict(
-        params={"maxshift": 5, "save_tif": False},
-        execution={"device": "cpu", "max_workers": 1},
-    )
+    run = {
+        "params": {"maxshift": 5, "save_tif": False},
+        "execution": {"device": "cpu", "max_workers": 1},
+    }
     fields = register_multiroi(table, **run)
     assert not fields["registration_failed"][0, 0]
     adata = tmp_path / "motion_correction" / fields["fn_adata"][0, 0]

@@ -10,7 +10,6 @@ them.
 import dataclasses
 import types
 from pathlib import Path
-from typing import Any
 
 import h5py
 import numpy as np
@@ -358,12 +357,12 @@ def test_reg_stats_follow_the_alignment_file(
     masks = []
     opened = multiroi.open_trial
 
-    def spy(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 (forwards to open_trial unchanged)
+    def spy(*args: object, **kwargs: object) -> object:
         """Record whether each open_trial call masks the unlit samples.
 
         Returns
         -------
-        Any
+        object
             What open_trial returns for the same arguments.
         """
         masks.append(args[5] if len(args) > 5 else kwargs["mask_unlit"])

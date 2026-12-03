@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import NoReturn
 
 import h5py
 import numpy as np
@@ -15,7 +15,11 @@ from giant_python.registration import multiroi
 from giant_python.registration.frames import FrameFormer
 from giant_python.registration.interpolation import interp_frame
 from giant_python.registration.multiroi import frame_times
-from giant_python.registration.sources import CompensatedFrames, PlainFrames, make_source
+from giant_python.registration.sources import (
+    CompensatedFrames,
+    PlainFrames,
+    make_source,
+)
 from giant_python.registration.stats import (
     STATS_VERSION,
     measure_gain_curves,
@@ -688,7 +692,7 @@ def test_failed_statistics_leave_registration(
         monkeypatch.setattr(io, "write_stats", fail)
         unlink = pathlib.Path.unlink
 
-        def locked(path: Path, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - forwarded to unlink
+        def locked(path: Path, *args: object, **kwargs: object) -> None:
             """Path.unlink, refusing the partial statistics file.
 
             Raises

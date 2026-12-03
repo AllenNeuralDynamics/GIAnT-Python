@@ -193,7 +193,7 @@ def test_batches_count_the_footprint_filter(
 
     The filter arrays are dense, pixels x pixels.
     """
-    import giant_python.extraction.raster.solver as solver
+    from giant_python.extraction.raster import solver
 
     sub, _ = fixture
     sizes = []
@@ -453,10 +453,10 @@ def test_assemble_results() -> None:
         assemble_results([replace(subs[0], pixels=None)], results[:1], 6, 5, 25.0)
     # indices that would put results in the wrong place are refused
     for bad, message in (
-        (dict(pixels=np.array([0, 1, 6])), "pixels indices must lie"),
-        (dict(sources=np.array([5])), "sources indices must lie"),
-        (dict(pixels=np.array([0, 1])), "3 pixels and 2 indices for"),
-        (dict(pixels=np.array([0, 1, 1])), "pixels indices repeat"),
+        ({"pixels": np.array([0, 1, 6])}, "pixels indices must lie"),
+        ({"sources": np.array([5])}, "sources indices must lie"),
+        ({"pixels": np.array([0, 1])}, "3 pixels and 2 indices for"),
+        ({"pixels": np.array([0, 1, 1])}, "pixels indices repeat"),
     ):
         with pytest.raises(ValueError, match=message):
             assemble_results([replace(subs[0], **bad)], results[:1], 6, 5, 25.0)

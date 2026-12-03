@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Union
 
 import numpy as np
 
@@ -28,10 +27,10 @@ class Slap2Info:
     """
 
     ref_stack: dict = field(default_factory=dict)
-    first_line: Union[np.ndarray, list] = field(default_factory=list)
-    last_line: Union[np.ndarray, list] = field(default_factory=list)
-    trial_start_time_inferred: Union[np.ndarray, list] = field(default_factory=list)
-    trial_end_time_from_pc: Union[np.ndarray, list] = field(default_factory=list)
+    first_line: np.ndarray | list = field(default_factory=list)
+    last_line: np.ndarray | list = field(default_factory=list)
+    trial_start_time_inferred: np.ndarray | list = field(default_factory=list)
+    trial_end_time_from_pc: np.ndarray | list = field(default_factory=list)
 
 
 @dataclass
@@ -65,19 +64,19 @@ pipeline.pipeline.Pipeline`.
         Populated by the extraction stage (analysis params, raw input files).
     """
 
-    datadr: Optional[Path] = None
-    savedr: Optional[Path] = None
-    filename: Union[np.ndarray, list] = field(default_factory=list)
-    true_trial_ix: Union[np.ndarray, list] = field(default_factory=list)
-    epoch: Union[np.ndarray, list] = field(default_factory=list)
-    slap2_info: Optional[Slap2Info] = None
-    motion_correction: Optional[dict] = None
-    source_extraction: Optional[dict] = None
+    datadr: Path | None = None
+    savedr: Path | None = None
+    filename: np.ndarray | list = field(default_factory=list)
+    true_trial_ix: np.ndarray | list = field(default_factory=list)
+    epoch: np.ndarray | list = field(default_factory=list)
+    slap2_info: Slap2Info | None = None
+    motion_correction: dict | None = None
+    source_extraction: dict | None = None
     # Provenance only; never a trial-table HDF5 field.
-    source_path: Optional[Path] = field(default=None, repr=False, compare=False)
+    source_path: Path | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_h5(cls, path: Union[str, Path]) -> "TrialTable":
+    def from_h5(cls, path: str | Path) -> TrialTable:
         """Load a trial table from a MATLAB-compatible trial_table.h5 file.
 
         Faithful deserialization: the on-disk group hierarchy (README

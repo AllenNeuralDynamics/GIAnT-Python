@@ -5,17 +5,15 @@ Loading belongs to band.inputs; sparse projection to band.operators.
 
 from __future__ import annotations
 
-from typing import Tuple
-
 import numpy as np
-import scipy.ndimage as ndimage
+from scipy import ndimage
 
 
 def ref_pixs_to_drc(
     ref_pixs: np.ndarray,
     dmd_pixels_per_column: int,
     dmd_pixels_per_row: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Map flat reference-pixel indices to DMD (depth, column, row) indices.
 
     Parameters
@@ -138,7 +136,7 @@ def build_selected_pixel_mask(
     dmd_pixels_per_column: int,
     dmd_pixels_per_row: int,
     psf2d: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Build the selected-pixel support mask over all kept motion shifts.
 
     Marks every reference pixel shifted by each kept 2-D motion bin, then
@@ -210,7 +208,7 @@ def selected_pixels_2d_for_plane(
     plane_z: int,
     dmd_pixels_per_column: int,
     dmd_pixels_per_row: int,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Return the in-plane [row, col] coords of one z-plane's pixels.
 
     Parameters

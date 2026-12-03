@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import re
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePath
-from typing import Optional, Sequence
 
 import h5py
 import numpy as np
@@ -56,11 +56,11 @@ class UserRoi:
     label: str
     type: str
     mask: np.ndarray
-    center: Optional[np.ndarray] = None
-    position: Optional[np.ndarray] = None
-    radius: Optional[float] = None
-    semi_axes: Optional[np.ndarray] = None
-    rotation_angle: Optional[float] = None
+    center: np.ndarray | None = None
+    position: np.ndarray | None = None
+    radius: float | None = None
+    semi_axes: np.ndarray | None = None
+    rotation_angle: float | None = None
 
     @property
     def is_soma(self) -> bool:
@@ -110,7 +110,7 @@ def _text(f: h5py.File, path: str, default: str = "") -> str:
     return codes.tobytes().decode("utf-16-le", errors="replace")
 
 
-def _array(f: h5py.File, path: str) -> Optional[np.ndarray]:
+def _array(f: h5py.File, path: str) -> np.ndarray | None:
     """Read a numeric array in MATLAB's orientation, or None.
 
     Returns
@@ -125,7 +125,7 @@ def _array(f: h5py.File, path: str) -> Optional[np.ndarray]:
     return a.T if a.ndim >= 2 else a
 
 
-def _coords(a: Optional[np.ndarray], zero_indexed: bool) -> np.ndarray | None:
+def _coords(a: np.ndarray | None, zero_indexed: bool) -> np.ndarray | None:
     """H5 coordinates as images.roi [x, y] (one-based).
 
     Returns
@@ -141,7 +141,7 @@ def _coords(a: Optional[np.ndarray], zero_indexed: bool) -> np.ndarray | None:
     return xy[0] if xy.shape[0] == 1 else xy
 
 
-def _scalar(a: Optional[np.ndarray]) -> Optional[float]:
+def _scalar(a: np.ndarray | None) -> float | None:
     """First element of an array as a float, or None.
 
     Returns
@@ -161,7 +161,7 @@ def _type(raw: str) -> str:
         The stripped, lower-case type name.
     """
     t = raw.strip().lower()
-    return t[len("images.roi.") :] if t.startswith("images.roi.") else t
+    return t.removeprefix("images.roi.")
 
 
 def read_annotations(path: str | Path) -> list:
@@ -219,7 +219,7 @@ def read_annotations(path: str | Path) -> list:
         return out
 
 
-def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
+def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> int | None:
     """Find the zero-based trial an annotation was drawn on, if it is known.
 
     As roisToConsensusFrame.m: fn is matched whole against the
@@ -351,7 +351,7 @@ def soma_mask(rois: Sequence[UserRoi], shape: tuple) -> np.ndarray:
     return out
 
 
-def session_annotations(path: Optional[Path], n_paths: int) -> list[Optional[PathAnnotations]]:
+def session_annotations(path: Path | None, n_paths: int) -> list[PathAnnotations | None]:
     """Each path's annotations from a session's file, if there is one.
 
     Parameters

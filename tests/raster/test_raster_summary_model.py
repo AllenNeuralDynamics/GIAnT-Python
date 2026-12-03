@@ -91,7 +91,7 @@ def test_from_h5_reads_a_raster_summary(written: tuple[Path, Path, PathResult]) 
     It loads with its values, its kinetics and rejected sources, and no
     offlineZshifts.
     """
-    exp, _, result = written
+    exp, _, _result = written
     s = ExperimentSummary.from_h5(exp)
     raw = load_struct_h5(exp)["Path1"]
     assert [p.path_index for p in s.paths] == [0]  # Path2 was None

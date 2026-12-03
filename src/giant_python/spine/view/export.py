@@ -124,7 +124,7 @@ def primary_image(names: Collection[str], recorded: str | None = None) -> str | 
     for nm in _PREFER:
         if nm in names:
             return nm
-    return sorted(names)[0] if names else None
+    return min(names) if names else None
 
 
 def pick_sources(src: dict, image: str | None, top: int) -> list:

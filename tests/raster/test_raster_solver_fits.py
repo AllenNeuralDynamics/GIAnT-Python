@@ -4,6 +4,7 @@ The loss and its derivatives, the kernel, the bounded Newton solver, and the
 fits against GIAnT-MATLAB's from the same inputs.
 """
 
+import itertools
 from pathlib import Path
 from typing import Any
 
@@ -225,7 +226,7 @@ def test_activity_fit_reaches_scipy_optimum() -> None:
     assert float(info.optimality[0]) < 1e-5
     assert float((s == 0).double().mean()) > 0.4 and float(s.min()) == 0
     losses = [float(f[0]) for f in info.history]
-    assert all(b2 <= a2 for a2, b2 in zip(losses, losses[1:]))
+    assert all(b2 <= a2 for a2, b2 in itertools.pairwise(losses))
 
     problem = sf.ActivityProblem(z, h, b, k, w, 0.9)
 
@@ -248,7 +249,7 @@ def test_activity_fit_reaches_scipy_optimum() -> None:
         jac=True,
         method="L-BFGS-B",
         bounds=[(0, None)] * s.numel(),
-        options=dict(maxiter=20000, maxfun=50000, ftol=1e-15, gtol=1e-9),
+        options={"maxiter": 20000, "maxfun": 50000, "ftol": 1e-15, "gtol": 1e-9},
     )
     assert float(info.loss[0]) <= ref.fun + 1e-9 * abs(ref.fun)
     np.testing.assert_allclose(s.numpy().ravel(), ref.x, atol=2e-2)
@@ -300,10 +301,10 @@ def test_iteration_cap_and_free_entries() -> None:
     z, h, b, w, s_true, k = _small_problem(seed=6, n_px=16, n_t=80)
     start = torch.full_like(s_true, 5.0)
     problem = sf.ActivityProblem(z, h, b, k, w, 0.9)
-    s1, info = sf.fit_activity(z, h, b, k, w, 0.9, start, max_iter=1)
+    _s1, info = sf.fit_activity(z, h, b, k, w, 0.9, start, max_iter=1)
     assert not bool(info.converged[0]) and int(info.iterations[0]) == 1
     assert float(info.loss[0]) < float(problem.value(start)[0])
-    full, done = sf.fit_activity(z, h, b, k, w, 0.9, start)
+    _full, done = sf.fit_activity(z, h, b, k, w, 0.9, start)
     assert float(done.loss[0]) < float(info.loss[0])
     free = s_true > 0
     s2, info2 = sf.fit_activity(z, h, b, k, w, 0.0, start, free=free)
@@ -341,7 +342,7 @@ def test_footprint_fit_stays_on_its_support() -> None:
 
     They reach a lower loss than the start.
     """
-    z, h, b, w, s, k = _small_problem(seed=8, n_px=12, n_t=90)
+    z, _h, b, w, s, k = _small_problem(seed=8, n_px=12, n_t=90)
     x = sf.TimeKernel(k).conv(s)
     g = torch.eye(12, dtype=DT)[None] * 0.6 + 0.4 / 12
     valid = torch.zeros((1, 12, 2), dtype=torch.bool)
@@ -427,7 +428,9 @@ def test_fits_reach_matlabs_loss_or_lower(matlab: dict[str, Any]) -> None:
 
     valid = torch.as_tensor(m["init"]["Hvalid"].astype(bool))[None]
     x_thr = _t(m["it1"]["X_thr"])
-    hs, info = sf.fit_footprints(m["z"], x_thr, m["b1"], m["g"], m["w"], _t(m["init"]["Hs"]), valid)
+    _hs, info = sf.fit_footprints(
+        m["z"], x_thr, m["b1"], m["g"], m["w"], _t(m["init"]["Hs"]), valid
+    )
     assert bool(info.converged[0])
     assert float(info.loss[0]) < m["it1"]["loss_H"] * (1 - 1e-5)
 
@@ -450,7 +453,7 @@ def test_fits_reach_matlabs_loss_or_lower(matlab: dict[str, Any]) -> None:
     x, x_matlab = kern.conv(s), kern.conv(_t(m["debias"]["S_out"]))
     assert float((x - x_matlab).norm() / x_matlab.norm()) < 0.02
 
-    s2, info = sf.fit_activity(
+    _s2, info = sf.fit_activity(
         m["z2"],
         _t(m["out"]["H"]),
         m["b2"],

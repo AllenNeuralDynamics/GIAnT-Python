@@ -53,11 +53,13 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import itertools
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Any
 
 import h5py
 import numpy as np
@@ -175,8 +177,8 @@ class Container:
         The baseline file and the network's record (when filled).
     """
 
-    y: Optional[np.ndarray]
-    finv: Optional[np.ndarray]
+    y: np.ndarray | None
+    finv: np.ndarray | None
     frame_lines: np.ndarray
     discard: np.ndarray
     motion_r: np.ndarray
@@ -197,8 +199,8 @@ class Container:
     code_version: str = ""
     settings_hash: str = ""
     baseline_filled: bool = False
-    baseline_values: Optional[np.ndarray] = None
-    baseline_lines: Optional[np.ndarray] = None
+    baseline_values: np.ndarray | None = None
+    baseline_lines: np.ndarray | None = None
     baseline_identity: dict = field(default_factory=dict)
 
     @property
@@ -418,11 +420,11 @@ def write_container(
     subproblem_sources: Sequence,
     consensus_shape: Sequence[int],
     params: object | None = None,
-    source: Optional[dict] = None,
-    compression: Optional[str] = COMPRESSION,
+    source: dict | None = None,
+    compression: str | None = COMPRESSION,
     compression_opts: int | None = None,
     chunk_pixels: int = CHUNK_PIXELS,
-    baseline: Optional[TrialBaseline] = None,
+    baseline: TrialBaseline | None = None,
 ) -> Path:
     """Write one trial-path's container.
 
@@ -488,7 +490,7 @@ def write_container(
     pix_flat, pix_off = _ragged(subproblem_pixels, n_px, "pixels")
     src_flat, src_off = _ragged(subproblem_sources, sources_rc.shape[0], "sources")
     crops = np.array(
-        [crop_of(trial.pixel_rc[pix_flat[a:b]]) for a, b in zip(pix_off[:-1], pix_off[1:])],
+        [crop_of(trial.pixel_rc[pix_flat[a:b]]) for a, b in itertools.pairwise(pix_off)],
         dtype=np.int32,
     ).reshape(-1, 4)
     params = _jsonable(params or {})
@@ -612,7 +614,7 @@ def _split(flat: np.ndarray, offsets: np.ndarray) -> list:
     list
         One int64 index array per list.
     """
-    return [flat[a:b].astype(np.int64) for a, b in zip(offsets[:-1], offsets[1:])]
+    return [flat[a:b].astype(np.int64) for a, b in itertools.pairwise(offsets)]
 
 
 def read_container(path: str | Path, data: bool = True) -> Container:
@@ -686,7 +688,7 @@ def _read_rows(ds: h5py.Dataset, rows: np.ndarray) -> np.ndarray:
 
 
 def read_subproblem(
-    container: Union[Container, str, Path, h5py.File],
+    container: Container | str | Path | h5py.File,
     k: int,
     solver_params: SolverParams | None = None,
 ) -> Subproblem:

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from ..models.params import (
     AnnotationInput,
     BandParamsInput,
@@ -17,7 +15,7 @@ def annotate_rois(
     params: BandParamsInput = None,
     *,
     microscope: str = "slap2",
-    scan_mode: Optional[str] = "band",
+    scan_mode: str | None = "band",
     execution: ExecutionInput = None,
     annotations: AnnotationInput = None,
 ) -> str:

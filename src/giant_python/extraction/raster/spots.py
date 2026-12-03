@@ -643,13 +643,13 @@ def event_test(events: dict, source_rc: np.ndarray, settings: SpotSettings, seed
     keep = (
         np.isfinite(x).all(1) & (np.hypot(*(x - center).T) <= rad) if x.size else np.zeros(0, bool)
     )
-    out = dict(n_events=int(keep.sum()))
+    out = {"n_events": int(keep.sum())}
     if keep.sum() < max(settings.min_events, MIN_FIT_EVENTS):
         return out
     x = x[keep]
     S = error_cov(np.asarray(events["se_r"])[keep], np.asarray(events["se_c"])[keep])
     best, fits = mixture_fit(x, S, center, seed=seed, bic_margin=settings.bic_margin)
-    w, v = np.linalg.eigh(fits[0].covs[0])
+    w, _v = np.linalg.eigh(fits[0].covs[0])
     out.update(
         K=int(best.K),
         bic_gain=bic_gain(fits),

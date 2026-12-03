@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Tuple
-
 import numpy as np
 
 
 def bin_motion(
     motion_r: np.ndarray, motion_c: np.ndarray, motion_z: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Group frames into unique rounded (row, col, z) motion bins.
 
     Parameters
@@ -40,7 +38,7 @@ def select_motion_bins(
     motion_z: np.ndarray,
     z_tol: float = 1.5,
     min_frames: int = 100,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Keep motion bins near the median z with enough frames.
 
     A bin is kept when its z is within z_tol of the median z (over all
@@ -79,7 +77,7 @@ def bin_motion_yx(
     motion_r: np.ndarray,
     motion_c: np.ndarray,
     frames_to_keep: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Bin kept frames into unique rounded (row, col) motion bins.
 
     Parameters

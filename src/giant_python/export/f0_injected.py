@@ -40,7 +40,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -140,7 +140,7 @@ def kernel_lines(layout: RasterLayout, align_hz: float) -> int:
     int
         The frame kernel, in lines.
     """
-    return int(math.ceil((1.0 / layout.line_period_s) / float(align_hz)))
+    return math.ceil((1.0 / layout.line_period_s) / float(align_hz))
 
 
 def injected_frames(
@@ -513,7 +513,7 @@ def _selection(options: ExportOptions, truth: dict, originals: list) -> tuple:
 def export_injected(
     copy_dir: str | Path,
     out_dir: str | Path,
-    options: Optional[ExportOptions] = None,
+    options: ExportOptions | None = None,
     device: str = "cpu",
     expected: bool = False,
     log: Callable[[str], None] = print,
@@ -620,7 +620,7 @@ def export_injected(
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
-    """Add arguments for ``giant export-f0-injected``."""
+    """Add arguments for giant export-f0-injected."""
     p.add_argument(
         "copy",
         help="the injected copy's folder (trial_table.h5 registered, raw/, "

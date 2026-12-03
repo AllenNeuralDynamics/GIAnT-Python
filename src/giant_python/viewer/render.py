@@ -58,9 +58,9 @@ def kernel_dt(ds_lines: np.ndarray, lines200: np.ndarray, ratio: float) -> int:
     """
     ds_lines = np.asarray(ds_lines, dtype=np.float64).ravel()
     if ds_lines.size > 1:
-        return int(math.ceil(np.mean(np.diff(ds_lines))))
+        return math.ceil(np.mean(np.diff(ds_lines)))
     step = np.median(np.diff(np.asarray(lines200, dtype=np.float64)))
-    return int(math.ceil(step * ratio))
+    return math.ceil(step * ratio)
 
 
 def frame_weights(
@@ -431,15 +431,15 @@ def _place_one(
     values : np.ndarray
         The footprint's values at those pixels.
     """
-    margin = 2 + int(math.ceil(3 * sigma)) + int(interp > 1)
+    margin = 2 + math.ceil(3 * sigma) + int(interp > 1)
     patch, r0, c0 = _patch(rows, cols, vals, margin)
     h, w = patch.shape
     pr, pc = np.mgrid[r0 : r0 + h, c0 : c0 + w]
     tr, tc = tmap.forward(pr, pc)
-    lo_r = max(0, int(math.floor(np.min(tr))))
-    hi_r = min(shape[0] - 1, int(math.ceil(np.max(tr))))
-    lo_c = max(0, int(math.floor(np.min(tc))))
-    hi_c = min(shape[1] - 1, int(math.ceil(np.max(tc))))
+    lo_r = max(0, math.floor(np.min(tr)))
+    hi_r = min(shape[0] - 1, math.ceil(np.max(tr)))
+    lo_c = max(0, math.floor(np.min(tc)))
+    hi_c = min(shape[1] - 1, math.ceil(np.max(tc)))
     if hi_r < lo_r or hi_c < lo_c:
         return np.zeros(0, np.int64), np.zeros(0)
     qr, qc = np.mgrid[lo_r : hi_r + 1, lo_c : hi_c + 1]

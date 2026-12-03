@@ -40,7 +40,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -78,12 +78,12 @@ class LocalizationRecord:
     act_im: np.ndarray
     summary: np.ndarray
     discard: np.ndarray
-    peaks: Optional[np.ndarray]
+    peaks: np.ndarray | None
     attrs: dict
-    half_ims: Optional[np.ndarray] = None
-    null_im: Optional[np.ndarray] = None
+    half_ims: np.ndarray | None = None
+    null_im: np.ndarray | None = None
 
-    def trial_images(self) -> "TrialImages":
+    def trial_images(self) -> TrialImages:
         """Return the plan stage's input.
 
         A :class:`~giant_python.extraction.raster.plan.TrialImages`.
@@ -128,10 +128,10 @@ def write_localization(
     act_im: np.ndarray,
     summary: np.ndarray,
     discard: np.ndarray,
-    peaks: Optional[np.ndarray],
+    peaks: np.ndarray | None,
     attrs: dict,
-    half_ims: Optional[np.ndarray] = None,
-    null_im: Optional[np.ndarray] = None,
+    half_ims: np.ndarray | None = None,
+    null_im: np.ndarray | None = None,
 ) -> Path:
     """Write a localization file (written whole, then moved into place).
 
@@ -161,7 +161,7 @@ def write_localization(
                 f.attrs[key] = value
             f.attrs["peaks_fitted"] = int(peaks is not None)
             f.attrs["half_ims"] = int(half_ims is not None)
-            opts = dict(compression="gzip", compression_opts=4, shuffle=True)
+            opts = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
             f.create_dataset("mean_im", data=np.asarray(mean_im), **opts)
             f.create_dataset("act_im", data=np.asarray(act_im), **opts)
             f.create_dataset("summary", data=np.asarray(summary), **opts)
@@ -201,7 +201,7 @@ def peaks_file(path: str | Path) -> Path:
     return path.with_name(path.stem + ".peaks.h5")
 
 
-def _sidecar_peaks(path: str | Path) -> Optional[np.ndarray]:
+def _sidecar_peaks(path: str | Path) -> np.ndarray | None:
     """Peaks from a localization file's sidecar, or None.
 
     Returns
@@ -216,7 +216,7 @@ def _sidecar_peaks(path: str | Path) -> Optional[np.ndarray]:
         return f["peaks"][()]
 
 
-def localization_attrs(path: str | Path) -> Optional[dict]:
+def localization_attrs(path: str | Path) -> dict | None:
     """Read a localization file's attributes, or None if it cannot be read.
 
     peaks_fitted is 1 when the peaks are in the file or its sidecar.

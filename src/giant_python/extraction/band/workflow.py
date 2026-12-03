@@ -8,7 +8,6 @@ result assembly and persistence belong to their canonical owners.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Union
 
 import numpy as np
 from torch import Tensor
@@ -55,7 +54,7 @@ def _resolve_session_user_rois(
     trial_table: dict,
     lookup: dict,
     annotations: AnnotationOptions,
-) -> Optional[dict]:
+) -> dict | None:
     """Load session annotations or invoke the configured drawing fallback.
 
     Returns
@@ -76,7 +75,7 @@ def _resolve_session_user_rois(
 
 
 def extract_band_sources(
-    input: Union[str, Path, TrialTable],
+    input: str | Path | TrialTable,
     params: BandParamsInput = None,
     *,
     execution: ExecutionInput = None,
@@ -198,7 +197,7 @@ def _process_dmd(
     params: BandSiloParams,
     lookup: dict,
     psf: dict,
-    user_rois: Optional[dict] = None,
+    user_rois: dict | None = None,
     *,
     acquisition: ResolvedAcquisition,
     execution: ExecutionOptions,
@@ -240,7 +239,7 @@ def _process_dmd(
     )
     ref_d, ref_c, ref_r = geo.ref_pixs_to_drc(smi[:, 0], dmd_pixels_per_column, dmd_pixels_per_row)
 
-    def _read(trial_ix: int) -> Optional[dict]:
+    def _read(trial_ix: int) -> dict | None:
         """Read one low-resolution trial in acquisition order.
 
         Returns

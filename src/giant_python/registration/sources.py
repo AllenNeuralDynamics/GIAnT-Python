@@ -18,7 +18,6 @@ MultiRoiRegistration's getImageWrapper does after trimming:
 """
 
 from dataclasses import dataclass
-from typing import Optional
 
 import numpy as np
 import torch
@@ -102,7 +101,7 @@ class PlainFrames:
         Kernel time constant in lines.
     """
 
-    compensation: Optional[LineOffsets] = None
+    compensation: LineOffsets | None = None
 
     def __init__(self, former: FrameFormer, valid: np.ndarray, dt: int) -> None:
         """Trim the window to the valid pixels' bounding box.
@@ -145,7 +144,7 @@ class PlainFrames:
         vals, fresh = self.former.frames(times, self.dt)
         return vals[:, :, self.pixels], fresh[:, self.pixels]
 
-    def references(self, times: ArrayLike) -> Optional[np.ndarray]:
+    def references(self, times: ArrayLike) -> np.ndarray | None:
         """Frame reference offsets (none without compensation).
 
         Returns

@@ -144,7 +144,7 @@ def test_xcorr2_nans_wrapping_matches_the_rolled_masks() -> None:
     """
     render = _scene((30, 40), 12, seed=3)
     template, frame = render(), render((1.0, -1.0))
-    motion, r = xcorr2_nans(frame, template, (1, -1), 2)
+    motion, _r = xcorr2_nans(frame, template, (1, -1), 2)
     np.testing.assert_allclose(motion, (1.0, -1.0), atol=0.05)
     # a centre beyond the margin makes the valid pixels wrap around
     wrapped, _ = xcorr2_nans(frame, template, (9, 0), 2)

@@ -1,7 +1,6 @@
 """Faithful trial-table schema decoding, without runtime file discovery."""
 
 from pathlib import Path
-from typing import Optional, Union
 
 import numpy as np
 
@@ -9,7 +8,7 @@ from ..models.trial_table import Slap2Info, TrialTable
 from .hdf5 import load_struct_h5
 
 
-def slap2_info_from_raw(slap2: Optional[dict]) -> Slap2Info | None:
+def slap2_info_from_raw(slap2: dict | None) -> Slap2Info | None:
     """Decode recognized SLAP2 metadata; keep absent metadata absent.
 
     Returns
@@ -30,7 +29,7 @@ def slap2_info_from_raw(slap2: Optional[dict]) -> Slap2Info | None:
     return Slap2Info(**{key: slap2[key] for key in names if key in slap2})
 
 
-def read_trial_table(path: Union[str, Path]) -> TrialTable:
+def read_trial_table(path: str | Path) -> TrialTable:
     """Return an eager TrialTable with source provenance, no path resolution.
 
     source_path records the input filename and is not part of disk data.

@@ -11,8 +11,6 @@ The correlation for all shifts of a batch of frames is six matrix products
 (frames x pixels) @ (pixels x shifts).
 """
 
-from typing import Tuple
-
 import torch
 
 
@@ -26,7 +24,7 @@ def shift_tables(
     cols: torch.Tensor,
     search: int,
     dtype: torch.dtype = torch.float32,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Template values at each pixel for every shift.
 
     Shifts are ordered as MATLAB's column-major C(drix, dcix): the row
@@ -71,7 +69,7 @@ def shift_tables(
 def correlation_map(
     frames: torch.Tensor,
     weights: torch.Tensor,
-    tables: Tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    tables: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
     search: int,
 ) -> torch.Tensor:
     """Weighted Pearson correlation for every shift.
@@ -118,7 +116,7 @@ def correlation_map(
     return corr.reshape(-1, n, n).transpose(1, 2)
 
 
-def peak_motion(corr: torch.Tensor, search: int) -> Tuple[torch.Tensor, torch.Tensor]:
+def peak_motion(corr: torch.Tensor, search: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Motion and correlation at the maximum of correlation maps.
 
     Ties go to the first maximum in MATLAB's column-major order. The motion
@@ -161,7 +159,7 @@ def peak_motion(corr: torch.Tensor, search: int) -> Tuple[torch.Tensor, torch.Te
     return -mot, peak
 
 
-def peak_index(corr: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def peak_index(corr: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Integer position and value of each map's maximum.
 
     Ties go to the first maximum in MATLAB's column-major order; NaNs are
@@ -174,7 +172,7 @@ def peak_index(corr: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Te
     peak : torch.Tensor
         The maximum (NaN if the whole map is undefined).
     """
-    b, n_r, n_c = corr.shape
+    b, n_r, _n_c = corr.shape
     flat = corr.transpose(1, 2).reshape(b, -1)
     idx = torch.argmax(torch.nan_to_num(flat, nan=-torch.inf), dim=1)
     return idx % n_r, idx // n_r, flat.gather(1, idx[:, None])[:, 0]
@@ -216,7 +214,7 @@ def match_maps(
     cols: torch.Tensor,
     search: int,
     dtype: torch.dtype = torch.float32,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Like :func:`match`, also returning the correlation maps.
 
     Returns
@@ -312,7 +310,7 @@ def match(
     cols: torch.Tensor,
     search: int,
     dtype: torch.dtype = torch.float32,
-) -> Tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Register frames to a template (xcorr2_nans_weighted).
 
     Parameters

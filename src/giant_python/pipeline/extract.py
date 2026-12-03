@@ -7,7 +7,7 @@ table is reloaded here.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, Union
+from typing import Union
 
 from ..models.experiment_summary import ExperimentSummary
 from ..models.params import (
@@ -22,7 +22,7 @@ TrialTableInput = Union[str, Path, TrialTable]
 
 def _require_band_mode(
     microscope: str,
-    scan_mode: Optional[str],
+    scan_mode: str | None,
 ) -> None:
     """Reject unsupported routing before loading data or a backend.
 
@@ -45,7 +45,7 @@ def extract_sources(
     params: BandParamsInput = None,
     *,
     microscope: str = "slap2",
-    scan_mode: Optional[str] = "band",
+    scan_mode: str | None = "band",
     execution: ExecutionInput = None,
     annotations: AnnotationInput = None,
 ) -> ExperimentSummary:

@@ -232,7 +232,7 @@ def test_run_reader(tmp_path: Path) -> None:
     assert tr["dF_denoised"].shape == (2 * syn["lines"].size, 3)
     fps = run.footprints(1)
     assert len(fps) == N_TRIALS and fps[0][3].sum() == pytest.approx(3.0)
-    patch, r0, c0 = run.profile_patch(1, 0)
+    patch, _r0, _c0 = run.profile_patch(1, 0)
     assert patch.shape == (15, 15)
     w = footprint_width(gaussian((H, W), CENTRES[0]), *CENTRES[0])
     assert 1.2 < w < 1.4  # a truncated Gaussian of sigma 1.33

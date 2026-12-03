@@ -19,9 +19,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Sequence, Union
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -69,7 +69,7 @@ def _vector(f: h5py.File, name: str) -> np.ndarray:
     return np.asarray(f[name][()], dtype=np.float64).ravel()
 
 
-def read_alignment(path: Union[str, Path]) -> dict:
+def read_alignment(path: str | Path) -> dict:
     """Read what the statistics need from an alignment file.
 
     Returns
@@ -164,10 +164,10 @@ def _compensation_record(grp: h5py.Group, row_major: bool) -> dict:
 
 
 def _check_compensation(
-    dat: Union[str, Path],
+    dat: str | Path,
     source: PlainFrames | CompensatedFrames,
     ds: np.ndarray,
-    saved: Optional[dict],
+    saved: dict | None,
 ) -> None:
     """Refuse a trial whose online compensation differs from the one its registration saved.
 
@@ -192,9 +192,7 @@ def _check_compensation(
             )
 
 
-def registration_params(
-    alignment: dict, table_settings: Optional[dict]
-) -> MultiRoiRegistrationParams:
+def registration_params(alignment: dict, table_settings: dict | None) -> MultiRoiRegistrationParams:
     """Build the settings that formed the trial's frames.
 
     The alignment file's own record (GIAnT-Python), else the trial table's
@@ -223,12 +221,12 @@ def registration_params(
 
 
 def _source(
-    dat: Union[str, Path],
+    dat: str | Path,
     first: float,
     last: float,
     alignment: dict,
     params: MultiRoiRegistrationParams,
-    device: Union[str, torch.device],
+    device: str | torch.device,
 ) -> tuple[RasterLayout, PlainFrames | CompensatedFrames, np.ndarray]:
     """Open the trial's frame source, checked against the alignment file.
 
@@ -321,14 +319,14 @@ def _var_factor_reader(path: Path) -> Iterator[np.ndarray]:
 
 
 def trial_stats(
-    dat: Union[str, Path],
+    dat: str | Path,
     first: float,
     last: float,
-    movie: Union[str, Path],
-    adata: Union[str, Path],
-    out: Union[str, Path],
-    device: Union[str, torch.device] = "cpu",
-    table_settings: Optional[dict] = None,
+    movie: str | Path,
+    adata: str | Path,
+    out: str | Path,
+    device: str | torch.device = "cpu",
+    table_settings: dict | None = None,
 ) -> dict:
     """Compute and write one registered trial's statistics.
 
@@ -369,7 +367,7 @@ def trial_stats(
     movie, adata, out = Path(movie), Path(adata), Path(out)
     align = read_alignment(adata)
     params = registration_params(align, table_settings)
-    layout, source, ds = _source(dat, first, last, align, params, device)
+    _layout, source, ds = _source(dat, first, last, align, params, device)
     h, w = source.window.shape
     margin = (align["out_shape"][0] - h) // 2
     if align["out_shape"] != (h + 2 * margin, w + 2 * margin):
@@ -462,7 +460,7 @@ def _stats_job(job: dict) -> dict:
         return {"out": str(job["out"]), "error": repr(exc)}
 
 
-def _table_settings(path: Path) -> Optional[dict]:
+def _table_settings(path: Path) -> dict | None:
     """Read the trial table's motion_correction/align_params (or None).
 
     Returns
@@ -492,7 +490,7 @@ def _grid(value: npt.ArrayLike, shape: tuple[int, ...]) -> np.ndarray:
 
 
 def _selected(
-    shape: tuple[int, ...], paths: Optional[Sequence[int]], trials: Optional[Sequence[int]]
+    shape: tuple[int, ...], paths: Sequence[int] | None, trials: Sequence[int] | None
 ) -> np.ndarray:
     """Cells of the requested one-based paths and trials (all if None).
 
@@ -548,33 +546,31 @@ def _jobs(tt: TrialTable, files: np.ndarray, opts: dict) -> tuple[list[dict], li
         if not opts["overwrite"] and _up_to_date(out, adata, movie):
             log.info("%s is up to date; skipping", out.name)
             continue
-        jobs.append(
-            dict(
-                dat=opts["datadr"] / str(files[d, t]),
-                first=float(first[d, t]),
-                last=float(last[d, t]),
-                movie=movie,
-                adata=adata,
-                out=out,
-                device=str(opts["device"]),
-                settings=opts["settings"],
-                threads=None,
-            )
-        )
+        jobs.append({
+            "dat": opts["datadr"] / str(files[d, t]),
+            "first": float(first[d, t]),
+            "last": float(last[d, t]),
+            "movie": movie,
+            "adata": adata,
+            "out": out,
+            "device": str(opts["device"]),
+            "settings": opts["settings"],
+            "threads": None,
+        })
     return jobs, missing
 
 
 def reg_stats(
-    trial_table: Union[str, Path],
-    out_dir: Optional[Union[str, Path]] = None,
+    trial_table: str | Path,
+    out_dir: str | Path | None = None,
     *,
-    datadr: Optional[Union[str, Path]] = None,
-    moco: Optional[Union[str, Path]] = None,
+    datadr: str | Path | None = None,
+    moco: str | Path | None = None,
     device: str = "auto",
     max_workers: int = 1,
     overwrite: bool = False,
-    paths: Optional[Sequence[int]] = None,
-    trials: Optional[Sequence[int]] = None,
+    paths: Sequence[int] | None = None,
+    trials: Sequence[int] | None = None,
 ) -> list:
     """Statistics of every registered trial of a trial table.
 
@@ -618,16 +614,16 @@ def reg_stats(
         raise ValueError("the trial table has no slap2_info")
     files = np.atleast_2d(np.asarray(tt.filename, dtype=object))
     dev = resolve_device(device)
-    opts = dict(
-        moco=Path(moco) if moco else Path(tt.savedr) / "motion_correction",
-        datadr=Path(datadr) if datadr else Path(tt.datadr),
-        out_dir=out_dir,
-        device=dev,
-        settings=_table_settings(path),
-        overwrite=overwrite,
-        paths=paths,
-        trials=trials,
-    )
+    opts = {
+        "moco": Path(moco) if moco else Path(tt.savedr) / "motion_correction",
+        "datadr": Path(datadr) if datadr else Path(tt.datadr),
+        "out_dir": out_dir,
+        "device": dev,
+        "settings": _table_settings(path),
+        "overwrite": overwrite,
+        "paths": paths,
+        "trials": trials,
+    }
     jobs, missing = _jobs(tt, files, opts)
     workers = 1
     if dev.type == "cpu":

@@ -22,12 +22,13 @@ intentionally dropped (it only prints timings and does not affect output).
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterator
 from typing import cast
 
 import numpy as np
-import scipy.ndimage as ndimage
 from numpy.typing import NDArray
+from scipy import ndimage
 
 from ...numerics.morphology import fast_dilation
 from ...progress import progress
@@ -338,7 +339,7 @@ def finalize_activity_image(
 
 
 # Preserve scientific parity of phase assignment and frozen fallback passes.
-def phase_matched_nanmedian(  # noqa: C901
+def phase_matched_nanmedian(
     image: np.ndarray,
     valid_pix_idxs: np.ndarray,
     ref_r: np.ndarray,
@@ -452,7 +453,7 @@ def phase_matched_nanmedian(  # noqa: C901
     order = np.argsort(keys, kind="stable")
     boundaries = np.r_[0, np.flatnonzero(np.diff(keys[order])) + 1, selected.size]
     phase = np.full(selected.size, np.nan)
-    for start, stop in zip(boundaries[:-1], boundaries[1:]):
+    for start, stop in itertools.pairwise(boundaries):
         positions = order[start:stop]
         centers = references.get(int(keys[positions[0]]))
         if centers is None:

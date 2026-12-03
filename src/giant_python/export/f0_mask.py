@@ -27,7 +27,6 @@ The numbers were chosen on the GFP control 847983 with injected events
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -220,11 +219,11 @@ def _disk(r: float) -> np.ndarray:
 
 def activity_mask(
     H: sparse.spmatrix | None,
-    tm: Optional[np.ndarray],
+    tm: np.ndarray | None,
     shape: tuple,
     crop: tuple,
     rule: MaskRule,
-    spots_rc: Optional[np.ndarray] = None,
+    spots_rc: np.ndarray | None = None,
     n_frames: int = 0,
 ) -> np.ndarray:
     """Build the trial's activity mask in the crop.

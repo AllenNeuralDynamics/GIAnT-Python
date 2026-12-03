@@ -33,6 +33,7 @@ error per unit of baseline error, for each type.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -199,18 +200,18 @@ def score_refit(
         x0, xr = truth.x[s], x1[s]
         active = x0 > 0.2 * x0.max()
         mass = float(x0.sum())
-        row = dict(
-            source=s,
-            true_mass=mass,
-            recovered=nan,
-            slope=nan,
-            ls_recovered=nan,
-            f0_ratio=float(f01[s].mean() / truth.f0[s].mean()),
-            f0_ratio_active=nan,
-            r=nan,
-            peak_h=float(peak_h[s]),
-            baseline=float(truth.h[:, s] @ b_mean / truth.h[:, s].sum()),
-        )
+        row = {
+            "source": s,
+            "true_mass": mass,
+            "recovered": nan,
+            "slope": nan,
+            "ls_recovered": nan,
+            "f0_ratio": float(f01[s].mean() / truth.f0[s].mean()),
+            "f0_ratio_active": nan,
+            "r": nan,
+            "peak_h": float(peak_h[s]),
+            "baseline": float(truth.h[:, s] @ b_mean / truth.h[:, s].sum()),
+        }
         if mass > 0:
             row["recovered"] = float(xr.sum() / mass)
             row["slope"] = float((xr * x0).sum() / (x0 * x0).sum())
@@ -223,15 +224,13 @@ def score_refit(
         for e in find_events(x0, lag):
             win = slice(e - 2, e + lag + 1)
             m0, m1 = float(x0[win].sum()), float(xr[win].sum())
-            events.append(
-                dict(
-                    source=s,
-                    size=float(x0[e] * peak_h[s]),
-                    true_mass=m0,
-                    refit_mass=m1,
-                    found=bool(m1 > 0.25 * m0),
-                )
-            )
+            events.append({
+                "source": s,
+                "size": float(x0[e] * peak_h[s]),
+                "true_mass": m0,
+                "refit_mass": m1,
+                "found": bool(m1 > 0.25 * m0),
+            })
     return sources, events
 
 
@@ -253,21 +252,19 @@ def by_size(events: list[dict], edges: Sequence[float] = SIZE_EDGES) -> list[dic
     m1 = np.array([e["refit_mass"] for e in events])
     found = np.array([e["found"] for e in events], dtype=bool)
     rows = []
-    for lo, hi in zip(edges[:-1], edges[1:]):
+    for lo, hi in itertools.pairwise(edges):
         m = (size >= lo) & (size < hi)
         if not m.any():
             continue
         f = m & found
-        rows.append(
-            dict(
-                size_from=lo,
-                size_to=hi,
-                n=int(m.sum()),
-                share_found=float(f.sum() / m.sum()),
-                recovered_all=float(m1[m].sum() / m0[m].sum()),
-                recovered_found=(float(m1[f].sum() / m0[f].sum()) if f.any() else float("nan")),
-            )
-        )
+        rows.append({
+            "size_from": lo,
+            "size_to": hi,
+            "n": int(m.sum()),
+            "share_found": float(f.sum() / m.sum()),
+            "recovered_all": float(m1[m].sum() / m0[m].sum()),
+            "recovered_found": (float(m1[f].sum() / m0[f].sum()) if f.any() else float("nan")),
+        })
     return rows
 
 
@@ -307,21 +304,21 @@ def summarize(sources: list[dict], events: list[dict]) -> dict:
 
     m0 = sum(e["true_mass"] for e in events)
     m1 = sum(e["refit_mass"] for e in events)
-    return dict(
-        n_sources=len(sources),
-        n_events=len(events),
-        recovered=q("recovered", 50),
-        recovered_q1=q("recovered", 25),
-        recovered_q3=q("recovered", 75),
-        pooled=float(m1 / m0) if m0 > 0 else float("nan"),
-        slope=q("slope", 50),
-        slope_q1=q("slope", 25),
-        slope_q3=q("slope", 75),
-        f0_ratio=q("f0_ratio", 50),
-        f0_ratio_active=q("f0_ratio_active", 50),
-        r=q("r", 50),
-        ls_recovered=q("ls_recovered", 50),
-    )
+    return {
+        "n_sources": len(sources),
+        "n_events": len(events),
+        "recovered": q("recovered", 50),
+        "recovered_q1": q("recovered", 25),
+        "recovered_q3": q("recovered", 75),
+        "pooled": float(m1 / m0) if m0 > 0 else float("nan"),
+        "slope": q("slope", 50),
+        "slope_q1": q("slope", 25),
+        "slope_q3": q("slope", 75),
+        "f0_ratio": q("f0_ratio", 50),
+        "f0_ratio_active": q("f0_ratio_active", 50),
+        "r": q("r", 50),
+        "ls_recovered": q("ls_recovered", 50),
+    }
 
 
 @dataclass

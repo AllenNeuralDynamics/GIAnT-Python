@@ -253,7 +253,7 @@ class FrameGeometry:
     """
 
     def __init__(
-        self, source: "PlainFrames | CompensatedFrames", ds: npt.ArrayLike, margin: int
+        self, source: PlainFrames | CompensatedFrames, ds: npt.ArrayLike, margin: int
     ) -> None:
         """Pixel tables of the window and the frames' kernel range.
 
@@ -686,10 +686,10 @@ class FrameGeometry:
         n2 = torch.where(ok, torch.sqrt(d_g * d_a), zero)
         n3 = torch.where(ok, (d_g * d_a * d_a) ** (1.0 / 3), zero)
         qa2, qa3a, qa3b, m0 = (a + zero for a in adj)
-        return dict(
-            n0=n0, d_g=d_g, q2=q2, q3=q3, n2=n2, n3=n3, ok=ok,
-            qa2=qa2, qa3a=qa3a, qa3b=qa3b, m0=m0,
-        )  # fmt: skip
+        return {
+            "n0": n0, "d_g": d_g, "q2": q2, "q3": q3, "n2": n2, "n3": n3, "ok": ok,
+            "qa2": qa2, "qa3a": qa3a, "qa3b": qa3b, "m0": m0,
+        }  # fmt: skip
 
     def _corner_rows(self, k: int) -> tuple[list[int], torch.Tensor]:
         """Corner k's partners and the rows of the single sums it needs.

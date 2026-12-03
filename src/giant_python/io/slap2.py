@@ -7,7 +7,7 @@ not this raw acquisition adapter.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Protocol, Union
+from typing import Any, Protocol
 
 import h5py
 import numpy as np
@@ -27,7 +27,7 @@ def _reshape_1d(src: dict, key: str) -> np.ndarray | None:
     return None if value is None else np.asarray(value).reshape(-1)
 
 
-def load_alignment_data_h5(path: Union[str, Path]) -> dict:
+def load_alignment_data_h5(path: str | Path) -> dict:
     """Read alignment vectors with the original saved displacement sign.
 
     Flatten DS/offline/online vectors and expose numChannels/alignHz scalars.
@@ -77,7 +77,7 @@ class Slap2Reader(Protocol):
         """Read a batch using the vendor reader's unchanged contract."""
 
 
-def is_cycle_split(path: Union[str, Path]) -> bool:
+def is_cycle_split(path: str | Path) -> bool:
     """Whether a .dat file name marks one file of a CYCLE-split recording.
 
     SLAP2 writes long recordings as <name>-CYCLE-<first cycle>.dat files.
@@ -245,7 +245,7 @@ def _text(value: object) -> str:
     return str(value)
 
 
-def read_mat_datetime_ms(path: Union[str, Path], name: str, offset_ms: float = 0.0) -> float | None:
+def read_mat_datetime_ms(path: str | Path, name: str, offset_ms: float = 0.0) -> float | None:
     """Read a MATLAB datetime saved in a v7.3 MAT file, as wall-clock ms.
 
     MATLAB stores a datetime as an MCOS object whose data property is
@@ -306,7 +306,7 @@ def read_mat_datetime_ms(path: Union[str, Path], name: str, offset_ms: float = 0
     return _wall_clock_ms(ms, tz) if tz else ms
 
 
-def open_slap2_file(path: Union[str, Path]) -> Slap2Reader:
+def open_slap2_file(path: str | Path) -> Slap2Reader:
     """Lazily open DataFile/MultiDataFiles; return ownership to the caller.
 
     A file of a CYCLE-split recording opens the whole recording (all its

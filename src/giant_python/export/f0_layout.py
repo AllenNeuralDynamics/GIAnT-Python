@@ -44,8 +44,9 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Sequence, Union
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -193,7 +194,7 @@ def sharing_slots(layout: RasterLayout) -> tuple:
     return np.where(jump, -1, nxt), start, end
 
 
-def layout_path(movie_path: Union[str, Path]) -> Path:
+def layout_path(movie_path: str | Path) -> Path:
     """Return the layout file of a registered movie.
 
     <stem>_REGISTERED_DOWNSAMPLED-80Hz.h5 (or .tif) gives
@@ -322,7 +323,7 @@ def pulse_statistics(
     """
     import torch
 
-    n_ch, n_slots, n_cycles = samples.shape
+    n_ch, n_slots, _n_cycles = samples.shape
     nxt = np.asarray(nxt, dtype=np.int64)
     first = np.flatnonzero(nxt >= 0)
     second = nxt[first]
@@ -780,11 +781,11 @@ def level_statistics(
 
 
 def trial_layout(
-    dat: Union[str, Path],
+    dat: str | Path,
     first_line: float,
     last_line: float,
-    adata: Union[str, Path],
-    settings: Optional[dict] = None,
+    adata: str | Path,
+    settings: dict | None = None,
     device: str = "cpu",
 ) -> dict:
     """Build the layout record of one registered trial and path.
@@ -931,7 +932,7 @@ def trial_layout(
     }
 
 
-def write_layout(path: Union[str, Path], record: dict) -> None:
+def write_layout(path: str | Path, record: dict) -> None:
     """Write a layout record (:func:`trial_layout`) to path.
 
     The file is written under a temporary name and moved into place.
@@ -959,7 +960,7 @@ def write_layout(path: Union[str, Path], record: dict) -> None:
             tmp.unlink()
 
 
-def read_layout(path: Union[str, Path]) -> dict:
+def read_layout(path: str | Path) -> dict:
     """Read a layout file.
 
     Returns
@@ -1016,7 +1017,7 @@ def _corner_values(image: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.
 
 
 def reference_frames(
-    layout: dict, samples: np.ndarray, frames: Optional[Sequence[int]] = None
+    layout: dict, samples: np.ndarray, frames: Sequence[int] | None = None
 ) -> np.ndarray:
     """Return registered frames of the samples of a layout file's slots.
 
@@ -1071,7 +1072,7 @@ def reference_frames(
         off_x = layout["lines/x"].astype(np.int64)
         off_y = layout["lines/y_eff"].astype(np.int64)
         ref = layout["frames/ref_xy"].astype(np.int64)
-    n_ch, n_slots, n_cycles = samples.shape
+    n_ch, _n_slots, n_cycles = samples.shape
     x = np.asarray(samples, dtype=np.float64)
     valid = np.asarray(samples) != INVALID_SAMPLE
     index = np.arange(lines.size) if frames is None else np.asarray(frames)
@@ -1132,15 +1133,15 @@ def reference_frames(
 
 
 def export_layouts(
-    trial_table: Union[str, Path],
-    out_dir: Optional[Union[str, Path]] = None,
+    trial_table: str | Path,
+    out_dir: str | Path | None = None,
     *,
-    datadr: Optional[Union[str, Path]] = None,
-    moco: Optional[Union[str, Path]] = None,
+    datadr: str | Path | None = None,
+    moco: str | Path | None = None,
     device: str = "cpu",
     overwrite: bool = False,
-    paths: Optional[Sequence[int]] = None,
-    trials: Optional[Sequence[int]] = None,
+    paths: Sequence[int] | None = None,
+    trials: Sequence[int] | None = None,
 ) -> list:
     """Layout files of every registered trial of a trial table.
 

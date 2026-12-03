@@ -1,7 +1,6 @@
 """Existing tkinter BandSILo parameter form, with lazy toolkit imports."""
 
 from dataclasses import asdict, replace
-from typing import Optional
 
 import numpy as np
 
@@ -34,7 +33,7 @@ def run_parameter_gui(
     *,
     execution: ExecutionInput = None,
     annotations: AnnotationInput = None,
-) -> Optional[tuple[BandSiloParams, ExecutionOptions, AnnotationOptions]]:
+) -> tuple[BandSiloParams, ExecutionOptions, AnnotationOptions] | None:
     """Return split option objects, or None on cancellation, without mutation.
 
     Retains the original form and natural-log sparse-factor control. Toolkit
@@ -92,7 +91,7 @@ def run_parameter_gui(
     row += 1
     result: dict[
         str,
-        Optional[tuple[BandSiloParams, ExecutionOptions, AnnotationOptions]],
+        tuple[BandSiloParams, ExecutionOptions, AnnotationOptions] | None,
     ] = {"options": None}
 
     def on_ok() -> None:

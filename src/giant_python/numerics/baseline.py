@@ -11,8 +11,6 @@ least-squares traces into F, re-estimates F0, and forms dF/dFF.
 
 from __future__ import annotations
 
-from typing import Tuple
-
 import numpy as np
 import pandas as pd
 from scipy.interpolate import PchipInterpolator
@@ -158,7 +156,7 @@ def assemble_dff(
     f0_ls: np.ndarray,
     denoise_window: int,
     hull_window: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Assemble F, re-estimate F0, and form dF/dFF.
 
     Reconstructs total fluorescence F = dF_ls + F0_ls from the per-motion

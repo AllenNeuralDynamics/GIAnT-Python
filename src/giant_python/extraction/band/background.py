@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Tuple
-
 import numpy as np
 import pandas as pd
 from numpy.typing import DTypeLike
@@ -63,7 +61,7 @@ def _collect_interp_columns(
 
 
 # Preserve scientific parity with the reference interpolation branches.
-def _interp_columns(  # noqa: C901
+def _interp_columns(
     out: np.ndarray,
     rows_by_col: dict[int, np.ndarray],
     idxs_by_col: dict[int, np.ndarray],
@@ -185,7 +183,7 @@ def build_interp_data(
     width: int = 1280,
     dtype: DTypeLike = np.float32,
     method: str = "cubic",
-) -> Tuple[np.ndarray, Tuple[int, int], Tuple[int, int]]:
+) -> tuple[np.ndarray, tuple[int, int], tuple[int, int]]:
     """Interpolate reference-pixel traces onto the selected-pixel grid.
 
     For each kept motion bin, the reference pixels (shifted by the bin's
@@ -438,7 +436,7 @@ def fit_noise_variance_model(
     background: np.ndarray,
     v_im: np.ndarray,
     vif: float = 1.38,
-) -> Tuple[np.ndarray, float, float]:
+) -> tuple[np.ndarray, float, float]:
     """Calibrate an affine noise-variance model and return per-sample std.
 
     Fits Var ~= Vk * (background * vIM) + Vb from the brightest pixels over

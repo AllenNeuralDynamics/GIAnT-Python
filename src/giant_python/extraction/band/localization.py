@@ -36,7 +36,7 @@ loss-only phi recomputation and print/warning diagnostics are dropped
 
 from __future__ import annotations
 
-from typing import List, cast
+from typing import cast
 
 import numpy as np
 import torch
@@ -192,11 +192,11 @@ def build_a_patches(
 
 
 def build_x_support_mots(
-    h_mots: List[torch.Tensor],
+    h_mots: list[torch.Tensor],
     a_patches: torch.Tensor,
     sel_pix_idxs: np.ndarray,
     n_motions: int,
-) -> List[torch.Tensor]:
+) -> list[torch.Tensor]:
     """Project each source's support patch into per-motion superpixel space.
 
     Parameters
@@ -325,7 +325,7 @@ def solve_phi_motion(x: torch.Tensor, data_motion: torch.Tensor) -> torch.Tensor
 
 def fit_phi_all_motions(
     a: torch.Tensor,
-    h_mots: List[torch.Tensor],
+    h_mots: list[torch.Tensor],
     sel_pix_idxs: np.ndarray,
     data_for_nmf: torch.Tensor,
     mot_inds_yx: np.ndarray,
@@ -365,8 +365,8 @@ def fit_phi_all_motions(
 
 def multiplicative_nmf(
     a: torch.Tensor,
-    h_mots: List[torch.Tensor],
-    x_support_mots: List[torch.Tensor],
+    h_mots: list[torch.Tensor],
+    x_support_mots: list[torch.Tensor],
     sel_pix_idxs: np.ndarray,
     data_for_nmf: torch.Tensor,
     mot_inds_yx: np.ndarray,
@@ -374,7 +374,7 @@ def multiplicative_nmf(
     sparse_fac: float,
     max_iters: int,
     generator: torch.Generator | None = None,
-) -> List[torch.Tensor]:
+) -> list[torch.Tensor]:
     """Motion-binned multiplicative NMF, producing per-motion spatial targets.
 
     Visits motion bins in a random order (torch.randperm). For each bin it
@@ -411,7 +411,7 @@ def multiplicative_nmf(
     list of torch.Tensor
         Per-motion fitted superpixel spatial targets X_mots.
     """
-    x_mots: List[torch.Tensor | None] = [None] * n_motions
+    x_mots: list[torch.Tensor | None] = [None] * n_motions
     shuffled_indices = torch.randperm(n_motions, generator=generator)
     for idx in shuffled_indices:
         # randperm uses an integer dtype, so item() returns a Python int.
@@ -448,14 +448,14 @@ def multiplicative_nmf(
 
         x_mots[i] = x
     # randperm visits every slot exactly once, including the empty case.
-    return cast(List[torch.Tensor], x_mots)
+    return cast(list[torch.Tensor], x_mots)
 
 
 def fit_gaussian_profiles(
     source_params: torch.Tensor,
     source_seeds: np.ndarray,
-    x_mots: List[torch.Tensor],
-    h_mots: List[torch.Tensor],
+    x_mots: list[torch.Tensor],
+    h_mots: list[torch.Tensor],
     pixel_coords_tensor: torch.Tensor,
     a_patches: torch.Tensor,
     sel_pix_idxs: np.ndarray,
@@ -593,7 +593,7 @@ def reorder_sources(
     source_seeds: np.ndarray,
     a: torch.Tensor,
     a_patches: torch.Tensor,
-    x_support_mots: List[torch.Tensor],
+    x_support_mots: list[torch.Tensor],
     phi_low_res: torch.Tensor,
 ) -> tuple[
     torch.Tensor,
@@ -639,7 +639,7 @@ def reorder_sources(
 
 def compute_source_snr(
     a: torch.Tensor,
-    h_mots: List[torch.Tensor],
+    h_mots: list[torch.Tensor],
     sel_pix_idxs: np.ndarray,
     data_for_nmf: torch.Tensor,
     phi_low_res: torch.Tensor,
@@ -705,7 +705,7 @@ def compute_source_snr(
 def fit_sources(
     source_seeds: np.ndarray,
     residual: np.ndarray,
-    h_mots: List[torch.Tensor],
+    h_mots: list[torch.Tensor],
     unique_motion_to_keep_yx: np.ndarray,
     mot_inds_yx: np.ndarray,
     sel_pix_idxs: np.ndarray,

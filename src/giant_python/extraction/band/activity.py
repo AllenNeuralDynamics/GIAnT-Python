@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-from typing import List, Tuple
-
 import numpy as np
-import scipy.ndimage as ndimage
 import torch
-from scipy import signal
+from scipy import ndimage, signal
 
 from ...progress import progress
 
 
 def _plane_column_maps(
     sel_pix_idxs: np.ndarray, num_fast_zs: int, plane_size: int
-) -> Tuple[list, list, list]:
+) -> tuple[list, list, list]:
     """Precompute per-z column masks, indices, and remaps into local space.
 
     Returns three lists (one entry per z): the boolean column mask, the column
@@ -93,9 +90,9 @@ def compute_rho(
     residual: np.ndarray,
     mot_inds_yx: np.ndarray,
     unique_motion_to_keep_yx: np.ndarray,
-    h_mots: List[torch.Tensor],
-    d_mats: List[torch.Tensor],
-    d_mats_expanded: List[torch.Tensor],
+    h_mots: list[torch.Tensor],
+    d_mats: list[torch.Tensor],
+    d_mats_expanded: list[torch.Tensor],
     sel_pix_idxs: np.ndarray,
     ref_d: np.ndarray,
     ref_r: np.ndarray,

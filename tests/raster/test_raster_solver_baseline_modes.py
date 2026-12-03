@@ -288,7 +288,7 @@ def test_gain_shared_without_outside_pixels_is_gain() -> None:
     bb, info = fit_network_gain(b, b, sub.y[0], x, h, sub.finv, params, shared=True)
     assert info["n_outside"] == 0
     np.testing.assert_array_equal(info["shared"], 1.0)
-    b1, info1 = fit_network_gain(b, b, sub.y[0], x, h, sub.finv, params, shared=False)
+    b1, _info1 = fit_network_gain(b, b, sub.y[0], x, h, sub.finv, params, shared=False)
     np.testing.assert_array_equal(bb, b1)
     assert rows.size == cols.size == sub.n_pixels
 
@@ -451,7 +451,7 @@ def test_outside_halves_are_apart() -> None:
     sel = np.ones((5, 12), bool)
     outside = np.ones(60, bool)
     a, b = outside_halves(sel, outside)
-    rows, cols = np.nonzero(sel.T)[::-1]
+    _rows, cols = np.nonzero(sel.T)[::-1]
     assert cols[a].max() < cols[b].min() - 2
     assert a.sum() > 15 and b.sum() > 15
 
@@ -483,7 +483,7 @@ def test_halves_do_not_shrink_noiseless_factors() -> None:
     y = q * np.array([0.8, 1.2])[None]
     halves = (np.arange(20) < 8, np.arange(20) >= 12)
     for finv in (np.ones_like(q), np.ones_like(q) * np.array([1.0, 4.0])):
-        c, rec = shared_time_course(y, q, np.zeros_like(q), finv, halves)
+        c, _rec = shared_time_course(y, q, np.zeros_like(q), finv, halves)
         np.testing.assert_allclose(c, [0.8, 1.2])
 
 

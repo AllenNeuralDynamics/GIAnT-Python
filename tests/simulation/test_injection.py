@@ -13,7 +13,11 @@ import pytest
 import torch
 
 from giant_python.io.hdf5 import save_struct_h5
-from giant_python.io.slap2_raster import INVALID_SAMPLE, RasterLayout, read_raster_samples
+from giant_python.io.slap2_raster import (
+    INVALID_SAMPLE,
+    RasterLayout,
+    read_raster_samples,
+)
 from giant_python.pipeline.register import register_multiroi
 from giant_python.registration import multiroi
 from giant_python.simulation import injection as inj
@@ -524,7 +528,7 @@ def run_injection(
     table: Path,
     out: Path,
     monkeypatch: pytest.MonkeyPatch,
-    **kw: Any,  # noqa: ANN401 (forwarded to inject_session's keyword-only arguments)
+    **kw: Any,  # noqa: ANN401
 ) -> dict:
     """inject_session on the synthetic recording.
 
@@ -781,8 +785,8 @@ def test_injection_changes_only_injected_samples(
 
 def test_truth_file_describes_the_injection(online: OnlineRecording, injected: Injected) -> None:
     """The truth has positions per trial, events and traces at frame lines."""
-    layout, _, _ = online
-    out, summary, s = injected
+    _layout, _, _ = online
+    out, summary, _s = injected
     truth = inj.read_truth(out / inj.TRUTH_NAME)
     assert truth["seed"] == 11
     assert truth["settings"]["size_classes"] == [4.0, 8.0]

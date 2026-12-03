@@ -10,7 +10,7 @@ non-verbose run neither prints nor imports it.
 
 from __future__ import annotations
 
-from typing import Iterable, Optional
+from collections.abc import Iterable
 
 
 def log(message: str, verbose: bool) -> None:
@@ -32,7 +32,7 @@ def progress(
     *,
     desc: str,
     verbose: bool,
-    total: Optional[int] = None,
+    total: int | None = None,
 ) -> Iterable:
     """Wrap iterable in a tqdm progress bar when verbose is set.
 

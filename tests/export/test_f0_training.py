@@ -36,7 +36,7 @@ def session(
 def _export(
     syn: dict[str, Any],
     out: Path,
-    **kw: Any,  # noqa: ANN401 - forwarded to ExportOptions, whose fields differ in type
+    **kw: object,
 ) -> dict:
     """Export the synthetic run with the given options.
 
@@ -434,7 +434,7 @@ def test_mean_image_over_kept_frames_and_valid_pixels(tmp_path: Path) -> None:
     This is as slap2-f0 computes it at inference.
     """
     syn = write_session(tmp_path / "syn", "rigid", n80=200)
-    alf = sorted(syn["moco"].glob("*_ALIGNMENTDATA.h5"))[0]
+    alf = min(syn["moco"].glob("*_ALIGNMENTDATA.h5"))
     with h5py.File(alf, "r+") as f:
         rne = f["recNegErr"][()]
         rne[100:110] = 1.0  # a motion spike: those frames are discarded
@@ -840,7 +840,7 @@ def test_mask_fractions_count_finite_samples(tmp_path: Path) -> None:
 
     syn = write_session(tmp_path / "syn", "rigid", n80=300)
     _noisy_traces(syn)
-    mf = sorted(syn["moco"].glob("*_REGISTERED_DOWNSAMPLED-80Hz.h5"))[0]
+    mf = min(syn["moco"].glob("*_REGISTERED_DOWNSAMPLED-80Hz.h5"))
     with h5py.File(mf, "r+") as f:
         key = next(iter(f.keys()))
         a = f[key][()]  # (frames, cols, rows)

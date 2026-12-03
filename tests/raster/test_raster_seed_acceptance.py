@@ -259,14 +259,14 @@ def test_silo_params_null_acceptance() -> None:
     keep = SiloParams(baseline_source="network", localization_keep_null=True)
     assert keep.seed_acceptance == "image" and keep.localization_keep_null
     for bad in (
-        dict(seed_acceptance="null"),  # no bootstrap null
-        dict(
-            baseline_source="network",
-            seed_acceptance="null",
-            localization_keep_null=False,
-        ),
-        dict(baseline_source="network", seed_false_per_field=-1.0),
-        dict(baseline_source="network", seed_acceptance="robust"),
+        {"seed_acceptance": "null"},  # no bootstrap null
+        {
+            "baseline_source": "network",
+            "seed_acceptance": "null",
+            "localization_keep_null": False,
+        },
+        {"baseline_source": "network", "seed_false_per_field": -1.0},
+        {"baseline_source": "network", "seed_acceptance": "robust"},
     ):
         with pytest.raises(ValueError):
             SiloParams(**bad)
@@ -290,7 +290,7 @@ def test_silo_params_evidence_test() -> None:
     assert on.stage_settings("collect")["min_source_snr"] == 2.0
     assert on.to_matlab(2, 80.0)["minSourceSNR"] == 2.0
     assert on.to_matlab(2, 80.0)["minSourceEventRate"] == 1.5
-    for bad in (dict(min_source_snr=-1.0), dict(min_source_event_rate=-1)):
+    for bad in ({"min_source_snr": -1.0}, {"min_source_event_rate": -1}):
         with pytest.raises(ValueError):
             SiloParams(**bad)
 

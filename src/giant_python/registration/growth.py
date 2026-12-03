@@ -40,7 +40,6 @@ then rendered in frame order, exactly as in sequential mode.
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import List, Optional
 
 import numpy as np
 import torch
@@ -220,7 +219,7 @@ class GrowthQC:
     anchor: np.ndarray
     retries: np.ndarray
     kind: np.ndarray
-    junctions: List[tuple] = field(default_factory=list)
+    junctions: list[tuple] = field(default_factory=list)
     seeds_tried: int = 0
     seeds_accepted: int = 0
 
@@ -817,7 +816,7 @@ class Grower:
         self.step[order] = saved["step"]
 
     # ---------------------------------------------------------------- run
-    def run(self, max_rounds: Optional[int] = None) -> tuple[np.ndarray, GrowthQC]:
+    def run(self, max_rounds: int | None = None) -> tuple[np.ndarray, GrowthQC]:
         """Align every frame.
 
         Returns
@@ -937,7 +936,7 @@ def seeds_from_consensus(
         taken.add(k)
         mot = -cons.motion[:, i, ref]
         seeds.append((k, int(matlab_round(mot[0])), int(matlab_round(mot[1]))))
-    members = set(int(i) for i in cons.members)
+    members = {int(i) for i in cons.members}
     candidates = list(
         dict.fromkeys(
             int(near[i]) for i in range(init.size) if i not in members and int(near[i]) not in taken

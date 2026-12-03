@@ -32,9 +32,8 @@ from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
-import scipy.ndimage as ndimage
-import scipy.sparse as sparse
 from numpy.lib.stride_tricks import sliding_window_view
+from scipy import ndimage, sparse
 from scipy.optimize import OptimizeResult, least_squares
 from scipy.special import erf
 
@@ -220,15 +219,15 @@ def _fit(
     lb_f, ub_f = lb.ravel(order="F"), ub.ravel(order="F")
     x0 = np.clip(theta0.ravel(order="F").astype(float), lb_f, ub_f)
     max_iter = _eval_budget(x0.size)
-    kw = dict(
-        jac=model.jacobian,
-        bounds=(lb_f, ub_f),
-        method="trf",
-        ftol=1e-6,
-        xtol=1e-6,
-        gtol=1e-6,
-        max_nfev=max_iter,
-    )
+    kw = {
+        "jac": model.jacobian,
+        "bounds": (lb_f, ub_f),
+        "method": "trf",
+        "ftol": 1e-6,
+        "xtol": 1e-6,
+        "gtol": 1e-6,
+        "max_nfev": max_iter,
+    }
     try:
         res = least_squares(lambda t: model.value(t) - data, x0, **kw)
     except np.linalg.LinAlgError:
@@ -331,7 +330,7 @@ def _explore(
     return np.zeros(explored.shape, bool)
 
 
-def get_act_im_peaks(  # noqa: C901
+def get_act_im_peaks(
     act_im: np.ndarray,
     peak_th: float,
     exclusion_mask: np.ndarray | None = None,

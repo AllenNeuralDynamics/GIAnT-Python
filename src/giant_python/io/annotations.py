@@ -1,7 +1,6 @@
 """Raw ROI records, masks and provenance IO without band geometry or UI."""
 
 from pathlib import Path
-from typing import Optional, Union
 
 import h5py
 import numpy as np
@@ -25,7 +24,7 @@ def _h5_scalar_str(ds: h5py.Dataset) -> str:
     return str(value)
 
 
-def read_annotations_h5(path: Union[str, Path]) -> dict:
+def read_annotations_h5(path: str | Path) -> dict:
     """Read raw Path groups including n_rois, masks, records and provenance.
 
     No geometry validation or superpixel mapping occurs here. Missing and
@@ -46,7 +45,7 @@ def save_annotations_h5(
     roi_records_by_dmd: dict,
     user_roi_masks: dict,
     n_dmds: int,
-    ref_files: Optional[dict] = None,
+    ref_files: dict | None = None,
 ) -> str:
     """Write dr/annotations.h5 and return its path, preserving the band schema.
 

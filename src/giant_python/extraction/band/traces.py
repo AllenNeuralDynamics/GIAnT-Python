@@ -26,7 +26,7 @@ backprojection after the original fields.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple, cast
+from typing import cast
 
 import numpy as np
 import torch
@@ -131,7 +131,7 @@ def _bin_trial_motion(
     unique_motion_ds: np.ndarray,
     mot_inds_to_keep_ds: np.ndarray,
     z_tol: float = 1.5,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Bin trial frames by motion and match them to the low-res motion bins.
 
     Frames within z_tol um of the median z are rebinned into 2-D (row, col)
@@ -270,8 +270,8 @@ def _solve_trial_phi_f0(
     dmd_pixels_per_row: int,
     simple_trace_extraction: bool = False,
     *,
-    transient_options: Optional[TransientOptions] = None,
-    analyze_hz: Optional[float] = None,
+    transient_options: TransientOptions | None = None,
+    analyze_hz: float | None = None,
     return_transient: bool = False,
 ) -> tuple:
     """Extract per-source traces, background and residual backprojections.
@@ -406,7 +406,7 @@ def _solve_trial_phi_f0(
 
 def _compute_global_f(
     data: np.ndarray,
-    data2: Optional[np.ndarray],
+    data2: np.ndarray | None,
     frames_to_keep: np.ndarray,
     num_channels: int,
 ) -> np.ndarray:
@@ -439,8 +439,8 @@ def _compute_global_f(
 
 def _compute_f_soma(
     data: np.ndarray,
-    data2: Optional[np.ndarray],
-    soma_sps: List[np.ndarray],
+    data2: np.ndarray | None,
+    soma_sps: list[np.ndarray],
     frames_to_keep: np.ndarray,
     num_channels: int,
 ) -> np.ndarray:
@@ -476,7 +476,7 @@ def _compute_f_soma(
 
 def compute_high_res_traces(
     data: np.ndarray,
-    data2: Optional[np.ndarray],
+    data2: np.ndarray | None,
     background_ds: np.ndarray,
     frames: np.ndarray,
     a_data: dict,
@@ -493,12 +493,12 @@ def compute_high_res_traces(
     dmd_pixels_per_column: int,
     dmd_pixels_per_row: int,
     num_channels: int,
-    soma_sps: List[np.ndarray],
+    soma_sps: list[np.ndarray],
     z_tol: float = 1.5,
     simple_trace_extraction: bool = False,
     *,
-    transient_options: Optional[TransientOptions] = None,
-    analyze_hz: Optional[float] = None,
+    transient_options: TransientOptions | None = None,
+    analyze_hz: float | None = None,
 ) -> TrialTraceResult:
     """Compute one trial's high-res source traces from loaded arrays.
 
@@ -706,11 +706,11 @@ def get_high_res_traces(
     dmd_pixels_per_column: int,
     dmd_pixels_per_row: int,
     num_channels: int,
-    soma_sps: List[np.ndarray],
+    soma_sps: list[np.ndarray],
     z_tol: float = 1.5,
     simple_trace_extraction: bool = False,
     *,
-    transient_options: Optional[TransientOptions] = None,
+    transient_options: TransientOptions | None = None,
 ) -> TrialTraceResult:
     """Read and extract one trial's high-res source traces.
 

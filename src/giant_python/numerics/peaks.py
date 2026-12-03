@@ -23,10 +23,10 @@ module-level functions for independent reuse.
 
 from __future__ import annotations
 
-from typing import Tuple, cast
+from typing import cast
 
 import numpy as np
-import scipy.ndimage as ndimage
+from scipy import ndimage
 from scipy.special import erf
 
 # Amplitude rescale applied to raw activity-image peak values when seeding the
@@ -124,7 +124,7 @@ def gaussian_peaks_integrated(theta: np.ndarray, yxdata: np.ndarray) -> np.ndarr
 
 def _gaussian_peaks_integrated_val_jac(
     theta: np.ndarray, yxdata: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Integrated Gaussians with their analytical Jacobian.
 
     Shares the integrated-profile intermediates between the forward value and
@@ -394,7 +394,7 @@ def _fit_isotropic_then_anisotropic(
     return _lsq_curvefit(isotropic, xdata, ydata, lb_flat, ub_flat, max_nfev=max_nfev)
 
 
-def _make_bounds(plocs: np.ndarray, height: int, width: int) -> Tuple[np.ndarray, np.ndarray]:
+def _make_bounds(plocs: np.ndarray, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
     """Return flattened LM bounds for peaks located at plocs.
 
     Amplitude is unbounded above; means are constrained to +/- 1.5 px of the
@@ -470,7 +470,7 @@ def _process_cc_new_peak(
     reject_mask: np.ndarray,
     height: int,
     width: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Add and fit one new residual peak within its connected component.
 
     Appends the candidate to the parameter set, refits every Gaussian whose

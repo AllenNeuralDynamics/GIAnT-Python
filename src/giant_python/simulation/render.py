@@ -19,8 +19,8 @@ reference than the registered frame at the same time.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
-from typing import Iterator, Optional, Tuple
 
 import numpy as np
 import torch
@@ -83,7 +83,7 @@ def _source(
     return src
 
 
-def frame_motion(alignment: Alignment, times: np.ndarray, refs: Optional[np.ndarray]) -> np.ndarray:
+def frame_motion(alignment: Alignment, times: np.ndarray, refs: np.ndarray | None) -> np.ndarray:
     """Motion to resample frames at times with (rows, cols per frame).
 
     Parameters
@@ -121,7 +121,7 @@ def iter_registered_frames(
     chunk: int = 64,
     offset_rc: tuple[float, float] = (0.0, 0.0),
     exclusive: bool = False,
-) -> Iterator[Tuple[np.ndarray, torch.Tensor, torch.Tensor]]:
+) -> Iterator[tuple[np.ndarray, torch.Tensor, torch.Tensor]]:
     """Yield registered frames of samples, a chunk of frames at a time.
 
     Parameters

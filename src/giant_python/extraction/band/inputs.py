@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 from importlib import resources
 from pathlib import Path
-from typing import Optional, Tuple, Union
 
 import numpy as np
 
@@ -22,7 +21,7 @@ from ...models.trial_table import TrialTable
 from .geometry import build_combined_psf, threshold_and_crop_psf
 
 
-def load_lookup_table(path: Union[str, Path], n_dmds: int) -> dict:
+def load_lookup_table(path: str | Path, n_dmds: int) -> dict:
     """Load the band-registration lookup table (bandRegLookupTable.h5).
 
     Parameters
@@ -81,7 +80,7 @@ def _ref_stack_group(ref_stack: dict, dmd_ix: int) -> dict:
     return group
 
 
-def find_reference_file(datadr: Union[str, Path], dmd_ix: int) -> Optional[str]:
+def find_reference_file(datadr: str | Path, dmd_ix: int) -> str | None:
     """Find the REFERENCE tif for a DMD under datadr (recursive glob).
 
     Parameters
@@ -108,10 +107,10 @@ def find_reference_file(datadr: Union[str, Path], dmd_ix: int) -> Optional[str]:
 
 
 def load_reference_stack(
-    datadr: Union[str, Path],
+    datadr: str | Path,
     ref_stack_meta: dict,
     dmd_ix: int,
-) -> Tuple[Optional[np.ndarray], np.ndarray, Optional[str]]:
+) -> tuple[np.ndarray | None, np.ndarray, str | None]:
     """Load the band reference stack for one DMD.
 
     Reads the REFERENCE tif from datadr but takes the channel list from the
@@ -192,7 +191,7 @@ def load_psf(dilation: int, n_dmds: int) -> dict:
     return {f"DMD{i + 1}": threshold_and_crop_psf(psf_combined[i]) for i in range(n_dmds)}
 
 
-def load_alignment_data_h5(path: Union[str, Path]) -> dict:
+def load_alignment_data_h5(path: str | Path) -> dict:
     """Read band alignment, negating saved offline shifts exactly once.
 
     Online shifts and frame indexes are unchanged. Negation allocates arrays
@@ -232,7 +231,7 @@ def _resolve_fn_adata(fn_adata: np.ndarray, moco_save_dr: str) -> np.ndarray:
     return out
 
 
-def load_trial_table(path: Union[str, Path, TrialTable]) -> dict:
+def load_trial_table(path: str | Path | TrialTable) -> dict:
     """Prepare a structural band view from a path OR an already loaded table.
 
     Never reload a TrialTable. This does not probe files or read alignments;
@@ -298,7 +297,7 @@ def load_trial_table(path: Union[str, Path, TrialTable]) -> dict:
 def compute_keep_trials(
     fn_adata_abs: np.ndarray,
     filename: np.ndarray,
-    datadr: Union[str, Path],
+    datadr: str | Path,
 ) -> np.ndarray:
     """Keep trials only when both alignment and raw source files exist.
 

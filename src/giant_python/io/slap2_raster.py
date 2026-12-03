@@ -29,10 +29,9 @@ that frames give them no weight.
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -98,7 +97,7 @@ class RasterLayout:
         curtain follows; zeros when the metadata do not record it.
     """
 
-    files: Tuple[str, ...]
+    files: tuple[str, ...]
     file_cycles: np.ndarray
     file_offset_words: np.ndarray
     words_per_cycle: int
@@ -116,8 +115,8 @@ class RasterLayout:
     slot_line: np.ndarray
     slot_pos: np.ndarray
     slot_pixel: np.ndarray
-    dmd_curtain: Optional[np.ndarray] = None
-    line_shear: Optional[np.ndarray] = None
+    dmd_curtain: np.ndarray | None = None
+    line_shear: np.ndarray | None = None
 
     @property
     def num_cycles(self) -> int:
@@ -218,7 +217,7 @@ def _dmd_curtain(meta: object, n_rows: int) -> tuple[np.ndarray | None, np.ndarr
     return curtain, shear
 
 
-def raster_layout(path: Union[str, Path]) -> RasterLayout:
+def raster_layout(path: str | Path) -> RasterLayout:
     """Read the raster sample layout of a SLAP2 recording.
 
     Parameters
@@ -319,8 +318,8 @@ def _file_spans(layout: RasterLayout, c0: int, c1: int) -> Iterator[tuple[int, i
 
 def read_raster_samples(
     layout: RasterLayout,
-    cycles: Tuple[int, int],
-    slots: Union[np.ndarray, None] = None,
+    cycles: tuple[int, int],
+    slots: np.ndarray | None = None,
     chunk_cycles: int = 256,
     mask_unlit: bool = False,
 ) -> np.ndarray:
@@ -394,7 +393,7 @@ def read_raster_samples(
 
 def read_line_offsets(
     layout: RasterLayout, lines: Sequence[int]
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Online-motion offsets recorded in the headers of given lines.
 
     Line header layout (bytes): 20-21 xOffset_pix (int16), 22-23
@@ -478,10 +477,10 @@ def lit_mirrors(layout: RasterLayout, rows: ArrayLike, cols: ArrayLike) -> np.nd
 
 def unlit_samples(
     layout: RasterLayout,
-    cycles: Tuple[int, int],
-    slots: Union[np.ndarray, None] = None,
+    cycles: tuple[int, int],
+    slots: np.ndarray | None = None,
     block_slots: int = 2048,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Raster samples that the online offsets put behind the DMD curtain.
 
     A sample of the pixel at zero-based (row, col) on a line with

@@ -76,11 +76,10 @@ import shutil
 import sys
 import time
 import warnings
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import h5py
 import numpy as np
@@ -210,8 +209,8 @@ class InjectionSettings:
         ('auto': CUDA when available).
     """
 
-    size_classes: Tuple[float, ...] = SIZE_CLASSES
-    class_weights: Optional[Tuple[float, ...]] = None
+    size_classes: tuple[float, ...] = SIZE_CLASSES
+    class_weights: tuple[float, ...] | None = None
     rate_hz: float = 1.0
     min_interval_s: float = 0.1
     sync_share: float = 0.0
@@ -222,7 +221,7 @@ class InjectionSettings:
     radius_sigmas: float = 4.0
     photon_scale: float = PHOTON_SCALE
     channel: int = 0
-    raw_per_photon: Optional[float] = None
+    raw_per_photon: float | None = None
     analyze_hz: float = 200.0
     seed: int = 0
     size_reference: str = "frames"
@@ -271,8 +270,10 @@ class InjectionSettings:
                     self.calibration_s,
                 )
                 <= 0,
-                "sigma_px, radius_sigmas, photon_scale, analyze_hz and "
-                "calibration_s must be positive",
+                (
+                    "sigma_px, radius_sigmas, photon_scale, analyze_hz and "
+                    "calibration_s must be positive"
+                ),
             ),
             (
                 self.raw_per_photon is not None
@@ -404,7 +405,7 @@ class Events:
     size: np.ndarray
 
     @classmethod
-    def empty(cls) -> "Events":
+    def empty(cls) -> Events:
         """No events.
 
         Returns
@@ -416,7 +417,7 @@ class Events:
         return cls(z.astype(np.int64), z.astype(np.int64), z, z.astype(np.int64), z)
 
     @classmethod
-    def concat(cls, parts: Sequence["Events"]) -> "Events":
+    def concat(cls, parts: Sequence[Events]) -> Events:
         """Events of several parts, in order.
 
         Returns
@@ -447,7 +448,7 @@ class Events:
         """
         return int(self.source.size)
 
-    def select(self, mask: np.ndarray) -> "Events":
+    def select(self, mask: np.ndarray) -> Events:
         """Select the events where mask is true.
 
         Returns
@@ -568,7 +569,7 @@ def draw_events(
 def event_traces(
     events: Events,
     n_sources: int,
-    lines: Tuple[int, int],
+    lines: tuple[int, int],
     line_period_s: float,
     settings: InjectionSettings,
 ) -> np.ndarray:
@@ -597,8 +598,8 @@ def event_traces(
     out = np.zeros((n_sources, hi - lo + 1))
     extent = kernel_extent_s(settings) / line_period_s
     for j, t0, a in zip(events.source, events.onset_line, events.size):
-        l0 = max(lo, int(math.ceil(t0)))
-        l1 = min(hi, int(math.floor(t0 + extent)))
+        l0 = max(lo, math.ceil(t0))
+        l1 = min(hi, math.floor(t0 + extent))
         if l1 < l0:
             continue
         u = (np.arange(l0, l1 + 1) - t0) * line_period_s
@@ -632,7 +633,7 @@ class GaussianFootprint:
         self,
         sigma_px: float = 1.33,
         radius_sigmas: float = 4.0,
-        sigma_c_px: Optional[float] = None,
+        sigma_c_px: float | None = None,
     ) -> None:
         """Store the widths and the support radius."""
         sc = sigma_px if sigma_c_px is None else sigma_c_px
@@ -682,7 +683,7 @@ class ImageFootprint:
 
     kind = "image"
 
-    def __init__(self, image: ArrayLike, center: Optional[Sequence[float]] = None) -> None:
+    def __init__(self, image: ArrayLike, center: Sequence[float] | None = None) -> None:
         """Normalize the image and find its support radius.
 
         Raises
@@ -755,7 +756,7 @@ def footprint_patch(
     footprint: Callable[[ArrayLike, ArrayLike], np.ndarray],
     position: Sequence[float] | np.ndarray,
     half: int,
-) -> Tuple[np.ndarray, list]:
+) -> tuple[np.ndarray, list]:
     """Sample a footprint on the integer pixels around a position.
 
     Returns
@@ -800,7 +801,7 @@ class PhotonGain:
     raw_per_photon: float
     mean_pulse: float
     n_slots: int
-    cycles: Tuple[int, int]
+    cycles: tuple[int, int]
     channel: int
 
     def describe(self) -> dict:
@@ -823,7 +824,7 @@ class PhotonGain:
 def measure_raw_per_photon(
     layout: RasterLayout,
     channel: int = 0,
-    cycles: Optional[Tuple[int, int]] = None,
+    cycles: tuple[int, int] | None = None,
     max_cycles: int = 1000,
     slots_per_read: int = 8192,
 ) -> PhotonGain:
@@ -927,10 +928,10 @@ def place_sources(
     n_sources: int,
     rng: np.random.Generator,
     settings: PlacementSettings = PlacementSettings(),
-    valid: Optional[np.ndarray] = None,
-    exclude_rc: Optional[np.ndarray] = None,
-    keep_apart_rc: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, int]:
+    valid: np.ndarray | None = None,
+    exclude_rc: np.ndarray | None = None,
+    keep_apart_rc: np.ndarray | None = None,
+) -> tuple[np.ndarray, int]:
     """Random source positions on labeled pixels, apart from each other.
 
     Parameters
@@ -977,7 +978,7 @@ def place_sources(
         d, _ = cKDTree(np.asarray(keep_apart_rc, np.float64)).query(rc)
         rc = rc[d >= settings.min_separation_px]
     n_cand = int(rc.shape[0])
-    chosen: List[np.ndarray] = []
+    chosen: list[np.ndarray] = []
     tree_pts = np.zeros((0, 2))
     for i in rng.permutation(n_cand):
         if len(chosen) >= n_sources:
@@ -990,7 +991,7 @@ def place_sources(
     return np.array(chosen).reshape(-1, 2), n_cand
 
 
-def _highpass(x: np.ndarray, sigma: float) -> Tuple[np.ndarray, np.ndarray]:
+def _highpass(x: np.ndarray, sigma: float) -> tuple[np.ndarray, np.ndarray]:
     """Subtract an image's Gaussian background (0 without data).
 
     Also returns its data mask.
@@ -1168,11 +1169,11 @@ class Alignment:
     trim_r0: int
     trim_c0: int
     margin: int
-    compensation: Optional[dict]
+    compensation: dict | None
     mean_im: np.ndarray
 
     @property
-    def shape(self) -> Tuple[int, int]:
+    def shape(self) -> tuple[int, int]:
         """Registered frame (rows, cols).
 
         Returns
@@ -1183,7 +1184,7 @@ class Alignment:
         return self.mean_im.shape[1], self.mean_im.shape[2]
 
 
-def read_alignment(path: Union[str, Path]) -> Alignment:
+def read_alignment(path: str | Path) -> Alignment:
     """Read the fields injection needs from an alignment file.
 
     Works for MATLAB- and Python-written files (both column-major).
@@ -1249,7 +1250,7 @@ def _continuous(alignment: Alignment) -> np.ndarray:
     return move
 
 
-def continuous_motion(alignment: Alignment) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def continuous_motion(alignment: Alignment) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """DS frame times and the motion to interpolate (onlineCompensation).
 
     Returns
@@ -1314,7 +1315,7 @@ class TrialGeometry:
 
 
 def trial_geometry(
-    layout: RasterLayout, alignment: Alignment, lines: Tuple[int, int]
+    layout: RasterLayout, alignment: Alignment, lines: tuple[int, int]
 ) -> TrialGeometry:
     """Where each line's samples lie in the trial's registered frame.
 
@@ -1347,7 +1348,7 @@ def trial_geometry(
     return TrialGeometry(lo, np.ascontiguousarray(shift.T), comp is not None)
 
 
-def trial_lines(layout: RasterLayout, first: float, last: float) -> Tuple[int, int]:
+def trial_lines(layout: RasterLayout, first: float, last: float) -> tuple[int, int]:
     """Whole lines of a trial's (possibly fractional) line range.
 
     Returns
@@ -1360,8 +1361,8 @@ def trial_lines(layout: RasterLayout, first: float, last: float) -> Tuple[int, i
     ValueError
         If the line range holds no whole line.
     """
-    lo = max(1, int(math.ceil(float(first))))
-    hi = min(layout.total_lines, int(math.floor(float(last))))
+    lo = max(1, math.ceil(float(first)))
+    hi = min(layout.total_lines, math.floor(float(last)))
     if hi < lo:
         raise ValueError(f"trial lines {first}..{last} hold no whole line")
     return lo, hi
@@ -1447,7 +1448,7 @@ class SampleModel:
         self.pair_src = np.concatenate(pj) if pj else np.zeros(0, np.int64)
         self.slots, self.pair_k = np.unique(pair_slot, return_inverse=True)
         self._r0, self._c0 = r0[self.slots], c0[self.slots]
-        groups: Dict[int, list] = {}
+        groups: dict[int, list] = {}
         for g, j in enumerate(self.pair_src):
             groups.setdefault(id(self.footprints[j]), []).append(g)
         self._groups = [np.array(v) for v in groups.values()]
@@ -1539,7 +1540,7 @@ class InjectionStats:
     render_seconds: float = 0.0
 
 
-def _file_spans(layout: RasterLayout, c0: int, c1: int) -> Iterator[Tuple[int, int, int, int]]:
+def _file_spans(layout: RasterLayout, c0: int, c1: int) -> Iterator[tuple[int, int, int, int]]:
     """Yield (file index, first local cycle, count, first global cycle).
 
     Yields
@@ -1657,7 +1658,7 @@ def inject_samples(
 # ------------------------------------------------------------ session level
 
 
-def meta_path(dat: Union[str, Path]) -> Path:
+def meta_path(dat: str | Path) -> Path:
     """Return the .meta file of a .dat file (as GIAnT's loadMetadata).
 
     Returns
@@ -1768,7 +1769,7 @@ def write_copy_table(
     keep: np.ndarray,
     data_dir: Path,
     save_dir: Path,
-    paths: Optional[Sequence[int]] = None,
+    paths: Sequence[int] | None = None,
 ) -> Path:
     """Write the trial table of the injected copy (save_dir/trial_table.h5).
 
@@ -1868,10 +1869,10 @@ def plan_path(
     settings: InjectionSettings,
     placement: PlacementSettings,
     rng: np.random.Generator,
-    positions: Optional[np.ndarray] = None,
-    exclude_rc: Optional[np.ndarray] = None,
-    trial_shift: Optional[np.ndarray] = None,
-    footprints: Optional[Sequence] = None,
+    positions: np.ndarray | None = None,
+    exclude_rc: np.ndarray | None = None,
+    trial_shift: np.ndarray | None = None,
+    footprints: Sequence | None = None,
     max_shift: int = 8,
 ) -> PathPlan:
     """Align a path's trials and place its sources.
@@ -1998,7 +1999,7 @@ def expected_frames(
 
     frame_lines = np.asarray(frame_lines, dtype=np.int64)
     p = layout.lines_per_cycle
-    dt = int(math.ceil((1.0 / layout.line_period_s) / hz))
+    dt = math.ceil((1.0 / layout.line_period_s) / hz)
     reach = max(3 * dt, p)
     c0 = max(0, (int(frame_lines.min()) - reach - 1) // p)
     c1 = min(layout.num_cycles, (int(frame_lines.max()) + reach - 1) // p + 1)
@@ -2099,7 +2100,7 @@ def calibrate_frame_peaks(
     """
     period = layout.line_period_s
     n_src = positions.shape[0]
-    dt = int(math.ceil((1.0 / period) / settings.analyze_hz))
+    dt = math.ceil((1.0 / period) / settings.analyze_hz)
     reach = max(3 * dt, layout.lines_per_cycle)
     tail = peak_delay_s(settings.tau_s, settings.rise_s) + 6 * settings.tau_s
     gap = tail / period + 2 * reach
@@ -2175,7 +2176,7 @@ def calibrate_frame_peaks(
     return gain
 
 
-def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
+def _inject_trial(ctx: dict, k: int, t: int) -> tuple[dict, Events]:
     """Inject one trial-path (see :func:`inject_session`).
 
     Returns
@@ -2264,7 +2265,7 @@ def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
             ctx["device"],
         )
         reach = max(
-            3 * int(math.ceil((1.0 / period) / s.analyze_hz)),
+            3 * math.ceil((1.0 / period) / s.analyze_hz),
             layout.lines_per_cycle,
         )
         for a, b in ctx["neighbours"](t):
@@ -2496,20 +2497,20 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
 
 
 def inject_session(
-    trial_table: Union[str, Path],
-    out_dir: Union[str, Path],
+    trial_table: str | Path,
+    out_dir: str | Path,
     *,
-    trials: Optional[Sequence[int]] = None,
+    trials: Sequence[int] | None = None,
     paths: Sequence[int] = (1, 2),
     n_sources: int = 50,
-    settings: Optional[InjectionSettings] = None,
-    placement: Optional[PlacementSettings] = None,
-    positions: Optional[Dict[int, np.ndarray]] = None,
-    exclude: Optional[Dict[int, np.ndarray]] = None,
-    trial_shifts: Optional[Dict[int, np.ndarray]] = None,
-    footprints: Optional[Dict[int, Sequence]] = None,
-    data_dir: Optional[Union[str, Path]] = None,
-    moco_dir: Optional[Union[str, Path]] = None,
+    settings: InjectionSettings | None = None,
+    placement: PlacementSettings | None = None,
+    positions: dict[int, np.ndarray] | None = None,
+    exclude: dict[int, np.ndarray] | None = None,
+    trial_shifts: dict[int, np.ndarray] | None = None,
+    footprints: dict[int, Sequence] | None = None,
+    data_dir: str | Path | None = None,
+    moco_dir: str | Path | None = None,
     chunk_cycles: int = 64,
 ) -> dict:
     """Make an injected copy of a registered SLAP2 session and its truth.
@@ -2679,7 +2680,7 @@ def _code_version() -> str:
 
 
 def write_truth(
-    path: Union[str, Path],
+    path: str | Path,
     paths: dict,
     settings: InjectionSettings,
     placement: PlacementSettings,
@@ -2734,7 +2735,7 @@ def write_truth(
                 compression="gzip",
             )
             g.create_dataset("valid", data=plan.valid, compression="gzip")
-            half = int(math.ceil(max((fp.radius for fp in plan.footprints), default=0)))
+            half = math.ceil(max((fp.radius for fp in plan.footprints), default=0))
             patches, origins = [], []
             for pos, fp in zip(plan.positions, plan.footprints):
                 patch, o = footprint_patch(fp, pos, half)
@@ -2787,7 +2788,7 @@ def write_truth(
                 h.create_dataset("shift_range", data=t["shift_range"])
 
 
-def read_truth(path: Union[str, Path]) -> dict:
+def read_truth(path: str | Path) -> dict:
     """Read a truth file.
 
     Returns
@@ -2823,7 +2824,7 @@ def read_truth(path: Union[str, Path]) -> dict:
             out[key] = json.loads(f.attrs[key])
         for key in ("seed", "frame", "units", "code", "created"):
             out[key] = f.attrs[key]
-        for name, g in f.items():
+        for g in f.values():
             p = {k: g[k][()] for k in g if isinstance(g[k], h5py.Dataset)}
             p.update({k: g.attrs[k] for k in g.attrs})
             p["gain"] = json.loads(p["gain"])
@@ -2832,7 +2833,7 @@ def read_truth(path: Union[str, Path]) -> dict:
             p["footprint"]["params"] = json.loads(fg.attrs["params"])
             p["events"] = {k: g["events"][k][()] for k in g["events"]}
             detail = {}
-            for tname, h in g["trials_detail"].items():
+            for h in g["trials_detail"].values():
                 d = {k: h[k][()] for k in h}
                 d.update({k: h.attrs[k] for k in h.attrs})
                 d["stats"] = json.loads(d["stats"])
@@ -2905,7 +2906,7 @@ def registration_offset(original: Alignment, copy: Alignment) -> dict:
     }
 
 
-def record_copy_registration(out_dir: Union[str, Path]) -> dict:
+def record_copy_registration(out_dir: str | Path) -> dict:
     """Compare the copy's registration with the original's; record it.
 
     out_dir is an :func:`inject_session` output whose trial_table.h5
@@ -2957,7 +2958,7 @@ def record_copy_registration(out_dir: Union[str, Path]) -> dict:
 # --------------------------------------------------------------------- CLI
 
 
-def _read_per_path(path: Optional[str]) -> dict:
+def _read_per_path(path: str | None) -> dict:
     """{dmd: array} from an HDF5 file with datasets path1, ...
 
     Returns
@@ -3078,7 +3079,7 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _settings_from_args(args: argparse.Namespace) -> Tuple[InjectionSettings, PlacementSettings]:
+def _settings_from_args(args: argparse.Namespace) -> tuple[InjectionSettings, PlacementSettings]:
     """Build the settings of inject.
 
     Returns
@@ -3129,7 +3130,7 @@ def _json_default(x: object) -> list | str:
     return str(x)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Run inject or compare; print a JSON summary.
 
     Returns

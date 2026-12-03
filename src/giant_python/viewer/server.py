@@ -45,7 +45,6 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
@@ -575,7 +574,7 @@ def _run_args(items: Iterable[str]) -> list:
     return out
 
 
-def _default_table(run_dir: Path) -> Optional[Path]:
+def _default_table(run_dir: Path) -> Path | None:
     """Find a trial table in or above a run folder.
 
     Returns

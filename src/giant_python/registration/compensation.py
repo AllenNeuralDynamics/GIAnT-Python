@@ -14,7 +14,6 @@ does, but never before the previous x/y switch.
 """
 
 from dataclasses import dataclass
-from typing import Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -67,15 +66,15 @@ class LineOffsets:
     y_eff: np.ndarray
     median_xy: np.ndarray
     switch_lines: np.ndarray
-    lines_read: Tuple[int, int]
-    y_lead: Tuple[int, int] = Y_LEAD
+    lines_read: tuple[int, int]
+    y_lead: tuple[int, int] = Y_LEAD
 
 
 def dmd_y(
     x: np.ndarray,
     y: np.ndarray,
     switch_lines: np.ndarray,
-    lead: Tuple[int, int] = Y_LEAD,
+    lead: tuple[int, int] = Y_LEAD,
 ) -> np.ndarray:
     """Y on the DMD: each change of the header y applied lead earlier.
 
@@ -105,7 +104,7 @@ def dmd_y(
 
 
 def line_offsets(
-    layout: RasterLayout, lines: Tuple[int, int], lead: Tuple[int, int] = Y_LEAD
+    layout: RasterLayout, lines: tuple[int, int], lead: tuple[int, int] = Y_LEAD
 ) -> LineOffsets:
     """Read the headers covering lines (getLineOnlineOffsets).
 

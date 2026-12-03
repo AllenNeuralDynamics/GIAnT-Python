@@ -19,7 +19,6 @@ import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 import h5py
 import numpy as np
@@ -90,7 +89,7 @@ def find_summaries(run_dir: str | Path) -> Path:
     )
 
 
-def _plan_file(run_dir: Path, summaries: Path, d: int) -> Optional[Path]:
+def _plan_file(run_dir: Path, summaries: Path, d: int) -> Path | None:
     """Find the plan file of path d (one-based), if the run kept it.
 
     Returns
@@ -159,7 +158,7 @@ class Sources:
     rejected_rc: np.ndarray
     rejected_score: np.ndarray
     rejected_n_events: np.ndarray
-    unused_seeds: Optional[np.ndarray] = None
+    unused_seeds: np.ndarray | None = None
 
     @property
     def n(self) -> int:
@@ -219,8 +218,8 @@ class PathData:
     shape: tuple
     act_im: np.ndarray
     mean_im: np.ndarray
-    trial_act: Optional[np.ndarray]
-    trial_mean: Optional[np.ndarray]
+    trial_act: np.ndarray | None
+    trial_mean: np.ndarray | None
     n_frames: np.ndarray
     lines: np.ndarray
     discard: np.ndarray
@@ -228,8 +227,8 @@ class PathData:
     sources: Sources
     alignment: str = "rigid"
     _traces: dict = field(default_factory=dict, repr=False)
-    _footprints: Optional[list] = field(default=None, repr=False)
-    _trial_rc: Optional[np.ndarray] = field(default=None, repr=False)
+    _footprints: list | None = field(default=None, repr=False)
+    _trial_rc: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def offsets(self) -> np.ndarray:
@@ -262,7 +261,7 @@ class SiloRun:
         Label shown on the page (default: the folder's name).
     """
 
-    def __init__(self, run_dir: str | Path, name: Optional[str] = None) -> None:
+    def __init__(self, run_dir: str | Path, name: str | None = None) -> None:
         """Open the run and read its parameters."""
         self.run_dir = Path(run_dir)
         self.summaries = find_summaries(self.run_dir)
@@ -597,7 +596,7 @@ def _unused_seeds(plan_path: Path) -> np.ndarray:
         The (k, 2) row and column of each such seed.
     """
     with h5py.File(plan_path, "r") as f:
-        g = f["sources"] if "sources" in f else f
+        g = f.get("sources", f)
         seeds = np.asarray(g["seeds"][()], np.float64).reshape(-1, 4)
         rows = np.asarray(g["rows"][()]).ravel()
         cols = np.asarray(g["cols"][()]).ravel()

@@ -11,7 +11,6 @@ unchanged. Shared interpolation and morphology utilities live in
 from __future__ import annotations
 
 import os
-from typing import Optional
 
 import numpy as np
 
@@ -209,7 +208,7 @@ def read_band_trial_data(
     trial_table: dict,
     num_channels: int,
     all_channels: bool = True,
-) -> Optional[dict]:
+) -> dict | None:
     """Read one band trial's low-res superpixel activity.
 
     Opens the trial's SLAP2 file, builds the downsampled-frame grid,

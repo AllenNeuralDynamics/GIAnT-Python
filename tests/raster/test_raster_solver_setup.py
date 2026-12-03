@@ -168,19 +168,19 @@ def test_subproblem_checks_its_arrays() -> None:
 
 def _write_matlab_params(g: h5py.Group, params: SolverParams, **extra: np.ndarray) -> None:
     """Write a MATLAB params struct as a v7.3 file holds it."""
-    fields = dict(
-        analyzeHz=params.analyze_hz,
-        tau_s=params.tau_s,
-        tau_full=params.tau_frames,
-        tau2_s=params.tau2_s,
-        sigma_px=params.sigma_px,
-        selRadius=params.sel_radius,
-        baselineWindow_Glu_s=params.baseline_window_s,
-        denoiseWindow_s=params.denoise_window_s,
-        minBaseline=params.min_baseline,
-        nmfIter=params.nmf_iter,
-        phi=params.phi,
-    )
+    fields = {
+        "analyzeHz": params.analyze_hz,
+        "tau_s": params.tau_s,
+        "tau_full": params.tau_frames,
+        "tau2_s": params.tau2_s,
+        "sigma_px": params.sigma_px,
+        "selRadius": params.sel_radius,
+        "baselineWindow_Glu_s": params.baseline_window_s,
+        "denoiseWindow_s": params.denoise_window_s,
+        "minBaseline": params.min_baseline,
+        "nmfIter": params.nmf_iter,
+        "phi": params.phi,
+    }
     fields["lambda"] = params.lam
     for name, v in fields.items():
         g.create_dataset(name, data=np.array([[float(v)]]))

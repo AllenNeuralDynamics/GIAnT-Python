@@ -16,7 +16,7 @@ Shared with GIAnT-MATLAB; see the package README.
 """
 
 from pathlib import Path
-from typing import Any, Union, cast
+from typing import Any, cast
 
 import h5py
 import numpy as np
@@ -126,7 +126,7 @@ def _read_group(grp: h5py.Group, row_major: bool) -> dict:
     return out
 
 
-def load_struct_h5(path: Union[str, Path]) -> dict:
+def load_struct_h5(path: str | Path) -> dict:
     """Load a (possibly nested) MATLAB-style struct from an HDF5 file.
 
     Recursively reads HDF5 groups into nested dictionaries, applying the
@@ -156,7 +156,7 @@ def load_struct_h5(path: Union[str, Path]) -> dict:
         return _read_group(f, row_major)
 
 
-def to_serializable(val: object) -> Any:  # noqa: ANN401 - mirrors the structure of ``val``
+def to_serializable(val: object) -> Any:  # noqa: ANN401
     """Convert nested NumPy values to ordinary Python parameter values.
 
     Returns
@@ -269,7 +269,7 @@ def write_matlab_value(grp: h5py.Group, key: str, value: dict | npt.ArrayLike) -
     grp.create_dataset(key, data=np.ascontiguousarray(arr.T))
 
 
-def save_struct_h5(path: Union[str, Path], struct: dict) -> None:
+def save_struct_h5(path: str | Path, struct: dict) -> None:
     """Write a nested dict as a GIAnT-MATLAB struct file (column-major).
 
     Counterpart of saveStructToH5.m: the file is created anew and gets

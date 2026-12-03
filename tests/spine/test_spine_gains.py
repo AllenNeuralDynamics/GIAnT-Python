@@ -181,12 +181,12 @@ def test_summary_key_follows_the_gain_plan(tmp_path: Path) -> None:
     """A changed plan gives a new summary, not the old one reused."""
     s = syn.make_session(tmp_path)
     work = syn.make_gain_work(tmp_path, lambda t: 1.0, s["baselines"])
-    kw = dict(
-        baseline_dir=s["baselines"],
-        moco_dir=s["moco"],
-        trim_s=0.1,
-        gain_work_dir=work,
-    )
+    kw = {
+        "baseline_dir": s["baselines"],
+        "moco_dir": s["moco"],
+        "trim_s": 0.1,
+        "gain_work_dir": work,
+    }
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "out", **kw)
     with h5py.File(work / "plan" / "path1.h5", "a") as f:
         f.attrs["note"] = "replanned"
@@ -204,12 +204,12 @@ def test_gains_need_the_images_baseline_files(tmp_path: Path) -> None:
 
     s = syn.make_session(tmp_path)
     work = syn.make_gain_work(tmp_path, lambda t: 1.0, s["baselines"])
-    kw = dict(
-        baseline_dir=s["baselines"],
-        moco_dir=s["moco"],
-        trim_s=0.1,
-        gain_work_dir=work,
-    )
+    kw = {
+        "baseline_dir": s["baselines"],
+        "moco_dir": s["moco"],
+        "trim_s": 0.1,
+        "gain_work_dir": work,
+    }
     make_spine_summary(s["run"], s["table"], tmp_path / "out", **kw)
     b = s["baselines"] / "E1T2DMD1_BASELINE-80Hz.h5"
     st = b.stat()

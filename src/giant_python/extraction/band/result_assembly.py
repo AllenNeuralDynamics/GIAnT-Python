@@ -6,7 +6,6 @@ Internal reference offsets become MATLAB displacement once here.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 import numpy as np
 from torch import Tensor
@@ -48,8 +47,8 @@ class PathResult:
     denoise_window: int
     baseline_window: int
     draw_user_rois: bool = False
-    soma_masks: Optional[list] = None
-    soma_labels: Optional[list] = None
+    soma_masks: list | None = None
+    soma_labels: list | None = None
     yx_shape: tuple = (0, 0)
 
 
@@ -67,7 +66,7 @@ def _with_nan_channel(arr: np.ndarray, num_channels: int) -> np.ndarray:
     return out
 
 
-def _dmd_user_rois(user_rois: Optional[dict], key: str) -> tuple:
+def _dmd_user_rois(user_rois: dict | None, key: str) -> tuple:
     """Select one DMD's resolved ROI masks, labels and superpixels.
 
     Returns

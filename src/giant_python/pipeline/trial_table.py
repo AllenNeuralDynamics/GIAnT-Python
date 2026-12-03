@@ -21,15 +21,15 @@ times.
 from __future__ import annotations
 
 import datetime
+import itertools
 import json
 import math
 import os
 import re
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -69,7 +69,7 @@ class DatInfo:
     line_period_s: float
 
 
-def read_dat_info(path: Union[str, Path]) -> DatInfo:
+def read_dat_info(path: str | Path) -> DatInfo:
     """Line count, first-line time and line period of a SLAP2 recording.
 
     A file of a CYCLE-split recording stands for all its files, as with
@@ -186,7 +186,7 @@ def _name_timestamp(stamp: str) -> float:
     return t.toordinal() + 366 + (t.hour * 3600 + t.minute * 60 + t.second) / 86400.0
 
 
-def acquisition_order(names: Sequence[str]) -> Tuple[np.ndarray, bool]:
+def acquisition_order(names: Sequence[str]) -> tuple[np.ndarray, bool]:
     """Order SLAP2 .dat files by acquisition time, then trial number.
 
     Names look like activity_20250314_111223_DMD1-TRIAL000002.dat; files
@@ -343,7 +343,7 @@ def _json_array(value: npt.ArrayLike) -> np.ndarray:
     return arr
 
 
-def read_reference_stack(path: Union[str, Path]) -> dict:
+def read_reference_stack(path: str | Path) -> dict:
     """Read a SLAP2 reference stack, as buildTrialTableSLAP2 stores it.
 
     Parameters
@@ -377,8 +377,8 @@ def read_reference_stack(path: Union[str, Path]) -> dict:
         for k, page in enumerate(pages):
             stack[k] = page.asarray()
             descs.append(page.description)
-    channels: List[float] = []
-    zs: List[float] = []
+    channels: list[float] = []
+    zs: list[float] = []
     accum = None
     meta = {}
     for k, desc in enumerate(descs):
@@ -405,7 +405,7 @@ def read_reference_stack(path: Union[str, Path]) -> dict:
 class _PathFiles:
     """One path's files in acquisition order, with what trials need."""
 
-    names: List[str]
+    names: list[str]
     lines: np.ndarray
     clock: np.ndarray
     mtime: np.ndarray
@@ -540,7 +540,7 @@ def _continuous_trials(
         n_tot = min(p1.lines[f], p2.lines[f])
         n_trials = math.ceil(n_tot / MULTI_CYCLE_LINES_PER_TRIAL)
         edges = matlab_linspace(1.0, n_tot + 1.0, n_trials + 1)
-        for a, b in zip(edges[:-1], edges[1:]):
+        for a, b in itertools.pairwise(edges):
             if use_clock:
                 start = p1.clock[f] + (a - 1) * line_days
                 end = p1.clock[f] + (b - 1) * line_days
@@ -626,7 +626,7 @@ def _rows(values: npt.ArrayLike, n: int, dtype: npt.DTypeLike = np.float64) -> n
 
 
 def _write_tables(
-    table: dict, out_dir: Union[str, Path], max_duration_s: Optional[float], line_period_s: float
+    table: dict, out_dir: str | Path, max_duration_s: float | None, line_period_s: float
 ) -> dict:
     """Write trial_table.h5 (and the untrimmed table when trimming).
 
@@ -650,9 +650,9 @@ def _write_tables(
 
 
 def build_trial_table_slap2(
-    dat_dir: Union[str, Path],
-    save_dir: Optional[Union[str, Path]] = None,
-    max_duration_s: Optional[float] = None,
+    dat_dir: str | Path,
+    save_dir: str | Path | None = None,
+    max_duration_s: float | None = None,
     write: bool = True,
 ) -> dict:
     """Build (and write) the trial table of a SLAP2 session.
@@ -747,7 +747,7 @@ def build_trial_table_slap2(
     return trim_trial_table(table, max_duration_s, line_period_s)[0]
 
 
-def trim_trial_table(table: dict, max_duration_s: float, line_period_s: float) -> Tuple[dict, dict]:
+def trim_trial_table(table: dict, max_duration_s: float, line_period_s: float) -> tuple[dict, dict]:
     """Keep only the first seconds of a SLAP2 session's trial table.
 
     As the GIAnT integration-test capsule's trimTrialTableSLAP2: whole

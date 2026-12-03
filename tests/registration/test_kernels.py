@@ -159,7 +159,7 @@ def test_correlation_map_matches_matlab_loop(dtype: torch.dtype) -> None:
 def test_match_recovers_shift_with_subpixel_sign() -> None:
     """A template shifted by (+1, -2) gives motion (-1, +2), MATLAB's sign."""
     rng = np.random.default_rng(1)
-    frame, fresh, template = random_frame(rng, frac=0.0)
+    frame, _fresh, template = random_frame(rng, frac=0.0)
     frame = np.roll(template, (-1, 2), (0, 1))
     frame[np.isnan(frame)] = 5.0
     rows, cols = np.nonzero(~np.isnan(frame))

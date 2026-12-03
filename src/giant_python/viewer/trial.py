@@ -19,7 +19,6 @@ import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
-from typing import Optional
 
 import h5py
 import numpy as np
@@ -151,7 +150,7 @@ class Session:
             return False
         return self.movie_file(d, t).exists() and self.alignment_file(d, t).exists()
 
-    def baseline_file(self, d: int, t: int) -> Optional[Path]:
+    def baseline_file(self, d: int, t: int) -> Path | None:
         """Find the trial's network baseline, if there is one.
 
         Returns
@@ -285,7 +284,7 @@ class TrialMovie:
     mean: np.ndarray
     discard: np.ndarray
     movie: np.ndarray
-    baseline: Optional[np.ndarray]
+    baseline: np.ndarray | None
     runs: list
     info: dict = field(default_factory=dict)
     kernel: str = "matched"
@@ -672,7 +671,7 @@ def load_trial(
     )
 
 
-def _read_baseline(path: Optional[Path], shape: tuple, flat: np.ndarray) -> np.ndarray | None:
+def _read_baseline(path: Path | None, shape: tuple, flat: np.ndarray) -> np.ndarray | None:
     """Read a network baseline at the valid pixels, float16 (frames, N).
 
     Returns
@@ -737,7 +736,7 @@ def source_events(
     p = run.path(d)
     x = run.traces(d)["dF_denoised"][:, s]
     hz = float(run.param("analyzeHz", 200.0))
-    gap = max(1, int(math.ceil(0.25 * hz)))
+    gap = max(1, math.ceil(0.25 * hz))
     out = []
     for t in range(p.n_frames.size):
         span = p.trial_span(t)

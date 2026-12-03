@@ -19,7 +19,6 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Union
 
 import numpy as np
 import torch
@@ -105,7 +104,7 @@ class TrialRegistration:
     motion_c: np.ndarray
     peak: np.ndarray
     registration_failed: bool
-    growth: Optional[GrowthQC] = None
+    growth: GrowthQC | None = None
     timings: dict = field(default_factory=dict)
 
 
@@ -165,7 +164,7 @@ def check_layout(layout: RasterLayout) -> None:
         raise ValueError("only one- or two-channel recordings are supported")
 
 
-def check_recording(dat_path: Union[str, Path]) -> None:
+def check_recording(dat_path: str | Path) -> None:
     """Read a recording's layout and reject it if it is not supported."""
     check_layout(raster_layout(dat_path))
 
@@ -396,7 +395,7 @@ class OutputSink:
             return None
         return tmp
 
-    def finish(self, fields: dict, settings: Optional[dict] = None) -> None:
+    def finish(self, fields: dict, settings: dict | None = None) -> None:
         """Complete the alignment file and publish it with the movie.
 
         And with the statistics file; a failure there is logged and the trial
@@ -509,7 +508,7 @@ def register_grow(
     params: MultiRoiRegistrationParams,
     sink: OutputSink,
     dtype: torch.dtype,
-    timer: Optional[Timer] = None,
+    timer: Timer | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, GrowthQC]:
     """Batched growth from seed frames, then rendering in frame order.
 
@@ -669,7 +668,7 @@ def open_trial(
 
 def trial_stats(
     source: PlainFrames | CompensatedFrames, ds: np.ndarray, margin: int, n_channels: int
-) -> Optional[StatsWorker]:
+) -> StatsWorker | None:
     """Start the trial's statistics (:class:`.stats.worker.StatsWorker`).
 
     On a GPU their accumulator is set up on a thread of its own while the
@@ -745,12 +744,12 @@ def _template_and_sink(
 
 
 def register_trial(
-    dat_path: Union[str, Path],
+    dat_path: str | Path,
     first_line: float,
     last_line: float,
-    movie_path: Union[str, Path],
-    adata_path: Union[str, Path],
-    params: Optional[MultiRoiRegistrationParams] = None,
+    movie_path: str | Path,
+    adata_path: str | Path,
+    params: MultiRoiRegistrationParams | None = None,
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
     stats: bool = True,

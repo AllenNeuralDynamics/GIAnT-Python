@@ -272,7 +272,7 @@ def test_consensus_seeds_stay_within_maxshift(
     params = multiroi.MultiRoiRegistrationParams(maxshift=2, init_search=3, schedule="grow")
     lay, former, init, ds, dt = open_trial(layout.files[0], 1, 3000, params, torch.device("cpu"))
     source = make_source(lay, former, 1, 3000, init, ds, dt, False)
-    state, cons = build_template(source, init, params, torch.float32)
+    state, _cons = build_template(source, init, params, torch.float32)
     grower = Grower(FrameCache(source, ds), state, params, [(10, 3, -3)], [])
     assert grower.seeds == [(10, 2, -2)]
     grower._seed_round()

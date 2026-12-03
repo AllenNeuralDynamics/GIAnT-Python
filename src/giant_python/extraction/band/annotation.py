@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Optional, Union
 
 import numpy as np
 
@@ -77,7 +76,7 @@ def _stdin_is_tty() -> bool:
     return bool(getattr(sys.stdin, "isatty", lambda: False)())
 
 
-def resolve_interactivity(override: Optional[bool] = None) -> bool:
+def resolve_interactivity(override: bool | None = None) -> bool:
     """Resolve override, then GIANT_HEADLESS, then terminal detection.
 
     Returns
@@ -134,12 +133,12 @@ def load_annotations_h5(annotations_path: str, n_dmds: int, user_roi_geo: dict) 
 
 
 def resolve_user_rois(
-    annotation_dir: Union[str, Path],
+    annotation_dir: str | Path,
     n_dmds: int,
     user_roi_geo: dict,
     *,
     interactive: bool,
-    ref_files: Optional[dict] = None,
+    ref_files: dict | None = None,
 ) -> dict:
     """Load usable annotations, or draw interactively or fail promptly.
 
@@ -176,10 +175,10 @@ def resolve_user_rois(
 
 
 def _draw_and_save_user_rois(
-    annotation_dir: Union[str, Path],
+    annotation_dir: str | Path,
     n_dmds: int,
     user_roi_geo: dict,
-    ref_files: Optional[dict],
+    ref_files: dict | None,
 ) -> dict:
     """Launch the lazy ROI editor and save its records and masks.
 
@@ -236,7 +235,7 @@ def build_user_roi_geometry(trial_table: dict, lookup: dict) -> tuple:
 
 
 def annotate_band_rois(
-    input: Union[str, Path, TrialTable],
+    input: str | Path | TrialTable,
     params: BandParamsInput = None,
     *,
     execution: ExecutionInput = None,

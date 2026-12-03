@@ -321,7 +321,7 @@ def read_product(path: str | Path) -> dict:
         attrs["inputs"] = json.loads(attrs.get("inputs", "{}"))
         attrs["report"] = json.loads(attrs.get("report", "{}"))
         out["attrs"] = attrs
-        for key in f.keys():
+        for key in f:
             if not key.startswith("Path"):
                 continue
             g = f[key]

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from ..models.experiment_summary import ExperimentSummary
 from ..models.params import (
@@ -57,7 +57,7 @@ class Pipeline:
         *,
         execution: ExecutionInput = None,
         annotations: AnnotationInput = None,
-        scan_mode: Optional[str] = "band",
+        scan_mode: str | None = "band",
     ) -> None:
         """Store session config; tt/summary start empty."""
         self.microscope = microscope
@@ -65,18 +65,18 @@ class Pipeline:
         self.execution = execution
         self.annotations = annotations
         self.scan_mode = scan_mode
-        self.tt: Optional[TrialTable] = None
-        self.summary: Optional[ExperimentSummary] = None
-        self.trial_table_path: Optional[Path] = None
-        self.annotation_path: Optional[str] = None
+        self.tt: TrialTable | None = None
+        self.summary: ExperimentSummary | None = None
+        self.trial_table_path: Path | None = None
+        self.annotation_path: str | None = None
 
     @classmethod
     def from_trial_table(
         cls,
         path: TrialTableInput,
         microscope: str = "slap2",
-        **kwargs: Any,  # noqa: ANN401 - forwarded to ``Pipeline.__init__``
-    ) -> "Pipeline":
+        **kwargs: Any,  # noqa: ANN401
+    ) -> Pipeline:
         """Start a session from a trial-table path or loaded metadata.
 
         Parameters
@@ -134,7 +134,7 @@ class Pipeline:
             )
         return self.tt
 
-    def annotate(self) -> "Pipeline":
+    def annotate(self) -> Pipeline:
         """Load or draw band ROIs, retaining the same trial-table object.
 
         Uses the public annotation service and enables ROI inclusion for a
@@ -159,7 +159,7 @@ class Pipeline:
         self.annotations = replace(policy, enabled=True)
         return self
 
-    def extract(self) -> "Pipeline":
+    def extract(self) -> Pipeline:
         """Run source extraction, storing self.summary.
 
         Returns
