@@ -1,13 +1,13 @@
-"""giant spine: spine-size readout from a SILo run.
+"""``giant spine``: spine-size readout from a SILo run.
 
-giant spine readout RUN_DIR --table TABLE [--baseline-dir DIR --moco-dir
-DIR] reads out every source's (and user ROI's) size in every trial and
-writes a spine_summary_<key>.h5 file (:mod:`giant_python.spine`),
+``giant spine readout RUN_DIR --table TABLE [--baseline-dir DIR --moco-dir
+DIR]`` reads out every source's (and user ROI's) size in every trial and
+writes a ``spine_summary_<key>.h5`` file (:mod:`giant_python.spine`),
 with the trend tests of the normalized sizes;
-giant spine images only builds the network's per-trial F0 images (the
-slow part), which readout then reuses from its cache. giant spine
-view shows summaries in the browser (and writes marks), giant spine
-export-html writes one self-contained page of a summary.
+``giant spine images`` only builds the network's per-trial F0 images (the
+slow part), which ``readout`` then reuses from its cache. ``giant spine
+view`` shows summaries in the browser (and writes marks), ``giant spine
+export-html`` writes one self-contained page of a summary.
 """
 
 from __future__ import annotations
@@ -21,8 +21,12 @@ SPINE_COMMANDS = ("spine",)
 
 def _add_common(p: argparse.ArgumentParser) -> None:
     """Options shared by the spine commands."""
-    p.add_argument("run_dir", help="Folder with experiment_summary.h5 (a SILo run).")
-    p.add_argument("--table", required=True, help="The session's trial_table.h5.")
+    p.add_argument(
+        "run_dir", help="Folder with experiment_summary.h5 (a SILo run)."
+    )
+    p.add_argument(
+        "--table", required=True, help="The session's trial_table.h5."
+    )
     p.add_argument(
         "--baseline-dir",
         default=None,
@@ -55,7 +59,8 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         "--align-hz",
         type=float,
         default=None,
-        help="Frame rate of the registered movies (default: the run's alignHz, else 80).",
+        help="Frame rate of the registered movies (default: the run's "
+        "alignHz, else 80).",
     )
     p.add_argument(
         "--motion-thresh",
@@ -85,12 +90,33 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         help="Work folder of a run with the 'gain' baseline mode (N1): adds "
         "the network's F0 rescaled by the solver's per-pixel gains.",
     )
+    p.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Worker processes for the network's per-trial F0 images and "
+        "(readout) the permutations (default: up to 8; at most 61 on "
+        "Windows; 1: all in this process; results do not depend on it).",
+    )
     p.add_argument("--quiet", action="store_true", help="No progress lines.")
 
 
-def add_spine_commands(subparsers: argparse._SubParsersAction) -> None:
-    """Add giant spine and its subcommands."""
-    spine = subparsers.add_parser("spine", help="Spine-size readout from a SILo run.")
+def _workers(asked):
+    """The workers a spine command asks the readout for: the number
+    given, else the default (up to 8, one per CPU;
+    :func:`~giant_python.spine.parallel.n_workers`)."""
+    if asked is not None:
+        return asked
+    from .spine.parallel import n_workers
+
+    return n_workers(None)
+
+
+def add_spine_commands(subparsers) -> None:
+    """Add ``giant spine`` and its subcommands."""
+    spine = subparsers.add_parser(
+        "spine", help="Spine-size readout from a SILo run."
+    )
     sub = spine.add_subparsers(dest="spine_command")
     readout = sub.add_parser(
         "readout",
@@ -165,12 +191,6 @@ def add_spine_commands(subparsers: argparse._SubParsersAction) -> None:
         default=1,
         help="Seed of the random trial orders (default 1).",
     )
-    readout.add_argument(
-        "--workers",
-        type=int,
-        default=None,
-        help="Threads for the permutations (default: up to 8).",
-    )
     images = sub.add_parser(
         "images",
         help="Only build the network's per-trial F0 images (cached).",
@@ -191,20 +211,7 @@ def add_spine_commands(subparsers: argparse._SubParsersAction) -> None:
 
 
 def run_spine_command(args: argparse.Namespace) -> int:
-    """Run a giant spine subcommand; print a JSON report.
-
-    Returns
-    -------
-    int
-        Process exit code: that of the view or export-html subcommand, or 0 after
-        the JSON report of readout or images is printed.
-
-    Raises
-    ------
-    ValueError
-        If the subcommand is not one of readout, images, view or export-html, or if
-        images is run without --baseline-dir.
-    """
+    """Run a ``giant spine`` subcommand; print a JSON report."""
     from .spine.pipeline import make_spine_summary
 
     if args.spine_command == "view":
@@ -216,10 +223,16 @@ def run_spine_command(args: argparse.Namespace) -> int:
 
         return export_html_from_args(args)
     if args.spine_command not in ("readout", "images"):
-        raise ValueError("give a spine subcommand: readout, images, view or export-html")
+        raise ValueError(
+            "give a spine subcommand: readout, images, view or export-html"
+        )
     if args.spine_command == "images" and args.baseline_dir is None:
         raise ValueError("giant spine images needs --baseline-dir")
-    paths = [int(x) for x in args.paths.split(",") if x.strip()] if args.paths else None
+    paths = (
+        [int(x) for x in args.paths.split(",") if x.strip()]
+        if args.paths
+        else None
+    )
 
     def say(msg: str) -> None:
         """Print a progress line to stderr."""
@@ -251,7 +264,7 @@ def run_spine_command(args: argparse.Namespace) -> int:
         max_brief=getattr(args, "max_brief", 3),
         min_change=getattr(args, "min_change", 0.1),
         seed=getattr(args, "seed", 1),
-        workers=getattr(args, "workers", None),
+        workers=_workers(getattr(args, "workers", None)),
         progress=say,
     )
     print(json.dumps(report, indent=1, default=str))

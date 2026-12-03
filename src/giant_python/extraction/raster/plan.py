@@ -1,29 +1,30 @@
 """SiLo's path-level plan: alignment, sources, pixels and subproblems.
 
-Port of what GIAnT-MATLAB's SILo.m (main at 5a0673b) does for one imaging
+Port of what GIAnT-MATLAB's ``SILo.m`` (main at 5a0673b) does for one imaging
 path between the per-trial localizations and the extraction of the trials,
-and of the grouping at the top of extractTrial.m:
+and of the grouping at the top of ``extractTrial.m``:
 
 1. the trials' mean and activity images are put on one canvas and aligned
    (:mod:`~giant_python.extraction.raster.alignment`): a shift per trial,
    refined for the valid trials to an affine map or a patchwise field
-   (inter_trial_alignment);
+   (``inter_trial_alignment``);
 2. valid trials are those whose mean image matches the template and whose
    activity image covers enough pixels; their aligned activity images are
    averaged into the combined activity image, minus its local median;
-3. sources are seeded in it and each gets a disk of selected pixels
+3. sources are seeded in the combined image or by whitened matched
+   filtering of the aligned trials, and each gets a disk of selected pixels
    (:mod:`~giant_python.extraction.raster.seeding`);
 4. sources whose zones touch are grouped into subproblems
    (:func:`group_sources`), which are the same in every trial.
 
 The result is an :class:`ExtractionPlan`, stored with :func:`write_plan` and
-:func:`read_plan` (extraction_plan.h5).
+:func:`read_plan` (``extraction_plan.h5``).
 
 Conventions shared with the trial loader and the subproblem solver. The
-consensus frame is the across-trial aligned pixel grid (rows, cols) of
+consensus frame is the across-trial aligned pixel grid ``(rows, cols)`` of
 the path, in MATLAB's orientation and zero-based. The selected pixels are
 listed in MATLAB's column-major order of the selected-pixel map
-(find(selPix)), so that index k of the list is row k of MATLAB's
+(``find(selPix)``), so that index ``k`` of the list is row ``k`` of MATLAB's
 data and footprints. A subproblem (:class:`SubproblemGroup`) holds indices
 into that list and into the path's source list, and a crop of the map.
 """
@@ -33,7 +34,6 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional, Sequence
@@ -41,18 +41,18 @@ from typing import Optional, Sequence
 import h5py
 import numpy as np
 import scipy.ndimage as ndimage
-from numpy.typing import ArrayLike
 
+from ...parallel import check_workers
 from .alignment import (
-    AlignmentInfo,
     TrialWarp,
     align_trials,
     align_trials_affine,
     align_trials_patchwise,
     mask_to_consensus,
+    matlab_round,
     warp_trial_image,
 )
-from .localization import RasterLocalization, nanmedfilt2
+from .localization import nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .seeding import (
     SEED_ACCEPTANCE,
@@ -63,8 +63,8 @@ from .seeding import (
     sources_from_seeds,
 )
 from .solver_setup import Subproblem
-from .trial import RegisteredTrial
 from .trial_data import RigidShift
+from .wmf import find_sources_wmf
 
 ALIGNMENT_MODES = ("rigid", "affine", "patchwise")
 PLAN_FORMAT = "giant-python extraction plan"
@@ -79,60 +79,69 @@ class PlanParams:
     ----------
     nan_thresh : float
         Largest fraction of valid trials in which a pixel may be missing
-        (nanThresh).
+        (``nanThresh``).
     max_shift : int
         Search range of the across-trial alignment and margin of its
-        template (maxshift in SILo.m).
+        template (``maxshift`` in ``SILo.m``).
     align_clip : float
-        clip of the whole-pixel estimate (80 in SILo.m).
+        ``clip`` of the whole-pixel estimate (80 in ``SILo.m``).
     template_trials : int
         Largest number of trials the template is made from (20).
     max_corr_thresh : float
         Upper limit of the correlation a valid trial must exceed (0.90).
     inter_trial_alignment : str
-        "rigid" (a shift per trial), "affine" (an affine map per
-        valid trial) or "patchwise" (a smooth displacement field per
+        ``"rigid"`` (a shift per trial), ``"affine"`` (an affine map per
+        valid trial) or ``"patchwise"`` (a smooth displacement field per
         valid trial on top of its affine plane; the default)
-        (interTrialAlignment).
+        (``interTrialAlignment``).
     align_patch_px : float
-        Imaged pixels per patch of the patchwise field (alignPatchPx).
+        Imaged pixels per patch of the patchwise field (``alignPatchPx``).
     peak_method : str
-        "getactimpeaks"; "wmf" is not ported yet (peakMethod).
+        ``"getactimpeaks"`` fits Gaussian peaks in the combined image.
+        ``"wmf"`` uses whitened matched filtering of the aligned activity
+        images when at least four valid trials have data (``peakMethod``).
+    wmf_peak_th, wmf_dip, wmf_deblend_th : float
+        Minimum matched-filter peak, intervening dip and residual peak in
+        robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Positive
+        infinity skips the deblending fit.
     seed_fit : str
-        "local" (the default: local Gaussian fits run to convergence,
-        seconds per path) or "matlab" (MATLAB's capped joint fits). See
+        ``"local"`` (the default: local Gaussian fits run to convergence,
+        seconds per path) or ``"matlab"`` (MATLAB's capped joint fits). See
         :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`.
     seed_merge_px : float
         Reject a residual peak that ends closer than this to another peak
         (default 1.5; 0: MATLAB's rule only).
     peak_th : float
         Seed threshold in robust SDs of the combined activity image
-        (peakth: 3 for SLAP2, 8 otherwise).
+        (``peakth``: 3 for SLAP2, 8 otherwise).
     seed_acceptance : str
-        "image" (the default, MATLAB's): peak_th counts in robust
-        SDs of the combined image. "null": the threshold is set from
-        the combined image's null so that seed_false_per_field false
+        ``"image"`` (the default, MATLAB's): ``peak_th`` counts in robust
+        SDs of the combined image. ``"null"``: the threshold is set from
+        the combined image's null so that ``seed_false_per_field`` false
         seeds are expected per path (needs every valid trial's null images,
-        :attr:`TrialImages.null_im`; peak_th is then not used). See
+        :attr:`TrialImages.null_im`; ``peak_th`` is then not used). See
         :func:`~giant_python.extraction.raster.seeding.null_threshold`.
-        "null_sd": peak_th counts in robust SDs of that null.
+        ``"null_sd"``: ``peak_th`` counts in robust SDs of that null.
     seed_false_per_field : float
-        Expected false seeds per path with seed_acceptance="null".
+        Expected false seeds per path with ``seed_acceptance="null"``.
     seed_amplitude_rule : str
-        The seeding's final test of each fitted peak: "matlab" (the
-        default) or "pixel" (its value on its own pixel; see
+        The seeding's final test of each fitted peak: ``"matlab"`` (the
+        default) or ``"pixel"`` (its value on its own pixel; see
         :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`).
     min_peak_distance : int
-        minPeakDistance.
+        ``minPeakDistance``.
     d_xy : float
-        How large sources can be, in pixels (dXY).
+        How large sources can be, in pixels (``dXY``).
     sigma_px : float
-        Gaussian sigma of the PSF in pixels (sigma_px).
+        Gaussian sigma of the PSF in pixels (``sigma_px``).
     valid_kernel : int
-        Side of the footprints' support (validKernel; 5 by default,
+        Side of the footprints' support (``validKernel``; 5 by default,
         MATLAB's is 3), which widens the zones that group sources.
     min_source_pixels : int
         A source needs more selected pixels than this (5).
+    warp_interp : {'linear', 'cubic', 'cubic_clamped'}
+        Interpolation of trial activity, null, and mean images into the
+        consensus frame (MATLAB's: ``'linear'``).
     """
 
     nan_thresh: float = 0.33
@@ -154,15 +163,18 @@ class PlanParams:
     sigma_px: float = 1.33
     valid_kernel: int = 5
     min_source_pixels: int = 5
+    warp_interp: str = "linear"
+    wmf_peak_th: float = 3.0
+    wmf_dip: float = 3.0
+    wmf_deblend_th: float = 8.0
 
     def __post_init__(self) -> None:
-        """Validate the option values.
-
-        Raises
-        ------
-        ValueError
-            If an option is not one of its allowed values or is out of range.
-        """
+        """Validate the option values."""
+        if self.warp_interp not in ("linear", "cubic", "cubic_clamped"):
+            raise ValueError(
+                "warp_interp must be 'linear', 'cubic', or 'cubic_clamped', "
+                f"not {self.warp_interp!r}"
+            )
         if self.inter_trial_alignment not in ALIGNMENT_MODES:
             raise ValueError(
                 f"inter_trial_alignment must be one of {ALIGNMENT_MODES}, "
@@ -170,10 +182,13 @@ class PlanParams:
             )
         if self.peak_method not in SEEDING_METHODS:
             raise ValueError(
-                f"peak_method must be one of {SEEDING_METHODS}, not {self.peak_method!r}"
+                f"peak_method must be one of {SEEDING_METHODS}, "
+                f"not {self.peak_method!r}"
             )
         if self.seed_fit not in SEED_FITS:
-            raise ValueError(f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}")
+            raise ValueError(
+                f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}"
+            )
         if not self.seed_merge_px >= 0:
             raise ValueError("seed_merge_px must be nonnegative")
         self._check_acceptance()
@@ -192,17 +207,18 @@ class PlanParams:
             raise ValueError("align_patch_px must be at least 1 pixel")
 
     def _check_acceptance(self) -> None:
-        """Validate the seed threshold's settings.
-
-        Raises
-        ------
-        ValueError
-            If the acceptance mode or amplitude rule is not a known one, or the false-seed
-            count per field is not positive.
-        """
+        """Validate the seed threshold's settings."""
+        for name in ("wmf_peak_th", "wmf_dip"):
+            if not 0 <= getattr(self, name) < math.inf:
+                raise ValueError(f"{name} must be finite and nonnegative")
+            object.__setattr__(self, name, float(getattr(self, name)))
+        if not self.wmf_deblend_th >= 0:
+            raise ValueError("wmf_deblend_th must be nonnegative")
+        object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
         if self.seed_acceptance not in SEED_ACCEPTANCE:
             raise ValueError(
-                f"seed_acceptance must be one of {SEED_ACCEPTANCE}, not {self.seed_acceptance!r}"
+                f"seed_acceptance must be one of {SEED_ACCEPTANCE}, "
+                f"not {self.seed_acceptance!r}"
             )
         if not self.seed_false_per_field > 0:
             raise ValueError("seed_false_per_field must be positive")
@@ -214,7 +230,7 @@ class PlanParams:
 
     @property
     def sel_radius(self) -> int:
-        """Radius of a source's selected pixels (selRadius)."""
+        """Radius of a source's selected pixels (``selRadius``)."""
         return math.ceil(2 * self.d_xy)
 
     @property
@@ -230,9 +246,9 @@ class TrialImages:
     Attributes
     ----------
     mean_im : ndarray of shape (rows, cols, channels)
-        The trial's mean image (RegisteredTrial.mean_im).
+        The trial's mean image (``RegisteredTrial.mean_im``).
     act_im : ndarray of shape (rows, cols)
-        The trial's activity image (RasterLocalization.act_im).
+        The trial's activity image (``RasterLocalization.act_im``).
     peaks : ndarray of shape (n, 4), optional
         The trial's own seeds, carried into the plan.
     discard : ndarray of bool, optional
@@ -241,8 +257,8 @@ class TrialImages:
         Mean images of two halves of the trial's frames, which weight the
         patchwise alignment's patches (only that mode uses them).
     null_im : ndarray of shape (draws, rows, cols), optional
-        The trial's null activity images, calibrated like act_im
-        (seed_acceptance="null" combines them as the activity images).
+        The trial's null activity images, calibrated like ``act_im``
+        (``seed_acceptance="null"`` combines them as the activity images).
     """
 
     mean_im: np.ndarray
@@ -253,19 +269,10 @@ class TrialImages:
     null_im: np.ndarray | None = None
 
     @classmethod
-    def from_localization(
-        cls, localization: RasterLocalization, trial: RegisteredTrial
-    ) -> "TrialImages":
-        """From the two results of :func:`~giant_python.extraction.raster.trial.localize_trial`.
-
-        With the bootstrap null's images, when the localization drew them.
-
-        Returns
-        -------
-        TrialImages
-            The trial's images, seeds, discarded frames, half-frame means and (when drawn)
-            null images.
-        """
+    def from_localization(cls, localization, trial) -> "TrialImages":
+        """From the two results of
+        :func:`~giant_python.extraction.raster.trial.localize_trial` (with
+        the bootstrap null's images, when the localization drew them)."""
         return cls(
             trial.mean_im,
             localization.act_im,
@@ -289,8 +296,8 @@ class SubproblemGroup:
     row0, col0 : int
         Origin of the crop in the consensus frame.
     sel : ndarray of bool, shape (crop rows, crop cols)
-        The group's pixels within the crop (MATLAB's selPix_p); its
-        column-major order is the order of pixels.
+        The group's pixels within the crop (MATLAB's ``selPix_p``); its
+        column-major order is the order of ``pixels``.
     sources_rc : ndarray of int, shape (n, 2)
         The sources' positions within the crop.
     """
@@ -308,17 +315,17 @@ class SubproblemGroup:
         finv: np.ndarray,
         baseline: Optional[np.ndarray] = None,
     ) -> Subproblem:
-        """Build the group's subproblem in one trial.
+        """The group's subproblem in one trial.
 
         Parameters
         ----------
         y : ndarray of shape (channels, pixels, frames)
             The trial's data at all of the path's selected pixels
-            (TrialData.y).
+            (``TrialData.y``).
         finv : ndarray of shape (pixels, frames)
-            Its variance multiplier (TrialData.finv).
+            Its variance multiplier (``TrialData.finv``).
         baseline : ndarray of shape (pixels, frames), optional
-            The group's external baseline (Subproblem.baseline), at the
+            The group's external baseline (``Subproblem.baseline``), at the
             group's pixels only.
 
         Returns
@@ -339,25 +346,23 @@ class SubproblemGroup:
         )
 
 
-def loader_warp(
-    warp: TrialWarp, trial: int
-) -> RigidShift | Callable[[ArrayLike, ArrayLike], tuple[np.ndarray, np.ndarray]]:
-    """Return a trial's across-trial map in the form the trial loader takes.
+def loader_warp(warp: TrialWarp, trial: int):
+    """A trial's across-trial map in the form the trial loader takes.
 
     Parameters
     ----------
     warp : TrialWarp
-        The plan's alignment (ExtractionPlan.warp).
+        The plan's alignment (``ExtractionPlan.warp``).
     trial : int
         Zero-based trial; it must have been aligned.
 
     Returns
     -------
     RigidShift or callable
-        The trial's shift (added to its motion, MATLAB's isShift path),
+        The trial's shift (added to its motion, MATLAB's ``isShift`` path),
         or, for an affine map or a patchwise field, a function from
-        zero-based consensus (rows, cols) to zero-based positions in
-        the trial's registered frame (MATLAB's trialWarpCoords path).
+        zero-based consensus ``(rows, cols)`` to zero-based positions in
+        the trial's registered frame (MATLAB's ``trialWarpCoords`` path).
 
     Raises
     ------
@@ -370,31 +375,16 @@ def loader_warp(
         row, col = warp.shift(trial)
         return RigidShift(float(row), float(col))
 
-    def coords(rows: ArrayLike, cols: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
-        """Consensus to trial-frame positions (zero-based).
-
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray]
-            The zero-based (rows, cols) in the trial's registered frame.
-        """
+    def coords(rows, cols):
+        """Consensus to trial-frame positions (zero-based)."""
         return warp.coords(trial, rows, cols)
 
     return coords
 
 
 def _matlab_order_labels(zones: np.ndarray) -> tuple[np.ndarray, int]:
-    """4-connected components numbered as MATLAB's bwconncomp(z, 4).
-
-    By their first pixel in column-major order (labels from 1).
-
-    Returns
-    -------
-    labels : np.ndarray
-        The label image, numbered by first pixel in column-major order (0 is background).
-    n : int
-        The number of components.
-    """
+    """4-connected components numbered as MATLAB's ``bwconncomp(z, 4)``: by
+    their first pixel in column-major order (labels from 1)."""
     labels, n = ndimage.label(zones.T)
     flat = labels.ravel()  # column-major order of zones
     _, first = np.unique(flat, return_index=True)
@@ -407,23 +397,9 @@ def _matlab_order_labels(zones: np.ndarray) -> tuple[np.ndarray, int]:
 def _group_pixels(
     rows: np.ndarray, cols: np.ndarray, sel: np.ndarray, nhood: np.ndarray
 ) -> tuple[np.ndarray, int, int]:
-    """Find a group's selected pixels (cropped) and the crop's origin.
+    """A group's selected pixels (cropped) and the crop's origin.
 
-    The disks of nhood around the group's sources, within sel.
-
-    Returns
-    -------
-    crop : np.ndarray
-        Boolean mask of the group's selected pixels within the crop.
-    row0 : int
-        Row of the crop's origin in the consensus frame.
-    col0 : int
-        Column of the crop's origin in the consensus frame.
-
-    Raises
-    ------
-    ValueError
-        If the group has no selected pixels.
+    The disks of ``nhood`` around the group's sources, within ``sel``.
     """
     h, w = sel.shape
     half = (nhood.shape[0] - 1) // 2
@@ -448,12 +424,12 @@ def group_sources(
     zone_radius: int,
     sel_radius: int,
 ) -> list[SubproblemGroup]:
-    """Group sources into separable subproblems (as extractTrial.m).
+    """Group sources into separable subproblems (as ``extractTrial.m``).
 
-    A disk of zone_radius is put on every source; sources whose disks
+    A disk of ``zone_radius`` is put on every source; sources whose disks
     are 4-connected form a group. A group's pixels are the selected pixels
-    within sel_radius disks of its sources, cropped to their bounding
-    box. Groups are in MATLAB's order (bwconncomp: by the first pixel of
+    within ``sel_radius`` disks of its sources, cropped to their bounding
+    box. Groups are in MATLAB's order (``bwconncomp``: by the first pixel of
     their zone, column by column), and so are each group's sources and
     pixels.
 
@@ -490,7 +466,9 @@ def group_sources(
     for g in range(1, n_groups + 1):
         src = np.flatnonzero(source_label == g)
         crop, row0, col0 = _group_pixels(rows[src], cols[src], sel, nhood)
-        index = sel_index[row0 : row0 + crop.shape[0], col0 : col0 + crop.shape[1]]
+        index = sel_index[
+            row0 : row0 + crop.shape[0], col0 : col0 + crop.shape[1]
+        ]
         groups.append(
             SubproblemGroup(
                 sources=src,
@@ -498,7 +476,9 @@ def group_sources(
                 row0=row0,
                 col0=col0,
                 sel=crop,
-                sources_rc=np.column_stack([rows[src] - row0, cols[src] - col0]),
+                sources_rc=np.column_stack(
+                    [rows[src] - row0, cols[src] - col0]
+                ),
             )
         )
     return groups
@@ -509,8 +489,8 @@ class ExtractionPlan:
     """The plan of one imaging path: what every trial's extraction shares.
 
     Images are in MATLAB's orientation; trials, sources and pixels are
-    zero-based. T trials, (H, W) consensus frame, C channels,
-    N sources, P selected pixels.
+    zero-based. ``T`` trials, ``(H, W)`` consensus frame, ``C`` channels,
+    ``N`` sources, ``P`` selected pixels.
 
     Attributes
     ----------
@@ -523,11 +503,11 @@ class ExtractionPlan:
     template_trials : ndarray of int
         Trials the template was made from.
     shifts : ndarray of shape (T, 2)
-        Each trial's shift (rows, cols): consensus pixel (r, c) is
-        at (r, c) + shift in the trial's registered image; NaN for
-        trials that were not aligned (MATLAB's motOutput). For an
+        Each trial's shift ``(rows, cols)``: consensus pixel ``(r, c)`` is
+        at ``(r, c) + shift`` in the trial's registered image; NaN for
+        trials that were not aligned (MATLAB's ``motOutput``). For an
         affine or patchwise alignment, the displacement at the canvas
-        centre (the offsets of the motion records); warp holds the
+        centre (the offsets of the motion records); ``warp`` holds the
         maps.
     corr : ndarray of shape (T,)
         Correlation of each trial's mean image with the template.
@@ -550,18 +530,22 @@ class ExtractionPlan:
     mean_im : ndarray of shape (H, W, C)
         Mean of the valid trials' aligned mean images, NaN ignored.
     act_im : ndarray of shape (H, W)
-        The combined activity image the sources were seeded in: the valid
-        trials' mean, scaled, minus its 5 x 5 NaN-median.
+        The combined activity image (the scaled mean of the valid trials'
+        activity images, minus its 5 x 5 NaN-median). Gaussian seeding uses
+        this image, including on WMF fallback. WMF filters the aligned trials.
     soma_mask : ndarray of bool, shape (H, W)
         Pixels in which no source was seeded.
     px_always_valid : ndarray of bool, shape (H, W)
         Pixels imaged in enough of the valid trials.
     seeds : ndarray of shape (n_seeds, 4)
-        [amplitude, row, col, sigma] of every seed (MATLAB's thetaf).
+        ``[value, row, col, sigma]`` of every seed. WMF stores the filtered
+        peak value and NaN for the Gaussian width.
     source_rows, source_cols : ndarray of int, shape (N,)
         The sources' pixels.
     source_values : ndarray of shape (N,)
-        The sources' seed amplitudes (sources.V).
+        The sources' seed values (``sources.V``). Gaussian seeding stores
+        fitted amplitudes, including on fallback. WMF stores matched-filter
+        scores of the peaks or deblending residual peaks.
     sel : ndarray of bool, shape (H, W)
         The selected pixels (the union over the sources).
     source_pixels : list of ndarray of int
@@ -573,6 +557,11 @@ class ExtractionPlan:
         Each trial's own seeds, when given.
     trial_discard : list of (ndarray or None)
         Each trial's discarded frames, when given.
+    frame_offset : ndarray of int, shape (T, 2), optional
+        Where each trial's registered image starts on the raster, relative
+        to the earliest kept trial (rows, columns; zero unless the ROIs
+        changed between acquisitions). ``shifts`` and ``warp`` include it.
+        None in plans made before it existed (all zero).
     """
 
     params: PlanParams
@@ -602,10 +591,11 @@ class ExtractionPlan:
     groups: list
     trial_peaks: list = field(default_factory=list)
     trial_discard: list = field(default_factory=list)
+    frame_offset: np.ndarray | None = None
 
     @property
     def shape(self) -> tuple[int, int]:
-        """(rows, cols) of the consensus frame."""
+        """``(rows, cols)`` of the consensus frame."""
         return self.sel.shape
 
     @property
@@ -629,30 +619,14 @@ class ExtractionPlan:
         return np.flatnonzero(self.warp.aligned)
 
     def selected_pixels(self) -> tuple[np.ndarray, np.ndarray]:
-        """Rows and columns of the selected-pixel list.
-
-        In the order of MATLAB's find(selPix): column by column.
-
-        Returns
-        -------
-        rows : np.ndarray
-            Zero-based row of each selected pixel.
-        cols : np.ndarray
-            Zero-based column of each selected pixel.
-        """
+        """Rows and columns of the selected-pixel list (the order of
+        MATLAB's ``find(selPix)``: column by column)."""
         cols, rows = np.nonzero(self.sel.T)
         return rows, cols
 
     def source_mask(self, source: int) -> np.ndarray:
-        """One source's selected pixels as a map.
-
-        A slice of MATLAB's selPix.
-
-        Returns
-        -------
-        np.ndarray
-            Boolean map of the consensus frame, True at the source's selected pixels.
-        """
+        """One source's selected pixels as a map (a slice of MATLAB's
+        ``selPix``)."""
         rows, cols = self.selected_pixels()
         mask = np.zeros(self.shape, bool)
         index = self.source_pixels[source]
@@ -660,26 +634,103 @@ class ExtractionPlan:
         return mask
 
 
-def _canvas(trials: Sequence, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Place the trials' mean and activity images on one canvas (top left).
+def read_frame_origins(alignment_files: Sequence) -> np.ndarray:
+    """Where each trial's registered image starts on the raster.
 
-    NaN elsewhere and for trials that are not kept.
+    Port of ``trialFrameOrigins.m`` (GIAnT-MATLAB ``wisc_dev``). A
+    registered image covers the bounding box of the imaged ROIs plus the
+    motion margin, so its start is the same in every trial unless the ROIs
+    changed between acquisitions: deleting the leftmost ROIs moves it
+    right, and the same tissue then sits further left in the later trials'
+    images.
+
+    Parameters
+    ----------
+    alignment_files : sequence of (str, Path or None)
+        Each trial's ``_ALIGNMENTDATA.h5`` (None for a trial without one).
 
     Returns
     -------
-    mean_ims : np.ndarray
-        The trials' mean images, of shape (trials, rows, cols, channels).
-    act_ims : np.ndarray
-        The trials' activity images, of shape (trials, rows, cols).
-
-    Raises
-    ------
-    ValueError
-        If the kept trials' mean images differ in their number of channels.
+    ndarray of shape (trials, 2)
+        ``[row, col]`` of the raster (``slap2/cropRow``, ``slap2/cropCol``);
+        NaN where the file or the fields are missing.
     """
+    out = np.full((len(alignment_files), 2), np.nan)
+    for t, name in enumerate(alignment_files):
+        if name is None:
+            continue
+        try:
+            with h5py.File(name, "r") as f:
+                out[t, 0] = float(np.ravel(f["slap2/cropRow"][()])[0])
+                out[t, 1] = float(np.ravel(f["slap2/cropCol"][()])[0])
+        except (OSError, KeyError, IndexError, ValueError):
+            out[t] = np.nan
+    return out
+
+
+def frame_offsets(origins, n_trials: int) -> np.ndarray:
+    """Each trial's start relative to the earliest of the path, whole
+    pixels ``(trials, 2)``; zero for trials without a known origin (and
+    for all trials when ``origins`` is None)."""
+    off = np.zeros((n_trials, 2), np.int64)
+    if origins is None:
+        return off
+    o = np.asarray(origins, dtype=np.float64).reshape(n_trials, 2)
+    if not np.isfinite(o).any():
+        return off
+    with np.errstate(invalid="ignore"):
+        rel = o - np.nanmin(o, axis=0)
+    rel[~np.isfinite(rel)] = 0
+    return np.round(rel).astype(np.int64)
+
+
+def _trial_size(trial) -> tuple[int, int]:
+    """Rows and columns that a trial's images take on the canvas."""
+    return (
+        max(trial.mean_im.shape[0], trial.act_im.shape[0]),
+        max(trial.mean_im.shape[1], trial.act_im.shape[1]),
+    )
+
+
+def _place_trials(
+    mean_sum: np.ndarray, trials: Sequence, keep: np.ndarray, offset
+) -> np.ndarray:
+    """The trials' images moved to where they start on the raster, for the
+    template and the rigid alignment (``Mplaced`` in ``SILo.m``).
+
+    When no trial is offset and all images have one size this is
+    ``mean_sum`` itself. Otherwise the trials image different areas (the
+    ROIs changed), and only the pixels that at least 90% of the kept
+    trials imaged are left: areas imaged in some trials only (deleted
+    ROIs) would otherwise set the template and the shifts.
+    """
+    sizes = {_trial_size(t) for t, k in zip(trials, keep) if k}
+    if not offset[keep].any() and len(sizes) <= 1:
+        return mean_sum
+    placed = np.full(mean_sum.shape, np.nan)
+    for k, trial in enumerate(trials):
+        if not keep[k]:
+            continue
+        h, w = _trial_size(trial)
+        r0, c0 = offset[k]
+        placed[k, r0 : r0 + h, c0 : c0 + w] = mean_sum[k, :h, :w]
+    common = (~np.isnan(placed[keep])).mean(axis=0) >= COMMON_FRACTION
+    placed[:, ~common] = np.nan
+    return placed
+
+
+def _canvas(trials: Sequence, keep: np.ndarray, offset=None):
+    """The trials' mean and activity images on one canvas (top left),
+    NaN elsewhere and for trials that are not kept. With ``offset`` the
+    canvas also holds every trial moved by its offset."""
     kept = [t for t, k in zip(trials, keep) if k]
-    h = max(max(t.mean_im.shape[0], t.act_im.shape[0]) for t in kept)
-    w = max(max(t.mean_im.shape[1], t.act_im.shape[1]) for t in kept)
+    off = (
+        np.zeros((len(trials), 2), np.int64)
+        if offset is None
+        else np.asarray(offset)
+    )[np.asarray(keep, dtype=bool)]
+    h = max(_trial_size(t)[0] + o[0] for t, o in zip(kept, off))
+    w = max(_trial_size(t)[1] + o[1] for t, o in zip(kept, off))
     n_channels = np.atleast_3d(kept[0].mean_im).shape[2]
     for t in kept:
         if np.atleast_3d(t.mean_im).shape[2] != n_channels:
@@ -696,22 +747,11 @@ def _canvas(trials: Sequence, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return mean_ims, act_ims
 
 
-def _valid_trials(
-    corr: np.ndarray, act_aligned: np.ndarray, max_corr_thresh: float
-) -> tuple[np.ndarray, float, np.ndarray]:
+def _valid_trials(corr, act_aligned, max_corr_thresh):
     """SiLo's valid trials: outliers of alignment quality and coverage out.
 
     Returns the valid trials, the correlation threshold and each trial's
     covered fraction.
-
-    Returns
-    -------
-    valid : np.ndarray
-        Indices of the valid trials.
-    thresh : float
-        The correlation threshold.
-    covered : np.ndarray
-        Each trial's covered fraction.
     """
     known = corr[~np.isnan(corr)]
     thresh = max_corr_thresh
@@ -727,7 +767,9 @@ def _valid_trials(
 def combined_activity_image(
     act_aligned: np.ndarray, nan_thresh: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Combine aligned activity images into the image sources are seeded in.
+    """The combined activity image, from aligned activity images (the
+    image the Gaussian seeding works in; WMF seeds from the aligned trials
+    themselves).
 
     The mean over the trials (NaN where any is NaN), scaled so that its
     maximum is between 10 and 100, minus its 5 x 5 NaN-median.
@@ -762,11 +804,11 @@ def combined_activity_image(
 def combined_null_image(
     null_aligned: np.ndarray, act_aligned: np.ndarray, nan_thresh: float
 ) -> np.ndarray:
-    """Build the combined activity image's null, combined as the image itself.
+    """The combined activity image's null, combined as the image itself.
 
     Each draw's null images of the trials (aligned like the activity
     images) are averaged, scaled by the factor that scaled the combined
-    activity image (from act_aligned), set to NaN where that image is
+    activity image (from ``act_aligned``), set to NaN where that image is
     NaN, and their own 5 x 5 NaN-median is subtracted
     (:func:`combined_activity_image`).
 
@@ -797,27 +839,11 @@ def combined_null_image(
 
 
 def _aligned_nulls(
-    trials: Sequence[TrialImages | None],
-    valid: np.ndarray,
-    warp: TrialWarp,
-    shape: tuple[int, int],
-    refined: bool,
+    trials, valid, warp, shape, refined, method: str = "linear"
 ) -> np.ndarray:
-    """Place the valid trials' null images in the consensus frame.
-
-    Shape (trials, draws, rows, cols), placed and warped as the activity
-    images.
-
-    Returns
-    -------
-    np.ndarray
-        The null images, of shape (trials, draws, rows, cols), NaN where not covered.
-
-    Raises
-    ------
-    ValueError
-        If a valid trial has no null images.
-    """
+    """The valid trials' null images in the consensus frame,
+    ``(trials, draws, rows, cols)``, placed and warped as the activity
+    images."""
     nulls = []
     for t in valid:
         im = trials[t].null_im if trials[t] is not None else None
@@ -836,9 +862,16 @@ def _aligned_nulls(
             canvas = np.full(shape, np.nan)
             n = nulls[i][k]
             canvas[: n.shape[0], : n.shape[1]] = n
-            out[i, k] = warp_trial_image(canvas, warp, t, coords=grid)
+            out[i, k] = warp_trial_image(
+                canvas, warp, t, method=method, coords=grid
+            )
     return out
 
+
+#: Share of the kept trials that must have imaged a pixel for it to take
+#: part in the template and the rigid alignment when the trials image
+#: different areas (``SILo.m``)
+COMMON_FRACTION = 0.9
 
 # fields added to PlanParams after plans were first written, or whose
 # default changed, with the value that describes plans written before them
@@ -852,52 +885,33 @@ _PLAN_FIELDS_ADDED = {
     "seed_acceptance": "image",
     "seed_false_per_field": 1.0,
     "seed_amplitude_rule": "matlab",
+    "warp_interp": "linear",
 }
 
 
 def _saved_params(text: str) -> dict:
-    """Read a plan file's saved PlanParams.
-
-    Fields it predates get the values it was made with, not today's defaults.
-
-    Returns
-    -------
-    dict
-        The saved PlanParams fields by name, with the fields the file predates filled in.
-    """
+    """A plan file's saved PlanParams; fields it predates get the values
+    it was made with, not today's defaults."""
     saved = json.loads(text)
     for name, before in _PLAN_FIELDS_ADDED.items():
         saved.setdefault(name, before)
     return saved
 
 
-def _soma_canvas(
-    soma_mask: np.ndarray | None,
-    shape: tuple[int, int],
-    warp: TrialWarp | None = None,
-    trial: int | None = None,
-) -> np.ndarray:
-    """Place the soma mask on the consensus canvas (top left).
+def _soma_canvas(soma_mask, shape, warp=None, trial=None) -> np.ndarray:
+    """The soma mask on the consensus canvas (top left).
 
-    With trial, the mask is in that trial's registered image and is
+    With ``trial``, the mask is in that trial's registered image and is
     moved into the consensus frame through the trial's map.
-
-    Returns
-    -------
-    np.ndarray
-        Boolean mask of the consensus frame's shape, True at the soma pixels.
-
-    Raises
-    ------
-    ValueError
-        If the soma mask is not 2-D or is larger than the consensus frame.
     """
     out = np.zeros(shape, bool)
     if soma_mask is None:
         return out
     mask = np.asarray(soma_mask, dtype=bool)
     if mask.ndim != 2 or mask.shape[0] > shape[0] or mask.shape[1] > shape[1]:
-        raise ValueError(f"soma_mask is {mask.shape}, the consensus frame {shape}")
+        raise ValueError(
+            f"soma_mask is {mask.shape}, the consensus frame {shape}"
+        )
     out[: mask.shape[0], : mask.shape[1]] = mask
     if trial is None:
         return out
@@ -909,17 +923,10 @@ def _soma_canvas(
     return mask_to_consensus(out, warp, trial, shape)
 
 
-def _canvas_halves(trials: Sequence, keep: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """Sum the kept trials' half images over channels, on the canvas.
-
-    MATLAB's Mhalves: (trials, 2, rows, cols); NaN for trials without
-    them.
-
-    Returns
-    -------
-    np.ndarray
-        The half images, of shape (trials, 2, rows, cols).
-    """
+def _canvas_halves(trials: Sequence, keep: np.ndarray, shape) -> np.ndarray:
+    """The kept trials' half images summed over channels, on the canvas
+    (MATLAB's ``Mhalves``: ``(trials, 2, rows, cols)``); NaN for trials
+    without them."""
     out = np.full((len(trials), 2) + tuple(shape), np.nan)
     for k, trial in enumerate(trials):
         if not keep[k] or trial is None or trial.half_ims is None:
@@ -938,12 +945,12 @@ def refine_alignment(
     valid: np.ndarray,
     params: PlanParams,
     halves: np.ndarray | None = None,
-) -> tuple[TrialWarp, np.ndarray, AlignmentInfo]:
-    """Refine the rigid alignment of the valid trials.
-
-    SILo.m after the rigid fit: affine maps or patchwise fields, groupwise.
-    Trials that are aligned but not valid keep their shift (as a field: the
-    shift at every centre).
+    workers: int = 1,
+):
+    """Refine the rigid alignment of the valid trials (``SILo.m`` after the
+    rigid fit): affine maps or patchwise fields, groupwise. Trials that are
+    aligned but not valid keep their shift (as a field: the shift at every
+    centre).
 
     Parameters
     ----------
@@ -954,10 +961,13 @@ def refine_alignment(
     valid : ndarray of int
         The valid trials.
     params : PlanParams
-        inter_trial_alignment ('affine' or 'patchwise') and
-        align_patch_px.
+        ``inter_trial_alignment`` ('affine' or 'patchwise') and
+        ``align_patch_px``.
     halves : ndarray of shape (trials, 2, rows, cols), optional
         The trials' half images summed over channels (patchwise only).
+    workers : int
+        Worker processes for the patchwise trials' refits (1: none; the
+        result does not depend on it; see :func:`align_trials_patchwise`).
 
     Returns
     -------
@@ -965,16 +975,19 @@ def refine_alignment(
         The refined alignment.
     shifts : ndarray of shape (trials, 2)
         Each aligned trial's displacement at the canvas centre (MATLAB's
-        updated motOutput: the rigid-equivalent offsets of the motion
+        updated ``motOutput``: the rigid-equivalent offsets of the motion
         records).
     info : AlignmentInfo
     """
+    check_workers(workers)
     n_trials = warp.n_trials
     start = np.full(warp.affine.shape, np.nan)
     start[valid] = warp.affine[valid]
     affine = warp.affine.copy()
     if params.inter_trial_alignment == "patchwise":
-        fit, info = align_trials_patchwise(mean_sum, start, halves, params.align_patch_px)
+        fit, info = align_trials_patchwise(
+            mean_sum, start, halves, params.align_patch_px, workers=workers
+        )
         nodes = fit.nodes
         disp = np.full((n_trials, nodes.shape[0], 2), np.nan)
         for t in np.flatnonzero(warp.aligned):
@@ -997,18 +1010,39 @@ def refine_alignment(
 
 
 def _nanmean0(stack: np.ndarray) -> np.ndarray:
-    """Mean over axis 0 with NaN ignored (NaN where nothing is left).
-
-    Returns
-    -------
-    np.ndarray
-        The mean of stack over its first axis, NaN where every value is NaN.
-    """
+    """Mean over axis 0 with NaN ignored (NaN where nothing is left)."""
     ok = ~np.isnan(stack)
     count = ok.sum(axis=0)
     total = np.where(ok, stack, 0.0).sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(count > 0, total / count, np.nan)
+
+
+def _wmf_plan_seeds(act_valid, p, soma, seed_info):
+    """Seed the imaged trials with WMF or return None for the fallback."""
+    imaged = np.isfinite(act_valid).any(axis=(1, 2))
+    fallback = np.count_nonzero(imaged) < 4
+    if seed_info is not None:
+        seed_info["wmf_fallback"] = fallback
+    if fallback:
+        return None
+    rc, info = find_sources_wmf(
+        act_valid,
+        p.wmf_peak_th,
+        p.wmf_dip,
+        p.wmf_deblend_th,
+        p.nan_thresh,
+        exclude_mask=soma,
+    )
+    # SILo checks the rounded fitted positions against somaMask once more.
+    rows, cols = (matlab_round(rc + 1).astype(np.intp) - 1).T
+    keep = ~soma[rows, cols]
+    rc = rc[keep]
+    for name in ("value", "n_trials", "added"):
+        info[name] = info[name][keep]
+    if seed_info is not None:
+        seed_info.update(info)
+    return np.column_stack((info["value"], rc, np.full(len(rc), np.nan)))
 
 
 def plan_path(  # noqa: C901
@@ -1019,8 +1053,18 @@ def plan_path(  # noqa: C901
     details: dict | None = None,
     seeds: np.ndarray | None = None,
     soma_mask_trial: int | None = None,
+    frame_origins: np.ndarray | None = None,
+    workers: int = 1,
 ) -> ExtractionPlan:
     """Plan the extraction of one imaging path (the path stage of SiLo).
+
+    ``frame_origins`` (:func:`read_frame_origins`) places the trials where
+    their registered images start on the raster: for the template and the
+    rigid alignment each trial is moved by its start relative to the
+    earliest of the path, and that offset becomes part of the trial's map
+    from the consensus frame (``shifts``, ``warp``), so that ROI masks,
+    per-trial peaks and extraction follow it. Without it, or when every
+    trial starts at the same place, trials share their top left corner.
 
     Parameters
     ----------
@@ -1029,7 +1073,7 @@ def plan_path(  # noqa: C901
         localization (one that failed file verification).
     soma_mask : ndarray of bool, optional
         Pixels in which no source is seeded (the user's soma ROIs): in the
-        consensus frame, or with soma_mask_trial in that trial's
+        consensus frame, or with ``soma_mask_trial`` in that trial's
         registered image.
     params : PlanParams, optional
         Parameters (defaults: GIAnT-MATLAB's SLAP2 SiLo).
@@ -1037,20 +1081,26 @@ def plan_path(  # noqa: C901
         Trials to use among those given (default: all).
     details : dict, optional
         If given, it receives the intermediates that the plan does not
-        keep: med_im, nan_frac, the sources before pruning
-        (rows, cols, values, pixels, keep_sources), the
-        seeding's threshold (seed_info; with seed_acceptance="null"
-        also the combined null, null_im) and, for a refined alignment,
-        alignment_info
+        keep: ``med_im``, ``nan_frac``, the sources before pruning
+        (``rows``, ``cols``, ``values``, ``pixels``, ``keep_sources``), the
+        seeding diagnostics (``seed_info``; WMF records ``wmf_fallback`` and
+        the images and per-seed diagnostics of :func:`find_sources_wmf`
+        when used), the combined null (``null_im``) when used, and, for a
+        refined alignment,
+        ``alignment_info``
         (:class:`~giant_python.extraction.raster.alignment.AlignmentInfo`).
     seeds : ndarray of shape (n, 4), optional
-        [amplitude, row, col, sigma] (zero-based) of seeds to use
+        ``[amplitude, row, col, sigma]`` (zero-based) of seeds to use
         instead of seeding the combined activity image.
     soma_mask_trial : int, optional
-        Zero-based trial on whose registered image soma_mask was drawn;
+        Zero-based trial on whose registered image ``soma_mask`` was drawn;
         the mask is moved into the consensus frame through that trial's
-        map (MATLAB's roisToConsensusFrame). A trial that was not aligned
+        map (MATLAB's ``roisToConsensusFrame``). A trial that was not aligned
         leaves the mask where it is, with a warning.
+    workers : int
+        Worker processes for the patchwise alignment's per-trial refits
+        (:func:`refine_alignment`; 1: none; the plan does not depend on
+        it).
 
     Returns
     -------
@@ -1060,44 +1110,53 @@ def plan_path(  # noqa: C901
     ------
     ValueError
         If no trial is kept.
-    NotImplementedError
-        For WMF seeding (not ported).
     """
     p = params or PlanParams()
-    if seeds is None and p.peak_method != "getactimpeaks":
-        raise NotImplementedError("WMF seeding (findSourcesWMF) is not ported yet")
+    workers = check_workers(workers)
     keep = np.array([t is not None for t in trials], dtype=bool)
     if keep_trials is not None:
         keep &= np.asarray(keep_trials, dtype=bool).ravel()
     if not keep.any():
         raise ValueError("no trials to plan")
-    mean_ims, act_ims = _canvas(trials, keep)
+    offset = frame_offsets(frame_origins, len(trials))
+    offset[~keep] = 0
+    offset[keep] -= offset[keep].min(axis=0)  # relative to the kept trials
+    mean_ims, act_ims = _canvas(trials, keep, offset)
     shape = act_ims.shape[1:]
 
     mean_sum = mean_ims.sum(axis=3)
     ali = align_trials(
-        mean_sum,
+        _place_trials(mean_sum, trials, keep, offset),
         act_ims,
         keep,
         p.max_shift,
         p.align_clip,
         p.template_trials,
     )
-    warp = TrialWarp.from_shifts(ali.shifts)
-    shifts = ali.shifts.copy()
+    # aligned(x) = placed(x + shift) = own(x + shift - offset)
+    shifts = ali.shifts - offset
+    warp = TrialWarp.from_shifts(shifts)
     aligned = np.flatnonzero(warp.aligned)
     act_aligned = np.full(act_ims.shape, np.nan)
     mean_aligned = np.full(mean_ims.shape, np.nan)
     for t in aligned:
-        act_aligned[t] = warp_trial_image(act_ims[t], warp, t)
-    valid, corr_thresh, covered = _valid_trials(ali.corr, act_aligned, p.max_corr_thresh)
+        act_aligned[t] = warp_trial_image(
+            act_ims[t], warp, t, method=p.warp_interp
+        )
+    valid, corr_thresh, covered = _valid_trials(
+        ali.corr, act_aligned, p.max_corr_thresh
+    )
     # the valid trials stay those of the rigid alignment, as in MATLAB
     refined = False
     if p.inter_trial_alignment != "rigid" and valid.size > 1:
         halves = (
-            _canvas_halves(trials, keep, shape) if p.inter_trial_alignment == "patchwise" else None
+            _canvas_halves(trials, keep, shape)
+            if p.inter_trial_alignment == "patchwise"
+            else None
         )
-        warp, shifts, refine_info = refine_alignment(warp, mean_sum, valid, p, halves)
+        warp, shifts, refine_info = refine_alignment(
+            warp, mean_sum, valid, p, halves, workers
+        )
         if details is not None:
             details["alignment_info"] = refine_info
         refined = True
@@ -1106,33 +1165,41 @@ def plan_path(  # noqa: C901
         # images and released before the next trial (rigid: per image)
         grid = warp.grid_coords(t, shape) if refined else None
         if refined:
-            act_aligned[t] = warp_trial_image(act_ims[t], warp, t, coords=grid)
-        mean_aligned[t] = warp_trial_image(mean_ims[t], warp, t, coords=grid)
+            act_aligned[t] = warp_trial_image(
+                act_ims[t], warp, t, method=p.warp_interp, coords=grid
+            )
+        mean_aligned[t] = warp_trial_image(
+            mean_ims[t], warp, t, method=p.warp_interp, coords=grid
+        )
         del grid
 
-    act_im, med_im, nan_frac = combined_activity_image(act_aligned[valid], p.nan_thresh)
+    act_valid = act_aligned[valid]
+    act_im, med_im, nan_frac = combined_activity_image(act_valid, p.nan_thresh)
     soma = _soma_canvas(soma_mask, shape, warp, soma_mask_trial)
-    seed_info: dict = {}
+    seed_info = {} if details is not None else None
+    if seeds is None and p.peak_method == "wmf":
+        seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
     if seeds is None and valid.size == 0:
         # no valid trial: the combined image is empty, so are the seeds
         # (the image threshold's result, without a null to combine)
         seeds = np.zeros((0, 4))
+    null_im = None
+    if seeds is None and p.seed_acceptance != "image":
+        null_im = combined_null_image(
+            _aligned_nulls(trials, valid, warp, shape, refined, p.warp_interp),
+            act_valid,
+            p.nan_thresh,
+        )
+        if details is not None:
+            details["null_im"] = null_im
+    del act_valid
     if seeds is None:
-        null_im = None
-        if p.seed_acceptance != "image":
-            null_im = combined_null_image(
-                _aligned_nulls(trials, valid, warp, shape, refined),
-                act_aligned[valid],
-                p.nan_thresh,
-            )
-            if details is not None:
-                details["null_im"] = null_im
         seeds = seed_sources(
             act_im,
             p.peak_th,
             soma,
             p.min_peak_distance,
-            p.peak_method,
+            "getactimpeaks",
             p.seed_fit,
             p.seed_merge_px,
             acceptance=p.seed_acceptance,
@@ -1149,7 +1216,9 @@ def plan_path(  # noqa: C901
             if valid.size
             else np.zeros(shape, bool)
         )
-    selection = select_source_pixels(rows, cols, px_always_valid, p.sel_radius, p.min_source_pixels)
+    selection = select_source_pixels(
+        rows, cols, px_always_valid, p.sel_radius, p.min_source_pixels
+    )
     if details is not None:
         details.update(
             med_im=med_im,
@@ -1164,7 +1233,9 @@ def plan_path(  # noqa: C901
     kept = np.flatnonzero(selection.keep)
     rows, cols, values = rows[kept], cols[kept], values[kept]
     lists = [selection.pixels[k] for k in kept]
-    union = np.unique(np.concatenate(lists)) if lists else np.zeros(0, np.int64)
+    union = (
+        np.unique(np.concatenate(lists)) if lists else np.zeros(0, np.int64)
+    )
     sel = np.zeros(shape, bool)
     sel[union % shape[0], union // shape[0]] = True
     return ExtractionPlan(
@@ -1193,37 +1264,32 @@ def plan_path(  # noqa: C901
         sel=sel,
         source_pixels=[np.searchsorted(union, x) for x in lists],
         groups=group_sources(rows, cols, sel, p.zone_radius, p.sel_radius),
-        trial_peaks=[None if t is None or t.peaks is None else np.asarray(t.peaks) for t in trials],
-        trial_discard=[
-            None if t is None or t.discard is None else np.asarray(t.discard) for t in trials
+        trial_peaks=[
+            None if t is None or t.peaks is None else np.asarray(t.peaks)
+            for t in trials
         ],
+        trial_discard=[
+            None if t is None or t.discard is None else np.asarray(t.discard)
+            for t in trials
+        ],
+        frame_offset=offset,
     )
 
 
 def _ragged(lists: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
-    """Index lists as one array and the offsets of each list in it.
-
-    Returns
-    -------
-    flat : np.ndarray
-        The lists' indices concatenated, as int32.
-    ptr : np.ndarray
-        Offsets into flat: list i is flat[ptr[i]:ptr[i + 1]].
-    """
+    """Index lists as one array and the offsets of each list in it."""
     ptr = np.zeros(len(lists) + 1, dtype=np.int64)
     ptr[1:] = np.cumsum([len(x) for x in lists])
-    flat = np.concatenate(lists).astype(np.int32) if len(lists) else np.zeros(0, np.int32)
+    flat = (
+        np.concatenate(lists).astype(np.int32)
+        if len(lists)
+        else np.zeros(0, np.int32)
+    )
     return flat, ptr
 
 
 def _unragged(flat: np.ndarray, ptr: np.ndarray) -> list:
-    """Split the output of :func:`_ragged` back into its lists.
-
-    Returns
-    -------
-    list
-        One int64 index array per list.
-    """
+    """The lists of :func:`_ragged`."""
     flat = np.asarray(flat, dtype=np.int64)
     return [flat[a:b] for a, b in zip(ptr[:-1], ptr[1:])]
 
@@ -1239,32 +1305,35 @@ def _write_images(g: h5py.Group, name: str, data: np.ndarray) -> None:
     g.create_dataset(name, data=data, **kwargs)
 
 
-def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None:
-    """Write a plan to an HDF5 file (extraction_plan.h5).
+def write_plan(
+    path: str | Path, plan: ExtractionPlan, group: str = "/"
+) -> None:
+    """Write a plan to an HDF5 file (``extraction_plan.h5``).
 
     Arrays are stored as numpy holds them (MATLAB's row and column
-    orientation, zero-based indices). Layout, under group:
+    orientation, zero-based indices). Layout, under ``group``:
 
-    * attributes format, version, params (JSON), corr_thresh;
-    * alignment/: keep_trials, template, template_trials,
-      shifts, corr, act_valid_pix, valid_trials and
-      warp/ (affine, nodes, disp, attribute sigma, and
-      for a patchwise field patch);
-    * images/: mean_ims, act_ims, mean_aligned,
-      act_aligned, mean_im, act_im, soma_mask,
-      px_always_valid;
-    * sources/: seeds, rows, cols, values, sel and
-      each source's pixels as pixel_index with offsets pixel_ptr;
-    * groups/: origin (row0, col0) and shape of each crop, and
-      the groups' sources and pixels as source_index / source_ptr
-      and pixel_index / pixel_ptr;
-    * trials/<t>/: peaks and discard of the trials that have
+    * attributes ``format``, ``version``, ``params`` (JSON), ``corr_thresh``;
+    * ``alignment/``: ``keep_trials``, ``template``, ``template_trials``,
+      ``shifts``, ``frame_offset``, ``corr``, ``act_valid_pix``,
+      ``valid_trials`` and
+      ``warp/`` (``affine``, ``nodes``, ``disp``, attribute ``sigma``, and
+      for a patchwise field ``patch``);
+    * ``images/``: ``mean_ims``, ``act_ims``, ``mean_aligned``,
+      ``act_aligned``, ``mean_im``, ``act_im``, ``soma_mask``,
+      ``px_always_valid``;
+    * ``sources/``: ``seeds``, ``rows``, ``cols``, ``values``, ``sel`` and
+      each source's pixels as ``pixel_index`` with offsets ``pixel_ptr``;
+    * ``groups/``: ``origin`` (row0, col0) and ``shape`` of each crop, and
+      the groups' sources and pixels as ``source_index`` / ``source_ptr``
+      and ``pixel_index`` / ``pixel_ptr``;
+    * ``trials/<t>/``: ``peaks`` and ``discard`` of the trials that have
       them.
 
     Parameters
     ----------
     path : str or Path
-        The file; an existing file is replaced unless group names a
+        The file; an existing file is replaced unless ``group`` names a
         group inside it.
     plan : ExtractionPlan
         The plan.
@@ -1278,13 +1347,20 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
         g = f if mode == "w" else f.create_group(group)
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
-        g.attrs["params"] = json.dumps(asdict(plan.params))
+        params = asdict(plan.params)
+        if plan.params.peak_method != "wmf":
+            del params["wmf_peak_th"]
+            del params["wmf_dip"]
+            del params["wmf_deblend_th"]
+        g.attrs["params"] = json.dumps(params)
         g.attrs["corr_thresh"] = plan.corr_thresh
         a = g.create_group("alignment")
         a["keep_trials"] = plan.keep_trials.astype(np.uint8)
         _write_images(a, "template", plan.template)
         a["template_trials"] = plan.template_trials.astype(np.int32)
         a["shifts"] = plan.shifts
+        if plan.frame_offset is not None:
+            a["frame_offset"] = np.asarray(plan.frame_offset, np.int32)
         a["corr"] = plan.corr
         a["act_valid_pix"] = plan.act_valid_pix
         a["valid_trials"] = plan.valid_trials.astype(np.int32)
@@ -1315,12 +1391,18 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
         _write_images(s, "sel", plan.sel)
         s["pixel_index"], s["pixel_ptr"] = _ragged(plan.source_pixels)
         gr = g.create_group("groups")
-        gr["origin"] = np.array([[x.row0, x.col0] for x in plan.groups], dtype=np.int32).reshape(
-            -1, 2
+        gr["origin"] = np.array(
+            [[x.row0, x.col0] for x in plan.groups], dtype=np.int32
+        ).reshape(-1, 2)
+        gr["shape"] = np.array(
+            [x.sel.shape for x in plan.groups], dtype=np.int32
+        ).reshape(-1, 2)
+        gr["source_index"], gr["source_ptr"] = _ragged(
+            [x.sources for x in plan.groups]
         )
-        gr["shape"] = np.array([x.sel.shape for x in plan.groups], dtype=np.int32).reshape(-1, 2)
-        gr["source_index"], gr["source_ptr"] = _ragged([x.sources for x in plan.groups])
-        gr["pixel_index"], gr["pixel_ptr"] = _ragged([x.pixels for x in plan.groups])
+        gr["pixel_index"], gr["pixel_ptr"] = _ragged(
+            [x.pixels for x in plan.groups]
+        )
         tr = g.create_group("trials")
         for t in range(plan.n_trials):
             for name, values in (
@@ -1334,24 +1416,14 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
                     tr.create_dataset(f"{t}/{name}", data=data)
 
 
-def _read_groups(
-    gr: h5py.Group,
-    rows: np.ndarray,
-    cols: np.ndarray,
-    src_rows: np.ndarray,
-    src_cols: np.ndarray,
-) -> list:
-    """Read the subproblem groups of a plan file.
-
-    Returns
-    -------
-    list
-        The plan's :class:`SubproblemGroup` objects.
-    """
+def _read_groups(gr, rows, cols, src_rows, src_cols) -> list:
+    """The subproblem groups of a plan file."""
     sources = _unragged(gr["source_index"][()], gr["source_ptr"][()])
     pixels = _unragged(gr["pixel_index"][()], gr["pixel_ptr"][()])
     groups = []
-    for src, pix, origin, shape in zip(sources, pixels, gr["origin"][()], gr["shape"][()]):
+    for src, pix, origin, shape in zip(
+        sources, pixels, gr["origin"][()], gr["shape"][()]
+    ):
         row0, col0 = int(origin[0]), int(origin[1])
         crop = np.zeros(tuple(int(x) for x in shape), bool)
         crop[rows[pix] - row0, cols[pix] - col0] = True
@@ -1362,13 +1434,43 @@ def _read_groups(
                 row0=row0,
                 col0=col0,
                 sel=crop,
-                sources_rc=np.column_stack([src_rows[src] - row0, src_cols[src] - col0]),
+                sources_rc=np.column_stack(
+                    [src_rows[src] - row0, src_cols[src] - col0]
+                ),
             )
         )
     return groups
 
 
-def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
+class TrialStack:
+    """A per-trial image stack of a plan file, read one trial at a time.
+
+    ``stack[t]`` is trial ``t``'s image as the whole array's ``[t]`` would
+    be (same values and type), read from the file when asked for; ``shape``
+    is the whole stack's. For readers that need single trials of a plan
+    (the prepare stage), so that a session's stack (trials x rows x cols x
+    channels of float64: gigabytes) is not held in memory.
+    """
+
+    def __init__(self, path, name: str) -> None:
+        """The stack ``name`` (a dataset's full name) of the file."""
+        self.path, self.name = Path(path), name
+        with h5py.File(self.path, "r") as f:
+            self.shape = tuple(f[name].shape)
+
+    def __len__(self) -> int:
+        """The number of trials."""
+        return self.shape[0]
+
+    def __getitem__(self, t):
+        """Trial ``t``'s image (an integer index)."""
+        with h5py.File(self.path, "r") as f:
+            return f[self.name][int(t)]
+
+
+def read_plan(
+    path: str | Path, group: str = "/", trial_images: bool = True
+) -> ExtractionPlan:
     """Read a plan written by :func:`write_plan`.
 
     Parameters
@@ -1377,6 +1479,12 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
         The file.
     group : str
         Group the plan was written into.
+    trial_images : bool
+        False: leave the per-trial image stacks in the file. The plan's
+        ``mean_aligned`` is then a :class:`TrialStack` (``[t]`` reads one
+        trial) and ``mean_ims``, ``act_ims`` and ``act_aligned`` are None.
+        For the prepare stage, which needs one trial's aligned mean image
+        at a time: a long session's stacks are gigabytes per path.
 
     Returns
     -------
@@ -1412,15 +1520,8 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
         n_trials = a["shifts"].shape[0]
         tr = g["trials"]
 
-        def trial_data(name: str, as_bool: bool = False) -> list[np.ndarray | None]:
-            """One optional array per trial.
-
-            Returns
-            -------
-            list[np.ndarray | None]
-                The named array of each trial (as bool when as_bool), None for trials
-                without one.
-            """
+        def trial_data(name, as_bool=False):
+            """One optional array per trial."""
             out = []
             for t in range(n_trials):
                 key = f"{t}/{name}"
@@ -1441,10 +1542,14 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
             act_valid_pix=a["act_valid_pix"][()],
             valid_trials=a["valid_trials"][()].astype(np.int64),
             warp=warp,
-            mean_ims=im["mean_ims"][()],
-            act_ims=im["act_ims"][()],
-            mean_aligned=im["mean_aligned"][()],
-            act_aligned=im["act_aligned"][()],
+            mean_ims=im["mean_ims"][()] if trial_images else None,
+            act_ims=im["act_ims"][()] if trial_images else None,
+            mean_aligned=(
+                im["mean_aligned"][()]
+                if trial_images
+                else TrialStack(path, im["mean_aligned"].name)
+            ),
+            act_aligned=im["act_aligned"][()] if trial_images else None,
             mean_im=im["mean_im"][()],
             act_im=im["act_im"][()],
             soma_mask=im["soma_mask"][()].astype(bool),
@@ -1455,7 +1560,14 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
             source_values=s["values"][()],
             sel=sel,
             source_pixels=_unragged(s["pixel_index"][()], s["pixel_ptr"][()]),
-            groups=_read_groups(g["groups"], sel_rows, sel_cols, src_rows, src_cols),
+            groups=_read_groups(
+                g["groups"], sel_rows, sel_cols, src_rows, src_cols
+            ),
             trial_peaks=trial_data("peaks"),
             trial_discard=trial_data("discard", as_bool=True),
+            frame_offset=(
+                a["frame_offset"][()].astype(np.int64)
+                if "frame_offset" in a
+                else None
+            ),
         )

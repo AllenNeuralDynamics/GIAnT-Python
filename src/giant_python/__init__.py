@@ -1,9 +1,9 @@
-"""GIAnT-Python: registration, band extraction and a chainable Pipeline.
+"""GIAnT-Python: registration, band extraction and a chainable ``Pipeline``.
 
-register_multiroi registers SLAP2 raster recordings
-(MultiRoiRegistrationParams). Use BandSiloParams for science,
-ExecutionOptions for run policy and AnnotationOptions for ROI/GUI
-policy. extract_sources defaults to the
+``register_multiroi`` registers SLAP2 raster recordings
+(``MultiRoiRegistrationParams``). Use ``BandSiloParams`` for science,
+``ExecutionOptions`` for run policy and ``AnnotationOptions`` for ROI/GUI
+policy. ``extract_sources`` defaults to the
 implemented SLAP2 band workflow; explicitly requested unsupported modes raise.
 Public exports are lazy: importing GIAnT does not load acquisition or GUI
 toolkits. Summary arrays are currently eager, not disk-backed.
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         register_multiroi,
     )
 
-__version__ = "0.1.13"
+__version__ = "0.1.14"
 
 _MODEL_EXPORTS = {
     "AnnotationOptions",
@@ -56,19 +56,8 @@ _PIPELINE_EXPORTS = {
 }
 
 
-def __getattr__(name: str) -> object:
-    """Load a public model or workflow export on first access.
-
-    Returns
-    -------
-    object
-        The requested model or workflow object, also cached in the module globals.
-
-    Raises
-    ------
-    AttributeError
-        If `name` is not a lazily exported model or workflow name.
-    """
+def __getattr__(name: str):
+    """Load a public model or workflow export on first access."""
     if name in _MODEL_EXPORTS:
         module = import_module(".models", __name__)
     elif name in _PIPELINE_EXPORTS:
@@ -81,13 +70,7 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    """Include lazy public exports in interactive completion.
-
-    Returns
-    -------
-    list[str]
-        Sorted names of the module globals together with everything in ``__all__``.
-    """
+    """Include lazy public exports in interactive completion."""
     return sorted(set(globals()) | set(__all__))
 
 

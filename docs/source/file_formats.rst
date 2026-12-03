@@ -261,6 +261,7 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``.
        │   │   ├── dF_denoised              (sources x channels x total frames)
        │   │   ├── events                   (sources x channels x total frames)
        │   │   ├── F0                       (sources x channels x total frames)
+       │   │   ├── F0_core                  (sources x channels x total frames; raster)
        │   │   ├── SNR                      (sources x 1)
        │   │   ├── kinetic_score            (sources x 1; raster)
        │   │   └── kinetic_n_events         (sources x 1; raster)
@@ -310,7 +311,8 @@ are ``ExperimentSummary``, ``Source``, ``UserRoi``, and ``Visualizations``.
            ├── frame_line_idxs              (total frames x 1)
            ├── discard_frames               (total frames x 1)
            ├── trial_alignment_affine       (trials x 2 x 3; raster)
-           └── trial_alignment_displacement (trials x 2 x rows x cols; raster, patchwise alignment)
+           ├── trial_alignment_displacement (trials x 2 x rows x cols; raster, patchwise alignment)
+           └── trial_frame_offset           (trials x 2; raster, only when the ROIs changed)
 
 Raster SILo's root also carries attributes when a run's baseline is not
 MATLAB's algorithm throughout: ``baseline_source``, ``baseline_mode`` and
@@ -362,6 +364,12 @@ not NaN::
            ├── per_trial_act_im             (trials x fastz x rows x cols)
            ├── per_trial_act_im_peaks       (trials x max_peaks x 3 [z_loc, y_loc, x_loc])
            └── per_trial_num_peaks          (trials x 1)
+
+``per_trial_profiles`` is stored deflate-compressed (with the shuffle filter)
+in chunks of one image column, as it is written and read; the footprints are
+mostly zeros, which would otherwise take trials x sources x pixels x 4 bytes.
+Readers that use the HDF5 library, MATLAB's ``h5read`` included, see the same
+values.
 
 Band registration lookup table: external input
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -934,6 +942,13 @@ or Z shifts when unavailable.
        displacement field: common-frame pixel ``[row; col]`` is read from the
        trial's registered image at ``[row; col] + displacement(trial, :, row,
        col)``. NaN for trials that were not aligned.
+   * - ``Path{n}/frame_info/trial_frame_offset``
+     - trials x 2
+     - int32
+     - *Raster, only when the ROIs changed between the acquisitions of a
+       session.* Where each trial's registered image starts on the raster,
+       ``[row, col]`` in pixels relative to the earliest start of the path.
+       The trial maps above include this offset; the offline shifts do not.
    * - ``Path{n}/visualizations/mean_im``
      - channels x fastz x rows x cols
      - numeric
@@ -1030,6 +1045,17 @@ or Z shifts when unavailable.
      - Baseline estimate used for normalization. BandSILo: based on QR, not the
        transient model. Raster SILo: the source's baseline under its footprint,
        not blanked at discarded frames.
+   * - ``Path{n}/sources/temporal/F0_core``
+     - sources x channels x total frames
+     - numeric
+     - *Raster.* Baseline of the source's core, the 3 x 3 pixels around its
+       footprint's peak pixel in each trial, in footprint units: the baseline
+       summed over the core divided by the footprint's share of it. A trace
+       divided by it is the core's dF/F, which does not depend on the
+       footprint's support (see :doc:`silo`, "dF/F and the footprint's
+       support"); dividing by ``F0`` weights the pixels by the footprint.
+       Not blanked at discarded frames. Absent from summaries of results
+       written before it existed.
    * - ``Path{n}/sources/temporal/SNR``
      - sources x 1
      - numeric

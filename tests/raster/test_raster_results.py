@@ -1,10 +1,5 @@
-"""Tests of results files.
-
-Solved subproblems of a trial-path, written by the solve stage and assembled
-by the collect stage.
-"""
-
-from pathlib import Path
+"""Tests of results files: solved subproblems of a trial-path, written by
+the solve stage and assembled by the collect stage."""
 
 import numpy as np
 import pytest
@@ -26,14 +21,8 @@ from giant_python.extraction.raster.solver_setup import SolverParams
 N_PX, N_SRC, N_T = 9, 4, 50
 
 
-def record(seed: int = 0) -> TrialRecord:
-    """Build a trial's record.
-
-    Returns
-    -------
-    TrialRecord
-        A record of random frame lines, discard flags and N_T-frame traces, drawn from seed.
-    """
+def record(seed=0):
+    """A trial's record."""
     rng = np.random.default_rng(seed)
     return TrialRecord(
         frame_lines=np.arange(1, N_T + 1) * 40,
@@ -44,14 +33,8 @@ def record(seed: int = 0) -> TrialRecord:
     )
 
 
-def solved(seed: int = 1) -> dict[int, tuple[np.ndarray, np.ndarray, SubproblemResult]]:
-    """Three subproblems' placements and results.
-
-    Returns
-    -------
-    dict[int, tuple[np.ndarray, np.ndarray, SubproblemResult]]
-        For each subproblem index, its pixel indices, its source indices and its random result.
-    """
+def solved(seed=1):
+    """Three subproblems' placements and results."""
     rng = np.random.default_rng(seed)
     placements = [
         (np.array([0, 1, 2, 3]), np.array([0])),
@@ -76,15 +59,8 @@ def solved(seed: int = 1) -> dict[int, tuple[np.ndarray, np.ndarray, SubproblemR
     return out
 
 
-def attrs(**kw: str | float) -> dict[str, str | float]:
-    """Build a results file's attributes.
-
-    Returns
-    -------
-    dict[str, str or float]
-        Default attributes (settings hash, container, path, trial, subproblem, pixel and
-        source counts, photon scale) updated with the keyword overrides.
-    """
+def attrs(**kw):
+    """A results file's attributes."""
     a = dict(
         settings_hash="h",
         container="path1_trial0001.h5",
@@ -101,13 +77,15 @@ def attrs(**kw: str | float) -> dict[str, str | float]:
     return a
 
 
-def test_round_trip(tmp_path: Path) -> None:
+def test_round_trip(tmp_path):
     """The record, every result and the attributes come back."""
     rec, res = record(), solved()
     write_results(tmp_path / "r.h5", rec, res, attrs())
     back = read_results(tmp_path / "r.h5")
     for name in ("frame_lines", "discard", "global_f", "roi_f", "roi_fsvd"):
-        np.testing.assert_array_equal(getattr(back.record, name), getattr(rec, name))
+        np.testing.assert_array_equal(
+            getattr(back.record, name), getattr(rec, name)
+        )
     assert sorted(back.results) == [0, 1, 2]
     for k, (pix, src, r) in res.items():
         bp, bs, br = back.results[k]
@@ -123,11 +101,9 @@ def test_round_trip(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("*.partial"))
 
 
-def test_assembly_does_not_depend_on_the_split(tmp_path: Path) -> None:
-    """One file or one per subproblem: the same trial.
-
-    Equal to assembleResults and processResult of the results.
-    """
+def test_assembly_does_not_depend_on_the_split(tmp_path):
+    """One file or one per subproblem: the same trial, equal to
+    assembleResults and processResult of the results."""
     rec, res = record(), solved()
     p = SolverParams()
     write_results(tmp_path / "all.h5", rec, res, attrs())
@@ -142,7 +118,7 @@ def test_assembly_does_not_depend_on_the_split(tmp_path: Path) -> None:
     class Place:
         """What assemble_results reads of a subproblem."""
 
-        def __init__(self, pix: np.ndarray, src: np.ndarray) -> None:
+        def __init__(self, pix, src):
             """Placement only."""
             self.pixels, self.sources = pix, src
 
@@ -159,16 +135,15 @@ def test_assembly_does_not_depend_on_the_split(tmp_path: Path) -> None:
     )
     for got in (whole, split):
         for name in ("footprints", "events", "denoised", "ls", "f0", "snr"):
-            np.testing.assert_array_equal(getattr(got.activity, name), getattr(direct, name))
+            np.testing.assert_array_equal(
+                getattr(got.activity, name), getattr(direct, name)
+            )
         np.testing.assert_array_equal(got.record.global_f, rec.global_f)
 
 
-def test_incomplete_or_conflicting_results_raise(tmp_path: Path) -> None:
-    """Incomplete or conflicting results are errors.
-
-    A missing subproblem, two different results of one, and files of two
-    containers are errors.
-    """
+def test_incomplete_or_conflicting_results_raise(tmp_path):
+    """A missing subproblem, two different results of one, and files of
+    two containers are errors."""
     rec, res = record(), solved()
     p = SolverParams()
     write_results(tmp_path / "a.h5", rec, {0: res[0], 1: res[1]}, attrs())
@@ -181,7 +156,9 @@ def test_incomplete_or_conflicting_results_raise(tmp_path: Path) -> None:
             [read_results(tmp_path / "a.h5"), read_results(tmp_path / "b.h5")],
             p,
         )
-    write_results(tmp_path / "c.h5", rec, {2: res[2]}, attrs(container_hash="other"))
+    write_results(
+        tmp_path / "c.h5", rec, {2: res[2]}, attrs(container_hash="other")
+    )
     with pytest.raises(ValueError, match="different containers"):
         trial_outcome(
             [read_results(tmp_path / "a.h5"), read_results(tmp_path / "c.h5")],
@@ -196,9 +173,13 @@ def test_incomplete_or_conflicting_results_raise(tmp_path: Path) -> None:
     write_results(tmp_path / "e.h5", rec, {2: moved[2]}, attrs())
     write_results(tmp_path / "f.h5", rec, {0: res[0], 1: res[1]}, attrs())
     with pytest.raises(ValueError, match="two different results"):
-        trial_outcome([read_results(tmp_path / n) for n in ("f.h5", "d.h5", "e.h5")], p)
+        trial_outcome(
+            [read_results(tmp_path / n) for n in ("f.h5", "d.h5", "e.h5")], p
+        )
     # parts solved with different settings
-    write_results(tmp_path / "g.h5", rec, {2: res[2]}, attrs(solve_settings="lam 0.5"))
+    write_results(
+        tmp_path / "g.h5", rec, {2: res[2]}, attrs(solve_settings="lam 0.5")
+    )
     write_results(
         tmp_path / "h.h5",
         rec,
@@ -206,10 +187,12 @@ def test_incomplete_or_conflicting_results_raise(tmp_path: Path) -> None:
         attrs(solve_settings="lam 0.9"),
     )
     with pytest.raises(ValueError, match="different settings"):
-        trial_outcome([read_results(tmp_path / n) for n in ("g.h5", "h.h5")], p)
+        trial_outcome(
+            [read_results(tmp_path / n) for n in ("g.h5", "h.h5")], p
+        )
 
 
-def test_trial_not_extracted(tmp_path: Path) -> None:
+def test_trial_not_extracted(tmp_path):
     """A trial too short to extract has its record and no sources."""
     rec = record()
     write_results(tmp_path / "s.h5", rec, {}, attrs(extracted=0))
@@ -218,14 +201,14 @@ def test_trial_not_extracted(tmp_path: Path) -> None:
     assert out.record.n_frames == N_T
 
 
-def test_subproblem_results() -> None:
+def test_subproblem_results():
     """Placements of solved subproblems, with their container indices."""
 
     class Sub:
         """A subproblem's placement."""
 
-        def __init__(self, k: int) -> None:
-            """Pixels and sources of subproblem k."""
+        def __init__(self, k):
+            """Pixels and sources of subproblem ``k``."""
             self.pixels, self.sources = np.array([k]), np.array([k])
 
     res = subproblem_results([Sub(4), Sub(7)], ["a", "b"], [4, 7])
@@ -233,3 +216,384 @@ def test_subproblem_results() -> None:
     assert sorted(subproblem_results([Sub(0)], ["a"])) == [0]
     with pytest.raises(ValueError):
         subproblem_results([Sub(0)], ["a", "b"])
+
+
+def test_sizes_and_activity_traces_without_the_outcome(tmp_path):
+    """trial_shape and trial_ls give, bit for bit, what the assembled
+    outcome gives (one file or one per subproblem), and None where it has
+    no activity."""
+    from giant_python.extraction.raster.results import trial_ls, trial_shape
+
+    rec, res = record(), solved()
+    write_results(tmp_path / "all.h5", rec, res, attrs())
+    parts = []
+    for k in res:
+        f = tmp_path / f"s{k}.h5"
+        write_results(f, rec, {k: res[k]}, attrs())
+        parts.append(f)
+    ref = trial_outcome([read_results(tmp_path / "all.h5")], SolverParams())
+    for files in ([tmp_path / "all.h5"], parts[::-1]):
+        size = trial_shape(files)
+        assert size.n_frames == N_T and size.n_global == 2
+        assert size.trace_shape == (2, N_T)
+        ls, snr = trial_ls(files, 0)
+        assert ls.dtype == ref.activity.ls.dtype
+        assert ls.tobytes() == ref.activity.ls[0].tobytes()
+        assert snr.tobytes() == ref.activity.snr.tobytes()
+    write_results(tmp_path / "n.h5", rec, {}, attrs(extracted=0))
+    assert trial_ls([tmp_path / "n.h5"]) is None
+    size = trial_shape([tmp_path / "n.h5"])
+    assert size.trace_shape is None and size.n_frames == N_T
+
+
+def _with(r, **kw):
+    """A SubproblemResult with some fields replaced."""
+    from dataclasses import replace
+
+    return replace(r, **kw)
+
+
+def _image(res):
+    """Results with F0 images, that of subproblem 1 of the wrong size."""
+    out = {
+        k: (p, s, _with(x, f0_image=np.zeros((2, p.size))))
+        for k, (p, s, x) in res.items()
+    }
+    p, s, x = out[1]
+    out[1] = (p, s, _with(x, f0_image=np.zeros((2, 1))))
+    return out
+
+
+def _sub(res, k, pix=None, src=None, **kw):
+    """Results with subproblem ``k``'s placement or fields replaced."""
+    out = dict(res)
+    p, s, r = res[k]
+    out[k] = (
+        p if pix is None else np.asarray(pix),
+        s if src is None else np.asarray(src),
+        _with(r, **kw),
+    )
+    return out
+
+
+_R1 = solved()[1][2]
+# one file of all subproblems, with one thing wrong: results, record
+_BAD = {
+    "negative source": lambda res: _sub(res, 1, src=[-1, 2]),
+    "source out of range": lambda res: _sub(res, 1, src=[1, N_SRC]),
+    "repeated pixels": lambda res: _sub(res, 1, pix=[3, 3, 5]),
+    "too few sources": lambda res: _sub(res, 1, src=[1]),
+    "ls of other frames": lambda res: _sub(res, 1, ls=_R1.ls[..., :-1]),
+    "events of other channels": lambda res: _sub(res, 0, events=_R1.ls[:1]),
+    "snr of other sources": lambda res: _sub(res, 1, snr=_R1.snr[:1]),
+    "f0 image of other pixels": _image,
+}
+_BAD_DISCARD = {"empty discard": 0, "discard of other frames": 3}
+
+
+def _reshaped(n_ch=2, n_t=N_T, n_src=None, fp3=False):
+    """Results of every subproblem with ``n_ch`` channels, ``n_t``
+    frames, ``n_src`` sources each (default: as solved), footprints with
+    a third axis if ``fp3``; and the matching record."""
+    res, rec = solved(), record()
+    out = {}
+    for k, (pix, src, r) in res.items():
+        src = src if n_src is None else src[:n_src]
+        m = src.size
+        fp = np.ones((pix.size, m, 1) if fp3 else (pix.size, m))
+        traces = np.ones((n_ch, m, n_t))
+        out[k] = (
+            pix,
+            src,
+            _with(
+                r,
+                footprints=fp,
+                events=traces,
+                ls=traces + 0,
+                f0=traces + 0,
+                snr=np.ones(m),
+            ),
+        )
+    if n_t != N_T:
+        rec = TrialRecord(
+            frame_lines=np.arange(n_t),
+            discard=np.zeros(n_t, bool),
+            global_f=np.zeros((2, n_t)),
+            roi_f=np.zeros((3, 2, n_t)),
+            roi_fsvd=np.zeros((3, 2, n_t)),
+        )
+    return out, rec
+
+
+# layouts the solve stage does not write (built by hand): results, record
+# and attributes
+_ODD = {
+    "no frames": lambda: (*_reshaped(n_t=0), {}),
+    "no sources": lambda: (*_reshaped(n_src=0), {"n_sources": 0}),
+    "three-dimensional footprints": lambda: (*_reshaped(fp3=True), {}),
+    "no channels": lambda: (*_reshaped(n_ch=0), {}),
+    "negative subproblems": lambda: (*_reshaped(), {"n_subproblems": -1}),
+    "negative pixels": lambda: (*_reshaped(), {"n_pixels": -1}),
+    "negative sources": lambda: (*_reshaped(), {"n_sources": -1}),
+}
+
+
+def _float_sources(h):
+    """Store subproblem 1's sources as floats (write_results writes
+    integers)."""
+    del h["subproblems/1/sources"]
+    h["subproblems/1/sources"] = np.array([1.0, 2.0])
+
+
+# (file to change, its subproblems, the change), after a file of 0 and 1
+_EDITS = {
+    "unsupported version": (
+        (0, 1, 2),
+        lambda h: h.attrs.__setitem__("format_version", 99),
+    ),
+    "not a results file": (
+        (0, 1, 2),
+        lambda h: h.attrs.__setitem__("format", "other"),
+    ),
+    "dataset missing": ((2,), lambda h: h.__delitem__("subproblems/2/f0")),
+    "record dataset missing": (
+        (0, 1, 2),
+        lambda h: h.__delitem__("trial/roi_fsvd"),
+    ),
+    "info not JSON": (
+        (0, 1, 2),
+        lambda h: h["subproblems/1"].attrs.__setitem__("info", "{"),
+    ),
+    "non-integer sources": ((0, 1, 2), _float_sources),
+    "attribute missing": (
+        (0, 1, 2),
+        lambda h: h.attrs.__delitem__("n_pixels"),
+    ),
+}
+# each file: (its subproblems, attributes); "other" is subproblem 1 solved
+# differently, "moved" subproblem 2 placed elsewhere
+_SPLITS = {
+    "empty first shard": [((), {}), ((0, 1), {}), ((2,), {})],
+    "shards in any order": [((2,), {}), ((), {}), ((0, 1), {})],
+    "equal duplicates": [((0, 1, 2), {}), ((2,), {})],
+    "not extracted, empty": [((), {"extracted": 0})] * 2,
+    "no subproblems": [((), {"n_subproblems": 0})],
+    "missing subproblem": [((0, 1), {})],
+    "every shard empty": [((), {}), ((), {})],
+    "no files": [],
+    "container": [((0, 1), {}), ((2,), {"container": 7})],
+    "container_hash": [((0, 1), {}), ((2,), {"container_hash": 7})],
+    "n_subproblems": [((0, 1), {}), ((2,), {"n_subproblems": 7})],
+    "solve settings": [
+        ((0, 1), {"solve_settings": "x"}),
+        ((2,), {"solve_settings": "y"}),
+    ],
+    "conflicting duplicates": [((0, 1), {}), (("other", 2), {})],
+    "moved duplicate": [((0, 1, 2), {}), (("moved",), {})],
+}
+
+
+def _shards(tmp_path, case):
+    """The results files of one of the cases of
+    :func:`test_shortcuts_accept_and_reject_what_the_assembly_does`."""
+    import h5py
+
+    rec, res = record(), solved()
+    res["other"] = (1, solved(seed=5)[1])
+    res["moved"] = (2, (res[2][0], np.array([2]), res[2][2]))
+
+    def put(name, keys, rec=rec, results=res, **kw):
+        """A results file of the subproblems ``keys``."""
+        sub = dict(
+            results[k] if isinstance(k, str) else (k, results[k]) for k in keys
+        )
+        write_results(tmp_path / name, rec, sub, attrs(**kw))
+        return tmp_path / name
+
+    if case in _SPLITS:
+        return [
+            put(f"s{i}.h5", keys, **kw)
+            for i, (keys, kw) in enumerate(_SPLITS[case])
+        ]
+    if case in _EDITS:
+        keys, edit = _EDITS[case]
+        f = put("edited.h5", keys)
+        with h5py.File(f, "a") as h:
+            edit(h)
+        return [put("a.h5", (0, 1)), f] if keys == (2,) else [f]
+    if case in _ODD:
+        odd, rec, kw = _ODD[case]()
+        return [put("all.h5", (0, 1, 2), rec=rec, results=odd, **kw)]
+    if case in _BAD_DISCARD:
+        n = _BAD_DISCARD[case]
+        rec = TrialRecord(**{**rec.__dict__, "discard": np.zeros(n, bool)})
+        return [put("all.h5", (0, 1, 2), rec=rec)]
+    return [put("all.h5", (0, 1, 2), results=_BAD[case](solved()))]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "empty first shard",
+        "shards in any order",
+        "equal duplicates",
+        "not extracted, empty",
+        "no subproblems",
+        "missing subproblem",
+        "every shard empty",
+        "no files",
+        "unsupported version",
+        "not a results file",
+        "container",
+        "container_hash",
+        "n_subproblems",
+        "solve settings",
+        "conflicting duplicates",
+        "moved duplicate",
+        "dataset missing",
+        "record dataset missing",
+        "info not JSON",
+        "attribute missing",
+        "negative source",
+        "source out of range",
+        "repeated pixels",
+        "too few sources",
+        "non-integer sources",
+        "ls of other frames",
+        "events of other channels",
+        "snr of other sources",
+        "f0 image of other pixels",
+        "empty discard",
+        "discard of other frames",
+        "no frames",
+        "no sources",
+        "three-dimensional footprints",
+        "no channels",
+        "negative subproblems",
+        "negative pixels",
+        "negative sources",
+    ],
+)
+def test_shortcuts_accept_and_reject_what_the_assembly_does(tmp_path, case):
+    """trial_shape and trial_ls give what the assembled trial gives, for
+    any split of the subproblems over the files (an empty shard first,
+    any order, equal duplicates), and where trial_outcome raises they
+    raise the same exception with the same message (interrupted dispatch,
+    file version, containers, settings, conflicting duplicates,
+    placements, shapes, discard mask)."""
+    from giant_python.extraction.raster.results import (
+        TrialShape,
+        trial_ls,
+        trial_shape,
+    )
+
+    files = _shards(tmp_path, case)
+    p = SolverParams()
+
+    def outcome():
+        """What the full assembly gives or raises."""
+        try:
+            return trial_outcome([read_results(f) for f in files], p), None
+        except Exception as exc:  # noqa: BLE001 (compared below)
+            return None, exc
+
+    ref, err = outcome()
+    for got in (lambda: trial_shape(files, p), lambda: trial_ls(files, 0)):
+        if err is not None:
+            with pytest.raises(type(err)) as info:
+                got()
+            assert str(info.value) == str(err)
+    if err is not None:
+        return
+    assert trial_shape(files, p) == TrialShape.of(ref)
+    ls = trial_ls(files, 0)
+    if ref.activity is None:
+        assert ls is None
+        return
+    assert ls[0].tobytes() == ref.activity.ls[0].tobytes()
+    assert ls[1].tobytes() == ref.activity.snr.tobytes()
+    assert trial_ls(files, 1)[0].tobytes() == ref.activity.ls[1].tobytes()
+
+
+def test_shortcuts_read_no_traces(tmp_path, monkeypatch):
+    """trial_shape reads none of the record's data and no traces or
+    footprints (only indices, placements and shapes); trial_ls reads, of
+    the data, only the discard mask and each subproblem's ls of the one
+    channel and snr. Neither assembles the trial."""
+    import h5py
+
+    from giant_python.extraction.raster import results
+    from giant_python.extraction.raster.results import trial_ls, trial_shape
+
+    rec, res = record(), solved()
+    files = []
+    for k in res:
+        write_results(tmp_path / f"s{k}.h5", rec, {k: res[k]}, attrs())
+        files.append(tmp_path / f"s{k}.h5")
+
+    def no_assembly(*args, **kw):
+        """The full assembly must not be needed."""
+        raise AssertionError("assembled")
+
+    monkeypatch.setattr(results, "trial_outcome", no_assembly)
+    read = []
+    get = h5py.Dataset.__getitem__
+
+    def spy(self, key):
+        """Record which datasets' data are read, and the selection."""
+        read.append((self.name.split("/")[-1], key))
+        return get(self, key)
+
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", spy)
+    trial_shape(files)
+    assert {name for name, _ in read} == {"index", "pixels", "sources"}
+    for channel in (0, 1):
+        read.clear()
+        trial_ls(files, channel)
+        assert {name for name, _ in read} == {
+            "index",
+            "pixels",
+            "sources",
+            "discard",
+            "ls",
+            "snr",
+        }
+        # of ls, the one channel only, once per subproblem
+        assert [key for name, key in read if name == "ls"] == [channel] * 3
+
+
+def test_traces_come_from_the_files_checked(tmp_path, monkeypatch):
+    """A shard replaced (as silo-solve publishes one, by renaming) after
+    trial_ls has checked the files and before it reads their traces does
+    not mix in: the traces are trial_outcome's of the file versions that
+    were checked, while the pair with the new version is one that
+    trial_outcome rejects."""
+    import os
+
+    from giant_python.extraction.raster import results
+    from giant_python.extraction.raster.results import trial_ls
+
+    rec, res, other = record(), solved(), solved(seed=5)
+    a, b, new = tmp_path / "a.h5", tmp_path / "b.h5", tmp_path / "new.h5"
+    write_results(a, rec, {0: res[0], 1: res[1]}, attrs(solve_settings="x"))
+    write_results(b, rec, {2: res[2]}, attrs(solve_settings="x"))
+    write_results(new, rec, {2: other[2]}, attrs(solve_settings="y"))
+    p = SolverParams()
+    ref = trial_outcome([read_results(a), read_results(b)], p)
+    with pytest.raises(ValueError, match="different settings"):
+        trial_outcome([read_results(a), read_results(new)], p)
+    checked = results._check_entries
+
+    def replace_after(*args):
+        """Check, then publish the new version of shard b."""
+        got = checked(*args)
+        os.replace(new, b)
+        return got
+
+    monkeypatch.setattr(results, "_check_entries", replace_after)
+    ls, snr = trial_ls([a, b], 0)
+    assert ls.tobytes() == ref.activity.ls[0].tobytes()
+    assert snr.tobytes() == ref.activity.snr.tobytes()
+    monkeypatch.setattr(results, "_check_entries", checked)
+    with pytest.raises(ValueError, match="different settings"):
+        trial_ls([a, b], 0)

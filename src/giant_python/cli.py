@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import TYPE_CHECKING, Optional, Sequence
+from typing import Optional, Sequence
 
 from .cli_silo import SILO_COMMANDS, add_silo_commands, run_silo_command
 from .cli_spine import SPINE_COMMANDS, add_spine_commands, run_spine_command
@@ -27,9 +27,6 @@ from .models.params import (
     ExecutionOptions,
     MultiRoiRegistrationParams,
 )
-
-if TYPE_CHECKING:
-    import numpy as np
 
 
 def _add_silo_options(parser: argparse.ArgumentParser) -> None:
@@ -175,7 +172,8 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--polish",
         action="store_true",
-        help="With --schedule grow: rematch every frame to the final template.",
+        help="With --schedule grow: rematch every frame to the final "
+        "template.",
     )
     parser.add_argument(
         "--device",
@@ -187,6 +185,13 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=ExecutionOptions.max_workers,
         help="Parallel trials on the CPU (default: 6).",
+    )
+    parser.add_argument(
+        "--gpu-workers",
+        type=int,
+        default=ExecutionOptions.gpu_workers,
+        help="Trials registered at once on one CUDA device, each in its "
+        "own process sharing the device's memory (default: 1).",
     )
     parser.add_argument(
         "--no-stats",
@@ -202,20 +207,19 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_reg_stats_command(subparsers: argparse._SubParsersAction) -> None:
-    """Attach the options for the statistics of registered trials.
-
-    Run using ``giant reg-stats``
-    """
+def _add_reg_stats_command(subparsers) -> None:
+    """``giant reg-stats``: statistics of registered trials."""
     stats = subparsers.add_parser(
         "reg-stats",
-        help="Summary statistics of registered trials (registration computes them for new ones).",
+        help="Summary statistics of registered trials (registration "
+        "computes them for new ones).",
     )
     stats.add_argument("trial_table", help="Path to trial_table.h5.")
     stats.add_argument(
         "--out",
         default=None,
-        help="Folder for the statistics files (default: next to each registered movie).",
+        help="Folder for the statistics files (default: next to each "
+        "registered movie).",
     )
     stats.add_argument(
         "--datadr",
@@ -225,7 +229,8 @@ def _add_reg_stats_command(subparsers: argparse._SubParsersAction) -> None:
     stats.add_argument(
         "--moco",
         default=None,
-        help="Motion-correction folder (default: <savedr>/motion_correction).",
+        help="Motion-correction folder (default: <savedr>/"
+        "motion_correction).",
     )
     stats.add_argument(
         "--device",
@@ -250,27 +255,33 @@ def _add_reg_stats_command(subparsers: argparse._SubParsersAction) -> None:
             default=None,
             help=f"One-based {name}, comma-separated (default: all).",
         )
-    stats.add_argument("--verbose", action="store_true", help="Print progress messages.")
+    stats.add_argument(
+        "--verbose", action="store_true", help="Print progress messages."
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the giant argument parser.
+    """Build the ``giant`` argument parser.
 
     Returns
     -------
     argparse.ArgumentParser
-        Parser with trial-table, register, reg-stats,
-        annotate, extract, the SILo subcommands (silo,
-        silo-localize, silo-plan, silo-prepare,
-        silo-dispatch, silo-solve, silo-collect) and
-        view. Each
-        subcommand stores its command name in the parsed namespace.
+        Parser with ``trial-table``, ``register``, ``reg-stats``,
+        ``annotate``, ``extract``, the SILo subcommands (``silo``,
+        ``silo-localize``, ``silo-plan``, ``silo-prepare``,
+        ``silo-dispatch``, ``silo-solve``, ``silo-collect``) and
+        ``view``. Each
+        subcommand stores its ``command`` name in the parsed namespace.
     """
     parser = argparse.ArgumentParser(prog="giant")
     subparsers = parser.add_subparsers(dest="command")
 
-    table = subparsers.add_parser("trial-table", help="Build a SLAP2 session's trial_table.h5.")
-    table.add_argument("dat_dir", help="Folder with the session's .dat and .meta files.")
+    table = subparsers.add_parser(
+        "trial-table", help="Build a SLAP2 session's trial_table.h5."
+    )
+    table.add_argument(
+        "dat_dir", help="Folder with the session's .dat and .meta files."
+    )
     table.add_argument(
         "--save-dir",
         default=None,
@@ -283,12 +294,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep only the first seconds of the session.",
     )
 
-    register = subparsers.add_parser("register", help="Register SLAP2 raster recordings.")
+    register = subparsers.add_parser(
+        "register", help="Register SLAP2 raster recordings."
+    )
     register.add_argument("trial_table", help="Path to trial_table.h5.")
     _add_register_options(register)
     _add_reg_stats_command(subparsers)
 
-    annotate = subparsers.add_parser("annotate", help="Draw / save user ROIs (standalone step).")
+    annotate = subparsers.add_parser(
+        "annotate", help="Draw / save user ROIs (standalone step)."
+    )
     annotate.add_argument("trial_table", help="Path to trial_table.h5.")
     _add_silo_options(annotate)
 
@@ -299,13 +314,14 @@ def build_parser() -> argparse.ArgumentParser:
     add_silo_commands(subparsers)
     add_spine_commands(subparsers)
     _add_view_command(subparsers)
+    _add_annotate_raster_command(subparsers)
     _add_export_f0_command(subparsers)
     _add_export_f0_injected_command(subparsers)
     _add_export_f0_layout_command(subparsers)
     return parser
 
 
-def _add_export_f0_command(subparsers: argparse._SubParsersAction) -> None:
+def _add_export_f0_command(subparsers) -> None:
     """``giant export-f0``: F0 network training data from a SILo run."""
     from .export.f0_training import add_arguments
 
@@ -319,19 +335,13 @@ def _add_export_f0_command(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _cmd_export_f0(args: argparse.Namespace) -> int:
-    """Handle giant export-f0.
-
-    Returns
-    -------
-    int
-        Process exit code from run_command.
-    """
+    """Handle ``giant export-f0``."""
     from .export.f0_training import run_command
 
     return run_command(args)
 
 
-def _add_export_f0_injected_command(subparsers: argparse._SubParsersAction) -> None:
+def _add_export_f0_injected_command(subparsers) -> None:
     """``giant export-f0-injected``: the GFP kind of the F0 training data."""
     from .export.f0_injected import add_arguments
 
@@ -345,19 +355,13 @@ def _add_export_f0_injected_command(subparsers: argparse._SubParsersAction) -> N
 
 
 def _cmd_export_f0_injected(args: argparse.Namespace) -> int:
-    """Handle giant export-f0-injected.
-
-    Returns
-    -------
-    int
-        Process exit code from run_command.
-    """
+    """Handle ``giant export-f0-injected``."""
     from .export.f0_injected import run_command
 
     return run_command(args)
 
 
-def _add_export_f0_layout_command(subparsers: argparse._SubParsersAction) -> None:
+def _add_export_f0_layout_command(subparsers) -> None:
     """``giant export-f0-layout``: raster layouts for the F0 simulator."""
     from .export.f0_layout import add_arguments
 
@@ -371,19 +375,13 @@ def _add_export_f0_layout_command(subparsers: argparse._SubParsersAction) -> Non
 
 
 def _cmd_export_f0_layout(args: argparse.Namespace) -> int:
-    """Handle giant export-f0-layout.
-
-    Returns
-    -------
-    int
-        Process exit code from run_command.
-    """
+    """Handle ``giant export-f0-layout``."""
     from .export.f0_layout import run_command
 
     return run_command(args)
 
 
-def _add_view_command(subparsers: argparse._SubParsersAction) -> None:
+def _add_view_command(subparsers) -> None:
     """``giant view``: a browser viewer of SILo runs."""
     from .viewer.server import add_arguments
 
@@ -397,14 +395,28 @@ def _add_view_command(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _cmd_view(args: argparse.Namespace) -> int:
-    """Handle giant view.
-
-    Returns
-    -------
-    int
-        Process exit code from serve.
-    """
+    """Handle ``giant view``."""
     from .viewer.server import serve
+
+    return serve(args)
+
+
+def _add_annotate_raster_command(subparsers) -> None:
+    """``giant annotate-raster``: soma and plain ROIs of a raster session."""
+    from .annotator.server import add_arguments
+
+    annotate = subparsers.add_parser(
+        "annotate-raster",
+        help="Draw soma ROIs and plain ROIs of a registered raster session "
+        "in the browser, on images of the whole session; writes the "
+        "annotations.h5 that giant silo reads.",
+    )
+    add_arguments(annotate)
+
+
+def _cmd_annotate_raster(args: argparse.Namespace) -> int:
+    """Handle ``giant annotate-raster``."""
+    from .annotator.server import serve
 
     return serve(args)
 
@@ -412,13 +424,7 @@ def _cmd_view(args: argparse.Namespace) -> int:
 def _options_from_args(
     args: argparse.Namespace,
 ) -> tuple[BandSiloParams, ExecutionOptions, AnnotationOptions]:
-    """Build independent science, execution and annotation configuration.
-
-    Returns
-    -------
-    tuple[BandSiloParams, ExecutionOptions, AnnotationOptions]
-        The science parameters, execution options and annotation options.
-    """
+    """Build independent science, execution and annotation configuration."""
     return (
         BandSiloParams(
             z_tol=args.z_tol,
@@ -445,13 +451,7 @@ def _options_from_args(
 def _cmd_annotate(
     args: argparse.Namespace,
 ) -> int:
-    """Handle giant annotate (standalone ROI annotation).
-
-    Returns
-    -------
-    int
-        Process exit code, 0 on success.
-    """
+    """Handle ``giant annotate`` (standalone ROI annotation)."""
     from .pipeline.annotate import annotate_rois
 
     params, execution, annotations = _options_from_args(args)
@@ -467,27 +467,17 @@ def _cmd_annotate(
 
 
 def _cmd_trial_table(args: argparse.Namespace) -> int:
-    """Handle giant trial-table (buildTrialTableSLAP2).
-
-    Returns
-    -------
-    int
-        Process exit code, 0 on success.
-    """
+    """Handle ``giant trial-table`` (buildTrialTableSLAP2)."""
     from .pipeline.trial_table import build_trial_table_slap2
 
-    build_trial_table_slap2(args.dat_dir, args.save_dir, max_duration_s=args.max_duration_s)
+    build_trial_table_slap2(
+        args.dat_dir, args.save_dir, max_duration_s=args.max_duration_s
+    )
     return 0
 
 
 def _cmd_register(args: argparse.Namespace) -> int:
-    """Handle giant register (MultiRoiRegistration).
-
-    Returns
-    -------
-    int
-        Process exit code from _report_registration: 1 if any trial raised, else 0.
-    """
+    """Handle ``giant register`` (MultiRoiRegistration)."""
     import logging
 
     from .io.trial_table import read_trial_table
@@ -511,6 +501,7 @@ def _cmd_register(args: argparse.Namespace) -> int:
             max_workers=args.max_workers,
             verbose=args.verbose,
             device=args.device,
+            gpu_workers=args.gpu_workers,
         ),
         stats=args.stats,
     )
@@ -519,13 +510,7 @@ def _cmd_register(args: argparse.Namespace) -> int:
 
 
 def _cmd_reg_stats(args: argparse.Namespace) -> int:
-    """Handle giant reg-stats; nonzero if a trial failed.
-
-    Returns
-    -------
-    int
-        Process exit code: 1 if any trial failed, else 0.
-    """
+    """Handle ``giant reg-stats``; nonzero if a trial failed."""
     import logging
 
     from .pipeline.reg_stats import reg_stats
@@ -544,16 +529,19 @@ def _cmd_reg_stats(args: argparse.Namespace) -> int:
         trials=args.trials,
     )
     failed = [r for r in results if r["error"] is not None]
-    print(f"giant reg-stats: {len(results) - len(failed)} of {len(results)} trials written.")
+    print(
+        f"giant reg-stats: {len(results) - len(failed)} of {len(results)} "
+        "trials written."
+    )
     for r in failed:
         print(f"  failed: {r['out']}: {r['error']}")
     return 1 if failed else 0
 
 
-def _report_registration(fields: dict, present: np.ndarray) -> int:
-    """Summarize register_multiroi's outcome; nonzero if a trial raised.
+def _report_registration(fields: dict, present) -> int:
+    """Summarize ``register_multiroi``'s outcome; nonzero if a trial raised.
 
-    Trials flagged registrationFailed (too much motion, or too few
+    Trials flagged ``registrationFailed`` (too much motion, or too few
     frames with samples) have outputs and are listed; SILo skips them.
     Trials whose registration raised have no outputs (empty filenames).
     Cells of a ragged table without a recording are listed apart.
@@ -561,7 +549,7 @@ def _report_registration(fields: dict, present: np.ndarray) -> int:
     Parameters
     ----------
     fields : dict
-        What register_multiroi returned.
+        What ``register_multiroi`` returned.
     present : ndarray of bool
         Which cells of the table name a recording.
 
@@ -578,24 +566,24 @@ def _report_registration(fields: dict, present: np.ndarray) -> int:
     raised = unnamed & present
     flagged = failed & ~unnamed
 
-    def trials(mask: np.ndarray) -> str:
-        """``trial t (path d)`` for each selected trial.
+    def trials(mask):
+        """``trial t (path d)`` for each selected trial."""
+        return ", ".join(
+            f"trial {t + 1} (path {d + 1})" for d, t in zip(*np.nonzero(mask))
+        )
 
-        Returns
-        -------
-        str
-            The selected trials as trial t (path d), joined by commas.
-        """
-        return ", ".join(f"trial {t + 1} (path {d + 1})" for d, t in zip(*np.nonzero(mask)))
-
-    print(f"giant register: {(~unnamed).sum()} of {present.sum()} trials registered.")
+    print(
+        f"giant register: {(~unnamed).sum()} of {present.sum()} "
+        "trials registered."
+    )
     if not present.all():
         print(f"No recording (skipped): {trials(~present)}")
     if flagged.any():
         print(f"registrationFailed (excluded by SILo): {trials(flagged)}")
     if raised.any():
         print(
-            f"Registration raised, no outputs (see the log): {trials(raised)}",
+            f"Registration raised, no outputs (see the log): "
+            f"{trials(raised)}",
             file=sys.stderr,
         )
         return 1
@@ -603,13 +591,7 @@ def _report_registration(fields: dict, present: np.ndarray) -> int:
 
 
 def _cmd_extract(args: argparse.Namespace) -> int:
-    """Handle giant extract (source extraction).
-
-    Returns
-    -------
-    int
-        Process exit code, 0 on success.
-    """
+    """Handle ``giant extract`` (source extraction)."""
     from .pipeline.extract import extract_sources
 
     params, execution, annotations = _options_from_args(args)
@@ -625,20 +607,26 @@ def _cmd_extract(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Entry point for the giant console script.
+    """Entry point for the ``giant`` console script.
 
-    Dispatches trial-table, register, annotate, extract
+    Dispatches ``trial-table``, ``register``, ``annotate``, ``extract``
     and the SILo commands to their workflow services.
 
     Parameters
     ----------
     argv : sequence of str, optional
-        Command-line arguments (defaults to sys.argv[1:]).
+        Command-line arguments (defaults to ``sys.argv[1:]``).
 
     Returns
     -------
     int
-        Process exit code (2 when no subcommand is given).
+        Process exit code (``2`` when no subcommand is given).
+
+    Raises
+    ------
+    SystemExit
+        Invalid options and unsupported workflows print an argparse error
+        and exit with code two, without claiming the operation succeeded.
     """
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -649,6 +637,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "annotate": _cmd_annotate,
         "extract": _cmd_extract,
         "view": _cmd_view,
+        "annotate-raster": _cmd_annotate_raster,
         "export-f0": _cmd_export_f0,
         "export-f0-injected": _cmd_export_f0_injected,
         "export-f0-layout": _cmd_export_f0_layout,

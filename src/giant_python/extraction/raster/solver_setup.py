@@ -1,12 +1,12 @@
 """Parameters, filters and inputs of SiLo's subproblem solver.
 
-Port of GIAnT-MATLAB's setParamsExtractTrial.m (the footprint filter,
+Port of GIAnT-MATLAB's ``setParamsExtractTrial.m`` (the footprint filter,
 the three surround filters, the temporal kernels and the windows) and of
-the inputs that extractTrial.m hands to its subproblem solver.
+the inputs that ``extractTrial.m`` hands to its subproblem solver.
 
 A subproblem is one connected group of sources in one trial of one imaging
 path. Its pixels are listed in MATLAB's column-major order of the 2-D
-selected-pixel map (find(selPix)), so pixel k here is row k of
+selected-pixel map (``find(selPix)``), so pixel ``k`` here is row ``k`` of
 MATLAB's arrays. MATLAB v7.3 files read with h5py have their dimensions
 reversed.
 """
@@ -21,22 +21,16 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-import numpy.typing as npt
 from scipy import sparse
 
 from .localization import gauss_filter
 
 
 def gaussian_kernel_1d(sigma: float, size: int) -> np.ndarray:
-    """MATLAB imgaussfilt's 1-D kernel of an odd size, sum 1.
+    """MATLAB ``imgaussfilt``'s 1-D kernel of an odd ``size``, sum 1.
 
-    Values below eps times the largest are set to 0 before the
-    normalization, as images.internal.createGaussianKernel does.
-
-    Returns
-    -------
-    np.ndarray
-        The 1-D Gaussian kernel of length size, normalized to sum 1.
+    Values below ``eps`` times the largest are set to 0 before the
+    normalization, as ``images.internal.createGaussianKernel`` does.
     """
     r = (size - 1) / 2
     x = np.arange(-r, r + 1, dtype=np.float64)
@@ -46,28 +40,17 @@ def gaussian_kernel_1d(sigma: float, size: int) -> np.ndarray:
 
 
 def _impulse_response(sigma: float, size: int) -> np.ndarray:
-    """``imgaussfilt`` of a centred impulse with FilterSize = its size.
-
-    Returns
-    -------
-    np.ndarray
-        The 2-D (size x size) separable Gaussian impulse response.
-    """
+    """``imgaussfilt`` of a centred impulse with ``FilterSize`` = its size."""
     g = gaussian_kernel_1d(sigma, size)
     return g[:, None] * g[None, :]
 
 
 def temporal_kernel(tau: float) -> np.ndarray:
-    """Causal exponential kernel of setParamsExtractTrial, sum 1.
+    """Causal exponential kernel of ``setParamsExtractTrial``, sum 1.
 
-    ceil(6 tau) zeros, then exp(-(0:ceil(6 tau)) / tau): convolving
+    ``ceil(6 tau)`` zeros, then ``exp(-(0:ceil(6 tau)) / tau)``: convolving
     events with it ('same') gives the activity, and an event at frame t
     peaks at frame t.
-
-    Returns
-    -------
-    np.ndarray
-        The kernel, of odd length 2 * ceil(6 tau) + 1, normalized to sum 1.
     """
     n = math.ceil(6 * tau)
     k = np.concatenate([np.zeros(n), np.exp(-np.arange(n + 1) / tau)])
@@ -92,15 +75,8 @@ _POSITIVE_IF_GIVEN = ("tau_full", "photon_scale")
 _NOT_NEGATIVE = ("lam", "phi", "baseline_penalty")
 
 
-def _check_numbers(params: SolverParams) -> None:
-    """Reject numbers that are not finite or have the wrong sign.
-
-    Raises
-    ------
-    ValueError
-        If a parameter that must be positive is not positive and finite, or one that must not be
-        negative is negative or not finite.
-    """
+def _check_numbers(params) -> None:
+    """Reject numbers that are not finite or have the wrong sign."""
     given = [n for n in _POSITIVE_IF_GIVEN if getattr(params, n) is not None]
     for name in list(_POSITIVE) + given:
         v = getattr(params, name)
@@ -112,13 +88,12 @@ def _check_numbers(params: SolverParams) -> None:
             raise ValueError(f"{name} must not be negative")
 
 
-def f0_image_frames(discard: npt.ArrayLike, trim_s: float, analyze_hz: float) -> np.ndarray:
-    """Return the frames a trial's F0 image averages.
-
-    Those kept (not discarded for motion), less trim_s seconds at each
-    end, where the baseline fit is biased (round(trim_s * analyze_hz)
-    frames, halves rounded up as MATLAB does); all kept frames when the trim
-    would leave none (GIAnT-MATLAB's F0imTrim_s, processAllTrials_Async.m).
+def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
+    """The frames a trial's F0 image averages: those kept (not discarded
+    for motion), less ``trim_s`` seconds at each end, where the baseline
+    fit is biased (``round(trim_s * analyze_hz)`` frames, halves rounded
+    up as MATLAB does); all kept frames when the trim would leave none
+    (GIAnT-MATLAB's ``F0imTrim_s``, ``processAllTrials_Async.m``).
 
     Parameters
     ----------
@@ -145,13 +120,13 @@ def f0_image_frames(discard: npt.ArrayLike, trim_s: float, analyze_hz: float) ->
 class SolverParams:
     """Parameters of the subproblem solver.
 
-    The defaults are SILo's for SLAP2, and footprint_variance, which
+    The defaults are SILo's for SLAP2, and ``footprint_variance``, which
     MATLAB does not have, is 'fixed'.
 
     Attributes
     ----------
     analyze_hz : float
-        Frame rate of the extraction (params.analyzeHz).
+        Frame rate of the extraction (``params.analyzeHz``).
     tau_s, tau2_s : float
         Decay time constants of the activity channel and of channel 2.
     sigma_px : float
@@ -159,20 +134,20 @@ class SolverParams:
     sel_radius : int
         Radius of the selected region around a source, pixels.
     baseline_window_s : float
-        Timescale of the baseline (baselineWindow_Glu_s).
+        Timescale of the baseline (``baselineWindow_Glu_s``).
     denoise_window_s : float
         Timescale over which signals may be smoothed.
     min_baseline : float
         Lower bound of the baseline, in normalized units.
     lam : float
-        L1 penalty on the events (params.lambda).
+        L1 penalty on the events (``params.lambda``).
     phi : float
-        Share of lam kept in the debias refit.
+        Share of ``lam`` kept in the debias refit.
     nmf_iter : int
         Outer iterations (activity, baseline, footprints).
     photon_scale : float or None
         Counts per photon that the data were divided by. None for a
-        recording whose scale extractTrial estimates.
+        recording whose scale ``extractTrial`` estimates.
     debias_variance : {'fixed', 'model'}
         Variance term of the debias refit: held at its value at the
         refit's start (a weighted least-squares refit) or following the
@@ -194,32 +169,36 @@ class SolverParams:
         Curvature penalty of the baseline spline, in knot intervals' worth
         of data weight.
     tau_full : float or None
-        tau_s in frames; None for tau_s * analyze_hz.
+        ``tau_s`` in frames; None for ``tau_s * analyze_hz``.
     baseline_mode : str
         How the activity channel's baseline is found (the variants of the
         baseline test; see :mod:`~giant_python.extraction.raster.solver`):
-        'fit' (MATLAB's: splitFreq start, then fitB; R0), 'fixed'
+        'fit' (MATLAB's: ``splitFreq`` start, then ``fitB``; R0), 'fixed'
         (an external baseline, held; N0), 'gain' (the external baseline
         times one gain per pixel; N1), 'gain_shared' (N1 times a time
         course shared by the subproblem's pixels; N2) or 'fit_from'
-        (fitB of the correction to the external baseline; N3). All but
-        'fit' need Subproblem.baseline. Not a MATLAB option.
+        (``fitB`` of the correction to the external baseline; N3). All but
+        'fit' need ``Subproblem.baseline``. Not a MATLAB option.
     outside_footprint : float
         'gain_shared': the shared time course is estimated from the pixels
         where every source's footprint is below this share of its largest
         value.
     valid_kernel : int
         Side of the square around each source where the footprint fit may
-        put intensity (odd; 5 by default; MATLAB's validKernel is
+        put intensity (odd; 5 by default; MATLAB's ``validKernel`` is
         3 x 3, the setting to compare with MATLAB). The footprint
-        is hfilter blurring that support, so its width (RMS per axis)
-        lies between hfilter's sigma (0.9 sigma_px) and
-        sqrt(sigma**2 + r**2), r = (valid_kernel - 1) / 2 (all weight
-        on the corners): 1.20 to 1.56 px for 3 and sigma_px 1.33, up
+        is ``hfilter`` blurring that support, so its width (RMS per axis)
+        lies between ``hfilter``'s sigma (0.9 ``sigma_px``) and
+        ``sqrt(sigma**2 + r**2)``, r = (valid_kernel - 1) / 2 (all weight
+        on the corners): 1.20 to 1.56 px for 3 and ``sigma_px`` 1.33, up
         to 2.33 px for 5. A Gaussian footprint of sigma 1.8 px is matched
         best at 1.56 px with 3 and at 1.74 px with 5.
-        PlanParams.valid_kernel is the same quantity for the plan's
+        ``PlanParams.valid_kernel`` is the same quantity for the plan's
         zones.
+    snr_mode : {'diagonal', 'projected'}
+        Trace noise SD mode in ``activity_noise``: MATLAB's pixel-independent
+        normal matrix (``'diagonal'``), or WLS-projected residuals capturing
+        spatial bilinear and short-lag temporal correlations (``'projected'``).
     """
 
     analyze_hz: float = 200.0
@@ -242,25 +221,25 @@ class SolverParams:
     baseline_mode: str = "fit"
     outside_footprint: float = 0.1
     valid_kernel: int = 5
+    snr_mode: str = "diagonal"
 
     def __post_init__(self) -> None:
-        """Reject values the solver cannot run with.
-
-        Raises
-        ------
-        ValueError
-            If debias_variance, footprint_variance or baseline_mode is not one of its
-            accepted values, if outside_footprint is not in (0, 1), if valid_kernel is
-            not an odd positive integer, if nmf_iter is below 1, if a number is not finite
-            or has the wrong sign, or if the baseline window is not longer than the denoise
-            window.
-        """
+        """Reject values the solver cannot run with."""
         for name in ("debias_variance", "footprint_variance"):
             if getattr(self, name) not in ("fixed", "model"):
-                raise ValueError(f"{name} must be 'fixed' or 'model', not {getattr(self, name)!r}")
+                raise ValueError(
+                    f"{name} must be 'fixed' or 'model', not "
+                    f"{getattr(self, name)!r}"
+                )
+        if self.snr_mode not in ("diagonal", "projected"):
+            raise ValueError(
+                "snr_mode must be 'diagonal' or 'projected', not "
+                f"{self.snr_mode!r}"
+            )
         if self.baseline_mode not in BASELINE_MODES:
             raise ValueError(
-                f"baseline_mode must be one of {BASELINE_MODES}, not {self.baseline_mode!r}"
+                f"baseline_mode must be one of {BASELINE_MODES}, not "
+                f"{self.baseline_mode!r}"
             )
         if not 0 < self.outside_footprint < 1:
             raise ValueError("outside_footprint must lie in (0, 1)")
@@ -268,7 +247,9 @@ class SolverParams:
         if isinstance(vk, bool) or not isinstance(vk, (int, np.integer)):
             raise ValueError(f"valid_kernel must be an integer, not {vk!r}")
         if vk < 1 or vk % 2 == 0:
-            raise ValueError(f"valid_kernel must be odd and positive, not {vk}")
+            raise ValueError(
+                f"valid_kernel must be odd and positive, not {vk}"
+            )
         if self.nmf_iter < 1:
             raise ValueError(f"nmf_iter must be >= 1, not {self.nmf_iter}")
         _check_numbers(self)
@@ -294,12 +275,12 @@ class SolverParams:
 
     @property
     def baseline_window(self) -> float:
-        """baselineWindow_samps (not rounded, as in MATLAB)."""
+        """``baselineWindow_samps`` (not rounded, as in MATLAB)."""
         return self.baseline_window_s * self.analyze_hz
 
     @property
     def denoise_window(self) -> int:
-        """ceil(denoiseWindow_samps), as the solver uses it."""
+        """``ceil(denoiseWindow_samps)``, as the solver uses it."""
         return math.ceil(self.denoise_window_s * self.analyze_hz)
 
     @property
@@ -325,14 +306,16 @@ class SolverParams:
 
     @cached_property
     def bfilter(self) -> np.ndarray:
-        """The three surround filters, (3, size, size).
+        """The three surround filters, ``(3, size, size)``.
 
         A ring (wide minus narrow Gaussian, negative values cut), and the
         ring times a left-right and an up-down gradient.
         """
         r = int(self.sel_radius)
         size = 4 * r + 1
-        ring = np.maximum(0, _impulse_response(r, size) - _impulse_response(r / 2, size))
+        ring = np.maximum(
+            0, _impulse_response(r, size) - _impulse_response(r / 2, size)
+        )
         mask = np.zeros((size, size))
         c = math.ceil(size / 2) - 1
         mask[:, c + 1 :] = 1
@@ -367,10 +350,10 @@ class Subproblem:
         An external baseline of the activity channel in the data's units
         (the F0 network's, mapped by
         :func:`~giant_python.extraction.raster.baseline_map.map_baseline`),
-        for SolverParams.baseline_mode other than 'fit'.
+        for ``SolverParams.baseline_mode`` other than 'fit'.
     f0_frames : ndarray of bool, shape (frames,) or None
         Frames over which the solver averages each pixel's final baseline
-        (SubproblemResult.f0_image; :func:`f0_image_frames`); None: no
+        (``SubproblemResult.f0_image``; :func:`f0_image_frames`); None: no
         F0 image.
     """
 
@@ -387,16 +370,7 @@ class Subproblem:
     _coords: tuple | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        """Check that the arrays fit together.
-
-        Raises
-        ------
-        ValueError
-            If y is not (channels, pixels, frames), if the pixel counts of sel, y and
-            finv disagree, if an index is negative, if sources_rc lies outside the crop or
-            holds two sources at one position, or if the baseline does not match the data's
-            shape or holds NaN or infinite values.
-        """
+        """Check that the arrays fit together."""
         self.sel = np.asarray(self.sel, dtype=bool)
         self.sources_rc = np.asarray(self.sources_rc, dtype=np.int64)
         self.sources_rc = self.sources_rc.reshape(-1, 2)
@@ -405,14 +379,20 @@ class Subproblem:
         n_px = int(self.sel.sum())
         if self.y.shape[1] != n_px or self.finv.shape != self.y.shape[1:]:
             raise ValueError(
-                f"sel has {n_px} pixels; y is {self.y.shape} and finv {self.finv.shape}"
+                f"sel has {n_px} pixels; y is {self.y.shape} and finv "
+                f"{self.finv.shape}"
             )
         for name in ("pixels", "sources"):
             index = getattr(self, name)
             if index is not None and np.asarray(index).min(initial=0) < 0:
                 raise ValueError(f"{name} holds a negative index")
         r, c = self.sources_rc[:, 0], self.sources_rc[:, 1]
-        inside = (r >= 0) & (r < self.sel.shape[0]) & (c >= 0) & (c < self.sel.shape[1])
+        inside = (
+            (r >= 0)
+            & (r < self.sel.shape[0])
+            & (c >= 0)
+            & (c < self.sel.shape[1])
+        )
         if not inside.all():
             raise ValueError("sources_rc lies outside the crop")
         if np.unique(self.sources_rc, axis=0).shape[0] != len(r):
@@ -451,31 +431,18 @@ class Subproblem:
 
 
 def sel_coords(sel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Rows and columns of find(sel): column-major order.
-
-    Returns
-    -------
-    rows : np.ndarray
-        Row index of each selected pixel.
-    cols : np.ndarray
-        Column index of each selected pixel.
-    """
+    """Rows and columns of ``find(sel)``: column-major order."""
     cols, rows = np.nonzero(np.asarray(sel, dtype=bool).T)
     return rows, cols
 
 
 def conv_operator(sel: np.ndarray, filt: np.ndarray) -> sparse.csr_matrix:
-    """convn(map, filt, 'same') on the selected pixels, as a matrix.
+    """``convn(map, filt, 'same')`` on the selected pixels, as a matrix.
 
-    The map is zero outside sel; the result is read at the selected
+    The map is zero outside ``sel``; the result is read at the selected
     pixels. Row p of the (pixels x pixels) matrix holds the filter values
     that pixel p receives from each selected pixel (MATLAB's
-    getSurround).
-
-    Returns
-    -------
-    sparse.csr_matrix
-        The (pixels x pixels) operator.
+    ``getSurround``).
     """
     sel = np.asarray(sel, dtype=bool)
     rows, cols = sel_coords(sel)
@@ -486,13 +453,20 @@ def conv_operator(sel: np.ndarray, filt: np.ndarray) -> sparse.csr_matrix:
     fv = filt[fr, fc]
     src_r = rows[:, None] + (filt.shape[0] // 2 - fr)[None, :]
     src_c = cols[:, None] + (filt.shape[1] // 2 - fc)[None, :]
-    inside = (src_r >= 0) & (src_r < sel.shape[0]) & (src_c >= 0) & (src_c < sel.shape[1])
+    inside = (
+        (src_r >= 0)
+        & (src_r < sel.shape[0])
+        & (src_c >= 0)
+        & (src_c < sel.shape[1])
+    )
     src = np.full(src_r.shape, -1, dtype=np.int64)
     src[inside] = order[src_r[inside], src_c[inside]]
     use = src >= 0
     dst = np.broadcast_to(np.arange(n)[:, None], src.shape)
     wts = np.broadcast_to(fv[None, :], src.shape)
-    return sparse.csr_matrix((wts[use], (dst[use], src[use])), shape=(n, n), dtype=np.float64)
+    return sparse.csr_matrix(
+        (wts[use], (dst[use], src[use])), shape=(n, n), dtype=np.float64
+    )
 
 
 def initial_footprints(
@@ -501,7 +475,7 @@ def initial_footprints(
     sigma_px: float,
     valid_kernel: int = 3,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Build the starting footprints of extractSources.
+    """Starting footprints of ``extractSources``.
 
     Returns
     -------
@@ -509,9 +483,9 @@ def initial_footprints(
         Super-resolved footprints: a plus-shaped 5 pixels at each source,
         sum 1 (over the crop).
     h : ndarray of shape (pixels, sources)
-        hs blurred with a Gaussian of sigma_px (replicate padding).
+        ``hs`` blurred with a Gaussian of ``sigma_px`` (replicate padding).
     valid : ndarray of bool, shape (pixels, sources)
-        The valid_kernel x valid_kernel pixels around each source
+        The ``valid_kernel`` x ``valid_kernel`` pixels around each source
         (MATLAB: 3 x 3), where the footprint fit may put intensity.
     """
     r_v = (int(valid_kernel) - 1) // 2
@@ -537,37 +511,19 @@ def initial_footprints(
 
 
 def _is_empty(ds: h5py.Dataset) -> bool:
-    """Whether a v7.3 dataset holds an empty MATLAB array.
-
-    Returns
-    -------
-    bool
-        True if the dataset is marked MATLAB_empty.
-    """
+    """Whether a v7.3 dataset holds an empty MATLAB array."""
     return "MATLAB_empty" in ds.attrs and bool(ds.attrs["MATLAB_empty"])
 
 
-def _mat_scalar(g: h5py.Group, name: str, default: float | None = None) -> float | None:
-    """Read a numeric scalar field of a MATLAB struct, or default.
-
-    Returns
-    -------
-    float or None
-        The field's first value, or default if the field is missing or empty.
-    """
+def _mat_scalar(g: h5py.Group, name: str, default=None):
+    """A numeric scalar field of a MATLAB struct, or ``default``."""
     if name not in g or _is_empty(g[name]):
         return default
     return float(np.asarray(g[name]).ravel()[0])
 
 
 def _mat_str(g: h5py.Group, name: str, default: str) -> str:
-    """Read a char field of a MATLAB struct, or default.
-
-    Returns
-    -------
-    str
-        The field's characters as a string, or default if the field is missing or empty.
-    """
+    """A char field of a MATLAB struct, or ``default``."""
     if name not in g or _is_empty(g[name]):
         return default
     codes = np.asarray(g[name]).ravel()
@@ -575,54 +531,33 @@ def _mat_str(g: h5py.Group, name: str, default: str) -> str:
 
 
 def _mat_valid_kernel(g: h5py.Group, default: int) -> int:
-    """Read the side of a saved validKernel: a square of trues, odd side.
-
-    Returns
-    -------
-    int
-        The side length of the saved kernel, or default if there is none.
-
-    Raises
-    ------
-    ValueError
-        If the saved validKernel is not a square of ones.
-    """
+    """The side of a saved ``validKernel``: a square of trues, odd side."""
     if "validKernel" not in g or _is_empty(g["validKernel"]):
         return default
     k = np.asarray(g["validKernel"])
     ones = k == 1  # not astype(bool): 2, -1 or NaN are not ones
     if k.ndim != 2 or k.shape[0] != k.shape[1] or not ones.all():
         raise ValueError(
-            f"validKernel must be a square of ones; it is {k.shape} with {int(ones.sum())} ones"
+            f"validKernel must be a square of ones; it is {k.shape} with "
+            f"{int(ones.sum())} ones"
         )
     return int(k.shape[0])
 
 
 def params_from_matlab(g: h5py.Group) -> SolverParams:
-    """Read the solver's parameters from a saved MATLAB params struct.
+    """The solver's parameters from a saved MATLAB ``params`` struct.
 
     The filters and kernels are derived again from the scalar parameters;
     a warning is given if they differ from the saved ones.
-    footprint_variance is not a MATLAB parameter: it is read from a
-    footprintVariance field if the struct has one, and is
+    ``footprint_variance`` is not a MATLAB parameter: it is read from a
+    ``footprintVariance`` field if the struct has one, and is
     :class:`SolverParams`'s default ('fixed') otherwise. For MATLAB's loss
-    use dataclasses.replace(params, footprint_variance='model').
-
-    Returns
-    -------
-    SolverParams
-        The parameters read from the struct, with defaults for missing fields.
+    use ``dataclasses.replace(params, footprint_variance='model')``.
     """
     d = SolverParams()
 
-    def num(name: str, default: float | None) -> float | None:
-        """Read a scalar field, or the default.
-
-        Returns
-        -------
-        float or None
-            The field's value, or default if the field is missing or empty.
-        """
+    def num(name, default):
+        """A scalar field, or the default."""
         return _mat_scalar(g, name, default)
 
     p = SolverParams(
@@ -639,7 +574,9 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         nmf_iter=int(num("nmfIter", d.nmf_iter)),
         photon_scale=num("photonScale", None),
         debias_variance=_mat_str(g, "debiasVariance", "fixed").lower(),
-        footprint_variance=_mat_str(g, "footprintVariance", d.footprint_variance).lower(),
+        footprint_variance=_mat_str(
+            g, "footprintVariance", d.footprint_variance
+        ).lower(),
         baseline_knot_factor=num("baselineKnotFactor", 0.5),
         baseline_penalty=num("baselinePenalty", 30.0),
         tau_full=num("tau_full", None),
@@ -659,7 +596,9 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         if name == "Bfilter":
             saved = saved.transpose(2, 0, 1)
         saved = saved.reshape(ours.shape) if saved.size == ours.size else saved
-        if saved.shape != ours.shape or not np.allclose(saved, ours, rtol=1e-9, atol=1e-12):
+        if saved.shape != ours.shape or not np.allclose(
+            saved, ours, rtol=1e-9, atol=1e-12
+        ):
             warnings.warn(
                 f"saved params.{name} differs from the one derived from "
                 "the scalar parameters; the derived one is used",
@@ -668,19 +607,8 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
     return p
 
 
-def _trial_pixel_index(trial_file: Path, row0: int, col0: int, sel: np.ndarray) -> np.ndarray:
-    """Find the indices of a crop's pixels in the trial's selected-pixel list.
-
-    Returns
-    -------
-    np.ndarray
-        For each of the crop's selected pixels, its index in the trial's selected-pixel list.
-
-    Raises
-    ------
-    ValueError
-        If the trial file does not select every pixel of the subproblem.
-    """
+def _trial_pixel_index(trial_file: Path, row0, col0, sel) -> np.ndarray:
+    """Indices of a crop's pixels in the trial's selected-pixel list."""
     with h5py.File(trial_file, "r") as f:
         full = np.asarray(f["selPix"], dtype=bool).T
     index = np.full(full.shape, -1, dtype=np.int64)
@@ -697,22 +625,15 @@ def _trial_pixel_index(trial_file: Path, row0: int, col0: int, sel: np.ndarray) 
 
 
 def load_matlab_subproblem(
-    path: str | Path, dtype: npt.DTypeLike = np.float64
+    path, dtype=np.float64
 ) -> tuple[Subproblem, SolverParams]:
-    """One of MATLAB's saved subproblems (sub_###.mat) and its params.
+    """One of MATLAB's saved subproblems (``sub_###.mat``) and its params.
 
-    extractTrial saves them with params.saveSubproblemsDir set:
-    Y_p (already divided by photonScale), F_inv_p,
-    sources_p, selPix_p, params, and the crop's place in the
+    ``extractTrial`` saves them with ``params.saveSubproblemsDir`` set:
+    ``Y_p`` (already divided by ``photonScale``), ``F_inv_p``,
+    ``sources_p``, ``selPix_p``, ``params``, and the crop's place in the
     trial's map. The pixels' indices in the trial's selected-pixel list
-    come from trial.mat beside the file, when it is there.
-
-    Returns
-    -------
-    sub : Subproblem
-        The saved subproblem.
-    params : SolverParams
-        The solver parameters saved with it.
+    come from ``trial.mat`` beside the file, when it is there.
     """
     path = Path(path)
     with h5py.File(path, "r") as f:

@@ -7,29 +7,22 @@ settings hashes, skipping, shards, assembly, summaries) is tested with the
 real plan stage, solver, kinetics test and writers.
 """
 
-from collections.abc import Callable, Sequence
-from concurrent.futures import Future
+import os
 from pathlib import Path
-from typing import Any
 
 import h5py
 import numpy as np
 import pytest
-import torch
-from numpy.typing import ArrayLike, DTypeLike
 
 from giant_python.cli import build_parser, main
 from giant_python.cli_silo import params_from_args, parse_numbers
 from giant_python.extraction.raster import trial as trial_mod
 from giant_python.extraction.raster import trial_data as trial_data_mod
-from giant_python.extraction.raster.localization import (
-    RasterLocalization,
-    RasterLocalizationParams,
-)
+from giant_python.extraction.raster.localization import RasterLocalization
 from giant_python.extraction.raster.plan import read_plan
 from giant_python.extraction.raster.results import read_results
 from giant_python.extraction.raster.trial import RegisteredTrial
-from giant_python.extraction.raster.trial_data import TrialAlignment, TrialData, TrialLoadParams
+from giant_python.extraction.raster.trial_data import TrialData
 from giant_python.io.hdf5 import load_struct_h5, save_struct_h5
 from giant_python.models.params import SiloExecution, SiloParams
 from giant_python.pipeline import silo, silo_collect, silo_solve
@@ -42,44 +35,27 @@ FRAMES = {0: 260, 1: 240, 2: 60}  # trial 3 is too short to extract
 SHIFTS = {0: (0, 0), 1: (1, -1), 2: (0, 1)}
 
 
-def _blobs(
-    amplitude: Sequence[float], sigma: float = 1.3, shift: tuple[int, int] = (0, 0)
-) -> np.ndarray:
-    """Gaussian blobs at the sources (moved into a trial's frame).
-
-    Returns
-    -------
-    np.ndarray
-        The (H, W) image of the blobs, with the given amplitude at each source.
-    """
+def _blobs(amplitude, sigma=1.3, shift=(0, 0)):
+    """Gaussian blobs at the sources (moved into a trial's frame)."""
     r, c = np.mgrid[:H, :W]
     img = np.zeros((H, W))
     for (sr, sc), a in zip(SOURCES, amplitude):
-        img += a * np.exp(-((r - sr - shift[0]) ** 2 + (c - sc - shift[1]) ** 2) / (2 * sigma**2))
+        img += a * np.exp(
+            -((r - sr - shift[0]) ** 2 + (c - sc - shift[1]) ** 2)
+            / (2 * sigma**2)
+        )
     return img
 
 
-def fake_localize(
-    moco_dir: str | Path,
-    fn: str,
-    num_channels: int,
-    params: RasterLocalizationParams | None = None,
-    **kw: object,
-) -> tuple[RasterLocalization, RegisteredTrial]:
-    """Images of a localized trial (instead of reading its movie).
-
-    Returns
-    -------
-    loc : RasterLocalization
-        The trial's localization, with its activity image.
-    reg : RegisteredTrial
-        The trial's registered mean image (and half images when half_ims is passed).
-    """
+def fake_localize(moco_dir, fn, num_channels, params=None, **kw):
+    """Images of a localized trial (instead of reading its movie)."""
     t = int(fn.split("T")[1][0]) - 1
     rng = np.random.default_rng(t)
     shift = SHIFTS[t]
     act = _blobs([30, 25, 40, 20], shift=shift) + rng.random((H, W))
-    mean = np.stack([_blobs([5, 5, 5, 5], 3, shift) + 10, np.full((H, W), 4.0)], 2)
+    mean = np.stack(
+        [_blobs([5, 5, 5, 5], 3, shift) + 10, np.full((H, W), 4.0)], 2
+    )
     loc = RasterLocalization(
         act_im=act,
         summary=act,
@@ -102,26 +78,20 @@ def fake_localize(
 
 
 def fake_load(
-    dat_path: str | Path,
-    first_line: float,
-    last_line: float,
-    alignment: TrialAlignment | str | Path,
-    sel_pix: np.ndarray,
-    warp: Callable,
-    discard_frames: ArrayLike,
-    mean_image: np.ndarray,
-    roi_masks: Sequence[np.ndarray] = (),
-    params: TrialLoadParams | None = None,
-    device: str | torch.device = "cpu",
-    dtype: DTypeLike = np.float32,
-) -> TrialData:
-    """Make a trial at the selected pixels: baseline plus sources with events.
-
-    Returns
-    -------
-    TrialData
-        The trial's data at the selected pixels.
-    """
+    dat_path,
+    first_line,
+    last_line,
+    alignment,
+    sel_pix,
+    warp,
+    discard_frames,
+    mean_image,
+    roi_masks=(),
+    params=None,
+    device="cpu",
+    dtype=np.float32,
+):
+    """A trial at the selected pixels: baseline plus sources with events."""
     name = Path(dat_path).name
     t = int(name.split("TRIAL")[1][:6]) - 1
     d = int(name.split("DMD")[1][0]) - 1
@@ -153,13 +123,7 @@ def fake_load(
 
 
 def make_session(root: Path) -> Path:
-    """Trial table, alignment files and empty movies and raw files.
-
-    Returns
-    -------
-    Path
-        The trial table file of the session.
-    """
+    """Trial table, alignment files and empty movies and raw files."""
     moco, raw = root / "motion_correction", root / "raw"
     moco.mkdir(parents=True)
     raw.mkdir()
@@ -212,7 +176,7 @@ def make_session(root: Path) -> Path:
 
 
 @pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> None:
+def fake(monkeypatch):
     """Synthetic localization and loading, in this process."""
     monkeypatch.setattr(trial_mod, "localize_trial", fake_localize)
     monkeypatch.setattr(trial_data_mod, "load_trial", fake_load)
@@ -223,64 +187,39 @@ PARAMS = SiloParams(min_kinetic_score=0.0)
 
 
 def seeds_file(root: Path) -> Path:
-    """Write the sources as seeds of both paths (zero-based).
-
-    The plan's own seeding is tested with the plan stage.
-
-    Returns
-    -------
-    Path
-        The seeds file.
-    """
+    """The sources as seeds of both paths (zero-based); the plan's own
+    seeding is tested with the plan stage."""
     from giant_python.extraction.raster.stage_files import write_seeds
 
-    seeds = np.column_stack([
-        np.full(len(SOURCES), 10.0),
-        SOURCES,
-        np.full(len(SOURCES), 1.3),
-    ]).astype(float)
+    seeds = np.column_stack(
+        [np.full(len(SOURCES), 10.0), SOURCES, np.full(len(SOURCES), 1.3)]
+    ).astype(float)
     path = root / "seeds.h5"
     write_seeds(path, {1: seeds, 2: seeds}, index_base=0)
     return path
 
 
-def _seeds(session: SiloSession, root: Path) -> list:
-    """Read the seeds of :func:`seeds_file` per path.
-
-    Returns
-    -------
-    list
-        The seeds of each path.
-    """
+def _seeds(session, root):
+    """The seeds of :func:`seeds_file` per path."""
     from giant_python.extraction.raster.stage_files import read_seeds
 
     return read_seeds(seeds_file(root), session.n_paths)
 
 
-def _data(path: Path) -> dict:
-    """Read the solved arrays of a results file, by subproblem.
-
-    Returns
-    -------
-    dict
-        For each subproblem index, its footprints, events, ls, f0, snr
-        and f0_image arrays.
-    """
+def _data(path):
+    """The solved arrays of a results file, by subproblem."""
     r = read_results(path)
     return {
-        k: {n: getattr(v[2], n) for n in ("footprints", "events", "ls", "f0", "snr", "f0_image")}
+        k: {
+            n: getattr(v[2], n)
+            for n in ("footprints", "events", "ls", "f0", "snr", "f0_image")
+        }
         for k, v in r.results.items()
     }
 
 
-def _all_results(session: SiloSession) -> dict:
-    """Every subproblem's arrays, keyed by (path, trial, subproblem).
-
-    Returns
-    -------
-    dict
-        The arrays of each subproblem, as from :func:`_data`.
-    """
+def _all_results(session):
+    """Every subproblem's arrays, keyed by (path, trial, subproblem)."""
     out = {}
     for f in sorted(session.results_dir.glob("*.h5")):
         r = read_results(f)
@@ -289,20 +228,14 @@ def _all_results(session: SiloSession) -> dict:
     return out
 
 
-def _summary(path: Path) -> dict:
-    """Read a summary file's datasets (params' times left out).
-
-    Returns
-    -------
-    dict
-        The file's contents without its params entry.
-    """
+def _summary(path):
+    """A summary file's datasets (params' times left out)."""
     s = load_struct_h5(path)
     s.pop("params", None)
     return s
 
 
-def _equal(a: dict, b: dict) -> None:
+def _equal(a, b):
     """Nested dicts of arrays are equal (NaN equal)."""
     assert a.keys() == b.keys()
     for k in a:
@@ -312,11 +245,9 @@ def _equal(a: dict, b: dict) -> None:
             np.testing.assert_array_equal(a[k], b[k])
 
 
-def test_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:
-    """The streaming driver, one job and three jobs give the same results and summaries.
-
-    Reruns keep finished units.
-    """
+def test_streamed_and_staged_runs_agree(tmp_path, fake):
+    """The streaming driver, one job and three jobs give the same results
+    and summaries; reruns keep finished units."""
     table = make_session(tmp_path / "streamed")
     seeds = seeds_file(tmp_path)
     report = silo.run_silo(table, PARAMS, EX, seeds_file=seeds)
@@ -329,7 +260,9 @@ def test_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:
     assert len(report["localize_trials"]) == N_PATHS * N_TRIALS
     assert all(r["seconds"] > 0 for r in report["localize_trials"])
     loaded = [r for r in report["trials"] if "load" in r]
-    assert loaded and all(0 <= r["submitted"] <= r["solved"] <= report["total"] for r in loaded)
+    assert loaded and all(
+        0 <= r["submitted"] <= r["solved"] <= report["total"] for r in loaded
+    )
     streamed = _all_results(s1)
     # every subproblem has its F0 image, and the summaries the trials' F0
     # images on the selected pixels of the extracted trials (not trial 3)
@@ -337,7 +270,9 @@ def test_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:
     per = load_struct_h5(s1.out_dir / "per_trial_summary.h5")
     plan = read_plan(s1.plan_file(0))
     f0 = np.asarray(per["Path1"]["visualizations"]["per_trial_F0_im"])
-    assert f0.shape == np.shape(per["Path1"]["visualizations"]["per_trial_mean_im"])
+    assert f0.shape == np.shape(
+        per["Path1"]["visualizations"]["per_trial_mean_im"]
+    )
     act = f0[:, 0, 0]  # trials, rows, cols (activity channel 1)
     for t in range(N_TRIALS):
         if t == 2:
@@ -383,17 +318,18 @@ def test_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:
             _summary(s2.out_dir / "per_trial_summary.h5"),
             _summary(s1.out_dir / "per_trial_summary.h5"),
         )
-    many = list((tmp_path / "staged3" / "source_extraction" / "silo" / "results").glob("*_s*.h5"))
+    many = list(
+        (tmp_path / "staged3" / "source_extraction" / "silo" / "results").glob(
+            "*_s*.h5"
+        )
+    )
     assert many, "three jobs split a container into ranges"
 
 
-def test_valid_kernel_through_the_run(tmp_path: Path, fake: None) -> None:
-    """One footprint support for the whole run.
-
-    Streamed and staged runs at 5 agree, differ from 3, and record it; a
-    changed support redoes the plan; the stages after the plan refuse files
-    made with another one.
-    """
+def test_valid_kernel_through_the_run(tmp_path, fake):
+    """One footprint support for the whole run: streamed and staged runs
+    at 5 agree, differ from 3, and record it; a changed support redoes the
+    plan; the stages after the plan refuse files made with another one."""
     import json
     from dataclasses import replace
 
@@ -443,10 +379,13 @@ def test_valid_kernel_through_the_run(tmp_path: Path, fake: None) -> None:
     silo_solve.solve_containers(s, p3, EX)
     three = _all_results(s)
     assert three.keys() == staged.keys()
-    assert any(not np.array_equal(three[k]["footprints"], staged[k]["footprints"]) for k in staged)
+    assert any(
+        not np.array_equal(three[k]["footprints"], staged[k]["footprints"])
+        for k in staged
+    )
 
 
-def test_settings_change_redoes_units(tmp_path: Path, fake: None) -> None:
+def test_settings_change_redoes_units(tmp_path, fake):
     """A changed solver setting redoes the solve stage only."""
     s = SiloSession.open(make_session(tmp_path))
     silo.localize(s, PARAMS, EX)
@@ -463,14 +402,10 @@ def test_settings_change_redoes_units(tmp_path: Path, fake: None) -> None:
     assert all(v is not None for v in done.values())
 
 
-def test_inputs_and_stale_results(
-    tmp_path: Path, fake: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A changed raw file redoes prepare.
-
-    Collect uses only results of the current plan and solve settings; a trial
-    found without data loses its earlier container and results.
-    """
+def test_inputs_and_stale_results(tmp_path, fake, monkeypatch):
+    """A changed raw file redoes prepare; collect uses only results of the
+    current plan and solve settings; a trial found without data loses its
+    earlier container and results."""
     import os
 
     from giant_python.pipeline.silo_session import NO_DATA
@@ -500,25 +435,16 @@ def test_inputs_and_stale_results(
             silo_collect.collect(s, third, EX)
 
     # the trial has no data any more: its container and results go
-    def no_data(dat_path: str | Path, *args: Any, **kw: Any) -> TrialData:  # noqa: ANN401
-        """Path 1, trial 1 has no data now.
-
-        Returns
-        -------
-        TrialData
-            The trial from :func:`fake_load` for every other trial.
-
-        Raises
-        ------
-        ValueError
-            If `dat_path` is path 1, trial 1's raw file.
-        """
+    def no_data(dat_path, *args, **kw):
+        """Path 1, trial 1 has no data now."""
         if "DMD1-TRIAL000001" in str(dat_path):
             raise ValueError(NO_DATA)
         return fake_load(dat_path, *args, **kw)
 
     monkeypatch.setattr(trial_data_mod, "load_trial", no_data)
-    ex = SiloExecution(workers=1, solver_workers=1, solver_threads=1, overwrite=True)
+    ex = SiloExecution(
+        workers=1, solver_workers=1, solver_threads=1, overwrite=True
+    )
     silo.prepare(s, other, ex, units=[(0, 0)])
     assert s.skip_file(0, 0).exists()
     assert not s.container_file(0, 0).exists()
@@ -537,11 +463,9 @@ def test_inputs_and_stale_results(
             silo_collect.collect(s, other, EX)
 
 
-def test_collect_and_dispatch_without_raw_data(tmp_path: Path, fake: None) -> None:
-    """Dispatch and collect need neither the raw data nor the movies.
-
-    A short trial is one item of no work.
-    """
+def test_collect_and_dispatch_without_raw_data(tmp_path, fake):
+    """Dispatch and collect need neither the raw data nor the movies; a
+    short trial is one item of no work."""
     import json
     import shutil
 
@@ -557,7 +481,11 @@ def test_collect_and_dispatch_without_raw_data(tmp_path: Path, fake: None) -> No
         SiloSession.open(table)
     c = SiloSession.open(table, inputs="collect")
     jobs = silo_solve.dispatch(c, PARAMS, 3, EX)
-    items = [it for j in jobs for it in json.loads(j.read_text(encoding="utf-8"))["items"]]
+    items = [
+        it
+        for j in jobs
+        for it in json.loads(j.read_text(encoding="utf-8"))["items"]
+    ]
     short = [it for it in items if it["container"] == "path1_trial0003.h5"]
     assert len(short) == 1 and short[0]["work"] == 0
     for job in jobs:
@@ -568,11 +496,9 @@ def test_collect_and_dispatch_without_raw_data(tmp_path: Path, fake: None) -> No
     assert frames.tolist() == [FRAMES[0], FRAMES[1], FRAMES[2]]
 
 
-def test_localize_fits_missing_peaks(tmp_path: Path, fake: None) -> None:
-    """Localization files without their peaks get them from silo-localize.
-
-    Such files come from a streaming run stopped before its background fits.
-    """
+def test_localize_fits_missing_peaks(tmp_path, fake):
+    """Localization files without their peaks (a streaming run stopped
+    before its background fits) get them from silo-localize."""
     from giant_python.extraction.raster.stage_files import localization_attrs
 
     s = SiloSession.open(make_session(tmp_path))
@@ -587,7 +513,7 @@ def test_localize_fits_missing_peaks(tmp_path: Path, fake: None) -> None:
     assert silo.localize(s, PARAMS, EX) == []
 
 
-def test_job_needs_its_container(tmp_path: Path, fake: None) -> None:
+def test_job_needs_its_container(tmp_path, fake):
     """A job refuses a container other than the one it was made for."""
     s = SiloSession.open(make_session(tmp_path))
     silo.localize(s, PARAMS, EX)
@@ -600,12 +526,10 @@ def test_job_needs_its_container(tmp_path: Path, fake: None) -> None:
         silo_solve.solve_job(job, execution=EX)
 
 
-def test_job_without_valid_kernel_is_matlabs(tmp_path: Path, fake: None) -> None:
-    """A job file written before valid_kernel existed solves at MATLAB's 3 x 3.
-
-    Its params lack the field; its containers are solved at MATLAB's 3 x 3,
-    which they were prepared for, not at today's default.
-    """
+def test_job_without_valid_kernel_is_matlabs(tmp_path, fake):
+    """A job file written before valid_kernel existed (its params lack the
+    field) solves its containers at MATLAB's 3 x 3, which they were
+    prepared for, not at today's default."""
     import json
     from dataclasses import replace
 
@@ -624,28 +548,13 @@ def test_job_without_valid_kernel_is_matlabs(tmp_path: Path, fake: None) -> None
     assert results.results
 
 
-def test_trial_without_data_is_skipped(
-    tmp_path: Path, fake: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A trial whose selected pixels have no sample is marked and left out of the summaries.
-
-    Streamed and staged alike.
-    """
+def test_trial_without_data_is_skipped(tmp_path, fake, monkeypatch):
+    """A trial whose selected pixels have no sample is marked and left out
+    of the summaries, streamed and staged alike."""
     from giant_python.pipeline.silo_session import NO_DATA
 
-    def no_data(dat_path: str | Path, *args: Any, **kw: Any) -> TrialData:  # noqa: ANN401
-        """Path 2, trial 2 has no data.
-
-        Returns
-        -------
-        TrialData
-            The trial from :func:`fake_load` for every other trial.
-
-        Raises
-        ------
-        ValueError
-            If `dat_path` is path 2, trial 2's raw file.
-        """
+    def no_data(dat_path, *args, **kw):
+        """Path 2, trial 2 has no data."""
         if "DMD2-TRIAL000002" in str(dat_path):
             raise ValueError(NO_DATA)
         return fake_load(dat_path, *args, **kw)
@@ -672,8 +581,9 @@ def test_trial_without_data_is_skipped(
         assert silo.prepare(s, PARAMS, EX, units=[(1, 1)]) == []
 
 
-def test_seeds_file_replaces_seeding(tmp_path: Path, fake: None) -> None:
-    """Seeds from a file (one-based, MATLAB's thetaf) give the plan's sources."""
+def test_seeds_file_replaces_seeding(tmp_path, fake):
+    """Seeds from a file (one-based, MATLAB's thetaf) give the plan's
+    sources."""
     from giant_python.extraction.raster.plan import read_plan
     from giant_python.extraction.raster.stage_files import (
         read_seeds,
@@ -693,26 +603,28 @@ def test_seeds_file_replaces_seeding(tmp_path: Path, fake: None) -> None:
     np.testing.assert_array_equal(p.source_cols, [7, 20])
 
 
-def test_cli(tmp_path: Path, fake: None, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli(tmp_path, fake, capsys):
     """The commands parse their options and run the stages."""
     assert parse_numbers("1,3-4") == [1, 3, 4]
     assert parse_numbers(None) is None
     with pytest.raises(ValueError):
         parse_numbers("0")
     (tmp_path / "p.json").write_text('{"lam": 0.5}')
-    args = build_parser().parse_args([
-        "silo",
-        "t.h5",
-        "--params",
-        str(tmp_path / "p.json"),
-        "--set",
-        "nmf_iter=3",
-        "--set",
-        "footprint_variance=fixed",
-        "--peak-th",
-        "4",
-        "--no-trial-peaks",
-    ])
+    args = build_parser().parse_args(
+        [
+            "silo",
+            "t.h5",
+            "--params",
+            str(tmp_path / "p.json"),
+            "--set",
+            "nmf_iter=3",
+            "--set",
+            "footprint_variance=fixed",
+            "--peak-th",
+            "4",
+            "--no-trial-peaks",
+        ]
+    )
     p = params_from_args(args)
     assert p.valid_kernel == 5  # the default
     for cmd in ("silo", "silo-plan", "silo-prepare", "silo-collect"):
@@ -730,7 +642,9 @@ def test_cli(tmp_path: Path, fake: None, capsys: pytest.CaptureFixture[str]) -> 
     )
     assert p.trial_peaks is False
     with pytest.raises(ValueError):
-        params_from_args(build_parser().parse_args(["silo", "t", "--set", "x=1"]))
+        params_from_args(
+            build_parser().parse_args(["silo", "t", "--set", "x=1"])
+        )
     table = make_session(tmp_path / "s")
     opts = ["--workers", "1", "--set", "min_kinetic_score=0"]
     assert main(["silo-localize", str(table), "--paths", "1", *opts]) == 0
@@ -739,42 +653,41 @@ def test_cli(tmp_path: Path, fake: None, capsys: pytest.CaptureFixture[str]) -> 
     assert main(["silo-plan", str(table), "--seeds", seeds, *opts]) == 0
     assert main(["silo-prepare", str(table), "--trials", "1-3", *opts]) == 0
     assert (
-        main([
-            "silo-dispatch",
-            str(table),
-            "--machines",
-            "2",
-            "--solver-workers",
-            "1",
-            *opts,
-        ])
+        main(
+            [
+                "silo-dispatch",
+                str(table),
+                "--machines",
+                "2",
+                "--solver-workers",
+                "1",
+                *opts,
+            ]
+        )
         == 0
     )
-    jobs = sorted((tmp_path / "s" / "source_extraction" / "silo" / "jobs").glob("*.json"))
+    jobs = sorted(
+        (tmp_path / "s" / "source_extraction" / "silo" / "jobs").glob("*.json")
+    )
     for job in jobs:
         assert main(["silo-solve", str(job), "--solver-workers", "1"]) == 0
     assert main(["silo-collect", str(table), *opts]) == 0
-    assert (tmp_path / "s" / "source_extraction" / "experiment_summary.h5").exists()
+    assert (
+        tmp_path / "s" / "source_extraction" / "experiment_summary.h5"
+    ).exists()
     capsys.readouterr()
 
 
 class _FakePool:
     """A pool whose tasks finish at a set time on a controlled clock."""
 
-    def __init__(self, now: list[float], finish_at: list[float | None]) -> None:
+    def __init__(self, now, finish_at):
         """Take the clock and each task's finish time."""
         self.now, self.finish_at, self.futures = now, list(finish_at), []
 
-    def submit(self, *args: object, **kwargs: object) -> Future[None]:
-        """Return a future.
-
-        It is finished at once (before the next submit) when its time is None.
-
-        Returns
-        -------
-        Future[None]
-            The future of the submitted task.
-        """
+    def submit(self, *args, **kwargs):
+        """A future; finished at once (before the next submit) when its
+        time is None."""
         import concurrent.futures as cf
 
         f = cf.Future()
@@ -785,24 +698,26 @@ class _FakePool:
         return f
 
 
-def test_solve_span_is_the_last_subproblem_solved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A trial's solve span ends when its last subproblem is done.
-
-    A subproblem solved while the rest are still submitted keeps its own
+def test_solve_span_is_the_last_subproblem_solved(monkeypatch):
+    """A trial's solve span ends when its last subproblem is done: a
+    subproblem solved while the rest are still submitted keeps its own
     time, a trial collected later still ends then, and a trial solved here
-    ends when that solve returns. Controlled clock, set completion order.
-    """
+    ends when that solve returns. Controlled clock, set completion order."""
     import types
 
     from giant_python.extraction.raster import solver as solver_mod
 
     now = [0.0]
-    monkeypatch.setattr(silo, "time", types.SimpleNamespace(perf_counter=lambda: now[0]))
+    monkeypatch.setattr(
+        silo, "time", types.SimpleNamespace(perf_counter=lambda: now[0])
+    )
     sub = types.SimpleNamespace(n_pixels=1, n_frames=1, n_sources=1)
     # the first task is done before the second is submitted
     pool = _FakePool(now, [None, 0.2])
     done = silo._Done()
-    futures, _ = silo._submit([sub, sub], None, EX.solver_options(), pool, done)
+    futures, _ = silo._submit(
+        [sub, sub], None, EX.solver_options(), pool, done
+    )
     assert done.times == [0.01]
     now[0] = 0.2
     pool.futures[1].set_result(None)  # the last subproblem
@@ -823,11 +738,9 @@ def test_solve_span_is_the_last_subproblem_solved(monkeypatch: pytest.MonkeyPatc
     assert silo._solve_span(q, 0.0) == (0.7, 0.9)
 
 
-def test_pool_workers_are_spawned_with_their_thread_counts() -> None:
-    """Pool workers start a fresh interpreter (not a fork of this one).
-
-    So the thread variables are set before numpy loads its BLAS.
-    """
+def test_pool_workers_are_spawned_with_their_thread_counts():
+    """Pool workers start a fresh interpreter (not a fork of this one), so
+    the thread variables are set before numpy loads its BLAS."""
     import os
 
     from giant_python.pipeline.silo_session import make_pool
@@ -840,3 +753,412 @@ def test_pool_workers_are_spawned_with_their_thread_counts() -> None:
             "OPENBLAS_NUM_THREADS",
         ):
             assert pool.submit(os.getenv, name).result() == "2"
+
+
+def test_plan_pool_workers_let_idle_blas_threads_sleep():
+    """A pool made with blas_idle sets OpenBLAS's thread timeout in its
+    workers (not in this process, nor in other pools)."""
+    import os
+
+    from giant_python.pipeline.silo_session import BLAS_IDLE, make_pool
+
+    before = os.environ.get(BLAS_IDLE[0])
+    with make_pool(1, 2, blas_idle=True) as pool:
+        assert pool.submit(os.getenv, BLAS_IDLE[0]).result() == BLAS_IDLE[1]
+    assert os.environ.get(BLAS_IDLE[0]) == before
+    with make_pool(1, 2) as pool:
+        assert pool.submit(os.getenv, BLAS_IDLE[0]).result() == before
+
+
+def test_pool_workers_report_their_blas_threads(monkeypatch):
+    """Every worker of a pool from make_pool starts under its thread
+    variables, with its BLAS at that many threads, and with blas_idle
+    OpenBLAS's idle timeout; this process's environment is as before,
+    whether the timeout was set or not (starts 3 + 3 processes)."""
+    import os
+
+    from giant_python.parallel import THREAD_VARS
+    from giant_python.pipeline import silo_session
+
+    reports = []
+    real = silo_session.spawn_pool
+
+    def spawn(*args, **kw):
+        """spawn_pool, its workers' reports kept."""
+        pool, started = real(*args, **kw)
+        reports.append(started)
+        return pool, started
+
+    monkeypatch.setattr(silo_session, "spawn_pool", spawn)
+    name, value = silo_session.BLAS_IDLE
+    for before in ("28", None):
+        if before is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, before)
+        with silo_session.make_pool(3, 2, blas_idle=True):
+            pass
+        started = reports[-1]
+        assert len({w["pid"] for w in started}) == 3
+        for w in started:
+            assert w["env"][name] == value
+            assert all(w["env"][k] == "2" for k in THREAD_VARS)
+            if w["blas"] is not None:
+                assert set(w["blas"].values()) == {2}
+        assert os.environ.get(name) == before
+
+
+def _env_report(name):
+    """This worker's value of the variable ``name``."""
+    import os
+
+    return os.environ.get(name)
+
+
+def _failing_init():
+    """A worker initializer that fails."""
+    raise RuntimeError("no start")
+
+
+def test_pools_started_at_once_restore_the_environment():
+    """Two pools started from two threads at once each start with their
+    own value of a variable, and leave it unset here (starts 2 x 2
+    processes)."""
+    import os
+    import threading
+
+    from giant_python.parallel import spawn_pool
+
+    name = "GIANT_TEST_POOL_VAR"
+    assert name not in os.environ
+    out = {}
+
+    def start(value):
+        """Start a pool and ask its workers for the variable."""
+        pool, started = spawn_pool(2, {name: value})
+        with pool:
+            out[value] = [w["env"][name] for w in started] + [
+                pool.submit(_env_report, name).result() for _ in range(4)
+            ]
+
+    threads = [threading.Thread(target=start, args=(v,)) for v in "ab"]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert out == {"a": ["a"] * 6, "b": ["b"] * 6}
+    assert name not in os.environ
+
+
+def _all_ended(procs, seconds: float = 30.0) -> bool:
+    """Whether the processes end within ``seconds`` (a stopped pool's
+    workers end by themselves)."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not any(p.is_alive() for p in procs):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _slow_init():
+    """A worker initializer that takes far longer than the pool is given
+    (and than the test waits for the workers to end)."""
+    import time
+
+    time.sleep(600.0)
+
+
+@pytest.mark.parametrize(
+    "failure", ["initializer", "interrupt", "late", "manager"]
+)
+def test_failed_pool_start_leaves_no_process(monkeypatch, failure):
+    """A pool whose start fails (a worker's initializer raises), is
+    interrupted, takes longer than it is given (its workers still in their
+    initializer) or cannot start the thread that manages it leaves no
+    worker process behind, raises the first error and leaves the
+    environment as it was (starts 3 processes; 1 for the thread)."""
+    import concurrent.futures as cf
+    import os
+
+    from giant_python import parallel
+
+    name = "GIANT_TEST_POOL_VAR"
+    procs = []
+    real_wait = cf.wait
+
+    def wait(futures, *args, **kw):
+        """wait; the pool's workers kept (and the start interrupted)."""
+        if failure == "interrupt":
+            real_wait(futures, timeout=60)
+        procs.extend(mp.active_children())
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+        return real_wait(futures, *args, **kw)
+
+    import multiprocessing as mp
+
+    def no_thread(self):
+        """The pool's managing thread cannot start (its first worker
+        process has been launched by then)."""
+        procs.extend(mp.active_children())
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(cf, "wait", wait)
+    if failure == "manager":
+        import concurrent.futures.process as cfp
+
+        monkeypatch.setattr(cfp._ExecutorManagerThread, "start", no_thread)
+    init = {"initializer": _failing_init, "late": _slow_init}.get(failure)
+    if failure == "late":
+        monkeypatch.setattr(parallel, "START_TIMEOUT", 0.2)
+    want = {
+        "initializer": Exception,
+        "interrupt": KeyboardInterrupt,
+        "late": RuntimeError,
+        "manager": RuntimeError,
+    }[failure]
+    with pytest.raises(want) as err:
+        parallel.spawn_pool(3, {name: "x"}, init)
+    if failure == "late":
+        assert "had not started" in str(err.value) or "did not all" in str(
+            err.value
+        )
+    if failure == "manager":
+        assert "can't start new thread" in str(err.value)
+    assert procs or failure == "initializer"
+    assert _all_ended(procs + mp.active_children())
+    assert name not in os.environ
+
+
+def _first_only_init(lock, how):
+    """A worker initializer that only the first worker passes (``wait``)
+    or stays in, deaf to SIGTERM (``deaf``); the others fail once the
+    first has had time to get there: they raise (``wait``) or end
+    abruptly (``deaf``)."""
+    import os
+    import signal
+    import time
+
+    if lock.acquire(block=False):
+        if how == "deaf":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(600.0)
+        return
+    time.sleep(1.5)
+    if how == "deaf":
+        os._exit(1)
+    raise RuntimeError("this worker's initializer fails")
+
+
+@pytest.mark.parametrize("how", ["wait", "deaf"])
+def test_failed_start_with_a_worker_still_there_ends(monkeypatch, how):
+    """One worker waits at the start barrier while another's initializer
+    fails, or stays in its initializer, ignoring SIGTERM, while another
+    ends abruptly: the start raises within its time (it waits neither for
+    the worker at the barrier, which the pool has ended, nor for the pool
+    to end the deaf one) and no process is left (starts 3 processes:
+    with a third worker the pool notices the one that ended)."""
+    import multiprocessing as mp
+    import os
+    import time
+    from concurrent.futures.process import BrokenProcessPool
+
+    from giant_python import parallel
+
+    name = "GIANT_TEST_POOL_VAR"
+    monkeypatch.setattr(parallel, "START_TIMEOUT", 6.0)
+    lock = mp.get_context("spawn").Lock()
+    t0 = time.monotonic()
+    # the pool's own error, well before the start's deadline (12 s)
+    with pytest.raises(BrokenProcessPool):
+        parallel.spawn_pool(3, {name: "x"}, _first_only_init, (lock, how))
+    assert time.monotonic() - t0 < 10
+    assert _all_ended(mp.active_children())
+    assert name not in os.environ
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_forked_child_gets_a_free_start_lock():
+    """A child forked while a pool is starting (the start lock held by
+    another thread) has a start lock of its own, not held."""
+    from giant_python import parallel
+
+    with parallel._START_LOCK:
+        pid = os.fork()
+        if pid == 0:  # the child: 0 if its lock is free
+            free = parallel._START_LOCK.acquire(timeout=5)
+            os._exit(0 if free else 1)
+        _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
+@pytest.mark.parametrize("bad", [0, -1, 2.5, True])
+def test_pool_size_must_be_a_positive_integer(bad):
+    """A pool of no, or not a whole number of, workers is refused before
+    anything starts."""
+    from giant_python import parallel
+    from giant_python.pipeline import silo_session
+
+    with pytest.raises(ValueError, match="workers"):
+        parallel.spawn_pool(bad, {})
+    with pytest.raises(ValueError, match="workers"):
+        silo_session.make_pool(bad, 1)
+
+
+def test_pool_starts_without_a_blas_report(monkeypatch):
+    """A worker whose BLAS thread counts cannot be read reports None and
+    the start goes on; a count threadpoolctl gives as None is "cannot be
+    told"."""
+    import sys
+    import threading
+    import types
+
+    from giant_python import parallel
+
+    def broken():
+        """A probe that fails."""
+        raise TypeError("no count")
+
+    monkeypatch.setattr(parallel, "_START_BARRIER", (threading.Barrier(1), 1))
+    monkeypatch.setattr(parallel, "blas_threads", broken)
+    assert parallel._pool_started(())["blas"] is None
+    monkeypatch.undo()
+    fake = types.ModuleType("threadpoolctl")
+    fake.threadpool_info = lambda: [
+        {"user_api": "blas", "filepath": "libx.so", "num_threads": None}
+    ]
+    monkeypatch.setitem(sys.modules, "threadpoolctl", fake)
+    assert parallel.blas_threads() is None
+
+
+def test_run_jobs_hands_its_pool_the_idle_setting(monkeypatch):
+    """run_jobs starts its pool with as many workers as there are jobs at
+    most, the threads and ``blas_idle`` it was given; one job or one
+    worker runs here, without a pool."""
+    import concurrent.futures as cf
+
+    from giant_python.pipeline import silo_session
+
+    calls = []
+
+    def make_pool(workers, threads, blas_idle=False):
+        """A pool of threads, what it was asked for recorded."""
+        calls.append((workers, threads, blas_idle))
+        return cf.ThreadPoolExecutor(workers)
+
+    monkeypatch.setattr(silo_session, "make_pool", make_pool)
+    run = silo_session.run_jobs
+    assert run(abs, [-1, -2, -3], 8, 5, blas_idle=True) == [1, 2, 3]
+    assert run(abs, [-1, -2], 2, 4) == [1, 2]
+    assert calls == [(3, 5, True), (2, 4, False)]
+    assert run(abs, [-1], 8, 5, blas_idle=True) == [1]
+    assert run(abs, [-1, -2], 1, 5, blas_idle=True) == [1, 2]
+    assert len(calls) == 2
+
+
+class _Here:
+    """An executor that runs each task here, at once."""
+
+    def submit(self, fn, *args):
+        """Run ``fn`` now."""
+        import concurrent.futures as cf
+
+        f = cf.Future()
+        try:
+            f.set_result(fn(*args))
+        except Exception as exc:
+            f.set_exception(exc)
+        return f
+
+    def shutdown(self, *args, **kw):
+        """Nothing to stop."""
+
+
+def _record_refits(monkeypatch):
+    """The workers each plan's patchwise alignment was given."""
+    from giant_python.extraction.raster import plan as plan_mod
+
+    refits = []
+    real = plan_mod.align_trials_patchwise
+
+    def align(*args, **kw):
+        """The alignment, its workers recorded."""
+        refits.append(kw.get("workers", 1))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(plan_mod, "align_trials_patchwise", align)
+    return refits
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_plan_stage_processes(tmp_path, fake, monkeypatch, workers):
+    """silo-plan: with one worker every path is planned and refit here;
+    with more, the plans' pool lets idle BLAS threads sleep and each
+    plan's patchwise alignment refits in up to 8 processes."""
+    import os
+
+    s = SiloSession.open(make_session(tmp_path))
+    silo.localize(s, PARAMS, EX)
+    calls = []
+    real = silo.run_jobs
+
+    def run_jobs(func, jobs, n, threads, blas_idle=False):
+        """run_jobs, recorded and run here."""
+        calls.append((n, blas_idle))
+        return real(func, jobs, 1, threads)
+
+    monkeypatch.setattr(silo, "run_jobs", run_jobs)
+    refits = _record_refits(monkeypatch)
+    ex = SiloExecution(workers=workers, solver_workers=1, solver_threads=1)
+    silo.plan(s, PARAMS, ex, seeds=_seeds(s, tmp_path))
+    threads = max(1, (os.cpu_count() or 1) // N_PATHS)
+    assert calls == [(min(workers, N_PATHS), True)]
+    assert refits == [1 if workers == 1 else min(8, threads)] * N_PATHS
+    # a single path is planned here: refit workers only when asked for
+    # (as the silo-plan command does)
+    del refits[:]
+    one = min(8, os.cpu_count() or 1)
+    ex.overwrite = True
+    silo.plan(s, PARAMS, ex, paths=[0], seeds=_seeds(s, tmp_path))
+    silo.plan(s, PARAMS, ex, [0], _seeds(s, tmp_path), workers_from_here=True)
+    assert refits == [1, 1 if workers == 1 else one]
+    planned = []
+    monkeypatch.setattr(silo, "plan", lambda *a, **kw: planned.append(kw))
+    assert main(["silo-plan", str(s.table_path)]) == 0
+    assert planned == [{"workers_from_here": True}]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_one_call_run_plan_processes(tmp_path, fake, monkeypatch, workers):
+    """giant silo: with one worker the paths are planned and refit here,
+    without pools; with more, the plans' pool lets idle BLAS threads sleep
+    (the localization pool does not) and each plan's patchwise alignment
+    refits in up to 8 processes."""
+    import os
+
+    pools = []
+
+    def make_pool(n, threads, blas_idle=False):
+        """A pool that runs here, recorded."""
+        pools.append((n, threads, blas_idle))
+        return _Here()
+
+    monkeypatch.setattr(silo, "make_pool", make_pool)
+    refits = _record_refits(monkeypatch)
+    s = SiloSession.open(make_session(tmp_path))
+    ex = SiloExecution(workers=workers, solver_workers=1, solver_threads=1)
+    timer = {}
+    done = silo._ready_paths(
+        s, PARAMS, ex, _seeds(s, tmp_path), None, timer, None, [], []
+    )
+    assert sorted(done) == list(range(N_PATHS))
+    threads = max(1, (os.cpu_count() or 1) // N_PATHS)
+    if workers == 1:
+        assert pools == [] and refits == [1] * N_PATHS
+    else:
+        assert [p[2] for p in pools] == [False, True]
+        assert pools[1][:2] == (N_PATHS, threads)
+        assert refits == [min(8, threads)] * N_PATHS

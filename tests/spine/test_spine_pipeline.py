@@ -1,8 +1,6 @@
-"""End-to-end tests of giant spine on a synthetic session."""
+"""End-to-end tests of ``giant spine`` on a synthetic session."""
 
 import json
-from pathlib import Path
-from typing import NoReturn
 
 import numpy as np
 import pytest
@@ -22,18 +20,12 @@ from . import synthetic as syn
 
 
 @pytest.fixture
-def session(tmp_path: Path) -> dict[str, Path]:
-    """Make the synthetic session's folders.
-
-    Returns
-    -------
-    dict[str, Path]
-        The session's folders and files by name (including run and table).
-    """
+def session(tmp_path):
+    """The synthetic session's folders."""
     return syn.make_session(tmp_path)
 
 
-def test_run_summary_reads_matlab_orientation(session: dict[str, Path]) -> None:
+def test_run_summary_reads_matlab_orientation(session):
     """Arrays come back in MATLAB's dimension order and orientation."""
     run = RunSummary(session["run"])
     assert run.paths == [1, 2]
@@ -49,7 +41,7 @@ def test_run_summary_reads_matlab_orientation(session: dict[str, Path]) -> None:
     np.testing.assert_allclose(act["mean_dF"][:, 0], 10 * np.arange(4) + 4.5)
 
 
-def test_trial_map_needs_a_base_only_for_affine_maps(session: dict[str, Path]) -> None:
+def test_trial_map_needs_a_base_only_for_affine_maps(session):
     """Shift maps need no index base; true affine ones do."""
     run = RunSummary(session["run"])
     tm = run.trial_map(1)
@@ -58,18 +50,16 @@ def test_trial_map_needs_a_base_only_for_affine_maps(session: dict[str, Path]) -
     np.testing.assert_allclose(r, [[1, 1], [2, 2]])
 
 
-def test_table_trials(session: dict[str, Path]) -> None:
+def test_table_trials(session):
     """Stems from the registered movies, numbers from the raw files."""
     stems, acq = table_trials(session["table"], 2)
     assert stems[0] == "E1T1DMD2"
     np.testing.assert_array_equal(acq, [2, 3, 4, 5])
 
 
-def test_readout_writes_a_product(session: dict[str, Path], tmp_path: Path) -> None:
-    """The readout's images, windows and normalized sizes are consistent.
-
-    A rerun reuses the cache and the output.
-    """
+def test_readout_writes_a_product(session, tmp_path):
+    """The readout's images, windows and normalized sizes are consistent,
+    and a rerun reuses the cache and the output."""
     out = tmp_path / "out"
     rep = make_spine_summary(
         session["run"],
@@ -132,10 +122,8 @@ def test_readout_writes_a_product(session: dict[str, Path], tmp_path: Path) -> N
     assert not rep3["paths"][1]["f0_reused"]
 
 
-def test_cli_readout_and_images(
-    session: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """``giant spine images`` fills the cache that readout reuses."""
+def test_cli_readout_and_images(session, tmp_path, capsys):
+    """``giant spine images`` fills the cache that ``readout`` reuses."""
     out = tmp_path / "cli"
     common = [
         str(session["run"]),
@@ -159,7 +147,7 @@ def test_cli_readout_and_images(
     assert rep["paths"]["1"]["f0_reused"] and list(rep["paths"]) == ["1"]
 
 
-def test_readout_without_baselines(tmp_path: Path) -> None:
+def test_readout_without_baselines(tmp_path):
     """Without baselines the run's own images are read out."""
     s = syn.make_session(tmp_path, with_f0_silo=False)
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "o")
@@ -167,7 +155,7 @@ def test_readout_without_baselines(tmp_path: Path) -> None:
     assert set(p["images"]) == {"mean_ch1", "mean_ch2"}
 
 
-def test_baselines_need_the_moco_folder(session: dict[str, Path], tmp_path: Path) -> None:
+def test_baselines_need_the_moco_folder(session, tmp_path):
     """A baseline folder without the motion-correction folder is refused."""
     with pytest.raises(ValueError, match="both"):
         make_spine_summary(
@@ -178,34 +166,34 @@ def test_baselines_need_the_moco_folder(session: dict[str, Path], tmp_path: Path
         )
 
 
-def test_activity_uses_the_activity_channel(tmp_path: Path) -> None:
-    """Activity comes from params/activityChannel.
-
-    A trial without traces is NaN, not inactive.
-    """
+def test_activity_uses_the_activity_channel(tmp_path):
+    """Activity comes from ``params/activityChannel``; a trial without
+    traces is NaN, not inactive."""
     s = syn.make_session(tmp_path, activity_channel=2, missing_trial=1)
     run = RunSummary(s["run"])
     assert run.activity_channel() == 2
     act = run.activity(1)
-    np.testing.assert_allclose(act["mean_dF"][[0, 2, 3], 0], 1000 + 10 * np.array([0, 2, 3]) + 4.5)
+    np.testing.assert_allclose(
+        act["mean_dF"][[0, 2, 3], 0], 1000 + 10 * np.array([0, 2, 3]) + 4.5
+    )
     np.testing.assert_allclose(act["event_frames"][[0, 2, 3], 0], 10)
     assert np.isnan(act["mean_dF"][1]).all()
     assert np.isnan(act["event_frames"][1]).all()
 
 
-def test_summary_key_follows_the_paths(tmp_path: Path) -> None:
+def test_summary_key_follows_the_paths(tmp_path):
     """Different path selections give different summaries."""
     s = syn.make_session(tmp_path)
     keys = {
-        tuple(sel or ()): make_spine_summary(s["run"], s["table"], tmp_path / "out", paths=sel)[
-            "key"
-        ]
+        tuple(sel or ()): make_spine_summary(
+            s["run"], s["table"], tmp_path / "out", paths=sel
+        )["key"]
         for sel in (None, [1], [2])
     }
     assert len(set(keys.values())) == 3
 
 
-def test_network_images_take_a_trial_warp(session: dict[str, Path], tmp_path: Path) -> None:
+def test_network_images_take_a_trial_warp(session, tmp_path):
     """The extraction plan's TrialWarp works as the trial map."""
     from giant_python.extraction.raster.alignment import TrialWarp
     from giant_python.spine.images import network_f0_stack
@@ -215,22 +203,22 @@ def test_network_images_take_a_trial_warp(session: dict[str, Path], tmp_path: Pa
     stems, _ = table_trials(session["table"], 1)
     args = (session["baselines"], session["moco"], stems)
     a = network_f0_stack(*args, tmap, run.shape(1), trim_s=0.1)
-    b = network_f0_stack(*args, TrialWarp(tmap.affine), run.shape(1), trim_s=0.1)
+    b = network_f0_stack(
+        *args, TrialWarp(tmap.affine), run.shape(1), trim_s=0.1
+    )
     np.testing.assert_allclose(a.images, b.images, equal_nan=True)
     assert np.isfinite(a.images).any()
 
 
-def test_write_atomic_gives_each_writer_its_own_file(tmp_path: Path) -> None:
-    """A writer that starts while another is writing the same file has its own temporary file.
-
-    It does not share the other's temporary file; both finish, and nothing is
-    left behind. A failed write leaves no file.
-    """
+def test_write_atomic_gives_each_writer_its_own_file(tmp_path):
+    """A writer that starts while another is writing the same file does not
+    share its temporary file; both finish, and nothing is left behind. A
+    failed write leaves no file."""
     from giant_python.spine.pipeline import _write_atomic
 
     dest = tmp_path / "out" / "x.txt"
 
-    def outer(tmp: Path) -> None:
+    def outer(tmp):
         """Write, with a second writer of the same file in between."""
         tmp.write_text("outer")
         _write_atomic(dest, lambda t: t.write_text("inner"))
@@ -240,14 +228,8 @@ def test_write_atomic_gives_each_writer_its_own_file(tmp_path: Path) -> None:
     assert dest.read_text() == "outer"
     assert [p.name for p in dest.parent.iterdir()] == ["x.txt"]
 
-    def fail(tmp: Path) -> NoReturn:
-        """Write partially, then fail.
-
-        Raises
-        ------
-        RuntimeError
-            Always, after writing the partial file.
-        """
+    def fail(tmp):
+        """A write that fails."""
         tmp.write_text("partial")
         raise RuntimeError("stop")
 
@@ -257,7 +239,7 @@ def test_write_atomic_gives_each_writer_its_own_file(tmp_path: Path) -> None:
     assert [p.name for p in dest.parent.iterdir()] == ["x.txt"]
 
 
-def test_stem_strips_windows_folders() -> None:
+def test_stem_strips_windows_folders():
     """A table written on Windows gives the bare stem on any system."""
     name = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif"
     assert _stem("C:\\moco\\" + name) == "E1T1DMD1"
@@ -265,11 +247,9 @@ def test_stem_strips_windows_folders() -> None:
     assert _stem("E1T1DMD1.tif") is None
 
 
-def test_network_images_follow_the_runs_discards(tmp_path: Path) -> None:
-    """Without overrides the network images leave out the frames the run discarded.
-
-    These are params/discardInitial_s; an explicit value wins.
-    """
+def test_network_images_follow_the_runs_discards(tmp_path):
+    """Without overrides the network images leave out the frames the run
+    discarded (``params/discardInitial_s``); an explicit value wins."""
     s = syn.make_session(tmp_path, discard_initial_s=0.5)
     kw = dict(baseline_dir=s["baselines"], moco_dir=s["moco"], trim_s=0.1)
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "a", **kw)
@@ -278,17 +258,16 @@ def test_network_images_follow_the_runs_discards(tmp_path: Path) -> None:
     n_run = prod["paths"][1]["image_attrs"]["f0_net"]["n_frames"]
     # 40 discarded frames at the start, 8 trimmed at the end
     assert (n_run == syn.N_FRAMES - 48).all()
-    rep0 = make_spine_summary(s["run"], s["table"], tmp_path / "b", discard_initial_s=0.0, **kw)
+    rep0 = make_spine_summary(
+        s["run"], s["table"], tmp_path / "b", discard_initial_s=0.0, **kw
+    )
     n0 = read_product(rep0["output"])["paths"][1]["image_attrs"]["f0_net"]
     assert (n0["n_frames"] == syn.N_FRAMES - 16).all()
 
 
-def test_affine_maps_convert_from_one_based(tmp_path: Path) -> None:
-    """A true affine map written one-based gives the same positions as the zero-based map.
-
-    The one-based map is GIAnT-MATLAB's, the zero-based one GIAnT-Python's;
-    both give the same zero-based positions.
-    """
+def test_affine_maps_convert_from_one_based(tmp_path):
+    """A true affine map written one-based (GIAnT-MATLAB) gives the same
+    zero-based positions as the zero-based map (GIAnT-Python)."""
     lin = np.array([[1.01, 0.02], [-0.015, 0.99]])
     b0 = np.array([1.5, -2.25])
     a0 = np.zeros((syn.N_TRIALS, 2, 3))
@@ -311,7 +290,7 @@ def test_affine_maps_convert_from_one_based(tmp_path: Path) -> None:
         np.testing.assert_allclose(c, expect_c, atol=1e-12)
 
 
-def test_product_records_the_activity_channel(tmp_path: Path) -> None:
+def test_product_records_the_activity_channel(tmp_path):
     """The product says which file channel is the run's activity."""
     s = syn.make_session(tmp_path, activity_channel=2)
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "out")
@@ -320,11 +299,9 @@ def test_product_records_the_activity_channel(tmp_path: Path) -> None:
     assert {"mean_ch1", "mean_ch2"} <= set(prod["paths"][1]["images"])
 
 
-def test_displacement_maps_end_to_end(tmp_path: Path) -> None:
-    """A run with a displacement field puts the network's trials in place through the field.
-
-    The field comes from the patchwise alignment; the affine maps are not used.
-    """
+def test_displacement_maps_end_to_end(tmp_path):
+    """A run with a displacement field (patchwise alignment) puts the
+    network's trials in place through the field, not the affine maps."""
     kw = dict(trim_s=0.1)
     s = syn.make_session(tmp_path / "d", displacement=True)
     run = RunSummary(s["run"])
@@ -345,7 +322,9 @@ def test_displacement_maps_end_to_end(tmp_path: Path) -> None:
         p["images"]["f0_silo_ch1"][:, ok],
         rtol=1e-3,
     )
-    np.testing.assert_allclose(p["normalized"]["sources"]["f0_net"], 0, atol=2e-3)
+    np.testing.assert_allclose(
+        p["normalized"]["sources"]["f0_net"], 0, atol=2e-3
+    )
     # the same maps as affine identity alone leave the trials displaced
     a = np.zeros((syn.N_TRIALS, 2, 3))
     a[:, :, :2] = np.eye(2)
@@ -364,17 +343,17 @@ def test_displacement_maps_end_to_end(tmp_path: Path) -> None:
     assert np.abs(net / p0["images"]["f0_silo_ch1"][1:, ok0] - 1).max() > 1e-2
 
 
-def test_fitted_images_do_not_shrink_the_windows(tmp_path: Path) -> None:
-    """SILo's own F0 images are read out in the windows of the field images.
-
-    The images have values only at the pixels SILo fitted. The sources (inside
-    the fitted pixels) read as before, a user ROI partly outside keeps its
+def test_fitted_images_do_not_shrink_the_windows(tmp_path):
+    """SILo's own F0 images, with values only at the pixels it fitted, are
+    read out in the windows of the field images: the sources (inside the
+    fitted pixels) read as before, a user ROI partly outside keeps its
     readouts of the other images and gets NaN in f0_silo, and the report
-    counts it.
-    """
+    counts it."""
     kw = dict(trim_s=0.1)
     full = syn.make_session(tmp_path / "full")
-    box = syn.make_session(tmp_path / "box", f0_silo_box=(slice(4, 20), slice(5, 25)))
+    box = syn.make_session(
+        tmp_path / "box", f0_silo_box=(slice(4, 20), slice(5, 25))
+    )
     reps, prods = {}, {}
     for name, s in (("full", full), ("box", box)):
         reps[name] = make_spine_summary(
@@ -389,15 +368,23 @@ def test_fitted_images_do_not_shrink_the_windows(tmp_path: Path) -> None:
     a, b = prods["full"], prods["box"]
     np.testing.assert_array_equal(a["valid"], b["valid"])
     for k in a["readout"]["sources"]:
-        np.testing.assert_allclose(a["readout"]["sources"][k], b["readout"]["sources"][k])
+        np.testing.assert_allclose(
+            a["readout"]["sources"][k], b["readout"]["sources"][k]
+        )
     for k in a["normalized"]["sources"]:
-        np.testing.assert_allclose(a["normalized"]["sources"][k], b["normalized"]["sources"][k])
+        np.testing.assert_allclose(
+            a["normalized"]["sources"][k], b["normalized"]["sources"][k]
+        )
     ua, ub = a["readout"]["user"], b["readout"]["user"]
     np.testing.assert_array_equal(ua["n_pixels"], ub["n_pixels"])
     np.testing.assert_allclose(ua["f0_net"], ub["f0_net"])
     assert np.isnan(ub["f0_silo_ch1"][:, 0]).all()  # roi A: partly outside
-    np.testing.assert_allclose(ub["f0_silo_ch1"][:, 1], ua["f0_silo_ch1"][:, 1])
-    assert reps["box"]["paths"][1]["not_covered"] == {"user": {"f0_silo_ch1": 1, "f0_silo_ch2": 1}}
+    np.testing.assert_allclose(
+        ub["f0_silo_ch1"][:, 1], ua["f0_silo_ch1"][:, 1]
+    )
+    assert reps["box"]["paths"][1]["not_covered"] == {
+        "user": {"f0_silo_ch1": 1, "f0_silo_ch2": 1}
+    }
     assert "not_covered" not in reps["full"]["paths"][1]
     assert b["image_attrs"]["f0_silo_ch1"]["covers"] == "fitted"
     assert b["image_attrs"]["f0_net"]["covers"] == "field"
@@ -418,11 +405,9 @@ def test_fitted_images_do_not_shrink_the_windows(tmp_path: Path) -> None:
     assert sum("does not cover" in m for m in notes) == 4  # 2 images x 2 paths
 
 
-def test_no_shared_trial_reads_nothing() -> None:
-    """Field images without a trial in common leave no trial and no valid pixel.
-
-    They leave a note, rather than windows over the whole frame.
-    """
+def test_no_shared_trial_reads_nothing():
+    """Field images without a trial in common leave no trial and no valid
+    pixel, with a note, rather than windows over the whole frame."""
     from giant_python.spine.readout import common_valid
 
     a = np.ones((4, 3, 3))
@@ -440,12 +425,10 @@ def test_no_shared_trial_reads_nothing() -> None:
     assert not common_valid([a, b], used).any()
 
 
-def test_acquisition_numbers_from_the_file_name(tmp_path: Path) -> None:
-    """The acquisition number is read from the raw file's own name.
-
-    Not from a folder that also says TRIAL, with either separator; and a table
-    whose raw and registered lists differ in length is refused.
-    """
+def test_acquisition_numbers_from_the_file_name(tmp_path):
+    """The acquisition number is read from the raw file's own name (not a
+    folder that also says TRIAL, with either separator), and a table whose
+    raw and registered lists differ in length is refused."""
     from giant_python.io.hdf5 import save_struct_h5
 
     reg = np.array(
@@ -487,11 +470,9 @@ def test_acquisition_numbers_from_the_file_name(tmp_path: Path) -> None:
         table_trials(table, 1)
 
 
-def test_untrimmed_trials_are_reported(session: dict[str, Path], tmp_path: Path) -> None:
-    """A trial too short for the trim is averaged whole, as GIAnT-MATLAB does.
-
-    The product, the report and a note say so.
-    """
+def test_untrimmed_trials_are_reported(session, tmp_path):
+    """A trial too short for the trim is averaged whole, as GIAnT-MATLAB
+    does, and the product, the report and a note say so."""
     notes = []
     kw = dict(baseline_dir=session["baselines"], moco_dir=session["moco"])
     # 160 frames: a 1 s trim at 80 Hz leaves nothing
@@ -509,22 +490,26 @@ def test_untrimmed_trials_are_reported(session: dict[str, Path], tmp_path: Path)
     assert (attrs["n_frames"] == syn.N_FRAMES).all()
     assert rep["paths"][1]["f0_untrimmed"] == [1, 2, 3, 4]
     assert sum("too short for the trim" in m for m in notes) == 2
-    rep = make_spine_summary(session["run"], session["table"], tmp_path / "short", trim_s=0.1, **kw)
+    rep = make_spine_summary(
+        session["run"], session["table"], tmp_path / "short", trim_s=0.1, **kw
+    )
     p = read_product(rep["output"])["paths"][1]
     assert not p["image_attrs"]["f0_net"]["untrimmed"].any()
     assert "f0_untrimmed" not in rep["paths"][1]
 
 
-def test_readout_runs_the_trend_tests(session: dict[str, Path], tmp_path: Path) -> None:
-    """Every normalized image gets the trend tests over its trials.
-
-    Trial positions are trial-table indices; the test settings change the
-    output's key but not the network images' cache.
-    """
+def test_readout_runs_the_trend_tests(session, tmp_path):
+    """Every normalized image gets the trend tests over its trials, with
+    trial positions as trial-table indices; the test settings change the
+    output's key but not the network images' cache."""
     from giant_python.spine.trends import trend_tests
 
-    kw = dict(baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1)
-    rep = make_spine_summary(session["run"], session["table"], tmp_path / "o", n_perm=200, **kw)
+    kw = dict(
+        baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1
+    )
+    rep = make_spine_summary(
+        session["run"], session["table"], tmp_path / "o", n_perm=200, **kw
+    )
     p = read_product(rep["output"])["paths"][1]
     norm = p["normalized"]["sources"]
     tr = p["trends"]["sources"]
@@ -547,10 +532,14 @@ def test_readout_runs_the_trend_tests(session: dict[str, Path], tmp_path: Path) 
     # -1 elsewhere
     step = tested & (direct["step_k"] > 0)
     assert step.any()
-    np.testing.assert_array_equal(rec["step_after"][step], rows[direct["step_k"][step] - 1])
+    np.testing.assert_array_equal(
+        rec["step_after"][step], rows[direct["step_k"][step] - 1]
+    )
     assert (rec["step_after"][~step] == -1).all()
     run = tested & (direct["brief_start"] >= 0)
-    np.testing.assert_array_equal(rec["brief_first"][run], rows[direct["brief_start"][run]])
+    np.testing.assert_array_equal(
+        rec["brief_first"][run], rows[direct["brief_start"][run]]
+    )
     assert (rec["brief_first"][~run] == -1).all()
     np.testing.assert_array_equal(rec["brief_len"][tested & ~run], 0)
     assert rec["attrs"]["n_perm"] == 200
@@ -558,43 +547,38 @@ def test_readout_runs_the_trend_tests(session: dict[str, Path], tmp_path: Path) 
     summ = rep["paths"][1]["trends"]["f0_net"]
     assert summ["tested"] == int(tested.sum())
     assert summ["counts"] == direct["counts"]
-    rep2 = make_spine_summary(session["run"], session["table"], tmp_path / "o", n_perm=0, **kw)
+    rep2 = make_spine_summary(
+        session["run"], session["table"], tmp_path / "o", n_perm=0, **kw
+    )
     assert rep2["output"] != rep["output"] and not rep2["reused"]
     assert rep2["paths"][1]["f0_reused"]
     p2 = read_product(rep2["output"])["paths"][1]
     assert np.isnan(p2["trends"]["sources"]["f0_net"]["step_p"]).all()
 
 
-def test_readout_refuses_bad_trend_settings(session: dict[str, Path], tmp_path: Path) -> None:
-    """Invalid trend settings are refused before anything is read or reused."""
+def test_readout_refuses_bad_trend_settings(session, tmp_path):
+    """Invalid trend settings are refused before anything is read or
+    reused."""
     with pytest.raises(ValueError, match="fdr_q"):
-        make_spine_summary(session["run"], session["table"], tmp_path / "o", fdr_q=2.0)
+        make_spine_summary(
+            session["run"], session["table"], tmp_path / "o", fdr_q=2.0
+        )
     with pytest.raises(ValueError, match="min_change"):
-        make_spine_summary(session["run"], session["table"], tmp_path / "o", min_change=1.5)
+        make_spine_summary(
+            session["run"], session["table"], tmp_path / "o", min_change=1.5
+        )
     assert not (tmp_path / "o").exists()
 
 
-def test_trials_without_numbers_are_noted(
-    session: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A trial whose raw file has no acquisition number is left out of the brief test's runs.
-
-    The summary's notes say so.
-    """
+def test_trials_without_numbers_are_noted(session, tmp_path, monkeypatch):
+    """A trial whose raw file has no acquisition number is left out of the
+    brief test's runs, and the summary's notes say so."""
     import giant_python.spine.pipeline as pl
 
     real = pl.table_trials
 
-    def no_number(table: Path, path: int) -> tuple[list, np.ndarray]:
-        """Return the table's trials with trial 2 unnumbered.
-
-        Returns
-        -------
-        stems : list
-            The trial stems of the table.
-        acq : np.ndarray
-            The acquisition numbers, with trial 2's set to -1.
-        """
+    def no_number(table, path):
+        """The table's trials with trial 2 unnumbered."""
         stems, acq = real(table, path)
         acq = acq.copy()
         acq[1] = -1
@@ -615,12 +599,10 @@ def test_trials_without_numbers_are_noted(
     assert blocks[1] != blocks[0] and blocks[1] != blocks[2]
 
 
-def test_unnumbered_trials_follow_the_path_not_the_image() -> None:
-    """With some numbered trials on the path, unnumbered trials stay blocks of their own.
-
-    This holds even in an image that covers only them; with no numbers on the
-    path, the table's order stands in (gaps split).
-    """
+def test_unnumbered_trials_follow_the_path_not_the_image():
+    """With some numbered trials on the path, unnumbered trials stay
+    blocks of their own even in an image that covers only them; with no
+    numbers on the path, the table's order stands in (gaps split)."""
     from giant_python.spine.pipeline import _trends
 
     vals = np.random.default_rng(0).normal(size=(6, 4)) * 0.1
@@ -629,28 +611,36 @@ def test_unnumbered_trials_follow_the_path_not_the_image() -> None:
     opts = dict(n_perm=0, fdr_q=0.1, max_brief=3, seed=1, min_change=0.1)
     acq = np.array([3, 4, -1, -1, -1, -1])
     tr, _ = _trends(1, norm, acq, opts, 1, lambda m: None, lambda m: None)
-    np.testing.assert_array_equal(tr["img"]["arrays"]["blocks"], [-1, -1, 0, 1, 2, 3])
+    np.testing.assert_array_equal(
+        tr["img"]["arrays"]["blocks"], [-1, -1, 0, 1, 2, 3]
+    )
     norm["img"][3] = np.nan  # a gap in table order
-    tr, _ = _trends(1, norm, np.full(6, -1), opts, 1, lambda m: None, lambda m: None)
-    np.testing.assert_array_equal(tr["img"]["arrays"]["blocks"], [-1, -1, 0, -1, 1, 1])
+    tr, _ = _trends(
+        1, norm, np.full(6, -1), opts, 1, lambda m: None, lambda m: None
+    )
+    np.testing.assert_array_equal(
+        tr["img"]["arrays"]["blocks"], [-1, -1, 0, -1, 1, 1]
+    )
 
 
-def test_readout_calls_and_quality_columns(
-    session: dict[str, Path], tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The default image and its calls go into the summary and the report.
-
-    Every image but the structural one gets the structural channel's change
-    at its own split; the windows' motion beyond the trials' shifts is 0 for
-    shifts.
-    """
+def test_readout_calls_and_quality_columns(session, tmp_path, capsys):
+    """The default image and its calls go into the summary and the report;
+    every image but the structural one gets the structural channel's change
+    at its own split; the windows' motion beyond the trials' shifts is 0
+    for shifts."""
     from giant_python.spine.qc import structural_change
 
-    kw = dict(baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1)
-    rep = make_spine_summary(session["run"], session["table"], tmp_path / "o", n_perm=200, **kw)
+    kw = dict(
+        baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1
+    )
+    rep = make_spine_summary(
+        session["run"], session["table"], tmp_path / "o", n_perm=200, **kw
+    )
     p = read_product(rep["output"])["paths"][1]
     assert p["primary_image"] == "f0_net"
-    np.testing.assert_allclose(p["readout"]["sources"]["align_px"], 0, atol=1e-9)
+    np.testing.assert_allclose(
+        p["readout"]["sources"]["align_px"], 0, atol=1e-9
+    )
     norm = p["normalized"]["sources"]
     tr = p["trends"]["sources"]
     assert "structural_d" not in tr["mean_ch2"]
@@ -703,27 +693,25 @@ def test_readout_calls_and_quality_columns(
     assert pr["paths"][1]["primary_image"] == "f0_silo_ch1"
 
 
-def test_window_motion_needs_no_affine_base(tmp_path: Path) -> None:
-    """Affine maps without a given index base still get the column.
-
-    The base moves only the translation.
-    """
+def test_window_motion_needs_no_affine_base(tmp_path):
+    """Affine maps without a given index base still get the column (the
+    base moves only the translation)."""
     a = np.zeros((syn.N_TRIALS, 2, 3))
     for t, ang in enumerate((0.0, 0.01, -0.01, 0.02)):
         c, s_ = np.cos(ang), np.sin(ang)
         a[t] = [[c, -s_, syn.SHIFTS[t][0]], [s_, c, syn.SHIFTS[t][1]]]
     s = syn.make_session(tmp_path / "a", affine=a)
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "a" / "o")
-    m = read_product(rep["output"])["paths"][1]["readout"]["sources"]["align_px"]
+    m = read_product(rep["output"])["paths"][1]["readout"]["sources"][
+        "align_px"
+    ]
     assert np.isfinite(m).all() and (m > 0).all()
 
 
-def test_default_image_without_trend_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With too few trials for the trend tests, the default image still comes from sizes.
-
-    It comes from the images with sizes (here the run's F0 of activity
-    channel 2), and no calls are reported.
-    """
+def test_default_image_without_trend_tests(tmp_path, monkeypatch):
+    """With too few trials for the trend tests, the default image still
+    comes from the images with sizes (here the run's F0 of activity
+    channel 2), and no calls are reported."""
     import giant_python.spine.pipeline as pl
 
     monkeypatch.setattr(pl, "_trends", lambda *a, **k: ({}, {}))
@@ -735,15 +723,199 @@ def test_default_image_without_trend_tests(tmp_path: Path, monkeypatch: pytest.M
     assert "calls" not in rep["paths"][1]
 
 
-def test_default_image_needs_finite_sizes(tmp_path: Path) -> None:
-    """An image that covers no window keeps its key with only NaN sizes.
-
-    It is not the default (here the run's F0 limited to a corner, so the
-    activity channel's mean takes its place).
-    """
+def test_default_image_needs_finite_sizes(tmp_path):
+    """An image that covers no window keeps its key with only NaN sizes;
+    it is not the default (here the run's F0 limited to a corner, so the
+    activity channel's mean takes its place)."""
     s = syn.make_session(tmp_path, f0_silo_box=(slice(0, 2), slice(0, 2)))
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "o", n_perm=50)
     p = read_product(rep["output"])["paths"][1]
     assert np.isnan(p["normalized"]["sources"]["f0_silo_ch1"]).all()
     assert p["primary_image"] == "mean_ch1"
     assert rep["paths"][1]["calls"]["image"] == "mean_ch1"
+
+
+def _datasets(path) -> dict:
+    """Every dataset of a file: its shape, dtype and values (object and
+    string datasets as lists of their values, the others as bytes)."""
+    import h5py
+
+    out = {}
+
+    def add(name, obj):
+        """Add one dataset."""
+        if not isinstance(obj, h5py.Dataset):
+            return
+        v = obj[()]
+        a = np.asarray(v)
+        values = a.tolist() if a.dtype.kind in "OSU" else a.tobytes()
+        out[name] = (obj.shape, obj.dtype.str, str(obj.dtype), values)
+
+    with h5py.File(path, "r") as f:
+        f.visititems(add)
+    return out
+
+
+@pytest.mark.processes
+def test_worker_processes_give_the_same_product(session, tmp_path):
+    """Worker processes (F0 images and permutations) give the product of
+    one process: every dataset, string and object ones included, with the
+    same shape, dtype and values."""
+    reps = {
+        w: make_spine_summary(
+            session["run"],
+            session["table"],
+            tmp_path / f"w{w}",
+            baseline_dir=session["baselines"],
+            moco_dir=session["moco"],
+            trim_s=0.1,
+            n_perm=300,
+            workers=w,
+        )
+        for w in (1, 2)
+    }
+    assert not reps[2]["paths"][1]["f0_reused"]
+    a, b = (_datasets(reps[w]["output"]) for w in (1, 2))
+    assert a.keys() == b.keys() and len(a) > 50
+    assert any(v[1].startswith("|O") for v in a.values())  # labels etc.
+    assert [k for k in a if a[k] != b[k]] == []
+
+
+def test_cached_images_and_no_permutations_start_no_workers(
+    session, tmp_path, monkeypatch
+):
+    """A readout that reuses its cached images and runs no permutations
+    starts no workers, whatever their number (even one the workers would
+    refuse, as when they were threads)."""
+    from giant_python.spine import parallel
+
+    kw = dict(
+        baseline_dir=session["baselines"],
+        moco_dir=session["moco"],
+        cache_dir=tmp_path / "cache",
+        trim_s=0.1,
+        n_perm=0,
+    )
+    first = make_spine_summary(
+        session["run"], session["table"], tmp_path / "o1", workers=1, **kw
+    )
+
+    def no_pool(workers):
+        """Fail: no pool may start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(parallel, "make_pool", no_pool)
+    for i, w in enumerate((2, float("nan"))):
+        rep = make_spine_summary(
+            session["run"],
+            session["table"],
+            tmp_path / f"o{i + 2}",
+            workers=w,
+            **kw,
+        )
+        assert all(p["f0_reused"] for p in rep["paths"].values())
+        assert _datasets(rep["output"]) == _datasets(first["output"])
+    with pytest.raises(AssertionError, match="a pool was started"):
+        make_spine_summary(
+            session["run"],
+            session["table"],
+            tmp_path / "o4",
+            workers=2,
+            **dict(kw, n_perm=50),
+        )
+
+
+@pytest.mark.default_workers
+def test_no_workers_unless_asked_for(session, tmp_path, monkeypatch):
+    """Called without ``workers``, the readout does everything in the
+    calling process, permutations and fresh F0 images included."""
+    from giant_python.spine import parallel
+
+    def no_pool(workers):
+        """Fail: no pool may start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(parallel, "make_pool", no_pool)
+    rep = make_spine_summary(
+        session["run"],
+        session["table"],
+        tmp_path / "o",
+        baseline_dir=session["baselines"],
+        moco_dir=session["moco"],
+        cache_dir=tmp_path / "cache",
+        trim_s=0.1,
+        n_perm=50,
+    )
+    assert not any(p["f0_reused"] for p in rep["paths"].values())
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError, KeyboardInterrupt])
+def test_the_workers_stop_at_once_on_an_error(
+    session, tmp_path, monkeypatch, error
+):
+    """The readout's workers are stopped when it ends: after their tasks
+    when it succeeds, at once (cancelled) when it raises or is
+    interrupted."""
+    from giant_python.spine import parallel, pipeline
+
+    calls = []
+    monkeypatch.setattr(
+        parallel.LazyPool,
+        "shutdown",
+        lambda self, cancel=False: calls.append(cancel),
+    )
+    if error is not None:
+
+        def fail(*args):
+            """Fail inside the readout."""
+            raise error("stop")
+
+        monkeypatch.setattr(pipeline, "_spine_summary", fail)
+        with pytest.raises(error):
+            make_spine_summary(session["run"], session["table"], tmp_path)
+        assert calls == [True]
+    else:
+        make_spine_summary(
+            session["run"], session["table"], tmp_path, n_perm=0
+        )
+        assert calls == [False]
+
+
+def test_cli_images_takes_workers(session, tmp_path, monkeypatch, capsys):
+    """``giant spine images`` takes ``--workers`` like ``readout``."""
+    from giant_python.spine import pipeline
+
+    got = {}
+
+    def fake(*args, **kwargs):
+        """Record the arguments."""
+        got.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(pipeline, "make_spine_summary", fake)
+    common = [
+        str(session["run"]),
+        "--table",
+        str(session["table"]),
+        "--baseline-dir",
+        str(session["baselines"]),
+        "--moco-dir",
+        str(session["moco"]),
+        "--out-dir",
+        str(tmp_path),
+        "--workers",
+        "3",
+    ]
+    for cmd in ("images", "readout"):
+        got.clear()
+        assert main(["spine", cmd] + common) == 0
+        assert got["workers"] == 3
+        assert got["images_only"] == (cmd == "images")
+    # without the option the commands ask for the default number
+    from giant_python.spine import parallel
+
+    monkeypatch.setattr(parallel, "DEFAULT_WORKERS", 2)
+    monkeypatch.setattr(parallel.os, "cpu_count", lambda: 16)
+    got.clear()
+    assert main(["spine", "readout"] + common[:-2]) == 0
+    assert got["workers"] == 2

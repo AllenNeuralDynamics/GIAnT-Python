@@ -1,7 +1,5 @@
 """Tests of the bootstrap null of the raster SiLo activity image."""
 
-from collections.abc import Callable
-
 import numpy as np
 import pytest
 
@@ -20,32 +18,12 @@ from giant_python.extraction.raster.null import (
 
 
 def _gradient_movie(
-    rng: np.random.Generator,
-    t: int = 1500,
-    rows: int = 40,
-    cols: int = 90,
-    gain: float = 8.0,
-    margin: int = 0,
-    photons: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray, dict, np.ndarray]:
-    """Pure photon noise with brightness 0.03-30 photons across the columns.
-
-    Brightness is the given photons per column, if any. The noise is filtered
-    as image formation does (correlations in time and space); with a margin of
-    unimaged (NaN) pixels around it, as SLAP2 frames have.
-
-    Returns
-    -------
-    movie : np.ndarray
-        The float32 noisy movie, shape (t, rows + 2 * margin, cols + 2 * margin).
-    base : np.ndarray
-        The noise-free baseline movie of the same shape (NaN in the margin).
-    noise : dict
-        The noise model the movie was drawn with (gain, kernels kt, kr, kc,
-        q and W2).
-    photons : np.ndarray
-        The brightness in photons of each column.
-    """
+    rng, t=1500, rows=40, cols=90, gain=8.0, margin=0, photons=None
+):
+    """Pure photon noise with brightness 0.03-30 photons across the columns
+    (or the given photons per column), filtered as image formation does
+    (correlations in time and space); with a margin of unimaged (NaN) pixels
+    around it, as SLAP2 frames have."""
     if photons is None:
         photons = np.exp(np.linspace(np.log(0.03), np.log(30), cols))
     b = np.broadcast_to(photons[None, :] * gain, (rows, cols))
@@ -58,7 +36,9 @@ def _gradient_movie(
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum()
+        * (noise["kr"] ** 2).sum()
+        * (noise["kc"] ** 2).sum()
     )
     vidx = np.arange(rows * cols)
     nans = np.zeros((t, rows, cols), bool)
@@ -73,7 +53,7 @@ def _gradient_movie(
     return movie.astype(np.float32), base, noise, photons
 
 
-def test_kernels_give_the_correlations() -> None:
+def test_kernels_give_the_correlations():
     """The fitted kernels' autocorrelations are the requested ones."""
     k = temporal_kernel(0.6, 0.25)
     ac = np.correlate(k, k, "full")[k.size - 1 :] / (k**2).sum()
@@ -83,7 +63,7 @@ def test_kernels_give_the_correlations() -> None:
     assert np.isclose(k.sum(), 1) and np.isclose(s.sum(), 1)
 
 
-def test_noise_model_recovers_gain_and_correlations() -> None:
+def test_noise_model_recovers_gain_and_correlations():
     """A null movie's measured model is the model it was drawn with."""
     rng = np.random.default_rng(0)
     movie, base, noise, _ = _gradient_movie(rng)
@@ -101,7 +81,7 @@ def test_noise_model_recovers_gain_and_correlations() -> None:
     assert 1.0 <= m["q"] < 1.3
 
 
-def test_null_mean_is_the_baseline_and_skew_is_poisson() -> None:
+def test_null_mean_is_the_baseline_and_skew_is_poisson():
     """Null noise has the baseline's mean, gain x b variance, Poisson skew."""
     rng = np.random.default_rng(1)
     movie, base, noise, photons = _gradient_movie(rng, t=3000, cols=6)
@@ -112,33 +92,26 @@ def test_null_mean_is_the_baseline_and_skew_is_poisson() -> None:
     np.testing.assert_allclose(var / (noise["gain"] * base[0, 0]), 1, rtol=0.1)
     skew = (r**3).mean((0, 1)) / var**1.5
     w2 = noise["W2"]
-    w3 = (noise["kt"] ** 3).sum() * (noise["kr"] ** 3).sum() * (noise["kc"] ** 3).sum()
+    w3 = (
+        (noise["kt"] ** 3).sum()
+        * (noise["kr"] ** 3).sum()
+        * (noise["kc"] ** 3).sum()
+    )
     want = w3 / w2**1.5 / np.sqrt(photons * w2)
     np.testing.assert_allclose(skew[:3], want[:3], rtol=0.25)
 
 
-def _tail(x: np.ndarray) -> tuple[float, float]:
-    """Median and (99.5th percentile - median) of an image's pixels.
-
-    Returns
-    -------
-    median : float
-        Median of the image's finite pixels.
-    tail : float
-        The 99.5th percentile of those pixels minus their median.
-    """
+def _tail(x):
+    """Median and (99.5th percentile - median) of an image's pixels."""
     x = x[np.isfinite(x)]
     m = np.median(x)
     return m, np.quantile(x, 0.995) - m
 
 
-def test_bootstrap_calibrates_dim_and_bright_pixels() -> None:
-    """The calibrated image has the same centre and tail at every brightness.
-
-    On a trial of pure photon noise, the calibrated image has the same centre
-    and upper tail at every brightness; uncalibrated, dim pixels' tail is
-    heavier.
-    """
+def test_bootstrap_calibrates_dim_and_bright_pixels():
+    """On a trial of pure photon noise, the calibrated image has the same
+    centre and upper tail at every brightness; uncalibrated, dim pixels'
+    tail is heavier."""
     rng = np.random.default_rng(2)
     movie, base, _, photons = _gradient_movie(rng, rows=80, margin=6)
     p_raw = RasterLocalizationParams(variance_floor=False)
@@ -160,14 +133,8 @@ def test_bootstrap_calibrates_dim_and_bright_pixels() -> None:
     assert info["s0"][0] > 1.3 * info["s0"][-1]
 
 
-def _ar1(rng: np.random.Generator, t: int, n: int, rho: float = 0.6) -> np.ndarray:
-    """Independent AR(1) series (one per column) with lag-1 correlation.
-
-    Returns
-    -------
-    np.ndarray
-        The series, shape (t, n), each column unit-variance AR(1) with coefficient rho.
-    """
+def _ar1(rng, t, n, rho=0.6):
+    """Independent AR(1) series (one per column) with lag-1 correlation."""
     e = rng.standard_normal((t, n))
     r = np.empty((t, n))
     r[0] = e[0]
@@ -183,14 +150,10 @@ def _ar1(rng: np.random.Generator, t: int, n: int, rho: float = 0.6) -> np.ndarr
         lambda t: t % 3 != 2,  # 0, 1, 3, 4, 6, 7...: lag 2 spans a gap
     ],
 )
-def test_lag_correlations_use_recorded_frame_indices(
-    kept: Callable[[np.ndarray], np.ndarray],
-) -> None:
-    """Lags are counted in recorded frames.
-
-    Pairs are matched by their original indices, also across a discarded
-    frame between them, and never across a gap that changes the lag.
-    """
+def test_lag_correlations_use_recorded_frame_indices(kept):
+    """Lags are counted in recorded frames: pairs are matched by their
+    original indices, also across a discarded frame between them, and
+    never across a gap that changes the lag."""
     rng = np.random.default_rng(4)
     t, n = 3000, 400
     r = _ar1(rng, t, n)
@@ -200,11 +163,9 @@ def test_lag_correlations_use_recorded_frame_indices(
     np.testing.assert_allclose(m["rho"][:2], [0.6, 0.36], atol=0.03)
 
 
-def test_null_variance_around_discarded_frames() -> None:
-    """Discarded frames (NaN baseline, as an external baseline gives) keep their latent noise.
-
-    The frames next to them get the full variance.
-    """
+def test_null_variance_around_discarded_frames():
+    """Discarded frames (NaN baseline, as an external baseline gives) keep
+    their latent noise: the frames next to them get the full variance."""
     t, rows, cols, gain = 4000, 20, 20, 8.0
     noise = dict(
         gain=gain,
@@ -214,7 +175,9 @@ def test_null_variance_around_discarded_frames() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum()
+        * (noise["kr"] ** 2).sum()
+        * (noise["kc"] ** 2).sum()
     )
     disc = np.arange(t) % 8 == 0
     base = np.full((t, rows * cols), 2.0 * gain, np.float32)
@@ -222,7 +185,9 @@ def test_null_variance_around_discarded_frames() -> None:
     ones = np.ones_like(base)
     nans = np.zeros((t, rows, cols), bool)
     nans[disc] = True
-    z = null_movie(base, ones, ones, nans, np.arange(rows * cols), noise, seed=7)
+    z = null_movie(
+        base, ones, ones, nans, np.arange(rows * cols), noise, seed=7
+    )
     assert np.isnan(z[disc]).all()
     inner = z[:, 2:-2, 2:-2]
     phase = np.arange(t) % 8
@@ -232,12 +197,9 @@ def test_null_variance_around_discarded_frames() -> None:
     assert abs(var_far / (gain * 2.0 * gain) - 1) < 0.05  # gain x b
 
 
-def test_null_variance_next_to_bright_structures() -> None:
-    """Every pixel keeps the variance gain x b next to bright structures.
-
-    Where brightness changes across the spatial kernel, every pixel keeps the
-    variance gain x b, and the measured model is still the drawn one.
-    """
+def test_null_variance_next_to_bright_structures():
+    """Where brightness changes across the spatial kernel, every pixel keeps
+    the variance gain x b, and the measured model is still the drawn one."""
     t, rows, cols, gain = 3000, 30, 30, 8.0
     photons = np.where((np.arange(cols) // 3) % 2 == 0, 30.0, 0.3)
     b = np.broadcast_to(photons[None, :] * gain, (rows, cols))
@@ -250,20 +212,28 @@ def test_null_variance_next_to_bright_structures() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum()
+        * (noise["kr"] ** 2).sum()
+        * (noise["kc"] ** 2).sum()
     )
     flat = base.reshape(t, -1)
     ones = np.ones_like(flat)
     vidx = np.arange(rows * cols)
-    z = null_movie(flat, ones, ones, np.zeros(base.shape, bool), vidx, noise, seed=5)
+    z = null_movie(
+        flat, ones, ones, np.zeros(base.shape, bool), vidx, noise, seed=5
+    )
     inner = (slice(None), slice(2, -2), slice(2, -2))
     var = z[inner].var(0)
-    np.testing.assert_allclose((var / (gain * b[2:-2, 2:-2])).mean(0), 1, rtol=0.1)
-    m = noise_model(z.reshape(t, -1), flat, ones, vidx, (rows, cols), np.arange(1000))
+    np.testing.assert_allclose(
+        (var / (gain * b[2:-2, 2:-2])).mean(0), 1, rtol=0.1
+    )
+    m = noise_model(
+        z.reshape(t, -1), flat, ones, vidx, (rows, cols), np.arange(1000)
+    )
     np.testing.assert_allclose(m["rho"][:3], [0.6, 0.25, 0.23], atol=0.03)
 
 
-def test_bootstrap_on_a_uniform_baseline() -> None:
+def test_bootstrap_on_a_uniform_baseline():
     """A trial of one brightness is calibrated with a single bin."""
     rng = np.random.default_rng(6)
     t, rows, cols = 1200, 30, 30
@@ -275,11 +245,9 @@ def test_bootstrap_on_a_uniform_baseline() -> None:
     assert loc.info["null"]["m0"].size == 1
 
 
-def test_temporal_kernel_stays_finite_for_negative_lag2() -> None:
-    """A negative lag-2 correlation whose best unconstrained taps sum to 0 gives a finite kernel.
-
-    The taps are [-0.4, -0.1, 0, 1, 0, -0.1, -0.4].
-    """
+def test_temporal_kernel_stays_finite_for_negative_lag2():
+    """A negative lag-2 correlation whose best unconstrained taps sum to 0
+    (``[-0.4, -0.1, 0, 1, 0, -0.1, -0.4]``) gives a finite kernel."""
     k = temporal_kernel(0.08 / 1.34, -0.2 / 1.34)
     assert np.isfinite(k).all() and np.isclose(k.sum(), 1)
     assert np.abs(k).max() < 2.0
@@ -291,12 +259,9 @@ def test_temporal_kernel_stays_finite_for_negative_lag2() -> None:
         assert abs(ac[1] - t1) < 0.02 and abs(ac[2] - t2) < 0.02
 
 
-def test_null_variance_follows_a_fast_changing_baseline() -> None:
-    """Each frame keeps the variance gain x b where the baseline changes fast.
-
-    Where the baseline changes within the temporal kernel (here every 2
-    frames, 30 or 0.3 photons), each frame keeps the variance gain x b.
-    """
+def test_null_variance_follows_a_fast_changing_baseline():
+    """Where the baseline changes within the temporal kernel (here every
+    2 frames, 30 or 0.3 photons), each frame keeps the variance gain x b."""
     t, rows, cols, gain = 4000, 12, 12, 8.0
     noise = dict(
         gain=gain,
@@ -306,7 +271,9 @@ def test_null_variance_follows_a_fast_changing_baseline() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum()
+        * (noise["kr"] ** 2).sum()
+        * (noise["kc"] ** 2).sum()
     )
     bright = (np.arange(t) // 2) % 2 == 0
     b_t = np.where(bright, 30.0, 0.3) * gain
@@ -327,11 +294,9 @@ def test_null_variance_follows_a_fast_changing_baseline() -> None:
         assert abs(ratio - 1) < 0.1
 
 
-def test_calibration_of_zero_brightness_is_the_dimmest_bin() -> None:
-    """Pixels with zero or negative baseline take the dimmest bin's centre and scale.
-
-    They do not take the middle bin's; NaN brightness takes the middle.
-    """
+def test_calibration_of_zero_brightness_is_the_dimmest_bin():
+    """Pixels with zero or negative baseline take the dimmest bin's centre
+    and scale (not the middle bin's); NaN brightness takes the middle."""
     centre = np.log([0.1, 1.0, 10.0])
     m0, s0 = np.array([1.0, 2.0, 3.0]), np.array([10.0, 20.0, 30.0])
     photons = np.array([0.0, -1.0, np.nan, 0.01, 1.0, 100.0])
@@ -340,11 +305,9 @@ def test_calibration_of_zero_brightness_is_the_dimmest_bin() -> None:
     np.testing.assert_array_equal(s, [10, 10, 20, 10, 20, 30])
 
 
-def test_null_has_no_noise_at_zero_baselines() -> None:
-    """A zero-baseline pixel next to bright ones gets no null noise.
-
-    Its variance gain x b is 0; it does not get its neighbours' mixed in.
-    """
+def test_null_has_no_noise_at_zero_baselines():
+    """A zero-baseline pixel next to bright ones gets no null noise (its
+    variance gain x b is 0), not its neighbours' mixed in."""
     t, rows, cols, gain = 2000, 16, 16, 8.0
     noise = dict(
         gain=gain,
@@ -354,7 +317,9 @@ def test_null_has_no_noise_at_zero_baselines() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum()
+        * (noise["kr"] ** 2).sum()
+        * (noise["kc"] ** 2).sum()
     )
     photons = np.where((np.arange(cols) // 2) % 2 == 0, 20.0, 0.0)
     b = np.broadcast_to(photons[None, :] * gain, (rows, cols))
@@ -376,12 +341,10 @@ def test_null_has_no_noise_at_zero_baselines() -> None:
     np.testing.assert_allclose(bright.mean(), 1, rtol=0.1)
 
 
-def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The data's variance follows the per-frame variance factor.
-
-    So the noise model and the null movies get it unsmoothed (the Z-score
-    keeps MATLAB's smoothed one).
-    """
+def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch):
+    """The data's variance follows the per-frame variance factor, so the
+    noise model and the null movies get it unsmoothed (the Z-score keeps
+    MATLAB's smoothed one)."""
     import giant_python.extraction.raster.null as null_mod
 
     rng = np.random.default_rng(10)
@@ -391,36 +354,21 @@ def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch: pytest.Monkey
     base = np.full((t, rows, cols), 40.0, np.float32)
     movie = base + np.sqrt(4 * base * vf) * rng.standard_normal(base.shape)
     seen = {}
-    real_model, real_movie = null_mod.noise_model, null_mod.null_movie
+    real_model, real_movie = null_mod.noise_model, null_mod.null_movie_valid
 
-    def spy_model(
-        resid: np.ndarray, baseline: np.ndarray, var_factor: np.ndarray, *a: object, **k: object
-    ) -> dict:
-        """Record the variance factor given to the noise model.
-
-        Returns
-        -------
-        dict
-            The result of the real noise_model called with the same arguments.
-        """
+    def spy_model(resid, baseline, var_factor, *a, **k):
+        """Record the variance factor given to the noise model."""
         seen["model"] = np.array(var_factor)
         return real_model(resid, baseline, var_factor, *a, **k)
 
-    def spy_movie(
-        baseline: np.ndarray, var_factor: np.ndarray, *a: object, **k: object
-    ) -> np.ndarray:
-        """Record the variance factor given to the null movie.
-
-        Returns
-        -------
-        np.ndarray
-            The result of the real null_movie called with the same arguments.
-        """
+    def spy_movie(baseline, var_factor, *a, **k):
+        """Record the variance factor given to the null movie."""
         seen["movie"] = np.array(var_factor)
         return real_movie(baseline, var_factor, *a, **k)
 
     monkeypatch.setattr(null_mod, "noise_model", spy_model)
-    monkeypatch.setattr(null_mod, "null_movie", spy_movie)
+    # the squared-maxima score makes its null movies at the valid pixels
+    monkeypatch.setattr(null_mod, "null_movie_valid", spy_movie)
     p = RasterLocalizationParams(null="bootstrap")
     localize_sources(movie.astype(np.float32), vf, p, base, find_peaks=False)
     for key in ("model", "movie"):
@@ -428,31 +376,31 @@ def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch: pytest.Monkey
         assert set(np.unique(got[np.isfinite(got)])) == {1.0, 3.0}
 
 
-def test_bins_hold_enough_null_values() -> None:
-    """A small field of view gets fewer brightness bins.
-
-    So no bin's 99.5th percentile rests on a few dozen values.
-    """
+def test_bins_hold_enough_null_values():
+    """A small field of view gets fewer brightness bins, so no bin's 99.5th
+    percentile rests on a few dozen values."""
     rng = np.random.default_rng(11)
     movie, base, _, _ = _gradient_movie(rng, t=1200, rows=12, cols=30)
-    p = RasterLocalizationParams(variance_floor=False, null="bootstrap", null_draws=1)
+    p = RasterLocalizationParams(
+        variance_floor=False, null="bootstrap", null_draws=1
+    )
     loc = localize_sources(movie, None, p, base, find_peaks=False)
     n_ok = 8 * 26  # pixels away from the edges, at most
     assert loc.info["null"]["m0"].size <= max(1, n_ok // 500)
 
 
-def test_bins_keep_the_minimum_with_tied_brightness() -> None:
-    """Ties collapse equal-count edges.
-
-    A few pixels below a tied block would form a bin of their own. Bins merge
-    until each holds 500 null values, and tied pixels are never split.
-    """
+def test_bins_keep_the_minimum_with_tied_brightness():
+    """Ties collapse equal-count edges; a few pixels below a tied block
+    would form a bin of their own. Bins merge until each holds 500 null
+    values, and tied pixels are never split."""
     rng = np.random.default_rng(12)
-    lp = np.concatenate([
-        np.full(3, -3.0),  # a few darker pixels
-        np.zeros(2000),  # half the pixels at one brightness
-        rng.uniform(0.1, 3.0, 2000),
-    ])
+    lp = np.concatenate(
+        [
+            np.full(3, -3.0),  # a few darker pixels
+            np.zeros(2000),  # half the pixels at one brightness
+            rng.uniform(0.1, 3.0, 2000),
+        ]
+    )
     bins, counts = _brightness_bins(lp, draws=1)
     assert counts.size > 1 and counts.min() >= 500
     np.testing.assert_array_equal(counts, np.bincount(bins))
@@ -463,17 +411,21 @@ def test_bins_keep_the_minimum_with_tied_brightness() -> None:
     assert counts2.min() >= 500 and counts2.size >= counts.size
 
 
-def test_tied_brightness_end_to_end() -> None:
-    """Half the columns at one brightness and two darker ones.
-
-    Every bin of the calibration has at least 500 null values, so the dimmest
-    bin's 99.5th percentile is not set by a single maximum.
-    """
+def test_tied_brightness_end_to_end():
+    """Half the columns at one brightness and two darker ones: every bin of
+    the calibration has at least 500 null values, so the dimmest bin's 99.5th
+    percentile is not set by a single maximum."""
     rng = np.random.default_rng(13)
     cols = 60
-    photons = np.r_[[0.05, 0.05], np.full(30, 0.5), np.linspace(1, 30, cols - 32)]
-    movie, base, _, _ = _gradient_movie(rng, t=1200, rows=40, cols=cols, photons=photons)
-    p = RasterLocalizationParams(variance_floor=False, null="bootstrap", null_draws=1)
+    photons = np.r_[
+        [0.05, 0.05], np.full(30, 0.5), np.linspace(1, 30, cols - 32)
+    ]
+    movie, base, _, _ = _gradient_movie(
+        rng, t=1200, rows=40, cols=cols, photons=photons
+    )
+    p = RasterLocalizationParams(
+        variance_floor=False, null="bootstrap", null_draws=1
+    )
     info = localize_sources(movie, None, p, base, find_peaks=False).info
     counts = info["null"]["counts"]
     assert counts.size >= 2 and counts.min() >= 500
@@ -481,12 +433,10 @@ def test_tied_brightness_end_to_end() -> None:
 
 
 @pytest.mark.parametrize("t", [1, 5])
-def test_trial_too_short_for_the_null_is_left_out(t: int) -> None:
-    """A trial of a few frames is left out of localization with a warning.
-
-    No pixel has enough frames for the noise model; the trial is left out as
-    a trial without valid pixels, instead of failing SILo.
-    """
+def test_trial_too_short_for_the_null_is_left_out(t):
+    """A trial of a few frames (no pixel has enough frames for the noise
+    model) is left out of localization with a warning, as a trial without
+    valid pixels, instead of failing SILo."""
     rng = np.random.default_rng(9)
     base = np.full((t, 30, 30), 16.0, np.float32)
     movie = (base + 4 * rng.standard_normal(base.shape)).astype(np.float32)
@@ -498,7 +448,7 @@ def test_trial_too_short_for_the_null_is_left_out(t: int) -> None:
     assert loc.peaks.shape == (0, 4)
 
 
-def test_noise_model_raises_null_unavailable() -> None:
+def test_noise_model_raises_null_unavailable():
     """The noise model's refusal is a NullUnavailable (a ValueError)."""
     from giant_python.extraction.raster.null import NullUnavailable
 
@@ -510,13 +460,11 @@ def test_noise_model_raises_null_unavailable() -> None:
     assert issubclass(NullUnavailable, ValueError)
 
 
-def test_trial_without_calibration_pixels_is_left_out() -> None:
-    """A trial whose null calibration has no eligible pixel is left out of localization.
-
-    Its noise model can be measured, but its null calibration has no eligible
-    pixel (a 2-pixel-wide imaged stripe: no pixel has a full 3 x 3
-    neighbourhood); it is left out as a trial without valid pixels.
-    """
+def test_trial_without_calibration_pixels_is_left_out():
+    """A trial whose noise model can be measured but whose null calibration
+    has no eligible pixel (a 2-pixel-wide imaged stripe: no pixel has a full
+    3 x 3 neighbourhood) is left out of localization, as a trial without
+    valid pixels."""
     from giant_python.extraction.raster.null import noise_model
 
     rng = np.random.default_rng(4)
@@ -527,10 +475,72 @@ def test_trial_without_calibration_pixels_is_left_out() -> None:
     vidx = np.flatnonzero(np.isfinite(base[0]).ravel())
     flat_m = movie.reshape(t, -1)[:, vidx]
     flat_b = base.reshape(t, -1)[:, vidx]
-    noise_model(flat_m - flat_b, flat_b, np.ones_like(flat_b), vidx, (rows, cols))
+    noise_model(
+        flat_m - flat_b, flat_b, np.ones_like(flat_b), vidx, (rows, cols)
+    )
     p = RasterLocalizationParams(null="bootstrap")
     with pytest.warns(UserWarning, match="null calibration"):
         loc = localize_sources(movie, None, p, base, find_peaks=True)
     assert not loc.valid.any()
     assert np.isnan(loc.act_im).all() and np.isnan(loc.summary).all()
     assert loc.peaks.shape == (0, 4)
+
+
+@pytest.mark.parametrize("with_sd", [False, True])
+def test_null_at_the_valid_pixels_equals_the_whole_frame_null(with_sd):
+    """The null movie, its score and the calibrated activity image made at
+    the valid pixels are those made on whole frames, bit for bit: with the
+    model's noise SD and with the network's (shot and additive noise, and
+    the extra cropped draws for pixels of nonpositive baseline)."""
+    from giant_python.extraction.raster import localization as loc
+    from giant_python.extraction.raster import null as null_mod
+
+    rng = np.random.default_rng(4)
+    n, rows, cols = 700, 90, 110
+    valid = np.zeros((rows, cols), bool)
+    valid[0:7, 0:50] = True  # at the frame's border
+    valid[40:47, 20:60] = True
+    valid[44:80, 54:61] = True
+    valid[70:90, 95:110] = True
+    base = rng.uniform(0.2, 5, (rows, cols))
+    base[40:47, 40:44] = 30  # rates change across the noise kernels
+    movie = rng.poisson(base, (n, rows, cols)).astype(np.float32)
+    movie[:, ~valid] = np.nan
+    movie[rng.random(movie.shape) < 0.02] = np.nan
+    movie[[5, 300, 301]] = np.nan
+    vf = rng.uniform(0.6, 2.5, movie.shape).astype(np.float32)
+    bl = np.broadcast_to(base.astype(np.float32), movie.shape).copy()
+    sd = None
+    if with_sd:
+        bl[:, 72:80, 100:108] = 0.0  # no baseline there, but noise
+        sd = np.sqrt(np.maximum(bl, 0.3) * 1.5).astype(np.float32)
+    p = RasterLocalizationParams(
+        null="bootstrap", surround=False, null_draws=2
+    )
+    ref_cal = null_mod.null_calibration
+    seen = {}
+
+    def whole_frames(*a, **k):
+        """The calibration as before this path existed: on whole frames."""
+        nan_v = k.pop("nan_v")
+        seen["dark"] = k.get("noise_var") is not None
+        a = list(a)
+        nans = np.ones(movie.shape, bool)
+        nans.reshape(n, -1)[:, a[6]] = nan_v
+        a[4] = nans
+        return ref_cal(*a, **k)
+
+    got = loc.localize_sources(movie, vf, p, bl, sd, find_peaks=False)
+    null_mod.null_calibration = whole_frames
+    try:
+        want = loc.localize_sources(movie, vf, p, bl, sd, find_peaks=False)
+    finally:
+        null_mod.null_calibration = ref_cal
+    assert seen["dark"] == with_sd
+    np.testing.assert_array_equal(got.act_im, want.act_im)
+    np.testing.assert_array_equal(got.summary, want.summary)
+    for k in ("photons", "m0", "s0", "counts", "null_im"):
+        np.testing.assert_array_equal(
+            got.info["null"][k], want.info["null"][k]
+        )
+    assert np.isfinite(got.info["null"]["null_im"]).any()

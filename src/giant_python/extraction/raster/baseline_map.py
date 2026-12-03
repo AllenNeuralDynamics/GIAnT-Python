@@ -1,45 +1,45 @@
 """The F0 network's baseline on the data of source extraction.
 
-slap2-f0 predict-registered writes one <trial>_BASELINE-80Hz.h5 per
+``slap2-f0 predict-registered`` writes one ``<trial>_BASELINE-80Hz.h5`` per
 trial-path: the baseline of the trial's registered 80 Hz movie, in movie
 counts, on the trial's registered frame. Source extraction works at 200 Hz,
 at the selected pixels of the path's consensus frame, in counts /
-photon_scale
+``photon_scale``
 (:class:`~giant_python.extraction.raster.trial_data.TrialData`).
 :func:`map_baseline` carries the one to the other:
 
 1. **Space.** Each selected pixel is sampled at its position in the trial's
-   registered frame (TrialData.trial_rc: the across-trial map that the
+   registered frame (``TrialData.trial_rc``: the across-trial map that the
    data were read through), bilinearly on the registered frame's pixel
    grid (pixel centres at whole numbers, zero-based).
 2. **Time.** Linear interpolation in line number, from the lines of the
-   registered frames (DSframes of the alignment file) to the lines of
-   the extraction's frames (TrialData.frame_lines). Extraction frames
+   registered frames (``DSframes`` of the alignment file) to the lines of
+   the extraction's frames (``TrialData.frame_lines``). Extraction frames
    before the first or after the last registered frame take that frame's
    value.
-3. **Units.** Division by photon_scale.
+3. **Units.** Division by ``photon_scale``.
 
 Where the network gives no value:
 
 - **Pixels.** The network's baseline is NaN outside the trial's valid
-  pixels (those imaged in at least 1 - nanThresh of the frames). A
+  pixels (those imaged in at least ``1 - nanThresh`` of the frames). A
   selected pixel is sampled from those of its four neighbours that have a
   value, the bilinear weights renormalized, if they carry at least
-  min_weight of the weight (a neighbour outside the registered frame
+  ``min_weight`` of the weight (a neighbour outside the registered frame
   has none). Otherwise the pixel has no network baseline: it is flagged in
   :attr:`MappedBaseline.missing`, and gets the data's own starting baseline
-  (splitFreq, as MATLAB's solver starts from) when the data are given,
+  (``splitFreq``, as MATLAB's solver starts from) when the data are given,
   or NaN.
 - **Frames.** The network gives a value at every registered frame,
   including those that SiLo discards for motion (its input is NaN there,
   so the value comes from the neighbouring frames). Those values are kept
-  unless drop_frames names the frames. A registered frame at which a
+  unless ``drop_frames`` names the frames. A registered frame at which a
   pixel has no value (NaN, or dropped) is left out of that pixel's time
   interpolation. The extraction's discarded frames hold filled-in data
   with a large variance multiplier, so their baseline barely enters the
   fits.
 
-The pipeline (prepare and the streaming run of giant silo) does the
+The pipeline (``prepare`` and the streaming run of ``giant silo``) does the
 same in two steps: :func:`read_trial_baseline` (space and units, stored in
 the container at the registration's frames) and :func:`subproblem_baseline`
 (time and the fallback, per subproblem).
@@ -65,33 +65,28 @@ BASELINE_SUFFIX = "_BASELINE-80Hz.h5"
 _REGISTERED = "_REGISTERED"
 
 
-def baseline_file(baseline_dir: str | Path, movie_or_stem: str) -> Path:
-    """Return the network baseline file of a trial.
+def baseline_file(baseline_dir, movie_or_stem: str) -> Path:
+    """The network baseline file of a trial.
 
     Parameters
     ----------
     baseline_dir : str or Path
-        Folder of slap2-f0 predict-registered's outputs.
+        Folder of ``slap2-f0 predict-registered``'s outputs.
     movie_or_stem : str
         The registered movie's file name
-        (<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5) or the trial's stem
-        (E1T1DMD1).
-
-    Returns
-    -------
-    Path
-        baseline_dir joined with <stem>_BASELINE-80Hz.h5 for the trial.
+        (``<stem>_REGISTERED_DOWNSAMPLED-80Hz.h5``) or the trial's stem
+        (``E1T1DMD1``).
     """
     name = Path(movie_or_stem).name
     stem = name[: name.index(_REGISTERED)] if _REGISTERED in name else name
     return Path(baseline_dir) / f"{stem}{BASELINE_SUFFIX}"
 
 
-def read_network_baseline(path: str | Path) -> tuple[np.ndarray, dict]:
-    """Read a network baseline file as (frames, rows, cols) float32 counts.
+def read_network_baseline(path) -> tuple[np.ndarray, dict]:
+    """A network baseline file as ``(frames, rows, cols)`` float32 counts.
 
-    slap2-f0 writes /baseline as (frame, MATLAB column, MATLAB
-    row), so that MATLAB's h5read gives SiLo's rows x cols x frames;
+    ``slap2-f0`` writes ``/baseline`` as (frame, MATLAB column, MATLAB
+    row), so that MATLAB's ``h5read`` gives SiLo's rows x cols x frames;
     here it is transposed to (frame, row, col), the orientation of
     :func:`~giant_python.extraction.raster.trial.load_registered_trial`'s
     movie. NaN outside the trial's valid pixels.
@@ -101,18 +96,40 @@ def read_network_baseline(path: str | Path) -> tuple[np.ndarray, dict]:
     values : ndarray of float32, shape (frames, rows, cols)
     attrs : dict
         The file's attributes (checkpoint, gain, ...).
-
-    Raises
-    ------
-    ValueError
-        If /baseline is not three-dimensional.
     """
     with h5py.File(path, "r") as f:
         values = np.asarray(f["baseline"][()], dtype=np.float32)
         attrs = {k: f.attrs[k] for k in f.attrs}
     if values.ndim != 3:
-        raise ValueError(f"{path}: /baseline must be (frame, col, row), not {values.shape}")
+        raise ValueError(
+            f"{path}: /baseline must be (frame, col, row), not "
+            f"{values.shape}"
+        )
     return np.ascontiguousarray(values.transpose(0, 2, 1)), attrs
+
+
+def read_network_sd(path) -> np.ndarray | None:
+    """Optional ``/sd`` dataset of a network baseline file as
+    ``(frames, rows, cols)`` float32 counts, or None when absent.
+
+    Parameters
+    ----------
+    path : str or Path
+        The trial's ``*_BASELINE-80Hz.h5``.
+
+    Returns
+    -------
+    ndarray of float32, shape (frames, rows, cols), or None
+    """
+    with h5py.File(path, "r") as f:
+        if "sd" not in f:
+            return None
+        values = np.asarray(f["sd"][()], dtype=np.float32)
+    if values.ndim != 3:
+        raise ValueError(
+            f"{path}: /sd must be (frame, col, row), not {values.shape}"
+        )
+    return np.ascontiguousarray(values.transpose(0, 2, 1))
 
 
 @dataclass
@@ -122,7 +139,7 @@ class MappedBaseline:
     Attributes
     ----------
     values : ndarray of float64, shape (pixels, frames)
-        Baseline in counts / photon_scale (the data's units), at the
+        Baseline in counts / ``photon_scale`` (the data's units), at the
         extraction's frames. Pixels without a network baseline hold the
         fallback (or NaN without one).
     missing : ndarray of bool, shape (pixels,)
@@ -143,12 +160,12 @@ def sample_bilinear(
     min_weight: float = 0.5,
     block: int = 2048,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Sample a (frames, rows, cols) stack at sub-pixel positions.
+    """Sample a ``(frames, rows, cols)`` stack at sub-pixel positions.
 
     Bilinear on the stack's pixel grid; per frame, the neighbours without
     a value (NaN, or outside the stack) are left out and the others'
     weights renormalized. A sample whose neighbours with a value carry
-    less than min_weight of the weight is NaN.
+    less than ``min_weight`` of the weight is NaN.
 
     Parameters
     ----------
@@ -165,12 +182,6 @@ def sample_bilinear(
     values : ndarray of float64, shape (n, frames)
     weight : ndarray of float64, shape (n,)
         Share of the weight with a value, smallest over frames.
-
-    Raises
-    ------
-    ValueError
-        If `min_weight` is outside (0, 1], `stack` is not three-dimensional, or
-        `rc` has nonfinite positions.
     """
     if not 0 < min_weight <= 1:
         raise ValueError("min_weight must lie in (0, 1]")
@@ -216,13 +227,74 @@ def sample_bilinear(
     return out, weight
 
 
+def sample_spatial(
+    stack: np.ndarray,
+    rc: np.ndarray,
+    min_weight: float = 0.5,
+    block: int = 2048,
+    method: str = "linear",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample a ``(frames, rows, cols)`` stack at sub-pixel positions using
+    ``'linear'``, ``'cubic'``, or monotonicity-clamped ``'cubic_clamped'``
+    Keys' bicubic interpolation (falling back to :func:`sample_bilinear`
+    where any of the 16 bicubic neighbours is NaN or outside the frame)."""
+    if method not in ("linear", "cubic", "cubic_clamped"):
+        raise ValueError(
+            "method must be 'linear', 'cubic', or 'cubic_clamped', not "
+            f"{method!r}"
+        )
+    lin, weight = sample_bilinear(
+        stack, rc, min_weight=min_weight, block=block
+    )
+    if method == "linear":
+        return lin, weight
+    stack = np.asarray(stack)
+    n_t, n_r, n_c = stack.shape
+    if n_r < 4 or n_c < 4 or n_t == 0:
+        return lin, weight
+    from .alignment import _keys_weights
+
+    rc = np.asarray(rc, dtype=np.float64).reshape(-1, 2)
+    r0 = np.floor(rc[:, 0]).astype(np.int64)
+    c0 = np.floor(rc[:, 1]).astype(np.int64)
+    # Interior points whose 4 x 4 stencil lies inside the frame
+    in4 = (r0 >= 1) & (r0 + 2 < n_r) & (c0 >= 1) & (c0 + 2 < n_c)
+    idx_in = np.flatnonzero(in4)
+    if idx_in.size == 0:
+        return lin, weight
+    out = lin.copy()
+    flat = stack.reshape(n_t, -1)
+    clamp = method == "cubic_clamped"
+    for a in range(0, idx_in.size, block):
+        sel = idx_in[a : a + block]
+        ri, ci = r0[sel], c0[sel]
+        wr = _keys_weights(rc[sel, 0] - ri)
+        wc = _keys_weights(rc[sel, 1] - ci)
+        acc = np.zeros((sel.size, n_t), dtype=np.float64)
+        all_ok = np.ones((sel.size, n_t), dtype=bool)
+        lo2 = np.full((sel.size, n_t), np.inf, dtype=np.float64)
+        for ia, dr in enumerate((-1, 0, 1, 2)):
+            for ib, dc in enumerate((-1, 0, 1, 2)):
+                v = flat[:, (ri + dr) * n_c + (ci + dc)].T.astype(np.float64)
+                fin = np.isfinite(v)
+                all_ok &= fin
+                w_ab = (wr[ia] * wc[ib])[:, None]
+                acc += np.where(fin, v, 0.0) * w_ab
+                if clamp and dr in (0, 1) and dc in (0, 1):
+                    lo2 = np.where(fin, np.minimum(lo2, v), lo2)
+        if clamp:
+            acc = np.maximum(acc, np.minimum(0.0, lo2))
+        out[sel] = np.where(all_ok, acc, out[sel])
+    return out, weight
+
+
 def interp_frames(
     values: np.ndarray,
     src_lines: np.ndarray,
     dst_lines: np.ndarray,
     block: int = 512,
 ) -> np.ndarray:
-    """Linear interpolation in line number, per row of values.
+    """Linear interpolation in line number, per row of ``values``.
 
     NaN samples are left out of their row's interpolation; destinations
     beyond the first or last source line with a value take that value. A
@@ -240,18 +312,15 @@ def interp_frames(
     Returns
     -------
     ndarray of float64, shape (n, frames)
-
-    Raises
-    ------
-    ValueError
-        If `values` is not (n, sources) matching the number of source lines, or
-        the source lines are empty or not increasing.
     """
     values = np.asarray(values, dtype=np.float64)
     src = np.asarray(src_lines, dtype=np.float64).ravel()
     dst = np.asarray(dst_lines, dtype=np.float64).ravel()
     if values.ndim != 2 or values.shape[1] != src.size:
-        raise ValueError(f"values are {values.shape}; {src.size} source lines need (n, sources)")
+        raise ValueError(
+            f"values are {values.shape}; {src.size} source lines need "
+            "(n, sources)"
+        )
     if src.size == 0 or np.any(np.diff(src) <= 0):
         raise ValueError("source lines must be increasing and not empty")
     out = np.full((values.shape[0], dst.size), np.nan)
@@ -284,9 +353,10 @@ def map_baseline(
     min_weight: float = 0.5,
     drop_frames: np.ndarray | None = None,
     fallback_data: np.ndarray | None = None,
-    solver_params: SolverParams | None = None,
+    solver_params=None,
+    spatial_interp: str = "linear",
 ) -> MappedBaseline:
-    """Map the network's baseline to a trial's selected pixels and frames.
+    """The network's baseline at a trial's selected pixels and frames.
 
     Parameters
     ----------
@@ -295,14 +365,14 @@ def map_baseline(
         (:func:`read_network_baseline`).
     trial_rc : ndarray of shape (pixels, 2)
         Zero-based positions of the selected pixels in the trial's
-        registered frame (TrialData.trial_rc).
+        registered frame (``TrialData.trial_rc``).
     ds_lines : ndarray of shape (registered frames,)
-        One-based line of each registered frame (DSframes,
-        TrialAlignment.ds_frames).
+        One-based line of each registered frame (``DSframes``,
+        ``TrialAlignment.ds_frames``).
     frame_lines : ndarray of shape (frames,)
-        One-based line of each extraction frame (TrialData.frame_lines).
+        One-based line of each extraction frame (``TrialData.frame_lines``).
     photon_scale : float
-        Counts per unit of the data (TrialData.photon_scale).
+        Counts per unit of the data (``TrialData.photon_scale``).
     min_weight : float
         Least share of a pixel's bilinear weight that must fall on pixels
         with a network value (see :func:`sample_bilinear`).
@@ -310,7 +380,7 @@ def map_baseline(
         Registered frames whose network values are not used (they are
         interpolated over instead).
     fallback_data : ndarray of shape (pixels, frames), optional
-        The activity channel's data (TrialData.y[0]). Pixels without a
+        The activity channel's data (``TrialData.y[0]``). Pixels without a
         network baseline get its starting baseline
         (:func:`~giant_python.extraction.raster.solver_baseline.initial_baseline`).
     solver_params : SolverParams, optional
@@ -319,19 +389,13 @@ def map_baseline(
     Returns
     -------
     MappedBaseline
-
-    Raises
-    ------
-    ValueError
-        If the baseline's frame count does not match `ds_lines`, `photon_scale`
-        is not positive and finite, `drop_frames` has the wrong size or drops
-        every frame, or `fallback_data` does not match the mapped baseline's shape.
     """
     baseline = np.asarray(baseline)
     ds_lines = np.asarray(ds_lines, dtype=np.float64).ravel()
     if baseline.ndim != 3 or baseline.shape[0] != ds_lines.size:
         raise ValueError(
-            f"the baseline is {baseline.shape}; the registration has {ds_lines.size} frames"
+            f"the baseline is {baseline.shape}; the registration has "
+            f"{ds_lines.size} frames"
         )
     if not (photon_scale > 0 and np.isfinite(photon_scale)):
         raise ValueError("photon_scale must be positive and finite")
@@ -342,22 +406,30 @@ def map_baseline(
         drop = np.asarray(drop_frames, dtype=bool).ravel()
         if drop.size != ds_lines.size:
             raise ValueError(
-                f"drop_frames has {drop.size} frames; the registration has {ds_lines.size}"
+                f"drop_frames has {drop.size} frames; the registration has "
+                f"{ds_lines.size}"
             )
         keep = ~drop
     if not keep.any():
         raise ValueError("every registered frame is dropped")
     if keep.all():  # no copy of the whole movie
-        sampled, weight = sample_bilinear(baseline, trial_rc, min_weight)
+        sampled, weight = sample_spatial(
+            baseline, trial_rc, min_weight, method=spatial_interp
+        )
     else:
-        sampled, weight = sample_bilinear(baseline[keep], trial_rc, min_weight)
+        sampled, weight = sample_spatial(
+            baseline[keep], trial_rc, min_weight, method=spatial_interp
+        )
     values = interp_frames(sampled, ds_lines[keep], frame_lines)
     values /= photon_scale
     missing = ~np.isfinite(values).any(1)
     if fallback_data is not None and missing.any():
         data = np.asarray(fallback_data, dtype=np.float64)
         if data.shape != values.shape:
-            raise ValueError(f"fallback_data is {data.shape}; the baseline is {values.shape}")
+            raise ValueError(
+                f"fallback_data is {data.shape}; the baseline is "
+                f"{values.shape}"
+            )
         params = solver_params or SolverParams()
         values[missing] = initial_baseline(data[missing], params)
     return MappedBaseline(values=values, missing=missing, weight=weight)
@@ -381,17 +453,16 @@ _IDENTITY_ATTRS = ("checkpoint", "step", "gain", "n_frames", "source")
 
 @dataclass
 class TrialBaseline:
-    """The network's baseline at a trial's selected pixels, at the registration's frames.
-
-    What a container stores in /baseline.
+    """The network's baseline at a trial's selected pixels, at the
+    registration's frames: what a container stores in ``/baseline``.
 
     Attributes
     ----------
     values : ndarray of float32, shape (pixels, registered frames)
-        Space and units mapped (bilinear at TrialData.trial_rc, divided
-        by photon_scale); NaN where a pixel has no network value.
+        Space and units mapped (bilinear at ``TrialData.trial_rc``, divided
+        by ``photon_scale``); NaN where a pixel has no network value.
     lines : ndarray of float64, shape (registered frames,)
-        One-based line of each registered frame (DSframes).
+        One-based line of each registered frame (``DSframes``).
     weight : ndarray of float64, shape (pixels,)
         Share of each pixel's bilinear weight on pixels with a value.
     identity : dict
@@ -405,15 +476,8 @@ class TrialBaseline:
     identity: dict
 
 
-def _attr_value(v: object) -> object:
-    """Convert an HDF5 attribute to a JSON type.
-
-    Returns
-    -------
-    object
-        str for bytes (decoded as UTF-8), list for arrays, a Python scalar for
-        NumPy scalars, otherwise v unchanged.
-    """
+def _attr_value(v):
+    """An HDF5 attribute as a JSON type."""
     if isinstance(v, bytes):
         return v.decode("utf-8", "replace")
     if isinstance(v, np.ndarray):
@@ -424,12 +488,13 @@ def _attr_value(v: object) -> object:
 
 
 def read_trial_baseline(
-    path: str | Path,
+    path,
     trial_rc: np.ndarray,
     ds_lines: np.ndarray,
     photon_scale: float,
     *,
     min_weight: float = MIN_WEIGHT,
+    spatial_interp: str = "linear",
 ) -> TrialBaseline:
     """Space and units of :func:`map_baseline`, from a baseline file.
 
@@ -442,9 +507,9 @@ def read_trial_baseline(
         The trial's ``*_BASELINE-80Hz.h5``.
     trial_rc : ndarray of shape (pixels, 2)
         Zero-based positions of the selected pixels in the trial's
-        registered frame (TrialData.trial_rc).
+        registered frame (``TrialData.trial_rc``).
     ds_lines : ndarray of shape (registered frames,)
-        One-based line of each registered frame (DSframes).
+        One-based line of each registered frame (``DSframes``).
     photon_scale : float
         Counts per unit of the data.
     min_weight : float
@@ -453,13 +518,6 @@ def read_trial_baseline(
     Returns
     -------
     TrialBaseline
-
-    Raises
-    ------
-    ValueError
-        If `photon_scale` is not positive and finite, `ds_lines` is empty or not
-        increasing, the file's baseline does not match `ds_lines`, or `trial_rc`
-        has nonfinite positions.
     """
     path = Path(path)
     trial_rc = np.asarray(trial_rc, dtype=np.float64).reshape(-1, 2)
@@ -473,9 +531,12 @@ def read_trial_baseline(
         ds = f["baseline"]  # (frame, col, row), see read_network_baseline
         if ds.ndim != 3 or ds.shape[0] != ds_lines.size:
             raise ValueError(
-                f"{path}: the baseline is {ds.shape}; the registration has {ds_lines.size} frames"
+                f"{path}: the baseline is {ds.shape}; the registration has "
+                f"{ds_lines.size} frames"
             )
-        attrs = {k: _attr_value(f.attrs[k]) for k in _IDENTITY_ATTRS if k in f.attrs}
+        attrs = {
+            k: _attr_value(f.attrs[k]) for k in _IDENTITY_ATTRS if k in f.attrs
+        }
         n_t, n_c, n_r = ds.shape
         if trial_rc.shape[0] == 0:
             values = np.zeros((0, n_t), dtype=np.float32)
@@ -483,14 +544,18 @@ def read_trial_baseline(
         else:
             if not np.isfinite(trial_rc).all():
                 raise ValueError("positions must be finite")
-            lo = np.floor(trial_rc.min(0)).astype(np.int64)
-            hi = np.floor(trial_rc.max(0)).astype(np.int64) + 1
+            lo = np.floor(trial_rc.min(0)).astype(np.int64) - 1
+            hi = np.floor(trial_rc.max(0)).astype(np.int64) + 2
             r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
             r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
-            # every neighbour inside the frame is inside the box; those
-            # outside the frame are outside the box too
+            # every 4 x 4 neighbour inside the frame is inside the box
             stack = ds[:, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)
-            sampled, weight = sample_bilinear(stack, trial_rc - np.array([r0, c0]), min_weight)
+            sampled, weight = sample_spatial(
+                stack,
+                trial_rc - np.array([r0, c0]),
+                min_weight,
+                method=spatial_interp,
+            )
             del stack
             values = (sampled / photon_scale).astype(np.float32)
     identity = {
@@ -501,6 +566,7 @@ def read_trial_baseline(
         },
         "network": attrs,
         "min_weight": float(min_weight),
+        "spatial_interp": spatial_interp,
         "missing_pixels": int((~np.isfinite(values).any(1)).sum()),
     }
     return TrialBaseline(values, ds_lines.copy(), weight, identity)
@@ -511,7 +577,7 @@ def subproblem_baseline(
     lines: np.ndarray,
     frame_lines: np.ndarray,
     data: np.ndarray,
-    solver_params: SolverParams | None = None,
+    solver_params=None,
 ) -> np.ndarray:
     """Time and the fallback of :func:`map_baseline`, for some pixels.
 
@@ -533,19 +599,150 @@ def subproblem_baseline(
     Returns
     -------
     ndarray of float32, shape (pixels, frames)
-        The baseline in the data's units (Subproblem.baseline).
-
-    Raises
-    ------
-    ValueError
-        If a pixel lacks a network value and `data` does not match the shape of
-        the interpolated baseline.
+        The baseline in the data's units (``Subproblem.baseline``).
     """
     out = interp_frames(values, lines, frame_lines)
     missing = ~np.isfinite(out).any(1)
     if missing.any():
         data = np.asarray(data, dtype=np.float64)
         if data.shape != out.shape:
-            raise ValueError(f"the data are {data.shape}; the baseline is {out.shape}")
-        out[missing] = initial_baseline(data[missing], solver_params or SolverParams())
+            raise ValueError(
+                f"the data are {data.shape}; the baseline is {out.shape}"
+            )
+        out[missing] = initial_baseline(
+            data[missing], solver_params or SolverParams()
+        )
     return out.astype(np.float32)
+
+
+def _alignment_pooling_stats(
+    alignment_path: Path,
+    r0: int,
+    r1: int,
+    c0: int,
+    c1: int,
+    n_t: int,
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
+):
+    """Retained-frame mask ``keep80``, 80 Hz spatial attenuation ``q80``,
+    ``kappa80``, and cropped mean ``varFacDS`` from ``alignment_path``."""
+    from .trial import discard_frames
+
+    q80 = 4.0 / 9.0
+    vf_box = None
+    kappa80 = 1.0 / (2.0 * (1.0 - np.exp(-3.0)))
+    keep80 = np.ones(n_t, dtype=bool)
+    with h5py.File(alignment_path, "r") as af:
+        if "recNegErr" in af and "alignHz" in af:
+            rne = np.asarray(af["recNegErr"], np.float64).ravel()[:n_t]
+            hz = float(np.asarray(af["alignHz"]).ravel()[0])
+            disc = discard_frames(rne, hz, motion_thresh, discard_initial_s)
+            if (~disc).any():
+                keep80 = ~disc
+        if "motionDSr" in af and "motionDSc" in af:
+            mr = np.asarray(af["motionDSr"], np.float64).ravel()[:n_t]
+            mc = np.asarray(af["motionDSc"], np.float64).ravel()[:n_t]
+            ok_m = keep80 & np.isfinite(mr) & np.isfinite(mc)
+            if ok_m.any():
+                fr = np.mod(mr[ok_m], 1.0)
+                fc = np.mod(mc[ok_m], 1.0)
+                q80 = float(
+                    np.mean(((1 - fr) ** 2 + fr**2) * ((1 - fc) ** 2 + fc**2))
+                )
+        if "slap2" in af and "varFacDS" in af["slap2"]:
+            ds_vf = af["slap2/varFacDS"]
+            if ds_vf.ndim == 3:
+                shape2 = (r1 - r0 + 1, c1 - c0 + 1)
+                tot_vf = np.zeros(shape2, dtype=np.float64)
+                cnt_vf = np.zeros(shape2, dtype=np.int64)
+                for t0 in range(0, n_t, 256):
+                    t1 = min(t0 + 256, n_t)
+                    km = keep80[t0:t1]
+                    if not km.any():
+                        continue
+                    blk = np.asarray(
+                        ds_vf[t0:t1, c0 : c1 + 1, r0 : r1 + 1], np.float64
+                    ).transpose(0, 2, 1)[km]
+                    fin = np.isfinite(blk)
+                    tot_vf += np.where(fin, blk, 0.0).sum(0)
+                    cnt_vf += fin.sum(0)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    vf_box = np.where(cnt_vf > 0, tot_vf / cnt_vf, np.nan)
+    return keep80, max(q80, 0.25), kappa80, vf_box
+
+
+def apply_trial_sd_finv(
+    trial,
+    base_path,
+    alignment_path,
+    tb: TrialBaseline,
+    *,
+    min_weight: float = MIN_WEIGHT,
+    spatial_interp: str = "linear",
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
+) -> bool:
+    """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
+    relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present."""
+    base_path = Path(base_path)
+    n_px = trial.trial_rc.shape[0]
+    if n_px == 0:
+        return False
+    with h5py.File(base_path, "r") as f:
+        if "sd" not in f:
+            return False
+        n_t, n_c, n_r = f["sd"].shape
+    lo = np.floor(trial.trial_rc.min(0)).astype(np.int64) - 1
+    hi = np.floor(trial.trial_rc.max(0)).astype(np.int64) + 2
+    r0, c0 = (int(v) for v in np.clip(lo, 0, [n_r - 1, n_c - 1]))
+    r1, c1 = (int(v) for v in np.clip(hi, 0, [n_r - 1, n_c - 1]))
+    rel_rc = trial.trial_rc - np.array([r0, c0])
+    keep80, q80, kappa80, vf_box = _alignment_pooling_stats(
+        Path(alignment_path),
+        r0,
+        r1,
+        c0,
+        c1,
+        n_t,
+        motion_thresh,
+        discard_initial_s,
+    )
+    tot_sd2 = np.zeros(n_px, dtype=np.float64)
+    cnt_sd2 = np.zeros(n_px, dtype=np.int64)
+    inv_ps2 = 1.0 / (float(trial.photon_scale) ** 2)
+    with h5py.File(base_path, "r") as f:
+        ds_sd = f["sd"]
+        for t0 in range(0, n_t, 256):
+            t1 = min(t0 + 256, n_t)
+            km = keep80[t0:t1]
+            if not km.any():
+                continue
+            blk = ds_sd[t0:t1, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)[km]
+            sd_b, _ = sample_spatial(
+                blk, rel_rc, min_weight=min_weight, method=spatial_interp
+            )
+            fin = np.isfinite(sd_b)
+            tot_sd2 += np.where(fin, (sd_b**2) * inv_ps2, 0.0).sum(1)
+            cnt_sd2 += fin.sum(1)
+    b_keep = tb.values[:, keep80[: tb.values.shape[1]]].astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        var_pool = np.where(cnt_sd2 > 0, tot_sd2 / cnt_sd2, np.nan) / q80
+        b_mean = np.nanmean(np.maximum(0.0, b_keep), 1)
+        if vf_box is not None:
+            vf_px, _ = sample_bilinear(
+                vf_box[None], rel_rc, min_weight=min_weight
+            )
+            vf_m = vf_px[:, 0]
+        else:
+            vf_m = np.nanmedian(trial.finv, axis=1)
+        denom = (b_mean + 1.0) * vf_m * kappa80
+        scale = np.where(denom > 0, var_pool / denom, np.nan)
+    good = np.isfinite(scale) & (scale > 0)
+    if not good.any():
+        return False
+    fill = float(np.median(scale[good]))
+    scale = np.where(good, np.clip(scale, 0.05 * fill, 20.0 * fill), fill)
+    trial.finv = (trial.finv * scale[:, None]).astype(trial.finv.dtype)
+    tb.identity["has_sd"] = True
+    return True

@@ -1,13 +1,8 @@
-"""The spot annotation (GIAnT-Python#51 follow-up).
-
-Spots of linked sources, their tests and labels, and the annotation collect
-writes.
-"""
+"""The spot annotation (GIAnT-Python#51 follow-up): spots of linked
+sources, their tests and labels, and the annotation collect writes."""
 
 import json
 import warnings
-from collections.abc import Sequence
-from pathlib import Path
 
 import h5py
 import numpy as np
@@ -29,9 +24,11 @@ from .test_raster_silo_stages import (  # noqa: F401  (fixture)
 )
 
 
-def test_link_groups() -> None:
+def test_link_groups():
     """Single linkage within link_px; sources without a position alone."""
-    rc = np.array([[0, 0], [0, 2], [0, 4.2], [10, 10], [np.nan, np.nan], [30, 30]])
+    rc = np.array(
+        [[0, 0], [0, 2], [0, 4.2], [10, 10], [np.nan, np.nan], [30, 30]]
+    )
     lab = sp.link_groups(rc, 2.5)
     assert lab[0] == lab[1] == lab[2]  # a chain links
     assert len({lab[0], lab[3], lab[4], lab[5]}) == 4
@@ -39,7 +36,7 @@ def test_link_groups() -> None:
     assert sp.link_groups(np.zeros((0, 2)), 2.5).size == 0
 
 
-def test_event_train_corr() -> None:
+def test_event_train_corr():
     """Shared events correlate; independent ones do not; one train: NaN."""
     rng = np.random.default_rng(0)
     a = (rng.random(5000) < 0.01).astype(float)
@@ -49,30 +46,10 @@ def test_event_train_corr() -> None:
     assert np.isnan(sp.event_train_corr(a[None]))
 
 
-def _movie(
-    pos: Sequence[tuple[float, float]],
-    n: int = 600,
-    rate: float = 0.03,
-    amp: float = 40.0,
-    noise: float = 2.0,
-    seed: int = 1,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Simulate a 15 x 15 window of Gaussian events and white noise.
-
-    Gaussian events (sigma 1.4) at positions pos (one drawn per event),
-    white noise; returns x (frames, pixels), rows, cols and the event frames.
-
-    Returns
-    -------
-    x : np.ndarray
-        Simulated samples of shape (frames, pixels).
-    rr : np.ndarray
-        Row coordinate of each pixel.
-    cc : np.ndarray
-        Column coordinate of each pixel.
-    frames : np.ndarray
-        Frame indices of the events.
-    """
+def _movie(pos, n=600, rate=0.03, amp=40.0, noise=2.0, seed=1):
+    """A 15 x 15 window: Gaussian events (sigma 1.4) at positions ``pos``
+    (one drawn per event), white noise; returns x (frames, pixels), rows,
+    cols and the event frames."""
     rng = np.random.default_rng(seed)
     rr, cc = np.meshgrid(np.arange(15.0), np.arange(15.0), indexing="ij")
     rr, cc = rr.ravel(), cc.ravel()
@@ -88,11 +65,9 @@ def _movie(
     return x, rr, cc, frames
 
 
-def test_localize_events_finds_and_places_events() -> None:
-    """Strong events are found at their frames and placed within a fraction of a pixel.
-
-    Weak noise yields none.
-    """
+def test_localize_events_finds_and_places_events():
+    """Strong events are found at their frames and placed within a fraction
+    of a pixel; weak noise yields none."""
     x, rr, cc, frames = _movie([(7.3, 6.6)])
     ev = sp.localize_events(x, rr, cc, (7.0, 7.0), 4.0, sp.SpotSettings())
     assert ev["frame"].size >= 0.9 * frames.size
@@ -104,7 +79,7 @@ def test_localize_events_finds_and_places_events() -> None:
     assert none["frame"].size <= 2
 
 
-def test_mixture_fit_counts_clusters() -> None:
+def test_mixture_fit_counts_clusters():
     """Two clusters 3 px apart give K = 2; one cluster K = 1."""
     rng = np.random.default_rng(2)
     n = 80
@@ -121,7 +96,7 @@ def test_mixture_fit_counts_clusters() -> None:
     assert np.sort(best.means[:, 1]) == pytest.approx([3.5, 6.5], abs=0.4)
 
 
-def test_separation_power() -> None:
+def test_separation_power():
     """Points far apart are always resolved; one point never is."""
     n = 60
     S = sp.error_cov(np.full(n, 0.2), np.full(n, 0.2))
@@ -131,7 +106,7 @@ def test_separation_power() -> None:
     assert np.isnan(sp.separation_power([[5, 5]], S, 0.0, (5, 5)))
 
 
-def test_event_test_and_labels() -> None:
+def test_event_test_and_labels():
     """The event test on canvas positions, and the labels' precedence."""
     st = sp.SpotSettings(n_sim=6)
     rng = np.random.default_rng(3)
@@ -158,13 +133,12 @@ def test_event_test_and_labels() -> None:
     assert sp.spot_label(2, 0.0, dict(wide, power=0.5), st) == "undecided"
 
 
-def test_summary_warp_matches_the_plan() -> None:
-    """The maps a summary records give the plan's warp.
-
-    Rigid, affine and patchwise (its displacement field sampled on the
-    canvas).
-    """
-    a = np.array([[[1.0, 0, 0.5], [0, 1, -1.0]], [[1.0, 0.02, 0], [0, 0.98, 2]]])
+def test_summary_warp_matches_the_plan():
+    """The maps a summary records give the plan's warp: rigid, affine and
+    patchwise (its displacement field sampled on the canvas)."""
+    a = np.array(
+        [[[1.0, 0, 0.5], [0, 1, -1.0]], [[1.0, 0.02, 0], [0, 0.98, 2]]]
+    )
     w = TrialWarp(a)
     sw = SummaryWarp(a)
     r, c = np.array([3.2, 10.0]), np.array([4.5, 7.25])
@@ -178,12 +152,10 @@ def test_summary_warp_matches_the_plan() -> None:
     np.testing.assert_allclose(got[1], [3.0 * 0.95, 12.25 * 0.95])
 
 
-def test_collect_writes_the_annotation(tmp_path: Path, fake: None) -> None:  # noqa: F811
-    """Every run's summary gets each kept source's spot and each spot's label.
-
-    With empty movies the event test is skipped (a warning) and the spots
-    keep the correlation test; silo-spots writes it again.
-    """
+def test_collect_writes_the_annotation(tmp_path, fake):  # noqa: F811
+    """Every run's summary gets each kept source's spot and each spot's
+    label; with empty movies the event test is skipped (a warning) and the
+    spots keep the correlation test; silo-spots writes it again."""
     table = make_session(tmp_path / "s")
     params = SiloParams(min_kinetic_score=0.0, spot_link_px=4.0)
     with warnings.catch_warnings(record=True) as w:
@@ -219,7 +191,7 @@ def test_collect_writes_the_annotation(tmp_path: Path, fake: None) -> None:  # n
     assert tuple(labels) == sp.LABELS
 
 
-def test_spot_params() -> None:
+def test_spot_params():
     """Defaults and checks of the spot settings."""
     p = SiloParams()
     assert (p.spot_link_px, p.spot_split_corr, p.spot_min_power) == (
@@ -241,8 +213,9 @@ def test_spot_params() -> None:
     assert PARAMS.spot_event_test
 
 
-def test_event_tests_in_a_pool_agree() -> None:
-    """Event tests in spawned workers give the serial results (one seed per spot)."""
+def test_event_tests_in_a_pool_agree():
+    """Event tests in spawned workers give the serial results (one seed
+    per spot)."""
     from giant_python.pipeline.silo_spots import _event_tests, _pool
 
     rng = np.random.default_rng(5)
@@ -267,19 +240,18 @@ def test_event_tests_in_a_pool_agree() -> None:
     assert _pool(1) is None
 
 
-def test_few_events_are_not_fitted() -> None:
-    """Fewer than MIN_FIT_EVENTS events give no cloud, whatever min_events says."""
+def test_few_events_are_not_fitted():
+    """Fewer than MIN_FIT_EVENTS events give no cloud, whatever
+    min_events says."""
     st = sp.SpotSettings(min_events=1, n_sim=4)
     one = dict(r=[10.0], c=[10.0], se_r=[0.2], se_c=[0.2])
     src = np.array([[10.0, 9.5], [10.0, 10.5]])
     assert sp.event_test(one, src, st) == {"n_events": 1}
 
 
-def test_tiff_and_hdf5_pixels_agree(tmp_path: Path) -> None:
-    """A movie's pixels read from a TIFF (page by page) and from HDF5 are the same.
-
-    They are NaN outside the image.
-    """
+def test_tiff_and_hdf5_pixels_agree(tmp_path):
+    """A movie's pixels read from a TIFF (page by page) and from HDF5 are
+    the same, NaN outside the image."""
     import tifffile
 
     from giant_python.pipeline.silo_spots import _read_pixels
@@ -301,7 +273,72 @@ def test_tiff_and_hdf5_pixels_agree(tmp_path: Path) -> None:
     assert _read_pixels(tif, 2, 1, rows, cols, n_frames=2).shape == (2, 5)
 
 
-def test_missing_movies_warn() -> None:
+@pytest.mark.parametrize(
+    "layout",
+    ["gzip, a page per chunk", "gzip, 4 pages per chunk", "contiguous"],
+)
+def test_hdf5_pixels_over_several_blocks(tmp_path, monkeypatch, layout):
+    """Frames read over several blocks, from one page per frame or from
+    the activity channel's page of several, are the frames' pixels. Only
+    the frames' own pages are read where each page is its own chunk (as
+    the registered movies are stored deflated); contiguous movies and
+    chunks of several pages are read in blocks of every page."""
+    from giant_python.pipeline import silo_spots
+
+    monkeypatch.setattr(silo_spots, "_BLOCK", 4)
+    rng = np.random.default_rng(7)
+    pages = rng.random((3 * 11, 5, 7)).astype(np.float32)
+    h5 = tmp_path / "m.h5"
+    opts = {
+        "gzip, a page per chunk": dict(chunks=(1, 5, 7), compression="gzip"),
+        "gzip, 4 pages per chunk": dict(chunks=(4, 5, 7), compression="gzip"),
+        "contiguous": {},
+    }[layout]
+    with h5py.File(h5, "w") as f:
+        f.create_dataset("data", data=pages, **opts)
+    single, blocks = [], []
+    read_direct, getitem = h5py.Dataset.read_direct, h5py.Dataset.__getitem__
+
+    def spy_direct(self, dest, source_sel=None, dest_sel=None):
+        """Record the pages read one at a time."""
+        assert source_sel.stop == source_sel.start + 1
+        single.append(source_sel.start)
+        return read_direct(self, dest, source_sel, dest_sel)
+
+    def spy_get(self, key):
+        """Record the blocks of pages read."""
+        blocks.append((key.start, key.stop))
+        return getitem(self, key)
+
+    monkeypatch.setattr(h5py.Dataset, "read_direct", spy_direct)
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", spy_get)
+    rows = np.array([0, 3, 6, 7, -1])
+    cols = np.array([0, 4, 2, 1, 1])
+    inside = np.array([True, True, True, False, False])
+    for ppf, page0, n in ((3, 2, None), (3, 0, 9), (1, 0, 30)):
+        single.clear()
+        blocks.clear()
+        got = silo_spots._read_pixels(h5, ppf, page0, rows, cols, n)
+        frames = pages[page0::ppf][: (n or pages.shape[0] // ppf)]
+        assert got.shape == (frames.shape[0], 5)
+        np.testing.assert_array_equal(
+            got[:, inside], frames[:, cols[inside], rows[inside]]
+        )
+        assert np.isnan(got[:, ~inside]).all()
+        n_f = frames.shape[0]
+        if ppf > 1 and layout == "gzip, a page per chunk":
+            assert single == [page0 + k * ppf for k in range(n_f)]
+            assert not blocks
+        else:
+            step = 4 * ppf
+            assert not single
+            assert blocks == [
+                (a, min(a + step, n_f * ppf))
+                for a in range(0, n_f * ppf, step)
+            ]
+
+
+def test_missing_movies_warn():
     """Trials to test without a movie are named in a warning."""
     from giant_python.pipeline.silo_spots import _spot_events
 
@@ -311,7 +348,7 @@ def test_missing_movies_warn() -> None:
         n_trials = 2
         keep = np.ones((1, 2), bool)
 
-        def movie(self, d: int, t: int) -> None:
+        def movie(self, d, t):
             """No movie."""
             return None
 
@@ -323,11 +360,9 @@ def test_missing_movies_warn() -> None:
     assert ev[0]["r"].size == 0
 
 
-def test_event_corr_uses_the_activity_channel(tmp_path: Path) -> None:
-    """The summary keeps physical channels.
-
-    The correlation is the activity channel's.
-    """
+def test_event_corr_uses_the_activity_channel(tmp_path):
+    """The summary keeps physical channels: the correlation is the
+    activity channel's."""
     from giant_python.pipeline.silo_spots import _annotate_path
 
     rng = np.random.default_rng(7)
@@ -340,7 +375,9 @@ def test_event_corr_uses_the_activity_channel(tmp_path: Path) -> None:
     ev[:, 1, 1] = shared
     summary = tmp_path / "experiment_summary.h5"
     with h5py.File(summary, "w") as f:
-        f["Path1/sources/spatial/coords"] = np.array([[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]])
+        f["Path1/sources/spatial/coords"] = np.array(
+            [[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]]
+        )
         f["Path1/sources/temporal/events"] = ev
     st = sp.SpotSettings()
     for ch, label in ((2, "merge"), (1, "undecided")):
@@ -349,11 +386,9 @@ def test_event_corr_uses_the_activity_channel(tmp_path: Path) -> None:
         assert list(read_spots(summary, 1)["label"]) == [label]
 
 
-def test_truncated_files_are_refused(tmp_path: Path) -> None:
-    """A baseline (or movie) without every frame asked for is an error.
-
-    Frames are not left unfilled.
-    """
+def test_truncated_files_are_refused(tmp_path):
+    """A baseline (or movie) without every frame asked for is an error,
+    not frames left unfilled."""
     import tifffile
 
     from giant_python.pipeline.silo_spots import _read_pixels
@@ -370,11 +405,9 @@ def test_truncated_files_are_refused(tmp_path: Path) -> None:
             _read_pixels(path, 1, 0, [1], [1], n_frames=7)
 
 
-def test_reannotation_uses_the_recorded_run(tmp_path: Path) -> None:
-    """silo-spots reads the run's own activity channel.
-
-    It annotates the paths the summary has (here only Path2).
-    """
+def test_reannotation_uses_the_recorded_run(tmp_path):
+    """silo-spots reads the run's own activity channel and annotates the
+    paths the summary has (here only Path2)."""
     from giant_python.pipeline.silo_spots import annotate_spots
 
     rng = np.random.default_rng(8)
@@ -386,7 +419,9 @@ def test_reannotation_uses_the_recorded_run(tmp_path: Path) -> None:
     ev[:, 1, 1] = shared
     summary = tmp_path / "experiment_summary.h5"
     with h5py.File(summary, "w") as f:
-        f["Path2/sources/spatial/coords"] = np.array([[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]])
+        f["Path2/sources/spatial/coords"] = np.array(
+            [[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]]
+        )
         f["Path2/sources/temporal/events"] = ev
         f["params/activityChannel"] = np.array([[2.0]])
         f["params/baselineMode"] = np.array([b"fit"])
