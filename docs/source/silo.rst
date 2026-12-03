@@ -271,14 +271,14 @@ the Code Ocean pairs also changed from rigid to patchwise alignment):
      - 0.95, 0.96, 0.93
      - 1.03, 1.01, 1.02
 
-The other candidates were the peak pixel alone (1-3.5% high with 5 x 5,
-and its F0 the noisiest across trials), the 21 pixels within 2.25 px of the
+The other candidates were the peak pixel alone (1-3.5% high with 5 x 5),
+the 21 pixels within 2.25 px of the
 peak (up to 5% high) and the pixels where the footprint is at least half its
 peak (1-3% low, noisier, and its area follows the footprint's width). The
 3 x 3 core came closest to 1 (on the third of the 780125 copy's real
 sources with the lowest SNR it reads 3% low, ``dF / F0`` 8%); its F0
-varies across trials about as much as ``F0`` does, the peak pixel's
-20-50% more. Against injected ground truth (the true footprint and the true
+varies across trials about as much as ``F0`` does, and the peak pixel's
+20-30% more than the core's. Against injected ground truth (the true footprint and the true
 baseline at each injected event's peak frame) every definition reads its
 own true value within a few percent for events of twice the standard size
 and more, with either support.
