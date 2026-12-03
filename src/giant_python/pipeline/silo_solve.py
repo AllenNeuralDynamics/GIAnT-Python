@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
@@ -53,7 +54,7 @@ from .silo_session import (
     SiloSession,
     attr,
     make_pool,
-    pool_result,
+    pool_failure,
     set_threads,
     skip_hash,
     stage_hash,
@@ -345,18 +346,15 @@ def solve_container(
     return {"seconds": time.perf_counter() - t0, "solved": len(subs)}
 
 
-def _dispose(container: Path, then) -> None:
-    """What happens to a solved container: kept (``then`` None), removed
-    (``'remove'``) or moved into the folder ``then``."""
-    if then is None:
-        return
-    if then == "remove":
+def _dispose(container: Path, archive, *, remove: bool = False) -> None:
+    """Remove or archive a solved container if requested."""
+    if remove:
         container.unlink(missing_ok=True)
-        return
-    folder = Path(then)
-    folder.mkdir(parents=True, exist_ok=True)
-    if folder.resolve() != container.parent.resolve():
-        shutil.move(str(container), str(folder / container.name))
+    elif archive is not None:
+        folder = Path(archive)
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.resolve() != container.parent.resolve():
+            shutil.move(str(container), str(folder / container.name))
 
 
 def _solve_container_job(job: dict) -> Optional[dict]:
@@ -364,7 +362,8 @@ def _solve_container_job(job: dict) -> Optional[dict]:
     :func:`solve_trials`' pool, whose workers have the solver's threads).
 
     ``job``: ``container``, ``results``, ``params`` (SiloParams),
-    ``options`` (SolverOptions), ``span``, ``overwrite``, and ``then``
+    ``options`` (SolverOptions), ``span``, ``overwrite``, ``then`` (archive
+    folder), and ``remove``
     (:func:`_dispose`, applied once the results file is written or found
     up to date).
     """
@@ -378,7 +377,7 @@ def _solve_container_job(job: dict) -> Optional[dict]:
         None,
         job["overwrite"],
     )
-    _dispose(container, job.get("then"))
+    _dispose(container, job.get("then"), remove=job.get("remove", False))
     return done
 
 
@@ -417,8 +416,8 @@ def solve_trials(
     execution : SiloExecution
         ``trial_workers`` processes of ``solver_threads`` threads;
         ``overwrite``.
-    then : None, 'remove' or path, optional
-        What to do with each container once solved (:func:`_dispose`).
+    then : str or Path, optional
+        Where to archive each container once solved (:func:`_dispose`).
 
     Returns
     -------
@@ -427,8 +426,17 @@ def solve_trials(
     """
     if not tasks:
         return []
-    pool = trial_pool(execution, len(tasks))
+    if then is not None:
+        then = Path(then).resolve()
+        if any(
+            then == Path(results).parent.resolve() for _, results, _ in tasks
+        ):
+            raise ValueError(
+                "cannot archive containers in the results directory"
+            )
+    pool = None
     try:
+        pool = trial_pool(execution, len(tasks))
         futures = [
             pool.submit(
                 _solve_container_job,
@@ -444,12 +452,13 @@ def solve_trials(
             )
             for container, results, span in tasks
         ]
-        return [
-            pool_result(f, f"solving {Path(task[0]).name}")
-            for f, task in zip(futures, tasks)
-        ]
+        return [f.result() for f in futures]
+    except BrokenProcessPool as exc:
+        names = "; ".join(Path(container).name for container, _, _ in tasks)
+        raise pool_failure(f"solving trial-paths: {names}") from exc
     finally:
-        pool.shutdown(cancel_futures=True)
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
 
 
 def _containers(session: SiloSession) -> list:

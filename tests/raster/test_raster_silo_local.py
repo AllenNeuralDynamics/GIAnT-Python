@@ -10,15 +10,19 @@ threads here, while the solver pools are real spawned processes.
 """
 
 import concurrent.futures as cf
+import ctypes
 import os
 import subprocess
 import sys
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
+from unittest.mock import Mock, mock_open
 
 import h5py
 import numpy as np
 import pytest
 
+from giant_python import parallel
 from giant_python.cli import build_parser
 from giant_python.cli_silo import execution_from_args
 from giant_python.extraction.raster import trial as trial_mod
@@ -30,6 +34,7 @@ from giant_python.pipeline.silo_session import SiloSession
 from . import test_raster_silo_stages as stages
 
 EX, PARAMS = stages.EX, stages.PARAMS
+SHARED_EX = replace(EX, solver_workers=2)
 N_UNITS = stages.N_PATHS * stages.N_TRIALS
 
 
@@ -167,6 +172,42 @@ def test_prepare_workers_give_the_same_containers(
     assert len(prepare_in_threads) == 2
 
 
+@pytest.mark.parametrize("check", ["localizations", "valid_kernel"])
+def test_parallel_prepare_checks_plans_with_current_containers(
+    tmp_path, fake, prepare_in_threads, check
+):
+    """A selected path still needs a current, compatible plan when all
+    its containers match the plan on disk."""
+    session = _planned(tmp_path / "s")
+    silo.prepare(
+        session, PARAMS, EX, units=[(0, t) for t in range(session.n_trials)]
+    )
+    params = PARAMS
+    if check == "localizations":
+        changed = replace(PARAMS, peak_th=PARAMS.peak_th + 1)
+        silo.localize(session, changed, EX, units=[(0, 0)])
+        message = "localized again"
+    else:
+        params = replace(PARAMS, valid_kernel=3)
+        message = "valid_kernel"
+    with pytest.raises(ValueError, match=message):
+        silo.prepare(session, params, replace(EX, prepare_workers=2))
+    assert not prepare_in_threads
+    assert not session.container_file(1, 0).exists()
+
+
+def test_prepare_accepts_a_single_unit_iterator(
+    tmp_path, fake, prepare_in_threads
+):
+    """A one-shot selection reaches the serial fallback as prepared."""
+    session = _planned(tmp_path / "s")
+    ex = replace(EX, prepare_workers=2)
+    made = silo.prepare(session, PARAMS, ex, units=iter([(0, 0)]))
+    assert [m["unit"] for m in made] == [(0, 0)]
+    assert session.container_file(0, 0).is_file()
+    assert not prepare_in_threads
+
+
 def test_prepare_worker_marks_a_trial_without_data(
     tmp_path, fake, prepare_in_threads, monkeypatch
 ):
@@ -200,13 +241,46 @@ def test_prepare_process_failure_is_raised(tmp_path, fake):
     assert not list(session.container_file(0, 0).parent.glob("*.h5"))
 
 
-def test_a_killed_worker_is_reported():
+def _kill_prepare_worker(job):
+    """Exit a prepare worker before it can return a result."""
+    os._exit(1)
+
+
+def test_a_killed_worker_is_reported(monkeypatch):
     """A worker that dies without a result (as when it is killed for
     memory) is reported with what it was doing."""
-    with silo_session.make_pool(1, 1) as pool:
-        future = pool.submit(os._exit, 1)
-        with pytest.raises(RuntimeError, match="preparing trial 7"):
-            silo_session.pool_result(future, "preparing trial 7")
+    monkeypatch.setattr(silo, "_prepare_job", _kill_prepare_worker)
+    with pytest.raises(RuntimeError, match="preparing trial-paths:.*trial 7"):
+        silo._prepare_parallel(
+            None, PARAMS, replace(EX, prepare_workers=2), [(0, 6)], None
+        )
+
+
+@pytest.mark.parametrize("when", ["submit", "result"])
+def test_broken_prepare_pool_reports_the_batch(monkeypatch, when):
+    """A broken pool reports the affected batch on submit or result
+    failure, where the dead worker's assignment is unknown."""
+    failure = BrokenProcessPool("worker exited")
+    pool = Mock()
+    if when == "submit":
+        pool.submit.side_effect = failure
+    else:
+        future = cf.Future()
+        future.set_exception(failure)
+        pool.submit.return_value = future
+    monkeypatch.setattr(silo, "make_pool", Mock(return_value=pool))
+    with pytest.raises(
+        RuntimeError, match="preparing trial-paths: path 1, trial 1; path 2"
+    ) as error:
+        silo._prepare_parallel(
+            None,
+            PARAMS,
+            replace(EX, prepare_workers=2),
+            [(0, 0), (1, 0)],
+            None,
+        )
+    assert type(error.value) is RuntimeError
+    pool.shutdown.assert_called_once_with(cancel_futures=True)
 
 
 def test_trial_workers_give_the_same_results(tmp_path, fake):
@@ -215,8 +289,9 @@ def test_trial_workers_give_the_same_results(tmp_path, fake):
     over jobs) and for a session's containers."""
     ref = _planned(tmp_path / "ref")
     silo.prepare(ref, PARAMS, EX)
+    assert silo.plan_subproblems(ref.plan_file(0)) > 1
     for job in silo_solve.dispatch(ref, PARAMS, 1, EX):
-        silo_solve.solve_job(job, execution=EX)
+        silo_solve.solve_job(job, execution=SHARED_EX)
     ex = replace(EX, trial_workers=2)
     for machines in (1, 3):
         s = _planned(tmp_path / f"jobs{machines}")
@@ -244,6 +319,26 @@ def test_trial_workers_give_the_same_results(tmp_path, fake):
         f.attrs["settings_hash"] = "other"
     with pytest.raises(ValueError, match="not the container"):
         silo_solve.solve_job(job, execution=ex)
+
+
+def test_shared_pool_solves_multiple_subproblems_for_one_trial(tmp_path, fake):
+    """The reference solver uses two processes for a trial with several
+    subproblems."""
+    session = _planned(tmp_path / "s")
+    silo.prepare(session, PARAMS, EX, units=[(0, 0)])
+    options = SHARED_EX.solver_options()
+    with silo_solve._pool(SHARED_EX, options) as pool:
+        assert pool._max_workers == 2
+        submit = pool.submit = Mock(wraps=pool.submit)
+        report = silo_solve.solve_container(
+            session.container_file(0, 0),
+            session.results_file(0, 0),
+            PARAMS,
+            options,
+            pool=pool,
+        )
+    assert report["solved"] == silo.plan_subproblems(session.plan_file(0)) > 1
+    assert submit.call_count == report["solved"]
 
 
 def test_local_stages_agree_with_the_streamed_run(
@@ -351,6 +446,92 @@ def test_local_stages_finish_an_interrupted_run(
     silo.prepare(session, PARAMS, EX)
     with pytest.raises(ValueError, match="valid_kernel"):
         silo_solve.solve_containers(session, bad, replace(EX, trial_workers=2))
+
+
+def test_local_stages_reject_the_results_directory_as_an_archive(
+    tmp_path, fake, prepare_in_threads
+):
+    """An archive alias of the results directory is rejected before
+    either trial pool can write files."""
+    session = _planned(tmp_path / "s")
+    alias = session.results_dir / ".." / "results"
+    ex = replace(EX, trial_workers=2)
+    with pytest.raises(ValueError, match="results directory"):
+        silo.stream_local(session, PARAMS, ex, save_subproblems=alias)
+    with pytest.raises(ValueError, match="results directory"):
+        silo_solve.solve_trials(
+            [(session.container_file(0, 0), session.results_file(0, 0), None)],
+            PARAMS,
+            ex.solver_options(),
+            ex,
+            then=alias,
+        )
+    assert not prepare_in_threads
+    assert not session.results_dir.exists()
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_local_resume_cleans_containers_with_current_results(
+    tmp_path, fake, prepare_in_threads, archive
+):
+    """Resume removes or archives matching leftovers without solving,
+    and leaves a different container beside a current result alone."""
+    session = _planned(tmp_path / "s")
+    silo.prepare(session, PARAMS, EX)
+    silo_solve.solve_containers(session, PARAMS, EX)
+    result = session.results_file(0, 0)
+    before = result.stat().st_mtime_ns
+    leftover = session.container_file(0, 0)
+    other = session.container_file(0, 1)
+    with h5py.File(other, "a") as f:
+        f.attrs["settings_hash"] = "other"
+    dest = tmp_path / "archive" if archive else None
+    report = silo.stream_local(
+        session, PARAMS, replace(EX, trial_workers=2), save_subproblems=dest
+    )
+    assert len(report) == N_UNITS
+    assert all(r["skipped"] == "up to date" for r in report)
+    assert result.stat().st_mtime_ns == before
+    assert not prepare_in_threads
+    assert not leftover.exists() and other.exists()
+    if dest is not None:
+        assert (dest / leftover.name).is_file()
+
+
+def test_local_stages_archive_to_a_directory_named_remove(
+    tmp_path, fake, prepare_in_threads, monkeypatch
+):
+    """A relative --save-subproblems directory named remove keeps files."""
+    session = _planned(tmp_path / "s")
+    monkeypatch.chdir(tmp_path)
+    ex = replace(EX, trial_workers=1)
+    silo.stream_local(
+        session, PARAMS, ex, paths=[0], save_subproblems="remove"
+    )
+    for t in range(session.n_trials):
+        container = session.container_file(0, t)
+        assert (tmp_path / "remove" / container.name).is_file()
+        assert not container.exists()
+
+
+def test_openblas_fallback_accepts_spaces_in_mapped_paths(monkeypatch):
+    """Without threadpoolctl, both BLAS fallbacks use the whole pathname."""
+    path = "/opt/Science Tools/lib/libscipy_openblas.so"
+    maps = mock_open(read_data=f"7f000-7ffff r-xp 0 08:01 42 {path}\n")
+    lib = Mock(
+        spec=[
+            "scipy_openblas_set_num_threads",
+            "scipy_openblas_get_num_threads",
+        ]
+    )
+    lib.scipy_openblas_get_num_threads.return_value = 2
+    load = Mock(return_value=lib)
+    monkeypatch.setitem(sys.modules, "threadpoolctl", None)
+    monkeypatch.setattr("builtins.open", maps)
+    monkeypatch.setattr(ctypes, "CDLL", load)
+    assert silo_session.limit_blas_threads(2) == 1
+    assert parallel.blas_threads() == {path: 2}
+    assert [call.args for call in load.call_args_list] == [(path,), (path,)]
 
 
 def test_thread_limit_holds_after_the_libraries_are_loaded():

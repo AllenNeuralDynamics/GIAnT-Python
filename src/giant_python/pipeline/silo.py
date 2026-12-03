@@ -48,6 +48,7 @@ import os
 import threading
 import time
 import warnings
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePath
 from typing import Iterable, Optional, Sequence
@@ -66,7 +67,13 @@ from .silo_session import (
 )
 from .silo_session import attr as _attr
 from .silo_session import file_id as _file_id
-from .silo_session import make_pool, recording_ids, run_jobs, skip_hash
+from .silo_session import (
+    make_pool,
+    pool_failure,
+    recording_ids,
+    run_jobs,
+    skip_hash,
+)
 from .silo_session import stage_hash as _hash
 from .silo_session import write_skip
 
@@ -1161,12 +1168,12 @@ def prepare_threads(workers: int) -> int:
 
 
 def _prepare_pending(session, params, ex, units, baseline_dir) -> list:
-    """The valid trial-paths of ``units`` whose container or skip marker
-    is not up to date (all of them with ``ex.overwrite``), from the plans'
-    and files' recorded hashes alone."""
+    """The selected valid ``units`` whose container or skip marker is not
+    up to date, after checking each path's plan against its localizations."""
     todo, hashes = [], {}
-    for d, t in _valid_units(session, units):
+    for d, t in units:
         if d not in hashes:
+            check_plan_localizations(session, d)
             hashes[d] = _attr(session.plan_file(d), "settings_hash")
         base = _extraction_baseline(session, params, d, t, baseline_dir)
         h = _prepare_hash(session, params, hashes[d], d, t, base)
@@ -1212,13 +1219,19 @@ def prepare(
         Per unit: ``unit``, ``file`` and ``seconds``.
     """
     ex = execution or SiloExecution()
+    units = _valid_units(session, units)
     if ex.prepare_workers > 1:
         todo = _prepare_pending(session, params, ex, units, baseline_dir)
         if len(todo) > 1:
+            # The workers validate their own plans. Check paths that will
+            # not reach a worker with the same validation as serial prepare.
+            skipped_paths = {d for d, _ in units} - {d for d, _ in todo}
+            for d in sorted(skipped_paths):
+                _path_plan(session, params, {}, d)
             return _prepare_parallel(session, params, ex, todo, baseline_dir)
     done = []
     plans: dict = {}
-    for d, t in _valid_units(session, units):
+    for d, t in units:
         made = _prepare_unit(session, params, ex, plans, d, t, baseline_dir)
         if made is not None:
             done.append(made)
@@ -1229,11 +1242,10 @@ def _prepare_parallel(session, params, ex, todo: list, baseline_dir) -> list:
     """:func:`prepare` of the trial-paths ``todo`` in
     ``ex.prepare_workers`` processes; the first failure is raised once the
     pool has stopped."""
-    from .silo_session import pool_result
-
     workers = min(ex.prepare_workers, len(todo))
-    pool = make_pool(workers, prepare_threads(workers))
+    pool = None
     try:
+        pool = make_pool(workers, prepare_threads(workers))
         futures = [
             pool.submit(
                 _prepare_job,
@@ -1247,12 +1259,13 @@ def _prepare_parallel(session, params, ex, todo: list, baseline_dir) -> list:
             )
             for d, t in todo
         ]
-        made = [
-            pool_result(f, f"preparing path {d + 1}, trial {t + 1}")
-            for f, (d, t) in zip(futures, todo)
-        ]
+        made = [f.result() for f in futures]
+    except BrokenProcessPool as exc:
+        units = "; ".join(f"path {d + 1}, trial {t + 1}" for d, t in todo)
+        raise pool_failure(f"preparing trial-paths: {units}") from exc
     finally:
-        pool.shutdown(cancel_futures=True)
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
     return [m for m in made if m is not None]
 
 
@@ -1844,11 +1857,14 @@ def plan_subproblems(path) -> int:
         return int(f["groups/origin"].shape[0])
 
 
-def _local_units(session, params, execution, paths, baseline_dir, report):
+def _local_units(
+    session, params, execution, paths, baseline_dir, report, archive
+):
     """The trial-paths the local staged run still has to extract, as
     ``(d, t, container hash)`` in path and trial order; those up to date
-    are added to ``report`` as skipped (as :func:`stream` does)."""
-    from .silo_solve import solve_hash
+    are reported as skipped after any leftover solved container is cleaned up.
+    """
+    from .silo_solve import _dispose, solve_hash
 
     options = execution.solver_options()
     units = []
@@ -1871,12 +1887,20 @@ def _local_units(session, params, execution, paths, baseline_dir, report):
             base = _extraction_baseline(session, params, d, t, baseline_dir)
             chash = _prepare_hash(session, params, ph, d, t, base)
             rhash = solve_hash(params, options, chash, (0, n_sub))
-            if not execution.overwrite and (
-                _attr(session.results_file(d, t), "settings_hash") == rhash
-                or skip_hash(session.skip_file(d, t)) == chash
-            ):
-                report.append({"unit": (d, t), "skipped": "up to date"})
-                continue
+            if not execution.overwrite:
+                current = (
+                    _attr(session.results_file(d, t), "settings_hash") == rhash
+                )
+                if current:
+                    container = session.container_file(d, t)
+                    if (
+                        container.is_file()
+                        and _attr(container, "settings_hash") == chash
+                    ):
+                        _dispose(container, archive, remove=archive is None)
+                if current or skip_hash(session.skip_file(d, t)) == chash:
+                    report.append({"unit": (d, t), "skipped": "up to date"})
+                    continue
             units.append((d, t, chash))
     return units
 
@@ -1936,36 +1960,40 @@ def stream_local(  # noqa: C901
     """
     import queue
 
-    from .silo_session import pool_result
     from .silo_solve import _solve_container_job, trial_pool
 
     clock0 = time.perf_counter() if clock0 is None else clock0
     options = execution.solver_options()
+    archive = (
+        None if save_subproblems is None else Path(save_subproblems).resolve()
+    )
+    if archive is not None and archive == session.results_dir.resolve():
+        raise ValueError("--save-subproblems cannot use the results directory")
     report: list = []
     if paths is None:
         paths = range(session.n_paths)
     todo = _local_units(
-        session, params, execution, list(paths), baseline_dir, report
+        session, params, execution, list(paths), baseline_dir, report, archive
     )
     if not todo:
         return report
     n_prep, n_solve = (min(n, len(todo)) for n in execution.local_workers)
     window = n_prep + 2 * n_solve
-    then = "remove" if save_subproblems is None else str(save_subproblems)
     events: queue.Queue = queue.Queue()
     entries = {}
     waiting = list(reversed(todo))  # popped in path and trial order
-    in_flight = preparing = solving = 0
-    prep_pool = make_pool(n_prep, prepare_threads(n_prep))
-    solve_pool = None
+    in_flight = 0
+    preparing = set()
+    prep_pool = solve_pool = None
     try:
+        prep_pool = make_pool(n_prep, prepare_threads(n_prep))
         solve_pool = trial_pool(
             replace(execution, trial_workers=n_solve), n_solve
         )
 
         def feed():
             """Start preparing trials while the window has room."""
-            nonlocal in_flight, preparing
+            nonlocal in_flight
             while waiting and in_flight < window:
                 d, t, chash = waiting.pop()
                 job = {
@@ -1975,20 +2003,20 @@ def stream_local(  # noqa: C901
                     "unit": (d, t),
                     "baseline_dir": baseline_dir,
                 }
+                preparing.add((d, t))
                 fut = prep_pool.submit(_prepare_job, job)
                 fut.add_done_callback(
                     lambda f, u=(d, t, chash): events.put(("prepared", u, f))
                 )
                 in_flight += 1
-                preparing += 1
 
         feed()
-        while preparing or solving:
+        while preparing or entries:
             kind, (d, t, chash), fut = events.get()
             name = f"path {d + 1}, trial {t + 1}"
             if kind == "prepared":
-                preparing -= 1
-                made = pool_result(fut, "preparing " + name)
+                made = fut.result()
+                preparing.remove((d, t))
                 if skip_hash(session.skip_file(d, t)) == chash:
                     in_flight -= 1
                     report.append({"unit": (d, t), "skipped": NO_DATA})
@@ -2006,17 +2034,16 @@ def stream_local(  # noqa: C901
                     "options": options,
                     "span": None,
                     "overwrite": execution.overwrite,
-                    "then": then,
+                    "then": archive,
+                    "remove": archive is None,
                 }
                 sfut = solve_pool.submit(_solve_container_job, job)
                 sfut.add_done_callback(
                     lambda f, u=(d, t, chash): events.put(("solved", u, f))
                 )
-                solving += 1
                 continue
-            solving -= 1
             in_flight -= 1
-            done = pool_result(fut, "solving " + name)
+            done = fut.result()
             entry = entries.pop((d, t))
             entry["solve"] = None if done is None else done["seconds"]
             entry["solved"] = time.perf_counter() - clock0
@@ -2029,6 +2056,17 @@ def stream_local(  # noqa: C901
                     flush=True,
                 )
             feed()
+    except BrokenProcessPool as exc:
+        units = "; ".join(
+            f"path {d + 1}, trial {t + 1}"
+            for d, t in sorted(preparing | entries.keys())
+        )
+        affected = (
+            f"trial-paths in flight: {units}"
+            if units
+            else "starting a trial pool"
+        )
+        raise pool_failure(affected) from exc
     finally:
         for pool in (prep_pool, solve_pool):
             if pool is not None:

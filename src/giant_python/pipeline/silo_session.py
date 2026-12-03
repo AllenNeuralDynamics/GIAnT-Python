@@ -31,7 +31,7 @@ from typing import Optional
 import h5py
 import numpy as np
 
-from ..parallel import BLAS_IDLE, THREAD_VARS, spawn_pool
+from ..parallel import BLAS_IDLE, THREAD_VARS, _mapped_paths, spawn_pool
 
 STAGE_VERSION = 3
 """Changes when a stage's outputs change for the same settings.
@@ -132,12 +132,7 @@ prefixed and 64-bit-integer builds that numpy's and scipy's wheels ship)."""
 def _loaded_openblas() -> list:
     """Paths of the OpenBLAS libraries loaded into this process (Linux:
     from ``/proc/self/maps``; elsewhere none)."""
-    try:
-        with open("/proc/self/maps", encoding="utf-8") as f:
-            paths = {line.split()[-1] for line in f if "openblas" in line}
-    except OSError:
-        return []
-    return sorted(p for p in paths if p.startswith("/"))
+    return [path for path in _mapped_paths() if "openblas" in path]
 
 
 def limit_blas_threads(threads: int) -> int:
@@ -235,19 +230,13 @@ def run_jobs(
         return list(pool.map(func, jobs))
 
 
-def pool_result(future, what: str):
-    """A pool task's result; a worker that died (killed, most often for
-    memory) is reported as such, with ``what`` it was doing."""
-    from concurrent.futures.process import BrokenProcessPool
-
-    try:
-        return future.result()
-    except BrokenProcessPool as exc:
-        raise RuntimeError(
-            f"a worker process ended without a result ({what}): it was "
-            "probably killed for lack of memory; every worker holds one "
-            "trial, so run fewer of them"
-        ) from exc
+def pool_failure(affected: str) -> RuntimeError:
+    """Explain a broken pool without guessing which worker's task died."""
+    return RuntimeError(
+        f"a worker process ended without a result ({affected}): it was "
+        "probably killed for lack of memory; every worker holds one "
+        "trial, so run fewer of them"
+    )
 
 
 def _decode(value) -> str:
