@@ -7,10 +7,15 @@ must give the very same numbers (not merely close ones) as the plain form:
 the reference implementations below are the code before those changes.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from threading import Event
+
 import numpy as np
 import pytest
 import torch
 
+from giant_python.extraction.raster import solver_baseline as sbl
 from giant_python.extraction.raster import solver_fits as sf
 from giant_python.extraction.raster.solver_setup import temporal_kernel
 
@@ -23,8 +28,8 @@ def _same(a, b) -> bool:
         return a is None and b is None
     if a.shape != b.shape or a.dtype != b.dtype:
         return False
-    ai = a.detach().contiguous().view(torch.int64)
-    bi = b.detach().contiguous().view(torch.int64)
+    ai = a.detach().contiguous().view(torch.uint8)
+    bi = b.detach().contiguous().view(torch.uint8)
     return bool(torch.equal(ai, bi))
 
 
@@ -75,15 +80,15 @@ def _reference_loss(z, t, w, s0=None, order=2):
     return f, g, (2 * ws if order == 2 else None)
 
 
-def _data(seed, batch=1, n_px=37, n_src=3, n_t=1001):
+def _data(seed, batch=1, n_px=37, n_src=3, n_t=1001, dtype=DT):
     """Random data, model and weights, with negative zeros among them."""
     rng = np.random.default_rng(seed)
-    z = torch.as_tensor(rng.poisson(4.0, (batch, n_px, n_t)), dtype=DT)
-    h = torch.as_tensor(rng.random((batch, n_px, n_src)) ** 3, dtype=DT)
-    b = torch.as_tensor(1 + rng.random((batch, n_px, n_t)), dtype=DT)
-    w = torch.as_tensor(0.5 + rng.random((batch, n_px, n_t)), dtype=DT)
+    z = torch.as_tensor(rng.poisson(4.0, (batch, n_px, n_t)), dtype=dtype)
+    h = torch.as_tensor(rng.random((batch, n_px, n_src)) ** 3, dtype=dtype)
+    b = torch.as_tensor(1 + rng.random((batch, n_px, n_t)), dtype=dtype)
+    w = torch.as_tensor(0.5 + rng.random((batch, n_px, n_t)), dtype=dtype)
     s = rng.random((batch, n_src, n_t)) * (rng.random((batch, 1, n_t)) < 0.1)
-    s = torch.as_tensor(s * 30, dtype=DT)
+    s = torch.as_tensor(s * 30, dtype=dtype)
     return z, h, b, w, s
 
 
@@ -124,6 +129,41 @@ def test_time_kernel_returns_new_tensors(tau):
         ref1 = kern.gain * _reference_geometric_sum(x1, kern.decay, taps, back)
         ref2 = kern.gain * _reference_geometric_sum(x2, kern.decay, taps, back)
         assert _same(y1, kept) and _same(y1, ref1) and _same(y2, ref2)
+
+
+@pytest.mark.parametrize("back", [True, False])
+def test_overlapping_time_kernel_calls(monkeypatch, back):
+    """A second call cannot overwrite the first call's unscaled sum."""
+    k = torch.tensor([0, 0, 1, 0.5, 0.25], dtype=DT)
+    kernel = sf.TimeKernel(k)
+    conv = kernel.conv if back else kernel.conv_adj
+    x1 = torch.ones((2, 32), dtype=DT)
+    x2 = 2 * x1
+    ref1, ref2 = conv(x1), conv(x2)
+    ready, resume = Event(), Event()
+    kept_call = sf._KeptSum.__call__
+
+    def pause_before_scaling(kept, x):
+        """Pause the first call after it has written its shared scratch."""
+        y = kept_call(kept, x)
+        if x is x1:
+            ready.set()
+            assert resume.wait(5)
+        return y
+
+    def call_second():
+        """Run the second convolution while the first is paused."""
+        assert ready.wait(5)
+        try:
+            return conv(x2)
+        finally:
+            resume.set()
+
+    monkeypatch.setattr(sf._KeptSum, "__call__", pause_before_scaling)
+    with ThreadPoolExecutor(1) as pool:
+        second = pool.submit(call_second)
+        assert _same(conv(x1), ref1)
+        assert _same(second.result(timeout=5), ref2)
 
 
 @pytest.mark.parametrize("fixed", [False, True])
@@ -210,35 +250,64 @@ def test_footprint_problem_evaluations_unchanged(fixed):
         assert _same(new.hess_mult(v), old.hess_mult(v))
 
 
-def _fits(monkeypatch, plain, fixed):
-    """An activity fit and a footprint fit, through _LossWork or not."""
-    if not plain:
-        monkeypatch.setattr(sf, "_plain", lambda *a: False)
-    z, h, b, w, s_true = _data(8, n_px=21, n_t=400)
-    k = torch.as_tensor(temporal_kernel(4.8), dtype=DT)
+def _fits(fixed, dtype, batch):
+    """Run an activity fit and a footprint fit, keeping their histories."""
+    z, h, b, w, s_true = _data(8, batch, n_px=21, n_t=400, dtype=dtype)
+    k = torch.as_tensor(temporal_kernel(4.8), dtype=dtype)
     kern = sf.TimeKernel(k)
     start = torch.full_like(s_true, 2.0)
     s0 = (h @ kern.conv(s_true) + b + 1) if fixed else None
-    s, info_s = sf.fit_activity(z, h, b, k, w, 0.9, start, s0=s0)
+    s, info_s = sf.fit_activity(z, h, b, k, w, 0.9, start, s0=s0, history=True)
     x = kern.conv(s)
     valid = h > 0.05
-    g = torch.eye(h.shape[1], dtype=DT)[None] * 0.7 + 0.3 / h.shape[1]
-    hs, info_h = sf.fit_footprints(z, x, b, g, w, h * valid, valid, s0=s0)
-    monkeypatch.undo()
+    g = torch.eye(h.shape[1], dtype=dtype)[None] * 0.7 + 0.3 / h.shape[1]
+    hs, info_h = sf.fit_footprints(
+        z, x, b, g, w, h * valid, valid, s0=s0, history=True
+    )
     return s, hs, info_s, info_h
+
+
+def _check_whole_fits(monkeypatch, fixed, dtype, batch):
+    """Compare the fitted tensors and diagnostics with the allocating code."""
+
+    def allocating_conv(kernel, x, back):
+        """The pre-PR convolution, with independent shifted additions."""
+        return kernel.gain * _reference_geometric_sum(
+            x, kernel.decay, kernel.lag + 1, back
+        )
+
+    s1, hs1, a1, b1 = _fits(fixed, dtype, batch)
+    monkeypatch.setattr(sf, "_plain", lambda *a: False)
+    monkeypatch.setattr(
+        sf.TimeKernel, "_convolve_exponential", allocating_conv
+    )
+    s0, hs0, a0, b0 = _fits(fixed, dtype, batch)
+    assert _same(s1, s0) and _same(hs1, hs0)
+    for i1, i0 in ((a1, a0), (b1, b0)):
+        for field in (
+            "loss",
+            "optimality",
+            "predicted",
+            "iterations",
+            "converged",
+        ):
+            assert _same(getattr(i1, field), getattr(i0, field)), field
+        assert i1.evaluations == i0.evaluations
+        assert i1.hess_products == i0.hess_products
+        assert len(i1.history) == len(i0.history)
+        assert all(_same(a, b) for a, b in zip(i1.history, i0.history))
 
 
 @pytest.mark.parametrize("fixed", [False, True])
 def test_whole_fits_unchanged(monkeypatch, fixed):
-    """Whole fits (Newton iterations, conjugate gradients, line searches)
-    end at the very same events and footprints either way."""
-    s1, hs1, a1, b1 = _fits(monkeypatch, True, fixed)
-    s0, hs0, a0, b0 = _fits(monkeypatch, False, fixed)
-    assert _same(s1, s0) and _same(hs1, hs0)
-    for i1, i0 in ((a1, a0), (b1, b0)):
-        assert _same(i1.loss, i0.loss) and _same(i1.iterations, i0.iterations)
-        assert i1.evaluations == i0.evaluations
-        assert i1.hess_products == i0.hess_products
+    """Double-precision fits and diagnostics match the allocating fits."""
+    _check_whole_fits(monkeypatch, fixed, torch.float64, 1)
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_batched_float32_fits_unchanged(monkeypatch, fixed):
+    """Batched single-precision fits and diagnostics match bit for bit."""
+    _check_whole_fits(monkeypatch, fixed, torch.float32, 2)
 
 
 def test_autograd_still_follows_the_loss():
@@ -252,13 +321,66 @@ def test_autograd_still_follows_the_loss():
     assert torch.allclose(grad, g, rtol=1e-9, atol=1e-10)
 
 
+@pytest.mark.filterwarnings(
+    "ignore:Converting a tensor with requires_grad=True to a scalar"
+    ":UserWarning"
+)
+def test_activity_loss_differentiates_temporal_kernel():
+    """The loss is differentiable in a non-exponential temporal kernel."""
+    z, h, b, w, s = _data(11, n_px=6, n_t=30)
+    k = torch.tensor([0, 0, 0.6, 0.1, 0.3], dtype=DT, requires_grad=True)
+    problem = sf.ActivityProblem(z, h, b, k, w, 0.5)
+    ref, _, _ = _reference_loss(z, problem.model(s), w, order=0)
+    (expected,) = torch.autograd.grad(ref.sum(), k)
+    (grad,) = torch.autograd.grad(problem.value(s).sum(), k)
+    assert expected.abs().sum() > 0 and _same(grad, expected)
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+def test_fit_losses_respect_promotion_and_autocast(mixed):
+    """Both losses preserve promotion, and fixed curvature follows autocast."""
+    z, h, b, w, s = _data(12, n_px=6, n_t=32, dtype=torch.float32)
+    if mixed:
+        h, w, s = h.double(), w.double(), s.double()
+    k = torch.tensor([0, 0, 1, 0.5, 0.25], dtype=s.dtype)
+    g = torch.eye(h.shape[1], dtype=h.dtype)[None]
+    x = sf.TimeKernel(k).conv(s)
+    s0 = b.to(w.dtype) + 1
+    activity = sf.ActivityProblem(z, h, b, k, w, 0.5, s0)
+    footprint = sf.FootprintProblem(z, x, b, g, w, h.bool(), s0)
+    mode = nullcontext() if mixed else torch.autocast("cpu", torch.bfloat16)
+    with mode:
+        ref = _reference_loss(z, activity.model(s), w, s0, order=0)[0]
+        assert _same(activity.value(s), ref + 0.5 * s.sum((-2, -1), dtype=DT))
+        f, _, c = _reference_loss(z, (g @ h) @ x + b, w, s0)
+        assert _same(footprint.value_grad(h)[0], f)
+        assert _same(footprint.p, c @ footprint.xx)
+    footprint.value_grad(h)
+    assert _same(footprint.p, c @ footprint.xx)
+
+
+def test_fits_and_kernel_leave_inference_mode():
+    """Warming scratch in inference mode permits a subsequent ordinary call."""
+    z, h, b, w, s = _data(13, n_px=6, n_t=32)
+    k = torch.tensor([0, 0, 1, 0.5, 0.25], dtype=DT)
+    kernel = sf.TimeKernel(k)
+    g = torch.eye(h.shape[1], dtype=DT)[None]
+    x = h.transpose(1, 2) @ b
+    activity = sf.ActivityProblem(z, h, b, k, w, 0.5)
+    footprint = sf.FootprintProblem(z, x, b, g, w, h.bool())
+    for run, arg in (
+        (kernel.conv, s),
+        (activity.value, s),
+        (footprint.value, h),
+    ):
+        with torch.inference_mode():
+            expected = run(arg)
+        assert _same(run(arg), expected)
+
+
 def test_wls_blocks_in_threads_unchanged(monkeypatch):
     """The noise estimate's per-frame WLS blocks, run in threads, give the
     very arrays that one block after another gives."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    from giant_python.extraction.raster import solver_baseline as sbl
-
     rng = np.random.default_rng(10)
     n_px, n_src, n_f = 40, 3, 1100
     h = rng.random((n_px, n_src)) ** 3
@@ -274,3 +396,17 @@ def test_wls_blocks_in_threads_unchanged(monkeypatch):
         threaded = sbl._per_frame_wls_traces(yb, finv, h, resid_var)
     for a, b in zip(one, threaded):
         assert a.dtype == b.dtype and a.tobytes() == b.tobytes()
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_wls_workers_inherit_numpy_error_settings(monkeypatch):
+    """Projected noise suppresses the same divide warnings in either path."""
+    y = np.vstack((np.full(32, -1e-200), np.linspace(-1, -2, 32)))
+    args = (y, np.ones_like(y), np.zeros_like(y), np.ones((2, 1)))
+    monkeypatch.setattr(sbl, "_block_pool", lambda: None)
+    serial = sbl.activity_noise(*args, np.zeros((1, 32)), 3, "projected")
+    with ThreadPoolExecutor(2) as pool:
+        monkeypatch.setattr(sbl, "_block_pool", lambda: pool)
+        threaded = sbl.activity_noise(*args, np.zeros((1, 32)), 3, "projected")
+    assert serial[0][0] == 0
+    assert all(a.tobytes() == b.tobytes() for a, b in zip(serial, threaded))

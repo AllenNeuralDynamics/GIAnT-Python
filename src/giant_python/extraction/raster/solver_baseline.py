@@ -285,7 +285,17 @@ def _per_frame_wls_traces(
     # the solver's threads, each computed exactly as one after another
     starts = range(0, n_f, block_frames)
     pool = _block_pool()
-    parts = map(block, starts) if pool is None else pool.map(block, starts)
+    if pool is None:
+        parts = map(block, starts)
+    else:
+        err, err_call = np.geterr(), np.geterrcall()
+
+        def worker(t0):
+            """Solve a block with the caller's NumPy error settings."""
+            with np.errstate(call=err_call, **err):
+                return block(t0)
+
+        parts = pool.map(worker, starts)
     for t0, (z_b, c_b, ok_b) in zip(starts, parts):
         t1 = min(t0 + block_frames, n_f)
         z_all[:, t0:t1] = z_b.T

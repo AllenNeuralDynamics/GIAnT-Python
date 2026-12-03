@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from threading import get_ident
 
 import torch
 import torch.nn.functional as tnf
@@ -122,13 +123,28 @@ class _LossWork:
         return f, g, (self.two_ws if order == 2 else None)
 
 
+def _autocast(device_type: str) -> bool:
+    """Whether torch's autocast is on for tensors of ``device_type``
+    (it changes the type operations compute in)."""
+    try:
+        return torch.is_autocast_enabled(device_type)
+    except TypeError:  # torch before 2.4: no argument, and CUDA only
+        return torch.is_autocast_enabled() or (
+            device_type == "cpu" and torch.is_autocast_cpu_enabled()
+        )
+
+
 def _plain(z, b, w, s0) -> bool:
     """Whether a fit's arrays suit :class:`_LossWork`: no autograd, and z,
-    b, w (and s0) contiguous, of one shape, as the solver makes them (the
-    buffers then have the layout that the operations would give)."""
+    b, w (and s0) contiguous, of one shape and type, as the solver makes
+    them (the buffers then have the layout and type that the operations
+    would give)."""
     arrays = [a for a in (z, b, w, s0) if a is not None]
     return all(
-        not a.requires_grad and a.is_contiguous() and a.shape == z.shape
+        not a.requires_grad
+        and a.is_contiguous()
+        and a.shape == z.shape
+        and a.dtype == z.dtype
         for a in arrays
     )
 
@@ -274,23 +290,36 @@ class TimeKernel:
             if 0 < a < 1 and bool(((ratio - a).abs() <= 1e-6 * a).all()):
                 self.decay = a
 
-    def _sum(self, x: torch.Tensor, back: bool) -> torch.Tensor:
-        """:func:`_geometric_sum` of x; into kept tensors (by
-        :class:`_KeptSum`, one per input layout) unless x needs grad."""
+    def _convolve_exponential(
+        self, x: torch.Tensor, back: bool
+    ) -> torch.Tensor:
+        """``gain`` times :func:`_geometric_sum` of x, a new tensor. The
+        sum is made in kept tensors (:class:`_KeptSum`, one per input
+        layout) on the thread that first called this kernel, outside
+        autograd and inference mode; any other call makes it in new
+        tensors, as before there were kept ones (two threads would
+        overwrite each other's kept tensors, and tensors made in
+        inference mode cannot be written outside it)."""
         a, taps = self.decay, self.lag + 1
-        if x.requires_grad:
-            return _geometric_sum(x, a, taps, back)
+        thread = get_ident()
+        # setdefault: one thread owns the kept tensors, also when two
+        # threads make the first call at once
+        if (
+            x.requires_grad
+            or torch.is_inference_mode_enabled()
+            or self.__dict__.setdefault("_sum_thread", thread) != thread
+        ):
+            return self.gain * _geometric_sum(x, a, taps, back)
         key = (x.shape, x.stride(), x.dtype, x.device, back)
         kept = self._sums.get(key)
         if kept is None:
             kept = self._sums[key] = _KeptSum(x, a, taps, back)
-        return kept(x)
+        return self.gain * kept(x)
 
     def conv(self, x: torch.Tensor) -> torch.Tensor:
         """``convn(x, k, 'same')`` along the last axis."""
         if self.decay is not None:
-            # a new tensor: the kept ones are overwritten by the next call
-            return self.gain * self._sum(x, True)
+            return self._convolve_exponential(x, True)
         y = tnf.conv1d(
             tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_fwd), self.fwd
         )
@@ -299,7 +328,7 @@ class TimeKernel:
     def conv_adj(self, x: torch.Tensor) -> torch.Tensor:
         """``convn(x, flip(k), 'same')``: the adjoint of :meth:`conv`."""
         if self.decay is not None:
-            return self.gain * self._sum(x, False)
+            return self._convolve_exponential(x, False)
         y = tnf.conv1d(
             tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_adj), self.adj
         )
@@ -378,7 +407,9 @@ class ActivityProblem:
         self.q = None
         self._tail = None
         self._work = _LossWork(w, s0)
-        self._plain = _plain(z, b, w, s0) and not h.requires_grad
+        self._plain = (
+            _plain(z, b, w, s0) and h.dtype == z.dtype and not h.requires_grad
+        )
 
     def model(self, s: torch.Tensor) -> torch.Tensor:
         """T = H (S * k) + B."""
@@ -386,10 +417,19 @@ class ActivityProblem:
 
     def _loss(self, s: torch.Tensor, order: int):
         """``variance_loss`` at T(S): through :class:`_LossWork` (its
-        buffers) unless autograd follows the arrays."""
-        if not self._plain or s.requires_grad:
-            return variance_loss(self.z, self.model(s), self.w, self.s0, order)
+        buffers) for the solver's own tensors; with the plain expressions
+        when autograd follows an array, the types differ, or autocast or
+        inference mode is on."""
         x = self.kernel.conv(s)
+        if (
+            not self._plain
+            or x.requires_grad
+            or x.dtype != self.z.dtype
+            or _autocast(x.device.type)
+            or torch.is_inference_mode_enabled()
+        ):
+            t = self.h @ x + self.b
+            return variance_loss(self.z, t, self.w, self.s0, order)
         t = self._work.buffer("t", self.z)
         torch.matmul(self.h, x, out=t).add_(self.b)
         return self._work.loss(self.z, t, order)
@@ -523,8 +563,10 @@ class FootprintProblem:
         self.g2t = (g * g).transpose(1, 2).contiguous()
         self.p = None
         self._work = _LossWork(w, s0)
-        self._plain = _plain(z, b, w, s0) and not (
-            x.requires_grad or g.requires_grad
+        self._plain = (
+            _plain(z, b, w, s0)
+            and x.dtype == g.dtype == z.dtype
+            and not (x.requires_grad or g.requires_grad)
         )
 
     def footprints(self, hs: torch.Tensor) -> torch.Tensor:
@@ -533,12 +575,21 @@ class FootprintProblem:
 
     def _loss(self, hs: torch.Tensor, order: int):
         """``variance_loss`` at T(Hs): through :class:`_LossWork` (its
-        buffers) unless autograd follows the arrays."""
-        if not self._plain or hs.requires_grad:
-            t = (self.g @ hs) @ self.x + self.b
+        buffers) for the solver's own tensors; with the plain expressions
+        when autograd follows an array, the types differ, or autocast or
+        inference mode is on."""
+        h = self.g @ hs
+        if (
+            not self._plain
+            or h.requires_grad
+            or h.dtype != self.z.dtype
+            or _autocast(h.device.type)
+            or torch.is_inference_mode_enabled()
+        ):
+            t = h @ self.x + self.b
             return variance_loss(self.z, t, self.w, self.s0, order)
         t = self._work.buffer("t", self.z)
-        torch.matmul(self.g @ hs, self.x, out=t).add_(self.b)
+        torch.matmul(h, self.x, out=t).add_(self.b)
         return self._work.loss(self.z, t, order)
 
     def value(self, hs: torch.Tensor) -> torch.Tensor:
@@ -548,9 +599,16 @@ class FootprintProblem:
     def value_grad(self, hs: torch.Tensor):
         """Loss and gradient at Hs; keeps the curvature for the products."""
         f, g, c = self._loss(hs, 2)
-        # curvature summed over frames: pixels x source pairs; with s0 it
-        # does not change during the fit (c is then the same tensor)
-        if self.p is None or self.s0 is None or not self._plain:
+        # curvature summed over frames: pixels x source pairs; with s0
+        # and the buffered loss it does not change during the fit (c is
+        # then the same kept tensor), so the product is made once
+        if (
+            self.p is None
+            or self.s0 is None
+            or c is not self._work.two_ws
+            or self.p.dtype != c.dtype
+            or self.p.is_inference()
+        ):
             self.p = c @ self.xx
         return f, self.gt @ (g @ self.xt)
 
