@@ -1134,3 +1134,25 @@ def test_localize_trial_reads_network_sd_when_present(tmp_path):
     assert "localization_sd" not in p_off.stage_settings("localize")
     assert "localization_sd" not in SiloParams().stage_settings("localize")
     assert p_off.to_matlab(2, 80.0)["localizationSd"] == np.bool_(False)
+
+
+def test_solver_sd_is_off_by_default():
+    """The solver keeps its own variance model unless solver_sd is set:
+    the default leaves the prepare stage's settings and the saved params
+    as they were before the option existed, and switching it on is
+    recorded in both."""
+    p = SiloParams(baseline_source="network")
+    assert p.solver_sd is False
+    assert "solver_sd" not in p.stage_settings("prepare")
+    assert "solverSd" not in p.to_matlab(2, 80.0)
+    assert "solverSd" not in SiloParams().to_matlab(2, 80.0)
+    on = SiloParams(baseline_source="network", solver_sd=True)
+    settings = on.stage_settings("prepare")
+    assert settings["solver_sd"] is True
+    assert settings["motion_thresh"] == on.motion_thresh
+    assert settings["discard_initial_s"] == on.discard_initial_s
+    assert on.to_matlab(2, 80.0)["solverSd"] == np.bool_(True)
+    # with MATLAB's baseline fit the option changes nothing
+    assert "solver_sd" not in SiloParams(solver_sd=True).stage_settings(
+        "prepare"
+    )

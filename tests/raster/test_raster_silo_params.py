@@ -1,5 +1,7 @@
 """Tests of SILo's one parameter set and the types shared by its stages."""
 
+from dataclasses import replace
+
 import h5py
 import numpy as np
 import pytest
@@ -331,13 +333,16 @@ def test_stage_settings_change_only_with_their_fields():
     assert a.stage_settings("plan") != SiloParams(peak_th=4.0).stage_settings(
         "plan"
     )
-    p_net = SiloParams(baseline_mode="fit_from")
-    assert p_net.stage_settings("prepare") != SiloParams(
-        baseline_mode="fit_from", motion_thresh=3.0
-    ).stage_settings("prepare")
-    assert p_net.stage_settings("prepare") != SiloParams(
-        baseline_mode="fit_from", discard_initial_s=0.5
-    ).stage_settings("prepare")
+    # the frames a trial keeps reach the prepare stage through solver_sd
+    # alone (its average of the network's variance over the kept frames)
+    for sd in (False, True):
+        p_net = SiloParams(baseline_mode="fit_from", solver_sd=sd)
+        for change in ({"motion_thresh": 3.0}, {"discard_initial_s": 0.5}):
+            other = replace(p_net, **change)
+            same = p_net.stage_settings("prepare") == other.stage_settings(
+                "prepare"
+            )
+            assert same is not sd
     with pytest.raises(ValueError):
         a.stage_settings("other")
 
