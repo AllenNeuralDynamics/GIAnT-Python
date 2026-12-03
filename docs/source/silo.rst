@@ -624,6 +624,80 @@ per line of the trials loaded so far; a trial holds about
 ``(channels + 1) * pixels * frames * 4`` bytes, twice while its subproblems
 are cut out). The loads and the results are the same as with one worker.
 
+Prepare and solve in several processes of one machine
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The streamed run uses a many-core workstation poorly: one process loads
+every trial and reads, hands out and writes every trial's subproblems, so
+most cores wait for it. Two options run the two stages as pools of
+processes instead; the files they write are the same (see below):
+
+* ``giant silo-prepare --prepare-workers N``
+  (``SiloExecution.prepare_workers``): N processes each load one trial at
+  a time and write its container. Each reads the path's plan (without its
+  per-trial image stacks) and the recording's layout once, and loads with
+  up to 4 threads.
+* ``giant silo-solve JOB --trial-workers M``
+  (``SiloExecution.trial_workers``): M processes each read one container,
+  solve its subproblems one after another with ``--solver-threads``
+  threads and write its results file. ``--solver-workers`` is not used
+  then. ``giant silo-dispatch --machines 1`` writes the one job file that
+  names every container.
+* ``giant silo --prepare-workers N --trial-workers M`` does both in one
+  call, after localization and planning: a container goes to a solver
+  process as soon as it is written and is removed once its results file
+  exists (``--save-subproblems DIR`` keeps the containers in ``DIR``). An
+  option left out takes the other's value. At most N + 2 M trial-paths are
+  between the start of their preparation and their results, so few
+  containers wait on disk. A run that stopped is taken up again like any
+  other: trial-paths with a current results file are neither prepared nor
+  solved again.
+
+The streamed run stays the default. The results do not depend on which
+way a session was run, as long as the solver processes have the same
+number of threads (``--solver-threads``, default 4): the solver's sums
+depend on its thread count in the last digits, and in a few percent of
+trials single events near the detection threshold then differ. One kind of
+dataset agrees to about 1e-15 relative rather than bit for bit: the
+SVD-denoised traces of user ROIs (``trial/roi_fsvd``, ``user_rois/Fsvd``).
+Their last bits depend on the number of BLAS threads of the process that
+loads the trial (all cores in the streamed run, up to 4 in a prepare
+process), as they already do between machines with different core counts.
+
+What to expect, measured on one workstation (64 cores, 128 threads, 498 GB
+of memory), every run alone on the machine with its inputs out of the file
+cache, each compared file by file with the streamed run:
+
+* The whole of ``giant silo`` (localization, plan, extraction, collect) on
+  24 trial-paths of 0.17 megapixel: 175 s streamed, 128 s with 12 prepare
+  and 12 trial workers (peak memory 18 GB and 37 GB). On 36 trial-paths of
+  0.46 megapixel with user ROIs: 1,278 s streamed, 595 s with 12 prepare and
+  18 trial workers (53 GB and 118 GB).
+* The extraction of 87 trial-paths of a 202-trial session: 14.6 s per
+  trial-path streamed (one loader, three solver workers); 4.4 s per
+  trial-path with 8 prepare and 20 trial workers (382 s, 101 GB). More
+  workers gave nothing: 16 and 20 took 399 s (115 GB), 12 and 24 took 383 s
+  (119 GB).
+* The stages alone on those 87 trial-paths: ``silo-prepare`` with 8, 16
+  and 24 workers took 201 s, 155 s and 144 s (80, 95 and 107 GB);
+  ``silo-solve`` with 12, 20 and 28 trial workers took 371 s, 280 s and
+  275 s (58, 72 and 88 GB); the default ``silo-solve`` (one process, three
+  solver workers) needs 13.6 s per trial-path.
+* That whole session in one call (202 trials, two paths, 389 trial-paths;
+  ``--workers 32 --prepare-workers 8 --trial-workers 20``): 40 minutes
+  (localization 4.3, plan 2.6, extraction 25.1, collect 8.0), 3.9 s per
+  trial-path in the extraction. The job's memory peak was 222 GB, counted
+  with the file cache it filled.
+
+On that machine the solver is limited by memory traffic rather than by
+cores, so beyond about 20 trial workers (of 4 threads) and about 16 prepare
+workers nothing is gained, and the two stages running at once share that
+limit: 8 prepare workers with 20 trial workers is a good start. Memory:
+every prepare process holds one loaded trial (4 to 10 GB each on that
+session) and every solver process one container (3 to 5 GB each); a worker
+that the system kills for lack of memory stops the run with a message
+that says so. On a machine with less memory, start with fewer workers.
+
 File contracts
 --------------
 

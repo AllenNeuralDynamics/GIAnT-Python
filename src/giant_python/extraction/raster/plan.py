@@ -1442,7 +1442,35 @@ def _read_groups(gr, rows, cols, src_rows, src_cols) -> list:
     return groups
 
 
-def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
+class TrialStack:
+    """A per-trial image stack of a plan file, read one trial at a time.
+
+    ``stack[t]`` is trial ``t``'s image as the whole array's ``[t]`` would
+    be (same values and type), read from the file when asked for; ``shape``
+    is the whole stack's. For readers that need single trials of a plan
+    (the prepare stage), so that a session's stack (trials x rows x cols x
+    channels of float64: gigabytes) is not held in memory.
+    """
+
+    def __init__(self, path, name: str) -> None:
+        """The stack ``name`` (a dataset's full name) of the file."""
+        self.path, self.name = Path(path), name
+        with h5py.File(self.path, "r") as f:
+            self.shape = tuple(f[name].shape)
+
+    def __len__(self) -> int:
+        """The number of trials."""
+        return self.shape[0]
+
+    def __getitem__(self, t):
+        """Trial ``t``'s image (an integer index)."""
+        with h5py.File(self.path, "r") as f:
+            return f[self.name][int(t)]
+
+
+def read_plan(
+    path: str | Path, group: str = "/", trial_images: bool = True
+) -> ExtractionPlan:
     """Read a plan written by :func:`write_plan`.
 
     Parameters
@@ -1451,6 +1479,12 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
         The file.
     group : str
         Group the plan was written into.
+    trial_images : bool
+        False: leave the per-trial image stacks in the file. The plan's
+        ``mean_aligned`` is then a :class:`TrialStack` (``[t]`` reads one
+        trial) and ``mean_ims``, ``act_ims`` and ``act_aligned`` are None.
+        For the prepare stage, which needs one trial's aligned mean image
+        at a time: a long session's stacks are gigabytes per path.
 
     Returns
     -------
@@ -1508,10 +1542,14 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
             act_valid_pix=a["act_valid_pix"][()],
             valid_trials=a["valid_trials"][()].astype(np.int64),
             warp=warp,
-            mean_ims=im["mean_ims"][()],
-            act_ims=im["act_ims"][()],
-            mean_aligned=im["mean_aligned"][()],
-            act_aligned=im["act_aligned"][()],
+            mean_ims=im["mean_ims"][()] if trial_images else None,
+            act_ims=im["act_ims"][()] if trial_images else None,
+            mean_aligned=(
+                im["mean_aligned"][()]
+                if trial_images
+                else TrialStack(path, im["mean_aligned"].name)
+            ),
+            act_aligned=im["act_aligned"][()] if trial_images else None,
             mean_im=im["mean_im"][()],
             act_im=im["act_im"][()],
             soma_mask=im["soma_mask"][()].astype(bool),
