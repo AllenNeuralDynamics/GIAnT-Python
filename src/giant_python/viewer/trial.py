@@ -113,10 +113,7 @@ class Session:
         """Whether the trial's movie and alignment file are here."""
         if not str(self.fn_reg_ds[d, t]).strip():
             return False
-        return (
-            self.movie_file(d, t).exists()
-            and self.alignment_file(d, t).exists()
-        )
+        return self.movie_file(d, t).exists() and self.alignment_file(d, t).exists()
 
     def baseline_file(self, d: int, t: int) -> Optional[Path]:
         """Find the trial's network baseline, if there is one."""
@@ -165,14 +162,10 @@ def read_channel(path: Path, num_channels: int, channel: int) -> np.ndarray:
             # whole frames at a time: twice as fast as a strided selection
             # of the (one page per chunk, compressed) dataset
             step = 128 * num_channels
-            raw = np.concatenate(
-                [
-                    ds[a : min(a + step, n * num_channels)][
-                        channel::num_channels
-                    ]
-                    for a in range(0, n * num_channels, step)
-                ]
-            )
+            raw = np.concatenate([
+                ds[a : min(a + step, n * num_channels)][channel::num_channels]
+                for a in range(0, n * num_channels, step)
+            ])
     else:
         import tifffile
 
@@ -422,8 +415,7 @@ def _settings(run: SiloRun) -> dict:
         "motion_thresh": float(run.param("motionThresh", 2.0)),
         "discard_initial_s": float(run.param("discardInitial_s", 0.0)),
         "nan_thresh": float(run.param("nanThresh", 0.33)),
-        "ratio": float(run.param("analyzeHz", 200.0))
-        / float(run.param("alignHz", 80.0)),
+        "ratio": float(run.param("analyzeHz", 200.0)) / float(run.param("alignHz", 80.0)),
     }
 
 
@@ -478,14 +470,10 @@ def load_trial(
     if kernel not in KERNELS:
         raise ValueError(f"kernel must be one of {KERNELS}, not {kernel!r}")
     st = _settings(runs[0])
-    movie = read_channel(
-        session.movie_file(d - 1, t), st["num_channels"], st["channel"]
-    )
+    movie = read_channel(session.movie_file(d - 1, t), st["num_channels"], st["channel"])
     T, R, C = movie.shape
     hz, rne = _read_alignment(session.alignment_file(d - 1, t), T)
-    disc = discard_frames(
-        rne, hz, st["motion_thresh"], st["discard_initial_s"]
-    )
+    disc = discard_frames(rne, hz, st["motion_thresh"], st["discard_initial_s"])
     movie[disc] = np.nan
     with np.errstate(invalid="ignore"):
         valid = np.isnan(movie).mean(0) < st["nan_thresh"]
@@ -517,13 +505,9 @@ def load_trial(
     info = {
         "dt_lines": dt,
         "render_dt_lines": {
-            r.name: {k: round(v[0], 2) for k, v in r.kernels.items()}
-            for r in layers
+            r.name: {k: round(v[0], 2) for k, v in r.kernels.items()} for r in layers
         },
-        "reach_lines": {
-            r.name: {k: round(v[1], 1) for k, v in r.kernels.items()}
-            for r in layers
-        },
+        "reach_lines": {r.name: {k: round(v[1], 1) for k, v in r.kernels.items()} for r in layers},
         "lines_per_cycle": lpc,
         "blur_px": float(blur),
         "align_hz": hz,
@@ -599,13 +583,11 @@ def source_events(run: SiloRun, session: Session, d: int, s: int, n=30):
         for i in largest_events(xs, n, gap):
             line = float(p.lines[span][i])
             frame = int(np.argmin(np.abs(ds - line)))
-            out.append(
-                {
-                    "trial": t,
-                    "frame": frame,
-                    "value": float(xs[i]),
-                    "line": line,
-                }
-            )
+            out.append({
+                "trial": t,
+                "frame": frame,
+                "value": float(xs[i]),
+                "line": line,
+            })
     out.sort(key=lambda e: -e["value"])
     return out[:n]

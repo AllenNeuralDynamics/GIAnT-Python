@@ -160,13 +160,10 @@ class PlanParams:
             )
         if self.peak_method not in SEEDING_METHODS:
             raise ValueError(
-                f"peak_method must be one of {SEEDING_METHODS}, "
-                f"not {self.peak_method!r}"
+                f"peak_method must be one of {SEEDING_METHODS}, not {self.peak_method!r}"
             )
         if self.seed_fit not in SEED_FITS:
-            raise ValueError(
-                f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}"
-            )
+            raise ValueError(f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}")
         if not self.seed_merge_px >= 0:
             raise ValueError("seed_merge_px must be nonnegative")
         self._check_acceptance()
@@ -188,8 +185,7 @@ class PlanParams:
         """Validate the seed threshold's settings."""
         if self.seed_acceptance not in SEED_ACCEPTANCE:
             raise ValueError(
-                f"seed_acceptance must be one of {SEED_ACCEPTANCE}, "
-                f"not {self.seed_acceptance!r}"
+                f"seed_acceptance must be one of {SEED_ACCEPTANCE}, not {self.seed_acceptance!r}"
             )
         if not self.seed_false_per_field > 0:
             raise ValueError("seed_false_per_field must be positive")
@@ -440,9 +436,7 @@ def group_sources(
     for g in range(1, n_groups + 1):
         src = np.flatnonzero(source_label == g)
         crop, row0, col0 = _group_pixels(rows[src], cols[src], sel, nhood)
-        index = sel_index[
-            row0 : row0 + crop.shape[0], col0 : col0 + crop.shape[1]
-        ]
+        index = sel_index[row0 : row0 + crop.shape[0], col0 : col0 + crop.shape[1]]
         groups.append(
             SubproblemGroup(
                 sources=src,
@@ -450,9 +444,7 @@ def group_sources(
                 row0=row0,
                 col0=col0,
                 sel=crop,
-                sources_rc=np.column_stack(
-                    [rows[src] - row0, cols[src] - col0]
-                ),
+                sources_rc=np.column_stack([rows[src] - row0, cols[src] - col0]),
             )
         )
     return groups
@@ -780,9 +772,7 @@ def _soma_canvas(soma_mask, shape, warp=None, trial=None) -> np.ndarray:
         return out
     mask = np.asarray(soma_mask, dtype=bool)
     if mask.ndim != 2 or mask.shape[0] > shape[0] or mask.shape[1] > shape[1]:
-        raise ValueError(
-            f"soma_mask is {mask.shape}, the consensus frame {shape}"
-        )
+        raise ValueError(f"soma_mask is {mask.shape}, the consensus frame {shape}")
     out[: mask.shape[0], : mask.shape[1]] = mask
     if trial is None:
         return out
@@ -854,9 +844,7 @@ def refine_alignment(
     start[valid] = warp.affine[valid]
     affine = warp.affine.copy()
     if params.inter_trial_alignment == "patchwise":
-        fit, info = align_trials_patchwise(
-            mean_sum, start, halves, params.align_patch_px
-        )
+        fit, info = align_trials_patchwise(mean_sum, start, halves, params.align_patch_px)
         nodes = fit.nodes
         disp = np.full((n_trials, nodes.shape[0], 2), np.nan)
         for t in np.flatnonzero(warp.aligned):
@@ -941,9 +929,7 @@ def plan_path(  # noqa: C901
     """
     p = params or PlanParams()
     if seeds is None and p.peak_method != "getactimpeaks":
-        raise NotImplementedError(
-            "WMF seeding (findSourcesWMF) is not ported yet"
-        )
+        raise NotImplementedError("WMF seeding (findSourcesWMF) is not ported yet")
     keep = np.array([t is not None for t in trials], dtype=bool)
     if keep_trials is not None:
         keep &= np.asarray(keep_trials, dtype=bool).ravel()
@@ -968,20 +954,14 @@ def plan_path(  # noqa: C901
     mean_aligned = np.full(mean_ims.shape, np.nan)
     for t in aligned:
         act_aligned[t] = warp_trial_image(act_ims[t], warp, t)
-    valid, corr_thresh, covered = _valid_trials(
-        ali.corr, act_aligned, p.max_corr_thresh
-    )
+    valid, corr_thresh, covered = _valid_trials(ali.corr, act_aligned, p.max_corr_thresh)
     # the valid trials stay those of the rigid alignment, as in MATLAB
     refined = False
     if p.inter_trial_alignment != "rigid" and valid.size > 1:
         halves = (
-            _canvas_halves(trials, keep, shape)
-            if p.inter_trial_alignment == "patchwise"
-            else None
+            _canvas_halves(trials, keep, shape) if p.inter_trial_alignment == "patchwise" else None
         )
-        warp, shifts, refine_info = refine_alignment(
-            warp, mean_sum, valid, p, halves
-        )
+        warp, shifts, refine_info = refine_alignment(warp, mean_sum, valid, p, halves)
         if details is not None:
             details["alignment_info"] = refine_info
         refined = True
@@ -994,9 +974,7 @@ def plan_path(  # noqa: C901
         mean_aligned[t] = warp_trial_image(mean_ims[t], warp, t, coords=grid)
         del grid
 
-    act_im, med_im, nan_frac = combined_activity_image(
-        act_aligned[valid], p.nan_thresh
-    )
+    act_im, med_im, nan_frac = combined_activity_image(act_aligned[valid], p.nan_thresh)
     soma = _soma_canvas(soma_mask, shape, warp, soma_mask_trial)
     seed_info: dict = {}
     if seeds is None and valid.size == 0:
@@ -1035,9 +1013,7 @@ def plan_path(  # noqa: C901
             if valid.size
             else np.zeros(shape, bool)
         )
-    selection = select_source_pixels(
-        rows, cols, px_always_valid, p.sel_radius, p.min_source_pixels
-    )
+    selection = select_source_pixels(rows, cols, px_always_valid, p.sel_radius, p.min_source_pixels)
     if details is not None:
         details.update(
             med_im=med_im,
@@ -1052,9 +1028,7 @@ def plan_path(  # noqa: C901
     kept = np.flatnonzero(selection.keep)
     rows, cols, values = rows[kept], cols[kept], values[kept]
     lists = [selection.pixels[k] for k in kept]
-    union = (
-        np.unique(np.concatenate(lists)) if lists else np.zeros(0, np.int64)
-    )
+    union = np.unique(np.concatenate(lists)) if lists else np.zeros(0, np.int64)
     sel = np.zeros(shape, bool)
     sel[union % shape[0], union // shape[0]] = True
     return ExtractionPlan(
@@ -1083,13 +1057,9 @@ def plan_path(  # noqa: C901
         sel=sel,
         source_pixels=[np.searchsorted(union, x) for x in lists],
         groups=group_sources(rows, cols, sel, p.zone_radius, p.sel_radius),
-        trial_peaks=[
-            None if t is None or t.peaks is None else np.asarray(t.peaks)
-            for t in trials
-        ],
+        trial_peaks=[None if t is None or t.peaks is None else np.asarray(t.peaks) for t in trials],
         trial_discard=[
-            None if t is None or t.discard is None else np.asarray(t.discard)
-            for t in trials
+            None if t is None or t.discard is None else np.asarray(t.discard) for t in trials
         ],
     )
 
@@ -1098,11 +1068,7 @@ def _ragged(lists: Sequence[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     """Index lists as one array and the offsets of each list in it."""
     ptr = np.zeros(len(lists) + 1, dtype=np.int64)
     ptr[1:] = np.cumsum([len(x) for x in lists])
-    flat = (
-        np.concatenate(lists).astype(np.int32)
-        if len(lists)
-        else np.zeros(0, np.int32)
-    )
+    flat = np.concatenate(lists).astype(np.int32) if len(lists) else np.zeros(0, np.int32)
     return flat, ptr
 
 
@@ -1123,9 +1089,7 @@ def _write_images(g: h5py.Group, name: str, data: np.ndarray) -> None:
     g.create_dataset(name, data=data, **kwargs)
 
 
-def write_plan(
-    path: str | Path, plan: ExtractionPlan, group: str = "/"
-) -> None:
+def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None:
     """Write a plan to an HDF5 file (``extraction_plan.h5``).
 
     Arrays are stored as numpy holds them (MATLAB's row and column
@@ -1201,18 +1165,12 @@ def write_plan(
         _write_images(s, "sel", plan.sel)
         s["pixel_index"], s["pixel_ptr"] = _ragged(plan.source_pixels)
         gr = g.create_group("groups")
-        gr["origin"] = np.array(
-            [[x.row0, x.col0] for x in plan.groups], dtype=np.int32
-        ).reshape(-1, 2)
-        gr["shape"] = np.array(
-            [x.sel.shape for x in plan.groups], dtype=np.int32
-        ).reshape(-1, 2)
-        gr["source_index"], gr["source_ptr"] = _ragged(
-            [x.sources for x in plan.groups]
+        gr["origin"] = np.array([[x.row0, x.col0] for x in plan.groups], dtype=np.int32).reshape(
+            -1, 2
         )
-        gr["pixel_index"], gr["pixel_ptr"] = _ragged(
-            [x.pixels for x in plan.groups]
-        )
+        gr["shape"] = np.array([x.sel.shape for x in plan.groups], dtype=np.int32).reshape(-1, 2)
+        gr["source_index"], gr["source_ptr"] = _ragged([x.sources for x in plan.groups])
+        gr["pixel_index"], gr["pixel_ptr"] = _ragged([x.pixels for x in plan.groups])
         tr = g.create_group("trials")
         for t in range(plan.n_trials):
             for name, values in (
@@ -1231,9 +1189,7 @@ def _read_groups(gr, rows, cols, src_rows, src_cols) -> list:
     sources = _unragged(gr["source_index"][()], gr["source_ptr"][()])
     pixels = _unragged(gr["pixel_index"][()], gr["pixel_ptr"][()])
     groups = []
-    for src, pix, origin, shape in zip(
-        sources, pixels, gr["origin"][()], gr["shape"][()]
-    ):
+    for src, pix, origin, shape in zip(sources, pixels, gr["origin"][()], gr["shape"][()]):
         row0, col0 = int(origin[0]), int(origin[1])
         crop = np.zeros(tuple(int(x) for x in shape), bool)
         crop[rows[pix] - row0, cols[pix] - col0] = True
@@ -1244,9 +1200,7 @@ def _read_groups(gr, rows, cols, src_rows, src_cols) -> list:
                 row0=row0,
                 col0=col0,
                 sel=crop,
-                sources_rc=np.column_stack(
-                    [src_rows[src] - row0, src_cols[src] - col0]
-                ),
+                sources_rc=np.column_stack([src_rows[src] - row0, src_cols[src] - col0]),
             )
         )
     return groups
@@ -1332,9 +1286,7 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
             source_values=s["values"][()],
             sel=sel,
             source_pixels=_unragged(s["pixel_index"][()], s["pixel_ptr"][()]),
-            groups=_read_groups(
-                g["groups"], sel_rows, sel_cols, src_rows, src_cols
-            ),
+            groups=_read_groups(g["groups"], sel_rows, sel_cols, src_rows, src_cols),
             trial_peaks=trial_data("peaks"),
             trial_discard=trial_data("discard", as_bool=True),
         )

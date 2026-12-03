@@ -79,9 +79,7 @@ def _read_pixels(
     def take(blk, n_r, n_c):
         """Take the pixels of frames ``blk`` of an image ``n_r x n_c``."""
         inside = (rows >= 0) & (rows < n_r) & (cols >= 0) & (cols < n_c)
-        v = blk[
-            :, np.where(inside, cols, 0), np.where(inside, rows, 0)
-        ].astype(np.float32)
+        v = blk[:, np.where(inside, cols, 0), np.where(inside, rows, 0)].astype(np.float32)
         v[:, ~inside] = np.nan
         return v
 
@@ -91,19 +89,13 @@ def _read_pixels(
     if path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             ds = f["baseline"] if "baseline" in f else f[next(iter(f.keys()))]
-            n = (
-                ds.shape[0] // pages_per_frame
-                if n_frames is None
-                else int(n_frames)
-            )
+            n = ds.shape[0] // pages_per_frame if n_frames is None else int(n_frames)
             n_c, n_r = ds.shape[1], ds.shape[2]
             _check_pages(path, ds.shape[0], pages_per_frame, page0, n)
             out = np.empty((n, rows.size), np.float32)
             step = _BLOCK * pages_per_frame
             for a in range(0, n * pages_per_frame, step):
-                blk = np.asarray(ds[a : min(a + step, n * pages_per_frame)])[
-                    page0::pages_per_frame
-                ]
+                blk = np.asarray(ds[a : min(a + step, n * pages_per_frame)])[page0::pages_per_frame]
                 k0 = a // pages_per_frame
                 out[k0 : k0 + blk.shape[0]] = take(blk, n_r, n_c)
             return out
@@ -112,9 +104,7 @@ def _read_pixels(
 def _check_pages(path, n_pages, pages_per_frame, page0, n) -> None:
     """Check that a file holds every page of the ``n`` frames asked for."""
     if n > 0 and page0 + (n - 1) * pages_per_frame >= n_pages:
-        raise ValueError(
-            f"{Path(path).name}: {n_pages} pages, too few for {n} frames"
-        )
+        raise ValueError(f"{Path(path).name}: {n_pages} pages, too few for {n} frames")
 
 
 def _read_tiff_pixels(path, pages_per_frame, page0, n_frames, take):
@@ -214,10 +204,7 @@ def _windows(warp, t, spots, settings):
     i0 = 0
     for s in spots:
         rt, ct = (
-            float(v)
-            for v in warp.coords(
-                t, np.array(s["center"][0]), np.array(s["center"][1])
-            )
+            float(v) for v in warp.coords(t, np.array(s["center"][0]), np.array(s["center"][1]))
         )
         rad = s["extent"] + settings.trim_px + _MARGIN_PX
         rr, cc = np.meshgrid(
@@ -241,9 +228,7 @@ def _delta_f(session, params, inputs, rows, cols):
     NaN at SILo's motion discards and outside the image.
     """
     movie, bfile, align_hz, rne = inputs
-    x = _read_pixels(
-        movie, session.num_channels, params.activity_channel - 1, rows, cols
-    )
+    x = _read_pixels(movie, session.num_channels, params.activity_channel - 1, rows, cols)
     n_frames = x.shape[0]
     disc = discard_frames(
         rne[:n_frames],
@@ -283,11 +268,7 @@ def _trial_events(job):
             s["extent"] + settings.trim_px,
             settings,
         )
-        r, c = (
-            _to_canvas(warp, t, ev["r"], ev["c"])
-            if ev["r"].size
-            else (ev["r"], ev["c"])
-        )
+        r, c = _to_canvas(warp, t, ev["r"], ev["c"]) if ev["r"].size else (ev["r"], ev["c"])
         out.append(dict(zip(_KEYS, (r, c, ev["se_r"], ev["se_c"]))))
     return out
 
@@ -387,12 +368,8 @@ class SummaryWarp:
         c = np.asarray(cols, np.float64)
         if self.field is not None:
             f = self.field[trial]
-            fr = ndimage.map_coordinates(
-                f[0], [np.ravel(r), np.ravel(c)], order=1, mode="nearest"
-            )
-            fc = ndimage.map_coordinates(
-                f[1], [np.ravel(r), np.ravel(c)], order=1, mode="nearest"
-            )
+            fr = ndimage.map_coordinates(f[0], [np.ravel(r), np.ravel(c)], order=1, mode="nearest")
+            fc = ndimage.map_coordinates(f[1], [np.ravel(r), np.ravel(c)], order=1, mode="nearest")
             return r + fr.reshape(r.shape), c + fc.reshape(c.shape)
         a = self.affine[trial]
         return (
@@ -477,9 +454,7 @@ def _path_numbers(summary) -> int:
     Its paths need not all be there: a path without results is left out.
     """
     with h5py.File(summary, "r") as f:
-        ids = [
-            int(k[4:]) for k in f if k.startswith("Path") and k[4:].isdigit()
-        ]
+        ids = [int(k[4:]) for k in f if k.startswith("Path") and k[4:].isdigit()]
     return max(ids, default=0)
 
 
@@ -562,9 +537,7 @@ def annotate_spots(
     return report
 
 
-def _annotate_path(
-    session, params, settings, summary, d, warp, bdir, verbose, pool
-):
+def _annotate_path(session, params, settings, summary, d, warp, bdir, verbose, pool):
     """Group, test, label and write one path's spots (``d`` zero-based).
 
     Return the number of spots per label, or None for a path without sources.
@@ -577,9 +550,7 @@ def _annotate_path(
         rc = rc[1:3].T
         # the summary keeps physical channels: take the activity channel
         ev = np.asarray(
-            f[f"{name}/sources/temporal/events"][()][
-                :, params.activity_channel - 1, :
-            ],
+            f[f"{name}/sources/temporal/events"][()][:, params.activity_channel - 1, :],
             np.float64,
         ).T
     lab = sp.link_groups(rc, settings.link_px)
@@ -593,34 +564,23 @@ def _annotate_path(
             extent = float(np.max(np.hypot(*(src - c).T)))
             spots.append(dict(g=g, center=c, extent=extent))
     events = [None] * len(spots)
-    if (
-        params.spot_event_test
-        and spots
-        and warp is not None
-        and d < session.n_paths
-    ):
+    if params.spot_event_test and spots and warp is not None and d < session.n_paths:
         try:
-            events = _spot_events(
-                session, params, settings, d, warp, spots, bdir, verbose, pool
-            )
+            events = _spot_events(session, params, settings, d, warp, spots, bdir, verbose, pool)
         except Exception as e:  # noqa: BLE001
             # an annotation never stops a run: without readable movies or
             # baselines the spots keep the correlation test alone
             warnings.warn(
-                f"spot annotation of path {d + 1}: event test skipped "
-                f"({type(e).__name__}: {e})",
+                f"spot annotation of path {d + 1}: event test skipped ({type(e).__name__}: {e})",
                 UserWarning,
                 stacklevel=3,
             )
             events = [None] * len(spots)
     out = [
-        sp.SpotResult(members[g], "single", center=rc[members[g]].mean(0))
-        for g in range(n_spots)
+        sp.SpotResult(members[g], "single", center=rc[members[g]].mean(0)) for g in range(n_spots)
     ]
     jobs = [
-        (e, rc[members[s["g"]]], settings, s["g"])
-        for s, e in zip(spots, events)
-        if e is not None
+        (e, rc[members[s["g"]]], settings, s["g"]) for s, e in zip(spots, events) if e is not None
     ]
     done = iter(_event_tests(jobs, pool))
     tests = [next(done) if e is not None else {} for e in events]
@@ -657,9 +617,7 @@ def _write(
             del g["spots"]
         if "spot_id" in g["spatial"]:
             del g["spatial/spot_id"]
-        g["spatial"].create_dataset(
-            "spot_id", data=(lab + 1).astype(np.int32)[None, :]
-        )
+        g["spatial"].create_dataset("spot_id", data=(lab + 1).astype(np.int32)[None, :])
         s = g.create_group("spots")
         code = {k: i for i, k in enumerate(sp.LABELS)}
 
@@ -667,18 +625,10 @@ def _write(
             """Make a MATLAB row vector."""
             return np.asarray(v, dtype=dt)[None, :]
 
-        s.create_dataset(
-            "label", data=row([code[o.label] for o in out], np.int8)
-        )
-        s.create_dataset(
-            "n_sources", data=row([o.sources.size for o in out], np.int32)
-        )
-        s.create_dataset(
-            "event_corr", data=row([o.event_corr for o in out], np.float64)
-        )
-        s.create_dataset(
-            "n_events", data=row([o.n_events for o in out], np.int32)
-        )
+        s.create_dataset("label", data=row([code[o.label] for o in out], np.int8))
+        s.create_dataset("n_sources", data=row([o.sources.size for o in out], np.int32))
+        s.create_dataset("event_corr", data=row([o.event_corr for o in out], np.float64))
+        s.create_dataset("n_events", data=row([o.n_events for o in out], np.int32))
         s.create_dataset("K", data=row([o.K for o in out], np.int32))
         s.create_dataset("power", data=row([o.power for o in out], np.float64))
         s.create_dataset(
@@ -689,15 +639,9 @@ def _write(
             "cloud_minor_px",
             data=row([o.cloud_minor for o in out], np.float64),
         )
-        s.create_dataset(
-            "bic_gain", data=row([o.bic_gain for o in out], np.float64)
-        )
-        s.create_dataset(
-            "center_row", data=row([o.center[0] for o in out], np.float64)
-        )
-        s.create_dataset(
-            "center_col", data=row([o.center[1] for o in out], np.float64)
-        )
+        s.create_dataset("bic_gain", data=row([o.bic_gain for o in out], np.float64))
+        s.create_dataset("center_row", data=row([o.center[0] for o in out], np.float64))
+        s.create_dataset("center_col", data=row([o.center[1] for o in out], np.float64))
         s.attrs["labels"] = json.dumps(list(sp.LABELS))
         s.attrs["settings"] = json.dumps(settings.to_dict())
 
@@ -716,8 +660,6 @@ def read_spots(summary, d: int) -> Optional[dict]:
         labels = json.loads(g.attrs["labels"])
         out = {k: np.asarray(g[k][()]).ravel() for k in g}
         out["label"] = np.array([labels[i] for i in out["label"]])
-        out["spot_id"] = (
-            np.asarray(f[f"Path{d}/sources/spatial/spot_id"][()]).ravel() - 1
-        )
+        out["spot_id"] = np.asarray(f[f"Path{d}/sources/spatial/spot_id"][()]).ravel() - 1
         out["settings"] = json.loads(g.attrs["settings"])
     return out

@@ -104,12 +104,7 @@ def synchrony(trials: list, window: int):
                 i = st + dd
                 cover[s, i[(i >= 0) & (i < T)]] = True
         e = obs.sum(1)
-        pr = np.array(
-            [
-                min(1.0, st.size * w / ee) if ee > 0 else 0.0
-                for st, ee in zip(starts, e)
-            ]
-        )
+        pr = np.array([min(1.0, st.size * w / ee) if ee > 0 else 0.0 for st, ee in zip(starts, e)])
         logq = np.log1p(-np.minimum(pr, 1 - 1e-12))  # log(1 - p) per source
         for s, st in enumerate(starts):
             if st.size == 0:
@@ -129,9 +124,7 @@ def synchrony(trials: list, window: int):
     }
 
 
-def path_statistics(
-    run, d: int, sync_frames: int = 2, k: float = EVENT_K
-) -> dict:
+def path_statistics(run, d: int, sync_frames: int = 2, k: float = EVENT_K) -> dict:
     """Event statistics of path ``d`` (one-based) of a SILo run.
 
     The run is a :class:`~giant_python.viewer.run.SiloRun`; events cross ``k``
@@ -161,14 +154,8 @@ def path_statistics(
     den = tr["dF_denoised"]
     f0 = tr["F0"] if "F0" in tr else np.full(den.shape, np.nan, np.float32)
     keep = ~np.asarray(p.discard, bool)
-    sigma = (
-        source_noise(tr["dF_ls"], den, p.discard)
-        if "dF_ls" in tr
-        else np.full(n, np.nan)
-    )
-    spans = [
-        p.trial_span(t) for t in range(p.n_frames.size) if p.n_frames[t] > 0
-    ]
+    sigma = source_noise(tr["dF_ls"], den, p.discard) if "dF_ls" in tr else np.full(n, np.nan)
+    spans = [p.trial_span(t) for t in range(p.n_frames.size) if p.n_frames[t] > 0]
     ks = [float(k)] + [kk for kk in RATE_KS if kk != float(k)]
     counts = np.zeros((n, len(ks)), np.int64)
     exposure = np.zeros(n)
@@ -196,54 +183,44 @@ def path_statistics(
     kept_any = keep[: den.shape[0]]
     for s in range(n):
         minutes = exposure[s] / hz / 60.0
-        if (
-            not np.isfinite(sigma[s])
-            and (np.nan_to_num(den[kept_any, s]) > 0).any()
-        ):
+        if not np.isfinite(sigma[s]) and (np.nan_to_num(den[kept_any, s]) > 0).any():
             # active without a noise estimate (no finite dF_ls): unavailable,
             # not zero events
-            out["sources"].append(
-                {
-                    "rc": [float(v) for v in p.sources.rc[s]],
-                    "width": float(p.sources.width[s]),
-                    "snr": float(p.sources.snr[s]),
-                    "kineticScore": float(p.sources.kinetic_score[s]),
-                    "noise": None,
-                    "unavailable": "no noise estimate (no finite dF_ls "
-                    "residuals) for an active source",
-                    "observedMinutes": float(minutes),
-                    "events": None,
-                    "ratePerMin": None,
-                    "sizeRaw": None,
-                    "sizeDff": None,
-                    "ratesPerMin": None,
-                    "f0Median": _median(f0[keep, s]),
-                }
-            )
+            out["sources"].append({
+                "rc": [float(v) for v in p.sources.rc[s]],
+                "width": float(p.sources.width[s]),
+                "snr": float(p.sources.snr[s]),
+                "kineticScore": float(p.sources.kinetic_score[s]),
+                "noise": None,
+                "unavailable": "no noise estimate (no finite dF_ls residuals) for an active source",
+                "observedMinutes": float(minutes),
+                "events": None,
+                "ratePerMin": None,
+                "sizeRaw": None,
+                "sizeDff": None,
+                "ratesPerMin": None,
+                "f0Median": _median(f0[keep, s]),
+            })
             continue
 
         def rate(c):
             """Events per observed minute (None without observed time)."""
             return float(c / minutes) if minutes > 0 else None
 
-        out["sources"].append(
-            {
-                "rc": [float(v) for v in p.sources.rc[s]],
-                "width": float(p.sources.width[s]),
-                "snr": float(p.sources.snr[s]),
-                "kineticScore": float(p.sources.kinetic_score[s]),
-                "noise": float(sigma[s]),
-                "observedMinutes": float(minutes),
-                "events": int(counts[s, 0]),
-                "ratePerMin": rate(counts[s, 0]),
-                "sizeRaw": _quantiles(np.concatenate(raw_all[s] or [[]])),
-                "sizeDff": _quantiles(np.concatenate(dff_all[s] or [[]])),
-                "ratesPerMin": {
-                    f"{kk:g}": rate(counts[s, ks.index(kk)]) for kk in RATE_KS
-                },
-                "f0Median": _median(f0[keep, s]),
-            }
-        )
+        out["sources"].append({
+            "rc": [float(v) for v in p.sources.rc[s]],
+            "width": float(p.sources.width[s]),
+            "snr": float(p.sources.snr[s]),
+            "kineticScore": float(p.sources.kinetic_score[s]),
+            "noise": float(sigma[s]),
+            "observedMinutes": float(minutes),
+            "events": int(counts[s, 0]),
+            "ratePerMin": rate(counts[s, 0]),
+            "sizeRaw": _quantiles(np.concatenate(raw_all[s] or [[]])),
+            "sizeDff": _quantiles(np.concatenate(dff_all[s] or [[]])),
+            "ratesPerMin": {f"{kk:g}": rate(counts[s, ks.index(kk)]) for kk in RATE_KS},
+            "f0Median": _median(f0[keep, s]),
+        })
     out["keptMinutes"] = float(keep.sum() / hz / 60.0)
     out["synchronyFrames"] = int(sync_frames)
     out["synchrony"] = synchrony(per_trial, sync_frames)

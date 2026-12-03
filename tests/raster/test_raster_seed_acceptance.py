@@ -48,9 +48,7 @@ def test_candidate_statistic_is_the_seeding_rule() -> None:
     th = np.quantile(value, 0.9)
     explored = im * ~excl
     with np.errstate(invalid="ignore"):
-        cand = (ordfilt3x3(explored, 8) > th) & (
-            explored == ordfilt3x3(explored, 9)
-        )
+        cand = (ordfilt3x3(explored, 8) > th) & (explored == ordfilt3x3(explored, 9))
     mine = np.zeros(im.shape, bool)
     mine[tuple(rc[value > th].T)] = True
     np.testing.assert_array_equal(mine, cand)
@@ -68,15 +66,11 @@ def test_null_threshold_gives_the_expected_false_seeds() -> None:
     fields = [_noise_field(rng) for _ in range(41)]
     (mu, sd), th, info = null_threshold(np.stack(fields[:4]), 2.0)
     assert info["extrapolated"] and info["draws"] == 4
-    counts = [
-        np.sum((candidate_statistic(f)[1] - mu) / sd > th) for f in fields[4:]
-    ]
+    counts = [np.sum((candidate_statistic(f)[1] - mu) / sd > th) for f in fields[4:]]
     assert 1.0 < np.mean(counts) < 4.0
     _, th_lax, info_lax = null_threshold(fields[0], 200.0)
     assert not info_lax["extrapolated"]
-    assert (
-        np.sum((candidate_statistic(fields[0])[1] - mu) / sd > th_lax) <= 210
-    )
+    assert np.sum((candidate_statistic(fields[0])[1] - mu) / sd > th_lax) <= 210
     _, th_strict, _ = null_threshold(fields[0], 0.1)
     assert th_strict > th_lax
     with pytest.raises(ValueError):
@@ -130,9 +124,7 @@ def test_seed_sources_with_the_null() -> None:
         info=info,
     )
     bg, th, _ = null_threshold(null, 1.0)
-    np.testing.assert_allclose(
-        seeds, get_act_im_peaks(im, th, fit="local", background=bg)
-    )
+    np.testing.assert_allclose(seeds, get_act_im_peaks(im, th, fit="local", background=bg))
     assert info["peak_th"] == pytest.approx(th) and info["draws"] == 2
     assert np.hypot(*(seeds[:, 1:3] - 40).T).min() < 1.0
     with pytest.raises(ValueError):
@@ -150,9 +142,7 @@ def test_combined_null_is_combined_like_the_image() -> None:
     Same scale, mask and median subtraction.
     """
     rng = np.random.default_rng(4)
-    act = np.stack(
-        [np.abs(_noise_field(rng, (30, 40))) * 50 for _ in range(4)]
-    )
+    act = np.stack([np.abs(_noise_field(rng, (30, 40))) * 50 for _ in range(4)])
     act[1, :2] = np.nan
     im, _, _ = combined_activity_image(act, 0.33)
     null = combined_null_image(act[:, None], act, 0.33)
@@ -168,11 +158,7 @@ def _trials(rng, n=3, shape=(48, 52), null=True):
         act = np.abs(_noise_field(rng, shape))
         act[20, 20] += 5
         nul = np.abs(_noise_field(rng, shape))[None] if null else None
-        out.append(
-            TrialImages(
-                base[..., None] + rng.random(shape + (1,)), act, null_im=nul
-            )
-        )
+        out.append(TrialImages(base[..., None] + rng.random(shape + (1,)), act, null_im=nul))
     return out
 
 
@@ -193,9 +179,7 @@ def test_plan_with_null_acceptance() -> None:
     assert det["null_im"].shape == (1,) + plan.shape
     assert det["seed_info"]["draws"] == 1 and det["seed_info"]["background"]
     det0 = {}
-    plan_path(
-        trials, params=PlanParams(inter_trial_alignment="rigid"), details=det0
-    )
+    plan_path(trials, params=PlanParams(inter_trial_alignment="rigid"), details=det0)
     assert det0["seed_info"]["background"] is None and "null_im" not in det0
     with pytest.raises(ValueError, match="null images"):
         plan_path(_trials(rng, null=False), params=p)
@@ -226,9 +210,7 @@ def test_null_images_round_trip(tmp_path) -> None:
     np.testing.assert_array_equal(rec.null_im, null)
     assert rec.attrs["null_im"] == 1
     np.testing.assert_array_equal(rec.trial_images().null_im, null)
-    write_localization(
-        path, rng.random((6, 7, 1)), act, act, np.zeros(5, bool), None, {}
-    )
+    write_localization(path, rng.random((6, 7, 1)), act, act, np.zeros(5, bool), None, {})
     assert read_localization(path).null_im is None
 
 
@@ -246,9 +228,9 @@ def test_silo_params_null_acceptance() -> None:
     assert net.plan_params().seed_acceptance == "null"
     assert "localization_keep_null" in net.stage_settings("localize")
     assert "seed_acceptance" in net.stage_settings("plan")
-    assert "localization_keep_null" not in SiloParams(
-        baseline_source="network"
-    ).stage_settings("localize")
+    assert "localization_keep_null" not in SiloParams(baseline_source="network").stage_settings(
+        "localize"
+    )
     m = net.to_matlab(2, 80.0)
     assert m["seedAcceptance"] == "null" and m["localizationKeepNull"]
     assert "seedAcceptance" not in default.to_matlab(2, 80.0)
@@ -312,8 +294,7 @@ def test_seed_heights() -> None:
     sigma = np.median(np.abs(vals - mu)) / _MAD_SCALE
     win = np.sort(im[24:27, 29:32].ravel())
     np.testing.assert_allclose(
-        h, [(im[10, 11] - mu) / sigma, (30.0 - mu) / sigma,
-            (win[-2] - mu) / sigma]
+        h, [(im[10, 11] - mu) / sigma, (30.0 - mu) / sigma, (win[-2] - mu) / sigma]
     )
     assert np.isnan(seed_heights(np.full((5, 5), np.nan), [2], [2])).all()
     assert np.isnan(seed_heights(np.ones((5, 5)), [2], [2])).all()
@@ -357,29 +338,21 @@ def test_null_sd_acceptance() -> None:
     im[37:44, 37:44] += 3.0 * g
     null = 2.0 * _noise_field(rng, (80, 80))[None]
     info = {}
-    seeds = seed_sources(
-        im, 4.0, fit="local", acceptance="null_sd", null_im=null, info=info
-    )
+    seeds = seed_sources(im, 4.0, fit="local", acceptance="null_sd", null_im=null, info=info)
     bg = null_background(null)
-    np.testing.assert_allclose(
-        seeds, get_act_im_peaks(im, 4.0, fit="local", background=bg)
-    )
+    np.testing.assert_allclose(seeds, get_act_im_peaks(im, 4.0, fit="local", background=bg))
     assert info["background"] == pytest.approx(bg)
     with pytest.raises(ValueError):
         seed_sources(im, 4.0, acceptance="null_sd")
     det = {}
     plan_path(
         _trials(np.random.default_rng(8)),
-        params=PlanParams(
-            seed_acceptance="null_sd", inter_trial_alignment="rigid"
-        ),
+        params=PlanParams(seed_acceptance="null_sd", inter_trial_alignment="rigid"),
         details=det,
     )
     assert det["null_im"].shape[0] == 1 and det["seed_info"]["background"]
     p = SiloParams(baseline_source="network", seed_acceptance="null_sd")
-    assert p.localization_keep_null and p.plan_params().seed_acceptance == (
-        "null_sd"
-    )
+    assert p.localization_keep_null and p.plan_params().seed_acceptance == ("null_sd")
 
 
 def test_amplitude_rule_pixel_keeps_sharp_peaks() -> None:
@@ -415,28 +388,18 @@ def test_null_images_from_localization_and_empty_plans() -> None:
 
     rng = np.random.default_rng(9)
     null = rng.random((1, 6, 7))
-    loc = SimpleNamespace(
-        act_im=rng.random((6, 7)), peaks=None, info={"null": {"null_im": null}}
-    )
-    trial = SimpleNamespace(
-        mean_im=rng.random((6, 7, 1)), discard=np.zeros(4, bool), half_ims=None
-    )
-    np.testing.assert_array_equal(
-        TrialImages.from_localization(loc, trial).null_im, null
-    )
+    loc = SimpleNamespace(act_im=rng.random((6, 7)), peaks=None, info={"null": {"null_im": null}})
+    trial = SimpleNamespace(mean_im=rng.random((6, 7, 1)), discard=np.zeros(4, bool), half_ims=None)
+    np.testing.assert_array_equal(TrialImages.from_localization(loc, trial).null_im, null)
     loc.info = {}
     assert TrialImages.from_localization(loc, trial).null_im is None
     blank = [
-        TrialImages(
-            t.mean_im, np.full(t.act_im.shape, np.nan), null_im=t.null_im
-        )
+        TrialImages(t.mean_im, np.full(t.act_im.shape, np.nan), null_im=t.null_im)
         for t in _trials(np.random.default_rng(10))
     ]
     plan = plan_path(
         blank,
-        params=PlanParams(
-            seed_acceptance="null", inter_trial_alignment="rigid"
-        ),
+        params=PlanParams(seed_acceptance="null", inter_trial_alignment="rigid"),
     )
     assert plan.valid_trials.size == 0 and plan.seeds.shape == (0, 4)
 
@@ -471,9 +434,7 @@ def test_pixel_rule_uses_the_fits_pixel_edges() -> None:
     theta = np.array([[0.3, 10.0, 11.4, 0.6]])  # 1-based centre in col 11
     excl = np.zeros((20, 20), bool)
     unit = _finish(theta, 0.22, excl, False, "pixel")
-    wide = _finish(
-        theta, 0.22, excl, False, "pixel", 0.0, ((ylo, yhi), (xlo, xhi))
-    )
+    wide = _finish(theta, 0.22, excl, False, "pixel", 0.0, ((ylo, yhi), (xlo, xhi)))
     assert unit.shape[0] == 0 and wide.shape[0] == 1
 
 

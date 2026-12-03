@@ -66,12 +66,8 @@ class FakeSession:
 
     def triggered(self, lines1, lines2):
         """Add triggered recordings of both paths with the given line counts."""
-        dmd1 = [
-            f"acq_DMD1-TRIAL{k:06d}.dat" for k in range(1, len(lines1) + 1)
-        ]
-        dmd2 = [
-            f"acq_DMD2-TRIAL{k:06d}.dat" for k in range(1, len(lines2) + 1)
-        ]
+        dmd1 = [f"acq_DMD1-TRIAL{k:06d}.dat" for k in range(1, len(lines1) + 1)]
+        dmd2 = [f"acq_DMD2-TRIAL{k:06d}.dat" for k in range(1, len(lines2) + 1)]
         for k, (name, n) in enumerate(zip(dmd1, lines1), start=1):
             self.dat(name, n, START + datetime.timedelta(minutes=k))
         for k, (name, n) in enumerate(zip(dmd2, lines2), start=1):
@@ -86,9 +82,7 @@ class FakeSession:
         ref.mkdir()
         rng = np.random.default_rng(0)
         for dmd in (1, 2):
-            with tifffile.TiffWriter(
-                ref / f"acq_DMD{dmd}_CONFIG1-REFERENCE.tif"
-            ) as tw:
+            with tifffile.TiffWriter(ref / f"acq_DMD{dmd}_CONFIG1-REFERENCE.tif") as tw:
                 for z in (0, 1, 2):
                     for ch in (1, 2):
                         desc = {
@@ -97,9 +91,7 @@ class FakeSession:
                             "dmdPixel2SampleTransform": np.eye(3).tolist(),
                         }
                         page = rng.random((8, 6)).astype(np.float32)
-                        tw.write(
-                            page, description=json.dumps(desc), metadata=None
-                        )
+                        tw.write(page, description=json.dumps(desc), metadata=None)
 
     def mtimes(self, names):
         """Return the files' modification times as MATLAB datenums."""
@@ -124,16 +116,12 @@ def test_triggered_trials(session, tmp_path) -> None:
     t = session.build(tmp_path / "out")
     assert t["filename"].tolist() == [dmd1, dmd2]
     np.testing.assert_array_equal(t["epoch"], np.ones((2, 3)))
-    np.testing.assert_array_equal(
-        t["true_trial_ix"], np.tile([1, 2, 3], (2, 1))
-    )
+    np.testing.assert_array_equal(t["true_trial_ix"], np.tile([1, 2, 3], (2, 1)))
     s2 = t["slap2_info"]
     np.testing.assert_array_equal(s2["first_line"], np.ones((2, 3)))
     np.testing.assert_array_equal(s2["last_line"], np.tile(lines, (2, 1)))
     ends = session.mtimes(dmd1)
-    np.testing.assert_allclose(
-        s2["trial_end_time_from_pc"].ravel(), ends, rtol=0, atol=1e-9
-    )
+    np.testing.assert_allclose(s2["trial_end_time_from_pc"].ravel(), ends, rtol=0, atol=1e-9)
     np.testing.assert_allclose(
         s2["trial_start_time_inferred"].ravel(),
         ends - np.array(lines) * LINE_PERIOD_S / 86400,
@@ -151,9 +139,7 @@ def test_triggered_trial_line_mismatch(session, tmp_path) -> None:
     s = session.build(tmp_path / "out")
     assert s["filename"].tolist() == [[dmd1[0], dmd1[1], dmd1[1]], dmd2]
     s2 = s["slap2_info"]
-    np.testing.assert_array_equal(
-        s2["first_line"], [[1, 1, 100001], [1, 1, 1]]
-    )
+    np.testing.assert_array_equal(s2["first_line"], [[1, 1, 100001], [1, 1, 1]])
     np.testing.assert_array_equal(
         s2["last_line"], [[100000, 100000, 220000], [100000, 100000, 120000]]
     )
@@ -171,29 +157,19 @@ def test_order_from_file_names_not_mod_times(session, tmp_path) -> None:
     # copies carry upload times: DMD1's are scrambled within a few seconds,
     # DMD2's identical; the earlier acquisition sorts last alphabetically
     acqs = [("spont_20250314_101500", 2), ("activity_20250314_111223", 12)]
-    dmd1 = [
-        f"{a}_DMD1-TRIAL{k:06d}.dat" for a, n in acqs for k in range(1, n + 1)
-    ]
+    dmd1 = [f"{a}_DMD1-TRIAL{k:06d}.dat" for a, n in acqs for k in range(1, n + 1)]
     dmd2 = [n.replace("DMD1", "DMD2") for n in dmd1]
     lines = 100000 + 100 * np.arange(1, len(dmd1) + 1)
     upload = datetime.datetime(2026, 8, 27, 10, 53, 33)
     for k, (a, b) in enumerate(zip(dmd1, dmd2), start=1):
-        session.dat(
-            a, lines[k - 1], upload + datetime.timedelta(seconds=(7 * k) % 5)
-        )
+        session.dat(a, lines[k - 1], upload + datetime.timedelta(seconds=(7 * k) % 5))
         session.dat(b, lines[k - 1], upload)
     session.references()
-    with pytest.warns(
-        TrialTableWarning, match="do not look like acquisition times"
-    ):
+    with pytest.warns(TrialTableWarning, match="do not look like acquisition times"):
         t = session.build(tmp_path / "out")
     assert t["filename"].tolist() == [dmd1, dmd2]
-    np.testing.assert_array_equal(
-        t["true_trial_ix"][0], np.arange(1, len(dmd1) + 1)
-    )
-    np.testing.assert_array_equal(
-        t["slap2_info"]["last_line"], np.tile(lines, (2, 1))
-    )
+    np.testing.assert_array_equal(t["true_trial_ix"][0], np.arange(1, len(dmd1) + 1))
+    np.testing.assert_array_equal(t["slap2_info"]["last_line"], np.tile(lines, (2, 1)))
     np.testing.assert_allclose(
         t["slap2_info"]["trial_end_time_from_pc"].ravel(),
         session.mtimes(dmd1),
@@ -223,15 +199,12 @@ def test_trial_times_from_line_clock(session, tmp_path) -> None:
     # DMD1's second file holds trials 2 and 3, with a 0.5 s gap that the line
     # count alone doesn't show; mtimes are identical upload times
     starts = [
-        datetime.datetime(2025, 3, 14, 11, 12, 55)
-        + datetime.timedelta(seconds=s)
+        datetime.datetime(2025, 3, 14, 11, 12, 55) + datetime.timedelta(seconds=s)
         for s in (0, 10.5, 21)
     ]
     upload = datetime.datetime(2026, 8, 27, 10, 53, 33)
     dmd1 = [f"activity_20250314_111223_DMD1-TRIAL{k:06d}.dat" for k in (1, 2)]
-    dmd2 = [
-        f"activity_20250314_111223_DMD2-TRIAL{k:06d}.dat" for k in (1, 2, 3)
-    ]
+    dmd2 = [f"activity_20250314_111223_DMD2-TRIAL{k:06d}.dat" for k in (1, 2, 3)]
     session.dat(dmd1[0], 100000, upload, starts[0])
     session.dat(dmd1[1], 220000, upload, starts[1])
     for name, n, s in zip(dmd2, (100000, 100000, 120000), starts):
@@ -243,9 +216,7 @@ def test_trial_times_from_line_clock(session, tmp_path) -> None:
     assert t["filename"].tolist() == [[dmd1[0], dmd1[1], dmd1[1]], dmd2]
     days = np.array([datenum(s) for s in starts])
     s2 = t["slap2_info"]
-    np.testing.assert_allclose(
-        s2["trial_start_time_inferred"].ravel(), days, rtol=0, atol=1e-9
-    )
+    np.testing.assert_allclose(s2["trial_start_time_inferred"].ravel(), days, rtol=0, atol=1e-9)
     np.testing.assert_allclose(
         s2["trial_end_time_from_pc"].ravel(),
         days + np.array([100000, 100000, 120000]) * LINE_PERIOD_S / 86400,
@@ -272,12 +243,8 @@ def test_multicycle_trials_and_times(session, tmp_path) -> None:
     np.testing.assert_array_equal(s2["first_line"], np.tile(edges[:3], (2, 1)))
     np.testing.assert_array_equal(s2["last_line"], np.tile(edges[1:], (2, 1)))
     days = datenum(t0) + (edges - 1) * LINE_PERIOD_S / 86400
-    np.testing.assert_allclose(
-        s2["trial_start_time_inferred"].ravel(), days[:3], rtol=0, atol=1e-9
-    )
-    np.testing.assert_allclose(
-        s2["trial_end_time_from_pc"].ravel(), days[1:], rtol=0, atol=1e-9
-    )
+    np.testing.assert_allclose(s2["trial_start_time_inferred"].ravel(), days[:3], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(s2["trial_end_time_from_pc"].ravel(), days[1:], rtol=0, atol=1e-9)
 
 
 def test_multicycle_times_from_mtime(session, tmp_path) -> None:
@@ -370,9 +337,7 @@ def test_reference_stack(session, tmp_path) -> None:
         ref = t["slap2_info"]["ref_stack"][path]
         np.testing.assert_array_equal(ref["channels"], [1, 2])
         np.testing.assert_array_equal(ref["Zs"], [0, 1, 2])
-        np.testing.assert_array_equal(
-            ref["dmdPixel2SampleTransform"], np.eye(3)
-        )
+        np.testing.assert_array_equal(ref["dmdPixel2SampleTransform"], np.eye(3))
         assert ref["IM"].shape == (
             6,
             8,
@@ -391,9 +356,7 @@ def test_write_trial_table_h5(session, tmp_path) -> None:
     assert t["datadr"] == str(session.dir)
     assert t["savedr"] == str(out)
     assert t["filename"].tolist() == [dmd1, dmd2]
-    np.testing.assert_array_equal(
-        t["slap2_info"]["last_line"], [[100000, 120000]] * 2
-    )
+    np.testing.assert_array_equal(t["slap2_info"]["last_line"], [[100000, 120000]] * 2)
     np.testing.assert_array_equal(
         t["slap2_info"]["ref_stack"]["Path1"]["IM"],
         built["slap2_info"]["ref_stack"]["Path1"]["IM"],
@@ -438,12 +401,8 @@ def test_trim_keeps_whole_trials_before_the_limit() -> None:
     }
     out, info = trim_trial_table(table, 0.15, 1e-4)  # 0.1 s trials
     assert info["n_trials_kept"] == 2 and info["last_trial_shortened"]
-    keep = math.floor(
-        (0.15 - 1000 * 1e-4) / 1e-4
-    )  # 499 in floating point, as in MATLAB
-    np.testing.assert_array_equal(
-        out["slap2_info"]["last_line"], [[1000, keep]] * 2
-    )
+    keep = math.floor((0.15 - 1000 * 1e-4) / 1e-4)  # 499 in floating point, as in MATLAB
+    np.testing.assert_array_equal(out["slap2_info"]["last_line"], [[1000, keep]] * 2)
     out, info = trim_trial_table(table, 1.0, 1e-4)
     assert info["n_trials_kept"] == 2 and not info["last_trial_shortened"]
     with pytest.raises(ValueError):
@@ -503,9 +462,7 @@ def test_acquisition_order() -> None:
     ]
     order, ok = acquisition_order(names)
     assert ok and order.tolist() == [2, 1, 0]
-    order, ok = acquisition_order(
-        ["x_DMD1-TRIAL000002.dat", "x_DMD1-TRIAL000001.dat"]
-    )
+    order, ok = acquisition_order(["x_DMD1-TRIAL000002.dat", "x_DMD1-TRIAL000001.dat"])
     assert ok and order.tolist() == [1, 0]
     _, ok = acquisition_order(["b_DMD1.dat", "a_DMD1.dat"])
     assert not ok
@@ -540,24 +497,16 @@ def _write_mat_datetime(path: Path, ms: complex, tz: str = "") -> None:
     blob = header + names + classes + objects + sets
     with h5py.File(path, "w") as h:
         refs = h.create_group("#refs#")
-        b = refs.create_dataset(
-            "a", data=np.frombuffer(blob, np.uint8)[None, :]
-        )
+        b = refs.create_dataset("a", data=np.frombuffer(blob, np.uint8)[None, :])
         e = refs.create_dataset("b", data=np.zeros(2, np.uint64))
-        cplx = np.array(
-            [[(ms.real, ms.imag)]], dtype=[("real", "<f8"), ("imag", "<f8")]
-        )
+        cplx = np.array([[(ms.real, ms.imag)]], dtype=[("real", "<f8"), ("imag", "<f8")])
         d = refs.create_dataset("c", data=cplx)
         cells = [b.ref, e.ref, d.ref]
         if tz:
-            z = refs.create_dataset(
-                "d", data=np.array([[ord(c) for c in tz]], np.uint16)
-            )
+            z = refs.create_dataset("d", data=np.array([[ord(c) for c in tz]], np.uint16))
             cells.append(z.ref)
         sub = h.create_group("#subsystem#")
-        sub.create_dataset(
-            "MCOS", data=np.array([cells], dtype=h5py.ref_dtype)
-        )
+        sub.create_dataset("MCOS", data=np.array([cells], dtype=h5py.ref_dtype))
         ds = h.create_dataset(
             "fpgaTimeReference",
             data=np.array([[0xDD000000, 2, 1, 1, 1, 1]], np.uint32),
@@ -569,20 +518,15 @@ def test_read_mat_datetime(tmp_path) -> None:
     """The .meta decoder reads an unzoned MATLAB datetime."""
     # 2025-03-14 09:30:20.5 wall clock, unzoned
     ms = (
-        datetime.datetime(2025, 3, 14, 9, 30, 20, 500000)
-        - datetime.datetime(1970, 1, 1)
+        datetime.datetime(2025, 3, 14, 9, 30, 20, 500000) - datetime.datetime(1970, 1, 1)
     ).total_seconds() * 1000
     p = tmp_path / "a.meta"
     _write_mat_datetime(p, complex(ms, -8.6e-5))
-    assert read_mat_datetime_ms(p, "fpgaTimeReference") == pytest.approx(
-        ms - 8.6e-5, abs=1e-9
-    )
+    assert read_mat_datetime_ms(p, "fpgaTimeReference") == pytest.approx(ms - 8.6e-5, abs=1e-9)
     assert read_mat_datetime_ms(p, "missing") is None
     # zoned: data is UTC; the wall clock in Los Angeles is 7 h earlier in March
     _write_mat_datetime(p, complex(ms, 0), tz="America/Los_Angeles")
-    assert read_mat_datetime_ms(p, "fpgaTimeReference") == pytest.approx(
-        ms - 7 * 3600e3
-    )
+    assert read_mat_datetime_ms(p, "fpgaTimeReference") == pytest.approx(ms - 7 * 3600e3)
 
 
 def test_read_mat_datetime_offset_across_dst(tmp_path) -> None:
@@ -596,9 +540,7 @@ def test_read_mat_datetime_offset_across_dst(tmp_path) -> None:
     p = tmp_path / "a.meta"
     _write_mat_datetime(p, complex(ms, 0), tz="America/Los_Angeles")
     wall = read_mat_datetime_ms(p, "fpgaTimeReference", offset_ms=2 * 3600e3)
-    expected = datetime.datetime(2025, 3, 9, 4, 30) - datetime.datetime(
-        1970, 1, 1
-    )
+    expected = datetime.datetime(2025, 3, 9, 4, 30) - datetime.datetime(1970, 1, 1)
     assert wall == pytest.approx(expected.total_seconds() * 1000, abs=1e-6)
 
 
@@ -612,9 +554,7 @@ def test_read_mat_datetime_needs_one_value(tmp_path, n) -> None:
     _write_mat_datetime(p, complex(1.7e12, 0))
     with h5py.File(p, "r+") as h:
         del h["#refs#/c"]
-        h["#refs#"].create_dataset(
-            "c", data=np.zeros((1, n), [("real", "<f8"), ("imag", "<f8")])
-        )
+        h["#refs#"].create_dataset("c", data=np.zeros((1, n), [("real", "<f8"), ("imag", "<f8")]))
         cells = h["#subsystem#/MCOS"][()]
         cells[0, 2] = h["#refs#/c"].ref
         h["#subsystem#/MCOS"][...] = cells
@@ -623,15 +563,14 @@ def test_read_mat_datetime_needs_one_value(tmp_path, n) -> None:
 
 def test_first_line_timestamp(tmp_path) -> None:
     """The first line's timestamp is read from the .dat file, after a magic-number check."""
+
     class File:
         """A stand-in for the SLAP2 data-file object."""
 
         datFileName = str(tmp_path / "x.dat")
         header = {"firstCycleOffsetBytes": 16}
 
-    line = struct.pack(
-        "<IIIIIhhQ", 40, 322379495, 1, 1, 0, 0, 0, 1230711776925
-    )
+    line = struct.pack("<IIIIIhhQ", 40, 322379495, 1, 1, 0, 0, 0, 1230711776925)
     Path(File.datFileName).write_bytes(b"\0" * 16 + line + b"\0" * 8)
     assert first_line_timestamp(File) == 1230711776925
     Path(File.datFileName).write_bytes(b"\0" * 16 + b"\1" * 40)

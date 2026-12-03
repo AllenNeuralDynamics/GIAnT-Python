@@ -129,15 +129,11 @@ class RasterLocalizationParams:
             if not getattr(self, name) > 0:
                 raise ValueError(f"{name} must be positive")
         if self.null not in _NULLS:
-            raise ValueError(
-                f"null must be one of {_NULLS}, not {self.null!r}"
-            )
+            raise ValueError(f"null must be one of {_NULLS}, not {self.null!r}")
         if self.null_scale not in ("tail", "sd"):
             raise ValueError("null_scale must be 'tail' or 'sd'")
         if self.score not in _SCORES:
-            raise ValueError(
-                f"score must be one of {_SCORES}, not {self.score!r}"
-            )
+            raise ValueError(f"score must be one of {_SCORES}, not {self.score!r}")
         if (
             isinstance(self.null_draws, bool)
             or not isinstance(self.null_draws, (int, np.integer))
@@ -197,9 +193,7 @@ def movmean_nan(x: np.ndarray, window: int) -> np.ndarray:
     ok = ~np.isnan(x)
     zero = np.zeros((1,) + x.shape[1:])
     # float64 prefix sums: float32 ones drift over a long recording
-    s = np.concatenate(
-        [zero, np.cumsum(np.where(ok, x, 0.0), axis=0, dtype=np.float64)]
-    )
+    s = np.concatenate([zero, np.cumsum(np.where(ok, x, 0.0), axis=0, dtype=np.float64)])
     c = np.concatenate([zero, np.cumsum(ok, axis=0, dtype=np.float64)])
     n = x.shape[0]
     hi = np.minimum(np.arange(n) + ahead + 1, n)
@@ -221,13 +215,11 @@ def movmedian_nan(x: np.ndarray, window: int) -> np.ndarray:
     back = window // 2 if window % 2 == 0 else (window - 1) // 2
     ahead = window - 1 - back
     pad_shape = lambda k: (k,) + x.shape[1:]  # noqa: E731
-    padded = np.concatenate(
-        [
-            np.full(pad_shape(back), np.nan, x.dtype),
-            x,
-            np.full(pad_shape(ahead), np.nan, x.dtype),
-        ]
-    )
+    padded = np.concatenate([
+        np.full(pad_shape(back), np.nan, x.dtype),
+        x,
+        np.full(pad_shape(ahead), np.nan, x.dtype),
+    ])
     # a trailing window ending at padded frame t + window - 1 is centred on t
     med = bn.move_median(padded, window, min_count=1, axis=0)
     return med[window - 1 : window - 1 + x.shape[0]].astype(x.dtype)
@@ -280,9 +272,7 @@ def nanmedfilt2(a: np.ndarray, size: int = 5) -> np.ndarray:
     """
     m = (size - 1) // 2
     padded = np.pad(np.asarray(a, np.float64), m, constant_values=np.nan)
-    win = sliding_window_view(padded, (size, size)).reshape(
-        a.shape + (size * size,)
-    )
+    win = sliding_window_view(padded, (size, size)).reshape(a.shape + (size * size,))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return np.nanmedian(win, axis=-1)
@@ -358,15 +348,11 @@ def activity_score(
             b = min(last, a + block)  # frames a .. b-1, with neighbours
             cur = imf[a:b]
             is_max = (
-                (cur == _max3x3(cur))
-                & (cur > imf[a - 1 : b - 1])
-                & (cur >= imf[a + 1 : b + 1])
+                (cur == _max3x3(cur)) & (cur > imf[a - 1 : b - 1]) & (cur >= imf[a + 1 : b + 1])
             )
             v = np.where(is_max, cur, 0).astype(np.float64)
             if soft:
-                v = np.where(
-                    is_max, np.maximum(0.0, v / sd_u - params.soft_th), 0.0
-                )
+                v = np.where(is_max, np.maximum(0.0, v / sd_u - params.soft_th), 0.0)
             sk += (v**2).sum(0)
     n_obs = (~nans[1:last]).sum(0)
     return sk / (300.0 + n_obs), sd_u
@@ -381,9 +367,7 @@ def _max3x3(stack: np.ndarray) -> np.ndarray:
     out = ndimage.maximum_filter(
         np.where(nan, -np.inf, stack), size=(1, 3, 3), mode="constant", cval=0
     )
-    nan_win = ndimage.maximum_filter(
-        nan, size=(1, 3, 3), mode="constant", cval=False
-    )
+    nan_win = ndimage.maximum_filter(nan, size=(1, 3, 3), mode="constant", cval=False)
     out[nan_win] = np.nan
     return out
 
@@ -404,17 +388,13 @@ def check_inputs(
         one of the same size would otherwise scramble the pixels).
     """
     if var_factor is not None and np.shape(var_factor) != tuple(shape):
-        raise ValueError(
-            f"var_factor is {np.shape(var_factor)}, the movie {shape}"
-        )
+        raise ValueError(f"var_factor is {np.shape(var_factor)}, the movie {shape}")
     if not params.variance_floor and baseline is None:
         # the moving median is biased low at low counts (often 0), so without
         # the floor dim pixels' Z-scores blow up (4x lower AP on simulations)
         raise ValueError("variance_floor=False needs an external baseline")
     if baseline is not None and np.shape(baseline) != tuple(shape):
-        raise ValueError(
-            f"external baseline is {np.shape(baseline)}, the movie {shape}"
-        )
+        raise ValueError(f"external baseline is {np.shape(baseline)}, the movie {shape}")
 
 
 def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -439,9 +419,7 @@ def _left_out(shape2d, find_peaks: bool, reason) -> RasterLocalization:
     warnings.warn(f"Trial left out of localization: {reason}")
     empty = np.full(shape2d, np.nan)
     peaks = np.zeros((0, 4)) if find_peaks else None
-    return RasterLocalization(
-        empty, empty.copy(), peaks, np.zeros(shape2d, bool)
-    )
+    return RasterLocalization(empty, empty.copy(), peaks, np.zeros(shape2d, bool))
 
 
 def localize_sources(  # noqa: C901
@@ -486,9 +464,7 @@ def localize_sources(  # noqa: C901
         peaks = np.zeros((0, 4)) if find_peaks else None
         return RasterLocalization(empty, empty.copy(), peaks, valid)
 
-    imf = np.array(
-        movie, dtype=np.float32, order="C"
-    )  # reshape must be a view
+    imf = np.array(movie, dtype=np.float32, order="C")  # reshape must be a view
     imf[:, ~valid] = np.nan
     nans = np.isnan(imf)
     # per-pixel steps on frames x valid pixels (pixels outside are all NaN)
@@ -538,9 +514,7 @@ def localize_sources(  # noqa: C901
         sel_bright = var_pred > top
         if not sel_bright.any():  # uniform brightness: MATLAB's Vk is NaN
             sel_bright = var_pred >= top
-        vk = matlab_prctile(
-            (var_im[sel_bright] - vb / p.vif) / var_pred[sel_bright], 10
-        )
+        vk = matlab_prctile((var_im[sel_bright] - vb / p.vif) / var_pred[sel_bright], 10)
         if not p.variance_floor and not vk > 0:
             # without the floor nothing else keeps the variance positive
             vk = float(np.nanmedian(var_im / var_pred))
@@ -560,10 +534,7 @@ def localize_sources(  # noqa: C901
             return _left_out(movie.shape[1:], find_peaks, exc)
 
     with np.errstate(invalid="ignore"):
-        std = np.sqrt(
-            np.fmax(np.float32(0), np.float32(vk) * imb * vf)
-            + np.float32(vb_used)
-        )
+        std = np.sqrt(np.fmax(np.float32(0), np.float32(vk) * imb * vf) + np.float32(vb_used))
     if not p.variance_floor:
         guard = 0.01 * np.nanmedian(std[~nan_v])
         if not guard > 0:
@@ -591,9 +562,5 @@ def localize_sources(  # noqa: C901
 
     summary = summary_image(sk, valid)
     sk[~valid] = np.nan
-    peaks = (
-        get_act_im_peaks(summary, p.peak_th, None, p.min_peak_distance)
-        if find_peaks
-        else None
-    )
+    peaks = get_act_im_peaks(summary, p.peak_th, None, p.min_peak_distance) if find_peaks else None
     return RasterLocalization(sk, summary, peaks, valid, info)

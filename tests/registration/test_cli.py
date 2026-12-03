@@ -15,9 +15,7 @@ from giant_python import cli
         ([[False, True]], [["a.h5", ""]], [["x", ""]], 0),
     ],
 )
-def test_register_reports_failed_trials(
-    monkeypatch, capsys, failed, names, recorded, code
-) -> None:
+def test_register_reports_failed_trials(monkeypatch, capsys, failed, names, recorded, code) -> None:
     """Flagged trials are listed.
 
     A trial that raised makes the exit code nonzero; a cell without a
@@ -48,9 +46,7 @@ def test_register_reports_failed_trials(
     assert ("No recording (skipped): trial 2 (path 1)" in out) == (n_rec == 1)
 
 
-@pytest.mark.parametrize(
-    "flags,save_tif", [([], False), (["--h5"], False), (["--tif"], True)]
-)
+@pytest.mark.parametrize("flags,save_tif", [([], False), (["--h5"], False), (["--tif"], True)])
 def test_register_movie_format(monkeypatch, flags, save_tif) -> None:
     """Registered movies are HDF5 unless ``--tif`` asks for TIFF."""
     from types import SimpleNamespace

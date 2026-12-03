@@ -33,9 +33,7 @@ def test_disk_strel_shapes() -> None:
     selRadius).
     """
     assert disk_strel(0).shape == (1, 1)
-    np.testing.assert_array_equal(
-        disk_strel(1), [[0, 1, 0], [1, 1, 1], [0, 1, 0]]
-    )
+    np.testing.assert_array_equal(disk_strel(1), [[0, 1, 0], [1, 1, 1], [0, 1, 0]])
     np.testing.assert_array_equal(disk_strel(3), np.ones((5, 5), bool))
     d6 = disk_strel(6)
     assert d6.shape == (11, 11) and d6.sum() == 109
@@ -58,15 +56,13 @@ def test_sources_from_seeds_rounds_and_prunes() -> None:
     The first seed of a pixel wins, order is kept, and positions are clamped
     to the image.
     """
-    seeds = np.array(
-        [
-            [5.0, 3.5, 7.49, 0.4],  # MATLAB 4.5, 8.49 -> pixel (5, 8)
-            [2.0, 9.2, 1.0, 0.4],
-            [9.0, 3.6, 7.2, 0.4],  # same pixel as the first: dropped
-            [1.0, -0.5, 19.5, 0.4],  # MATLAB 0.5, 20.5 -> (1, 21): clamped
-            [4.0, 2.5 - 1e-12, 0.0, 0.4],
-        ]
-    )
+    seeds = np.array([
+        [5.0, 3.5, 7.49, 0.4],  # MATLAB 4.5, 8.49 -> pixel (5, 8)
+        [2.0, 9.2, 1.0, 0.4],
+        [9.0, 3.6, 7.2, 0.4],  # same pixel as the first: dropped
+        [1.0, -0.5, 19.5, 0.4],  # MATLAB 0.5, 20.5 -> (1, 21): clamped
+        [4.0, 2.5 - 1e-12, 0.0, 0.4],
+    ])
     rows, cols, values = sources_from_seeds(seeds, (12, 20))
     np.testing.assert_array_equal(rows, [4, 9, 0, 2])
     np.testing.assert_array_equal(cols, [7, 1, 19, 0])
@@ -124,17 +120,13 @@ def test_seed_sources() -> None:
         im += 20 * np.exp(-((rr - r0) ** 2 + (cc - c0) ** 2) / (2 * 1.3**2))
     seeds = seed_sources(im, 8.0)
     assert seeds.shape == (2, 4)
-    np.testing.assert_allclose(
-        seeds[np.argsort(seeds[:, 1]), 1:3], [(10, 12), (28, 35)], atol=0.3
-    )
+    np.testing.assert_allclose(seeds[np.argsort(seeds[:, 1]), 1:3], [(10, 12), (28, 35)], atol=0.3)
     soma = np.zeros(im.shape, bool)
     soma[20:, 25:] = True
     masked = seed_sources(im, 8.0, soma)
     assert masked.shape == (1, 4) and abs(masked[0, 1] - 10) < 0.3
     # an all-false mask is no mask
-    np.testing.assert_array_equal(
-        seed_sources(im, 8.0, np.zeros(im.shape, bool)), seeds
-    )
+    np.testing.assert_array_equal(seed_sources(im, 8.0, np.zeros(im.shape, bool)), seeds)
     assert seed_sources(np.full((5, 5), np.nan), 3.0).shape == (0, 4)
     assert seed_sources(im, 8.0, np.ones(im.shape, bool)).shape == (0, 4)
     with pytest.raises(NotImplementedError, match="WMF"):

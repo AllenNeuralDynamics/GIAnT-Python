@@ -71,12 +71,9 @@ def _injection_settings(truth: dict):
     """Build the truth's :class:`~giant_python.simulation.injection.InjectionSettings`."""
     from ..simulation import injection as inj
 
-    return inj.InjectionSettings(
-        **{
-            k: tuple(v) if isinstance(v, list) else v
-            for k, v in truth["settings"].items()
-        }
-    )
+    return inj.InjectionSettings(**{
+        k: tuple(v) if isinstance(v, list) else v for k, v in truth["settings"].items()
+    })
 
 
 def injected_footprints(truth_path: dict, need_model: bool):
@@ -172,9 +169,7 @@ def injected_frames(
     # behind the DMD curtain where it left them out (see io.slap2_raster)
     from ..registration.outputs import unlit_masked
 
-    orig_all = read_raster_samples(
-        layout, (c0, c1), mask_unlit=unlit_masked(copy_alignment)
-    )
+    orig_all = read_raster_samples(layout, (c0, c1), mask_unlit=unlit_masked(copy_alignment))
     orig = orig_all[ch]
     new = read_raster_samples(copy, (c0, c1))[ch]
     bad = orig == INVALID_SAMPLE
@@ -182,9 +177,7 @@ def injected_frames(
     del new
     layers = []
     if ch != 0:  # channel 0's valid samples set the resampling weights
-        layers.append(
-            np.where(orig_all[0] == INVALID_SAMPLE, INVALID_SAMPLE, 0.0)
-        )
+        layers.append(np.where(orig_all[0] == INVALID_SAMPLE, INVALID_SAMPLE, 0.0))
     del orig_all
     layers.append(np.where(bad, INVALID_SAMPLE, diff))
     if expected:
@@ -204,18 +197,12 @@ def injected_frames(
         lo, hi = (int(v) for v in detail["lines"])
         al_orig = inj.read_alignment(detail["alignment"])
         geo = inj.trial_geometry(layout, al_orig, (lo, hi))
-        traces = inj.event_traces(
-            events, pos.shape[0], (lo, hi), layout.line_period_s, settings
-        )
-        model = inj.SampleModel(
-            layout, geo, pos, fp, traces, settings.photon_scale
-        )
+        traces = inj.event_traces(events, pos.shape[0], (lo, hi), layout.line_period_s, settings)
+        model = inj.SampleModel(layout, geo, pos, fp, traces, settings.photon_scale)
         exp = np.zeros(orig.shape, np.float32)
         for a in range(c0, c1, 128):
             cyc = np.arange(a, min(c1, a + 128))
-            exp[model.slots[:, None], (cyc - c0)[None, :]] = model.expected(
-                cyc
-            ).T
+            exp[model.slots[:, None], (cyc - c0)[None, :]] = model.expected(cyc).T
         layers.append(np.where(bad, INVALID_SAMPLE, exp))
         del exp
     del orig, diff
@@ -223,13 +210,9 @@ def injected_frames(
     del layers
     first = samples.shape[0] - (2 if expected else 1)  # the drawn layer
     al = inj.read_alignment(copy_alignment)
-    out = np.full(
-        (samples.shape[0] - first, times.size, flat.size), np.nan, np.float32
-    )
+    out = np.full((samples.shape[0] - first, times.size, flat.size), np.nan, np.float32)
     grid = None
-    for idx, frames, _ in iter_registered_frames(
-        copy, samples, c0, al, times, dt, device, 64
-    ):
+    for idx, frames, _ in iter_registered_frames(copy, samples, c0, al, times, dt, device, 64):
         f = frames.cpu().numpy()[first:]
         grid = (f.shape[2], f.shape[3])
         out[:, idx] = f.reshape(f.shape[0], f.shape[1], -1)[:, :, flat]
@@ -266,9 +249,9 @@ def peak_positions(truth_path: dict, pos) -> np.ndarray:
     from the source (zero for Gaussians; image footprints may peak off centre).
     """
     pos = np.asarray(pos, np.float64).reshape(-1, 2)
-    off = np.asarray(truth_path["peak_pixel_rc"], np.float64).reshape(
-        -1, 2
-    ) - np.asarray(truth_path["positions_rc"], np.float64).reshape(-1, 2)
+    off = np.asarray(truth_path["peak_pixel_rc"], np.float64).reshape(-1, 2) - np.asarray(
+        truth_path["positions_rc"], np.float64
+    ).reshape(-1, 2)
     prm = truth_path["footprint"]["params"]
     gauss = np.array([q.get("kind") == "gaussian" for q in prm], dtype=bool)
     off[gauss] = 0.0
@@ -314,9 +297,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         job.provenance.get("copy_raw"),
     )
     if tuple(grid) != (R, C):
-        raise TrialSkipped(
-            f"copy frames {grid} differ from the movie's {(R, C)}"
-        )
+        raise TrialSkipped(f"copy frames {grid} differ from the movie's {(R, C)}")
     chans = list(job.options.channels or (ach,))
     act = arrays["activity"]
     for i, ch in enumerate(chans):  # every occurrence of the injected one
@@ -324,9 +305,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
             act[i] = np.nan_to_num(drawn).reshape(T, r1 - r0, c1 - c0)
     if exp is not None:
         arrays["activity_expected"] = (
-            np.nan_to_num(exp)
-            .reshape(1, T, r1 - r0, c1 - c0)
-            .astype(np.float32)
+            np.nan_to_num(exp).reshape(1, T, r1 - r0, c1 - c0).astype(np.float32)
         )
     pth = truth["paths"][job.path]
     detail = pth["trials_detail"][t_orig]
@@ -336,9 +315,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
     # each footprint's extent plus sqrt(2) px: bilinear interpolation
     # reaches the diagonal neighbours
     radii = [float(q["radius_px"]) + math.sqrt(2.0) for q in prm]
-    arrays["mask/footprint_support"] = _support(pos, radii, crop, vc).astype(
-        np.uint8
-    )
+    arrays["mask/footprint_support"] = _support(pos, radii, crop, vc).astype(np.uint8)
     peak = peak_positions(pth, pos)
     pr, pc = np.rint(peak[:, 0]).astype(int), np.rint(peak[:, 1]).astype(int)
     inside = (pr >= r0) & (pr < r1) & (pc >= c0) & (pc < c1)
@@ -366,9 +343,7 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
         inner = (ds - reach > lo) & (ds + reach < hi)
         ok = np.isfinite(drawn) & np.isfinite(exp) & (~disc & inner)[:, None]
         e = float(exp[ok].sum())
-        q["drawnOverExpected"] = (
-            float(drawn[ok].sum()) / e if e > 0 else np.nan
-        )
+        q["drawnOverExpected"] = float(drawn[ok].sum()) / e if e > 0 else np.nan
     attrs = {k: _attr_value(v) for k, v in q.items() if k != "file"}
     _write(job, arrays, attrs)
     return q
@@ -379,10 +354,7 @@ def _reconcile(out_dir: Path, d: int, present, summary, label, log) -> None:
 
     The reader finds files, not summaries; record them.
     """
-    jobs = [
-        SimpleNamespace(out_file=out_dir / f"Path{d}" / f"trial_{k:03d}.h5")
-        for k in present
-    ]
+    jobs = [SimpleNamespace(out_file=out_dir / f"Path{d}" / f"trial_{k:03d}.h5") for k in present]
     removed = _remove_unscheduled(out_dir, d, jobs)
     if removed:
         summary.setdefault("removed", {})[f"Path{d}"] = removed
@@ -528,9 +500,7 @@ def export_injected(
                     "copy_raw": str(copy_dir / "raw"),
                 },
             )
-            q = _run_trial(
-                job, truth, settings, originals[k - 1], device, expected
-            )
+            q = _run_trial(job, truth, settings, originals[k - 1], device, expected)
             summary["trials"].append(q)
             write_summary(out_dir, summary)
             log(
@@ -572,18 +542,10 @@ def add_arguments(p) -> None:
         default="mean",
         help="varFacDS: per-pixel mean (default) or every frame",
     )
-    p.add_argument(
-        "--deflate", type=int, default=1, help="HDF5 gzip level (default 1)"
-    )
-    p.add_argument(
-        "--label", default="", help="label (default: the copy's folder name)"
-    )
-    p.add_argument(
-        "--giant-ref", default="", help="GIAnT version or commit (metadata)"
-    )
-    p.add_argument(
-        "--paths", type=int, nargs="+", default=None, help="one-based paths"
-    )
+    p.add_argument("--deflate", type=int, default=1, help="HDF5 gzip level (default 1)")
+    p.add_argument("--label", default="", help="label (default: the copy's folder name)")
+    p.add_argument("--giant-ref", default="", help="GIAnT version or commit (metadata)")
+    p.add_argument("--paths", type=int, nargs="+", default=None, help="one-based paths")
     p.add_argument(
         "--trials",
         type=int,

@@ -14,9 +14,7 @@ except ImportError:
     bn = None
 
 
-def _collect_interp_columns(
-    cols, s_c, s_r, sel_idxs_by_col_all, sel_rows, r0, r1
-):
+def _collect_interp_columns(cols, s_c, s_r, sel_idxs_by_col_all, sel_rows, r0, r1):
     """Group a motion bin's reference pixels by column for interpolation.
 
     Columns with a single reference pixel become ``single_points`` (copied
@@ -69,10 +67,7 @@ def _interp_columns(  # noqa: C901
     missing source values.
     """
     if method not in {"linear", "cubic"}:
-        raise ValueError(
-            "interpolation method must be 'linear' or 'cubic', "
-            f"got {method!r}"
-        )
+        raise ValueError(f"interpolation method must be 'linear' or 'cubic', got {method!r}")
     for c_int, rows in rows_by_col.items():
         col_sel_pix_idxs = sel_idxs_by_col_all[c_int]
         target_rows = sel_rows[col_sel_pix_idxs]
@@ -86,9 +81,7 @@ def _interp_columns(  # noqa: C901
         if np.any(exact):
             exact_rows = np.flatnonzero(exact)
             exact_src = src_idx[pos[exact]]
-            out[np.ix_(col_sel_pix_idxs[exact_rows], frames)] = data[
-                exact_src
-            ][:, frames]
+            out[np.ix_(col_sel_pix_idxs[exact_rows], frames)] = data[exact_src][:, frames]
 
         lo = pos - 1
         hi = pos
@@ -114,10 +107,7 @@ def _interp_columns(  # noqa: C901
         hi_v = hi_v[nonzero]
         row_lo = row_lo[nonzero]
         row_hi = row_hi[nonzero]
-        alpha = (
-            (target_rows[interp_rows].astype(dtype) - row_lo)
-            / (row_hi - row_lo)
-        )[:, None]
+        alpha = ((target_rows[interp_rows].astype(dtype) - row_lo) / (row_hi - row_lo))[:, None]
 
         target_indices = col_sel_pix_idxs[interp_rows]
         linear_frame_mask = np.ones(frames.size, dtype=bool)
@@ -127,9 +117,7 @@ def _interp_columns(  # noqa: C901
             complete_frames = np.all(np.isfinite(source_values), axis=0)
             if np.any(complete_frames):
                 source_rows = rows.astype(dtype, copy=False)
-                target_interp_rows = target_rows[interp_rows].astype(
-                    dtype, copy=False
-                )
+                target_interp_rows = target_rows[interp_rows].astype(dtype, copy=False)
                 origin = source_rows[0]
                 cache_key = (
                     tuple(source_rows - origin),
@@ -137,9 +125,7 @@ def _interp_columns(  # noqa: C901
                     np.dtype(dtype).str,
                 )
                 spline_weights = (
-                    spline_weight_cache.get(cache_key)
-                    if spline_weight_cache is not None
-                    else None
+                    spline_weight_cache.get(cache_key) if spline_weight_cache is not None else None
                 )
                 if spline_weights is None:
                     spline_weights = CubicSpline(
@@ -151,12 +137,8 @@ def _interp_columns(  # noqa: C901
                     )(target_interp_rows).astype(dtype, copy=False)
                     if spline_weight_cache is not None:
                         spline_weight_cache[cache_key] = spline_weights
-                cubic_values = (
-                    spline_weights @ source_values[:, complete_frames]
-                )
-                out[np.ix_(target_indices, frames[complete_frames])] = (
-                    cubic_values
-                )
+                cubic_values = spline_weights @ source_values[:, complete_frames]
+                out[np.ix_(target_indices, frames[complete_frames])] = cubic_values
                 linear_frame_mask = ~complete_frames
 
         if not np.any(linear_frame_mask):
@@ -222,10 +204,7 @@ def build_interp_data(
     ref_c = np.asarray(ref_c, dtype=np.int32)
     data = np.asarray(data, dtype=dtype)
     if method not in {"linear", "cubic"}:
-        raise ValueError(
-            "interpolation method must be 'linear' or 'cubic', "
-            f"got {method!r}"
-        )
+        raise ValueError(f"interpolation method must be 'linear' or 'cubic', got {method!r}")
 
     r0 = int(max(0, ref_r.min()) + unique_motion_to_keep_yx[:, 0].min())
     r1 = int(min(height, ref_r.max()) + unique_motion_to_keep_yx[:, 0].max())
@@ -237,13 +216,10 @@ def build_interp_data(
     sel_cols = sel_pixels_2d[:, 1]
     sel_rows = sel_pixels_2d[:, 0]
     unique_sel_cols = np.unique(sel_cols)
-    sel_idxs_by_col_all = {
-        int(c): np.flatnonzero(sel_cols == c) for c in unique_sel_cols
-    }
+    sel_idxs_by_col_all = {int(c): np.flatnonzero(sel_cols == c) for c in unique_sel_cols}
 
     frames_by_motion = [
-        np.flatnonzero(mot_inds_yx == idx)
-        for idx in range(len(unique_motion_to_keep_yx))
+        np.flatnonzero(mot_inds_yx == idx) for idx in range(len(unique_motion_to_keep_yx))
     ]
     spline_weight_cache = {} if method == "cubic" else None
 
@@ -298,9 +274,7 @@ def baseline_window_frames(align_hz: float, baseline_window_s: float) -> int:
     return int(align_hz * baseline_window_s)
 
 
-def compute_rolling_baseline(
-    interp_data: np.ndarray, baseline_window: int
-) -> np.ndarray:
+def compute_rolling_baseline(interp_data: np.ndarray, baseline_window: int) -> np.ndarray:
     """Compute a NaN-aware rolling-median baseline of the interpolated data.
 
     Each frame's baseline is the median of its centered window, ignoring NaNs,
@@ -353,7 +327,8 @@ def compute_rolling_baseline(
     # Fallback (no bottleneck): pandas rolls along the row axis, so transpose
     # to (n_frames, n_sel), roll each column, and transpose back.
     background = (
-        pd.DataFrame(interp_data.T)
+        pd
+        .DataFrame(interp_data.T)
         .rolling(window=window, center=True, min_periods=1)
         .median()
         .to_numpy()
@@ -418,17 +393,13 @@ def assemble_background(
 
         bg_idxs = np.searchsorted(sel_pix_idxs, shifted_indices)
         idxs_mask = bg_idxs < sel_pix_idxs.size
-        idxs_mask[idxs_mask] &= (
-            sel_pix_idxs[bg_idxs[idxs_mask]] == shifted_indices[idxs_mask]
-        )
+        idxs_mask[idxs_mask] &= sel_pix_idxs[bg_idxs[idxs_mask]] == shifted_indices[idxs_mask]
 
         if np.any(idxs_mask):
             valid_rows = np.flatnonzero(idxs_mask)
-            background[np.ix_(valid_rows, motion_frames)] = (
-                interp_data_background[
-                    np.ix_(bg_idxs[valid_rows], motion_frames)
-                ]
-            )
+            background[np.ix_(valid_rows, motion_frames)] = interp_data_background[
+                np.ix_(bg_idxs[valid_rows], motion_frames)
+            ]
 
     return background
 
@@ -465,18 +436,14 @@ def fit_noise_variance_model(
     v_b : float
         Fitted additive variance floor.
     """
-    first_valid_frames = np.flatnonzero(
-        np.any(~np.isnan(background[:, :1000]), axis=0)
-    )
+    first_valid_frames = np.flatnonzero(np.any(~np.isnan(background[:, :1000]), axis=0))
     var_im = np.nanvar(low_res_data_norm[:, first_valid_frames], axis=1)
     v_b = np.nanpercentile(var_im, 5) * vif
-    var_pred = np.nanmean(
-        background[:, first_valid_frames], axis=1
-    ) * np.nanmean(v_im[:, first_valid_frames], axis=1)
-    sel_bright = var_pred > np.nanpercentile(var_pred, 90)
-    v_k = np.nanpercentile(
-        (var_im[sel_bright] - (v_b / vif)) / var_pred[sel_bright], 10
+    var_pred = np.nanmean(background[:, first_valid_frames], axis=1) * np.nanmean(
+        v_im[:, first_valid_frames], axis=1
     )
+    sel_bright = var_pred > np.nanpercentile(var_pred, 90)
+    v_k = np.nanpercentile((var_im[sel_bright] - (v_b / vif)) / var_pred[sel_bright], 10)
     data_std = np.sqrt(np.clip(v_k * background * v_im, 0, None) + v_b)
     return data_std, v_k, v_b
 

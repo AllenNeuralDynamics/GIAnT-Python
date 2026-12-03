@@ -122,9 +122,7 @@ def _compressors() -> ThreadPoolExecutor:
     """Shared pool that deflates chunks in parallel (zlib releases the GIL)."""
     global _COMPRESSORS
     if _COMPRESSORS is None:
-        _COMPRESSORS = ThreadPoolExecutor(
-            max_workers=max(1, min(8, (os.cpu_count() or 2) // 2))
-        )
+        _COMPRESSORS = ThreadPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 2) // 2)))
     return _COMPRESSORS
 
 
@@ -217,9 +215,7 @@ class MovieWriter:
             self._tw = tifffile.TiffWriter(self.tmp, bigtiff=True)
         else:
             self._h5 = h5py.File(self.tmp, "w")
-            self._frames = _ChunkedFrames(
-                self._h5, "data", n_pages, shape, deflate
-            )
+            self._frames = _ChunkedFrames(self._h5, "data", n_pages, shape, deflate)
         self._bg = _Background()
 
     def write(self, page: np.ndarray) -> None:
@@ -414,9 +410,7 @@ def downsample2(image: np.ndarray) -> np.ndarray:
     """Sum 2 x 2 blocks (trailing odd row/column dropped; NaN propagates)."""
     h, w = image.shape[-2] // 2 * 2, image.shape[-1] // 2 * 2
     x = image[..., :h, :w]
-    return (x[..., 0::2, 0::2] + x[..., 0::2, 1::2] + x[..., 1::2, 0::2]) + x[
-        ..., 1::2, 1::2
-    ]
+    return (x[..., 0::2, 0::2] + x[..., 0::2, 1::2] + x[..., 1::2, 0::2]) + x[..., 1::2, 1::2]
 
 
 def matlab_round(x):

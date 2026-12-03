@@ -136,9 +136,7 @@ def test_fixed_mode_holds_the_baseline(real) -> None:
     b = r0.baseline[0]
     given = replace(sub, baseline=b, _coords=None)
     n0 = solve_subproblem(given, replace(PARAMS, baseline_mode="fixed"), KEEP)
-    np.testing.assert_array_equal(
-        n0.baseline[0], np.fmax(PARAMS.min_baseline, b)
-    )
+    np.testing.assert_array_equal(n0.baseline[0], np.fmax(PARAMS.min_baseline, b))
     for j in range(2):
         cos = n0.footprints[:, j] @ r0.footprints[:, j]
         cos /= np.linalg.norm(n0.footprints[:, j])
@@ -233,9 +231,7 @@ def test_gain_shared_mode_finds_a_shared_change() -> None:
     n_t = 1600
     shared = 1 + 0.08 * np.sign(np.sin(np.arange(n_t) / 3.0))
     sub, b_true, _ = _synthetic(seed=5, n_t=n_t, shared=shared)
-    n2 = solve_subproblem(
-        sub, replace(PARAMS, baseline_mode="gain_shared"), KEEP
-    )
+    n2 = solve_subproblem(sub, replace(PARAMS, baseline_mode="gain_shared"), KEEP)
     step = n2.info["baseline_step"]
     assert step["n_outside"] > 50
     assert _corr(step["shared"], shared) > 0.8
@@ -255,14 +251,10 @@ def test_gain_shared_without_outside_pixels_is_gain() -> None:
     h = rng.random((sub.n_pixels, 1)) + 1  # flat footprint: nothing outside
     h /= h.sum()
     x = np.zeros((1, sub.n_frames))
-    bb, info = fit_network_gain(
-        b, b, sub.y[0], x, h, sub.finv, params, shared=True
-    )
+    bb, info = fit_network_gain(b, b, sub.y[0], x, h, sub.finv, params, shared=True)
     assert info["n_outside"] == 0
     np.testing.assert_array_equal(info["shared"], 1.0)
-    b1, info1 = fit_network_gain(
-        b, b, sub.y[0], x, h, sub.finv, params, shared=False
-    )
+    b1, info1 = fit_network_gain(b, b, sub.y[0], x, h, sub.finv, params, shared=False)
     np.testing.assert_array_equal(bb, b1)
     assert rows.size == cols.size == sub.n_pixels
 
@@ -280,9 +272,7 @@ def test_fit_baseline_offset() -> None:
     h = (h / h.sum())[:, None]
     b0 = sub.baseline
     plain = fit_baseline(b0, y, x, h, sub.finv, sub.sel, PARAMS)
-    zero = fit_baseline(
-        b0, y, x, h, sub.finv, sub.sel, PARAMS, offset=np.zeros_like(y)
-    )
+    zero = fit_baseline(b0, y, x, h, sub.finv, sub.sel, PARAMS, offset=np.zeros_like(y))
     np.testing.assert_allclose(zero, plain, rtol=1e-12, atol=1e-12)
     corr = fit_baseline(b0, y, x, h, sub.finv, sub.sel, PARAMS, offset=b0)
     err_from = np.abs(corr - b_true).mean() / b_true.mean()
@@ -321,9 +311,7 @@ def test_outside_pixels_ignore_a_source_without_footprint() -> None:
     h = np.column_stack([h1 / h1.sum(), np.zeros(sub.n_pixels)])
     x = np.zeros((2, sub.n_frames))
     b = sub.baseline
-    _, info = fit_network_gain(
-        b, b, sub.y[0], x, h, sub.finv, params, shared=True
-    )
+    _, info = fit_network_gain(b, b, sub.y[0], x, h, sub.finv, params, shared=True)
     assert info["n_outside"] > 100
 
 

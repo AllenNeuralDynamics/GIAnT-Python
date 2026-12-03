@@ -61,9 +61,7 @@ def map_trials(
     # soon as tasks are submitted, long before the workers finish.
     results = cast(
         Iterable[R],
-        Parallel(n_jobs=n_workers, return_as="generator")(
-            delayed(func)(t) for t in trials
-        ),
+        Parallel(n_jobs=n_workers, return_as="generator")(delayed(func)(t) for t in trials),
     )
     if desc is not None:
         from tqdm import tqdm

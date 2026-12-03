@@ -153,9 +153,7 @@ def write_localization(
             if peaks is not None:
                 f["peaks"] = np.asarray(peaks, dtype=np.float64).reshape(-1, 4)
             if half_ims is not None:
-                f.create_dataset(
-                    "half_ims", data=np.asarray(half_ims, np.float32), **opts
-                )
+                f.create_dataset("half_ims", data=np.asarray(half_ims, np.float32), **opts)
             if null_im is not None:
                 f.attrs["null_im"] = 1
                 null = np.asarray(null_im, np.float32)
@@ -207,9 +205,7 @@ def localization_attrs(path) -> Optional[dict]:
     return attrs
 
 
-def read_localization(
-    path, peaks: bool = True, half_ims: bool = True
-) -> LocalizationRecord:
+def read_localization(path, peaks: bool = True, half_ims: bool = True) -> LocalizationRecord:
     """Read a localization file (and its peaks' sidecar, if there is one).
 
     Parameters
@@ -245,9 +241,7 @@ def read_localization(
             discard=f["discard"][()].astype(bool),
             peaks=f["peaks"][()] if "peaks" in f else None,
             attrs={k: _value(v) for k, v in f.attrs.items()},
-            half_ims=(
-                f["half_ims"][()] if half_ims and "half_ims" in f else None
-            ),
+            half_ims=(f["half_ims"][()] if half_ims and "half_ims" in f else None),
             null_im=f["null_im"][()] if "null_im" in f else None,
         )
     if rec.peaks is None and peaks:

@@ -28,9 +28,7 @@ def _plane_column_maps(
     for z in range(num_fast_zs):
         remap = torch.full((sel_pix_idxs.shape[0],), -1, dtype=torch.long)
         if z_col_idxs[z].numel() > 0:
-            remap[z_col_idxs[z]] = torch.arange(
-                z_col_idxs[z].numel(), dtype=torch.long
-            )
+            remap[z_col_idxs[z]] = torch.arange(z_col_idxs[z].numel(), dtype=torch.long)
         z_remaps.append(remap)
     return z_masks, z_col_idxs, z_remaps
 
@@ -54,9 +52,7 @@ def _valid_sel_cols_for_motion(
     this bin's motion shift.
     """
     plane_size = dmd_pixels_per_column * dmd_pixels_per_row
-    valid_pix_mask = np.zeros(
-        (num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row), dtype=bool
-    )
+    valid_pix_mask = np.zeros((num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row), dtype=bool)
     valid_pix_mask[
         ref_d,
         ref_r + int(unique_motion_to_keep_yx[motion_idx, 0]),
@@ -70,9 +66,7 @@ def _valid_sel_cols_for_motion(
         valid_pix_mask,
         # Erode each plane with PSF-height rows and
         # (2 * PSF-width - 1) columns.
-        structure=np.ones(
-            (1, psf2d.shape[0], psf2d.shape[1] * 2 - 1), dtype=bool
-        ),
+        structure=np.ones((1, psf2d.shape[0], psf2d.shape[1] * 2 - 1), dtype=bool),
     )
     valid_pix_idxs = np.flatnonzero(valid_pix_mask)
     valid_lookup = np.zeros(num_fast_zs * plane_size, dtype=bool)
@@ -133,14 +127,10 @@ def compute_rho(
         The ``rho`` response (NaN where not computed).
     """
     plane_size = dmd_pixels_per_column * dmd_pixels_per_row
-    z_masks, z_col_idxs, z_remaps = _plane_column_maps(
-        sel_pix_idxs, num_fast_zs, plane_size
-    )
+    z_masks, z_col_idxs, z_remaps = _plane_column_maps(sel_pix_idxs, num_fast_zs, plane_size)
     z_col_idxs_np = [zi.numpy() for zi in z_col_idxs]
 
-    rho = np.full(
-        (len(sel_pix_idxs), residual.shape[1]), np.nan, dtype=np.float32
-    )
+    rho = np.full((len(sel_pix_idxs), residual.shape[1]), np.nan, dtype=np.float32)
 
     for i in progress(
         range(len(unique_motion_to_keep_yx)),
@@ -198,9 +188,7 @@ def compute_rho(
             # column-normalized before subtracting, so ``hd_diff`` has
             # zero-sum columns and is blind to spatially flat residual.
             hd_expanded = torch.sparse.mm(h_sub, d_mats_expanded[z])
-            hd_expanded = hd_expanded / torch.sum(
-                hd_expanded, dim=0, keepdim=True
-            )
+            hd_expanded = hd_expanded / torch.sum(hd_expanded, dim=0, keepdim=True)
             hd_diff = hd - hd_expanded
             # TEMPORARY: whiten each filter column to unit L2 norm so every
             # selected pixel's rho has the same noise variance. The L1
@@ -278,9 +266,7 @@ def decay_kernel_1d(decay_tau_s: float, align_hz: float) -> np.ndarray:
     return k1d / np.sum(k1d)
 
 
-def smooth_rho(
-    rho: np.ndarray, k1d: np.ndarray, verbose: bool = False
-) -> np.ndarray:
+def smooth_rho(rho: np.ndarray, k1d: np.ndarray, verbose: bool = False) -> np.ndarray:
     """NaN-aware temporal smoothing of ``rho`` with a 1-D decay kernel.
 
     Convolves along time only, dividing the smoothed values by the smoothed
@@ -321,9 +307,7 @@ def smooth_rho(
 
         rc_valid = rc[row_has_data]
         rho_num = np.nan_to_num(rc_valid, nan=0.0)
-        rho_den = signal.convolve(
-            np.isfinite(rc_valid).astype(np.float32), k2d, mode="same"
-        )
+        rho_den = signal.convolve(np.isfinite(rc_valid).astype(np.float32), k2d, mode="same")
         rho_num = signal.convolve(rho_num, k2d, mode="same")
         valid_den = rho_den > 0.75
         np.divide(rho_num, rho_den, out=rho_num, where=valid_den)

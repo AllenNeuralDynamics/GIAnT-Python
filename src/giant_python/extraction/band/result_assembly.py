@@ -55,9 +55,7 @@ class PathResult:
 
 def _with_nan_channel(arr: np.ndarray, num_channels: int) -> np.ndarray:
     """Map frames/sources to sources/channels/frames, filling channel 0."""
-    out = np.full(
-        (arr.shape[1], num_channels, arr.shape[0]), np.nan, dtype=arr.dtype
-    )
+    out = np.full((arr.shape[1], num_channels, arr.shape[0]), np.nan, dtype=arr.dtype)
     out[:, 0, :] = arr.T
     return out
 
@@ -84,15 +82,10 @@ def assemble_path_summary(pr: PathResult, path_index: int = 0) -> PathSummary:
     d_f = np.concatenate([r.d_f for r in results], axis=0)
     # F = dF_ls + intermediate F0 + backprojected fit residual.
     f0_ls = np.concatenate(
-        [
-            r.f0_ls if r.f_residual is None else r.f0_ls + r.f_residual
-            for r in results
-        ],
+        [r.f0_ls if r.f_residual is None else r.f0_ls + r.f_residual for r in results],
         axis=0,
     )
-    f_full, f0, d_f, _ = assemble_dff(
-        d_f, f0_ls, pr.denoise_window, pr.baseline_window
-    )
+    f_full, f0, d_f, _ = assemble_dff(d_f, f0_ls, pr.denoise_window, pr.baseline_window)
     profiles = pr.a.numpy().T.reshape(
         -1, pr.num_fast_zs, pr.dmd_pixels_per_column, pr.dmd_pixels_per_row
     )
@@ -104,20 +97,13 @@ def assemble_path_summary(pr: PathResult, path_index: int = 0) -> PathSummary:
     # Legacy manually constructed records have no transient outputs.
     denoised = np.concatenate(
         [
-            (
-                r.d_f_denoised
-                if r.d_f_denoised is not None
-                else np.full_like(r.d_f, np.nan)
-            )
+            (r.d_f_denoised if r.d_f_denoised is not None else np.full_like(r.d_f, np.nan))
             for r in results
         ],
         axis=0,
     )
     events = np.concatenate(
-        [
-            r.events if r.events is not None else np.full_like(r.d_f, np.nan)
-            for r in results
-        ],
+        [r.events if r.events is not None else np.full_like(r.d_f, np.nan) for r in results],
         axis=0,
     )
     denoised_channels = _with_nan_channel(denoised, pr.num_channels)
@@ -137,31 +123,21 @@ def assemble_path_summary(pr: PathResult, path_index: int = 0) -> PathSummary:
         for j in range(profiles.shape[0])
     ]
     frame_info = FrameInfo(
-        trial_num_frames=np.concatenate(
-            [[len(r.frame_line_idxs)] for r in results]
-        ).reshape(-1, 1),
+        trial_num_frames=np.concatenate([[len(r.frame_line_idxs)] for r in results]).reshape(-1, 1),
         discard_frames=np.any(np.isnan(f_full), axis=1).reshape(-1, 1),
-        frame_line_idxs=np.concatenate(
-            [r.frame_line_idxs for r in results], axis=0
-        ).reshape(-1, 1),
-        offlineXshifts=-np.concatenate(
-            [r.reference_offsets[1] for r in results], axis=0
-        ).reshape(-1, 1),
-        offlineYshifts=-np.concatenate(
-            [r.reference_offsets[0] for r in results], axis=0
-        ).reshape(-1, 1),
-        offlineZshifts=-np.concatenate(
-            [r.reference_offsets[2] for r in results], axis=0
-        ).reshape(-1, 1),
-        onlineXshifts=np.concatenate(
-            [r.online_shifts[1] for r in results], axis=0
-        ).reshape(-1, 1),
-        onlineYshifts=np.concatenate(
-            [r.online_shifts[0] for r in results], axis=0
-        ).reshape(-1, 1),
-        onlineZshifts=np.concatenate(
-            [r.online_shifts[2] for r in results], axis=0
-        ).reshape(-1, 1),
+        frame_line_idxs=np.concatenate([r.frame_line_idxs for r in results], axis=0).reshape(-1, 1),
+        offlineXshifts=-np.concatenate([r.reference_offsets[1] for r in results], axis=0).reshape(
+            -1, 1
+        ),
+        offlineYshifts=-np.concatenate([r.reference_offsets[0] for r in results], axis=0).reshape(
+            -1, 1
+        ),
+        offlineZshifts=-np.concatenate([r.reference_offsets[2] for r in results], axis=0).reshape(
+            -1, 1
+        ),
+        onlineXshifts=np.concatenate([r.online_shifts[1] for r in results], axis=0).reshape(-1, 1),
+        onlineYshifts=np.concatenate([r.online_shifts[0] for r in results], axis=0).reshape(-1, 1),
+        onlineZshifts=np.concatenate([r.online_shifts[2] for r in results], axis=0).reshape(-1, 1),
     )
     annotation_enabled = False
     user_rois = []
@@ -173,9 +149,7 @@ def assemble_path_summary(pr: PathResult, path_index: int = 0) -> PathSummary:
             if len(pr.soma_masks) > 0
             else np.zeros((0, pr.num_fast_zs, *pr.yx_shape), dtype=bool)
         )
-        fluorescence = np.concatenate(
-            [r.user_roi_f for r in results], axis=0
-        ).transpose(1, 2, 0)
+        fluorescence = np.concatenate([r.user_roi_f for r in results], axis=0).transpose(1, 2, 0)
         labels = np.asarray(pr.soma_labels, dtype=object).reshape(-1)
         user_rois = [
             UserRoi(

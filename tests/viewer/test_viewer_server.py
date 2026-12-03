@@ -19,20 +19,18 @@ from .synthetic import N_TRIALS, H, W, write_session
 def server(tmp_path):
     """Start a running server on a synthetic session with two runs."""
     syn = write_session(tmp_path, "patchwise")
-    args = build_parser().parse_args(
-        [
-            "view",
-            f"net={syn['run']}",
-            f"other={syn['run']}",
-            "--moco-dir",
-            str(syn["moco"]),
-            "--baseline-dir",
-            str(syn["base"]),
-            "--port",
-            "0",
-            "--no-browser",
-        ]
-    )
+    args = build_parser().parse_args([
+        "view",
+        f"net={syn['run']}",
+        f"other={syn['run']}",
+        "--moco-dir",
+        str(syn["moco"]),
+        "--baseline-dir",
+        str(syn["base"]),
+        "--port",
+        "0",
+        "--no-browser",
+    ])
     assert isinstance(args, argparse.Namespace) and args.command == "view"
     store = make_store(args)
     srv = make_server(store, "127.0.0.1", 0)
@@ -66,10 +64,7 @@ def test_api(server) -> None:
     s = json.loads(_get(base + "/api/source?path=1&run=net&id=1")[0])
     assert len(s["trial_rc"]) == N_TRIALS and s["events"]
     tb, hd = _get(base + "/api/source_traces?path=1&run=net&id=1")
-    assert (
-        np.frombuffer(tb, np.float32).size
-        == 4 * store.runs[0].path(1).lines.size
-    )
+    assert np.frombuffer(tb, np.float32).size == 4 * store.runs[0].path(1).lines.size
     st = json.loads(_get(base + "/api/trial?path=1&trial=0")[0])
     n_layers = len(st["layers"])
     assert n_layers == 1 + 2 * 2 + 1 + 2  # movie, 2 runs x 2, base, 2 res

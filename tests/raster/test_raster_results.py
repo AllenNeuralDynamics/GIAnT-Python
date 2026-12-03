@@ -86,9 +86,7 @@ def test_round_trip(tmp_path) -> None:
     write_results(tmp_path / "r.h5", rec, res, attrs())
     back = read_results(tmp_path / "r.h5")
     for name in ("frame_lines", "discard", "global_f", "roi_f", "roi_fsvd"):
-        np.testing.assert_array_equal(
-            getattr(back.record, name), getattr(rec, name)
-        )
+        np.testing.assert_array_equal(getattr(back.record, name), getattr(rec, name))
     assert sorted(back.results) == [0, 1, 2]
     for k, (pix, src, r) in res.items():
         bp, bs, br = back.results[k]
@@ -140,9 +138,7 @@ def test_assembly_does_not_depend_on_the_split(tmp_path) -> None:
     )
     for got in (whole, split):
         for name in ("footprints", "events", "denoised", "ls", "f0", "snr"):
-            np.testing.assert_array_equal(
-                getattr(got.activity, name), getattr(direct, name)
-            )
+            np.testing.assert_array_equal(getattr(got.activity, name), getattr(direct, name))
         np.testing.assert_array_equal(got.record.global_f, rec.global_f)
 
 
@@ -164,9 +160,7 @@ def test_incomplete_or_conflicting_results_raise(tmp_path) -> None:
             [read_results(tmp_path / "a.h5"), read_results(tmp_path / "b.h5")],
             p,
         )
-    write_results(
-        tmp_path / "c.h5", rec, {2: res[2]}, attrs(container_hash="other")
-    )
+    write_results(tmp_path / "c.h5", rec, {2: res[2]}, attrs(container_hash="other"))
     with pytest.raises(ValueError, match="different containers"):
         trial_outcome(
             [read_results(tmp_path / "a.h5"), read_results(tmp_path / "c.h5")],
@@ -181,13 +175,9 @@ def test_incomplete_or_conflicting_results_raise(tmp_path) -> None:
     write_results(tmp_path / "e.h5", rec, {2: moved[2]}, attrs())
     write_results(tmp_path / "f.h5", rec, {0: res[0], 1: res[1]}, attrs())
     with pytest.raises(ValueError, match="two different results"):
-        trial_outcome(
-            [read_results(tmp_path / n) for n in ("f.h5", "d.h5", "e.h5")], p
-        )
+        trial_outcome([read_results(tmp_path / n) for n in ("f.h5", "d.h5", "e.h5")], p)
     # parts solved with different settings
-    write_results(
-        tmp_path / "g.h5", rec, {2: res[2]}, attrs(solve_settings="lam 0.5")
-    )
+    write_results(tmp_path / "g.h5", rec, {2: res[2]}, attrs(solve_settings="lam 0.5"))
     write_results(
         tmp_path / "h.h5",
         rec,
@@ -195,9 +185,7 @@ def test_incomplete_or_conflicting_results_raise(tmp_path) -> None:
         attrs(solve_settings="lam 0.9"),
     )
     with pytest.raises(ValueError, match="different settings"):
-        trial_outcome(
-            [read_results(tmp_path / n) for n in ("g.h5", "h.h5")], p
-        )
+        trial_outcome([read_results(tmp_path / n) for n in ("g.h5", "h.h5")], p)
 
 
 def test_trial_not_extracted(tmp_path) -> None:

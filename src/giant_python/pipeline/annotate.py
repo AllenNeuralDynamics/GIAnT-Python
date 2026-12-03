@@ -50,6 +50,4 @@ def annotate_rois(
         raise ValueError("A trial-table path or TrialTable is required")
     from ..extraction.band.annotation import annotate_band_rois
 
-    return annotate_band_rois(
-        input, params, execution=execution, annotations=annotations
-    )
+    return annotate_band_rois(input, params, execution=execution, annotations=annotations)

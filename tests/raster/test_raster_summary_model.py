@@ -94,19 +94,13 @@ def test_from_h5_reads_a_raster_summary(written) -> None:  # noqa: F811
     assert src.profile.shape == (1, H, W)
     assert src.df_ls.shape == src.events.shape == (C, TOTAL)
     np.testing.assert_array_equal(src.f0, raw["sources"]["temporal"]["F0"][1])
-    np.testing.assert_array_equal(
-        [x.snr for x in p.sources], [1.5, np.nan, 6.0]
-    )
-    np.testing.assert_array_equal(
-        [x.kinetic_score for x in p.sources], [0.9, np.nan, 0.5]
-    )
+    np.testing.assert_array_equal([x.snr for x in p.sources], [1.5, np.nan, 6.0])
+    np.testing.assert_array_equal([x.kinetic_score for x in p.sources], [0.9, np.nan, 0.5])
     assert [x.kinetic_n_events for x in p.sources] == [10, 2, 6]
     assert all(x.spot_id is None for x in p.sources)
     assert p.frame_info.offlineZshifts is None
     assert p.frame_info.offlineXshifts.shape == (TOTAL, 1)
-    np.testing.assert_array_equal(
-        p.frame_info.trial_alignment_affine[2], [[1, 0, 1], [0, 1, -2]]
-    )
+    np.testing.assert_array_equal(p.frame_info.trial_alignment_affine[2], [[1, 0, 1], [0, 1, -2]])
     assert p.frame_info.trial_alignment_displacement is None
     np.testing.assert_array_equal(p.rejected["seed_coords"], [[0, 4, 5]])
     assert p.rejected["kinetic_score"].shape == (1, 1)
@@ -351,15 +345,9 @@ def test_band_schema_unchanged(tmp_path) -> None:
     s.to_h5(out)
     names = set()
     with h5py.File(out, "r") as f:
-        f.visititems(
-            lambda name, obj: (
-                names.add(name) if isinstance(obj, h5py.Dataset) else None
-            )
-        )
+        f.visititems(lambda name, obj: names.add(name) if isinstance(obj, h5py.Dataset) else None)
         assert dict(f.attrs) == {}
-        assert dict(f["Path1/user_rois"].attrs) == {
-            "annotation_enabled": False
-        }
+        assert dict(f["Path1/user_rois"].attrs) == {"annotation_enabled": False}
     assert names == BAND_DATASETS
     back = ExperimentSummary.from_h5(out)
     p = back.paths[0]

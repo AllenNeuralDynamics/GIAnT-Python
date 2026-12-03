@@ -114,18 +114,14 @@ class Store:
         for r in runs[1:]:
             if r.paths != self.paths:
                 raise ValueError(
-                    f"runs have different paths: {runs[0].name} "
-                    f"{self.paths}, {r.name} {r.paths}"
+                    f"runs have different paths: {runs[0].name} {self.paths}, {r.name} {r.paths}"
                 )
             # the movie is read once, as the first run's activity channel
             # with the trial loader's defaults (trial._settings)
             for key, default in (("numChannels", 2), ("activityChannel", 1)):
                 v0, v = runs[0].param(key, default), r.param(key, default)
                 if int(v) != int(v0):
-                    raise ValueError(
-                        f"runs differ in {key}: {runs[0].name} {v0}, "
-                        f"{r.name} {v}"
-                    )
+                    raise ValueError(f"runs differ in {key}: {runs[0].name} {v0}, {r.name} {v}")
         self._cache: OrderedDict = OrderedDict()
         self._loading: dict = {}
         # one trial-path loads at a time: each needs a whole movie in memory
@@ -147,26 +143,19 @@ class Store:
             p = self.runs[0].path(d)
             trials = []
             for t in range(p.n_frames.size):
-                trials.append(
-                    {
-                        "trial": t,
-                        "frames200": int(p.n_frames[t]),
-                        "movie": bool(self.session.has_movie(d - 1, t)),
-                        "baseline": self.session.baseline_file(d - 1, t)
-                        is not None,
-                        "aligned": [
-                            r.path(d).maps[t] is not None for r in self.runs
-                        ],
-                    }
-                )
-            paths.append(
-                {
-                    "path": d,
-                    "shape": list(p.shape),
-                    "trials": trials,
-                    "alignment": [r.path(d).alignment for r in self.runs],
-                }
-            )
+                trials.append({
+                    "trial": t,
+                    "frames200": int(p.n_frames[t]),
+                    "movie": bool(self.session.has_movie(d - 1, t)),
+                    "baseline": self.session.baseline_file(d - 1, t) is not None,
+                    "aligned": [r.path(d).maps[t] is not None for r in self.runs],
+                })
+            paths.append({
+                "path": d,
+                "shape": list(p.shape),
+                "trials": trials,
+                "alignment": [r.path(d).alignment for r in self.runs],
+            })
         return {
             "label": self.label,
             "blur_px": self.blur,
@@ -191,22 +180,18 @@ class Store:
         for r in self.runs:
             s = r.path(d).sources
             kept = (
-                np.column_stack(
-                    [
-                        s.rc,
-                        s.snr,
-                        s.kinetic_score,
-                        s.kinetic_n_events,
-                        s.width,
-                        s.pixel,
-                    ]
-                )
+                np.column_stack([
+                    s.rc,
+                    s.snr,
+                    s.kinetic_score,
+                    s.kinetic_n_events,
+                    s.width,
+                    s.pixel,
+                ])
                 if s.n
                 else np.zeros((0, 8))
             )
-            rej = np.column_stack(
-                [s.rejected_rc, s.rejected_score, s.rejected_n_events]
-            )
+            rej = np.column_stack([s.rejected_rc, s.rejected_score, s.rejected_n_events])
             seeds = None if s.unused_seeds is None else _r(s.unused_seeds, 2)
             out[r.name] = {
                 "kept": _r(kept),
@@ -308,14 +293,11 @@ class Store:
         self.progress[key] = "reading the movie and rendering"
         t0 = time.time()
         try:
-            tr = load_trial(
-                self.runs, self.session, d, t, self.blur, self.kernel
-            )
+            tr = load_trial(self.runs, self.session, d, t, self.blur, self.kernel)
         finally:
             self.progress.pop(key, None)
         print(
-            f"loaded path {d} trial {t + 1}: {tr.T} frames x {tr.N} px "
-            f"in {time.time() - t0:.1f} s",
+            f"loaded path {d} trial {t + 1}: {tr.T} frames x {tr.N} px in {time.time() - t0:.1f} s",
             flush=True,
         )
         return tr
@@ -356,9 +338,7 @@ def _route(store: Store, path: str, q: dict):
     if path == "/api/sources":
         return "json", store.sources(int(q["path"])), {}
     if path == "/api/image":
-        img = store.image(
-            int(q["path"]), q["run"], q["kind"], int(q.get("trial", -1))
-        )
+        img = store.image(int(q["path"]), q["run"], q["kind"], int(q.get("trial", -1)))
         return "bin", img, {"X-Shape": json.dumps(list(img.shape))}
     if path == "/api/source":
         d, s = _ints(q, "path", "id")
@@ -470,14 +450,10 @@ def make_store(args) -> Store:
     runs = [SiloRun(d, name) for name, d in _run_args(args.runs)]
     table = args.table or _default_table(runs[0].run_dir)
     if table is None:
-        raise ValueError(
-            f"no trial_table.h5 in or above {runs[0].run_dir}: give --table"
-        )
+        raise ValueError(f"no trial_table.h5 in or above {runs[0].run_dir}: give --table")
     session = Session(table, args.moco_dir, args.baseline_dir, args.data_dir)
     label = args.label or Path(session.table).parent.name
-    return Store(
-        runs, session, label, args.cache_trials, args.blur, args.kernel
-    )
+    return Store(runs, session, label, args.cache_trials, args.blur, args.kernel)
 
 
 def make_server(store: Store, host="127.0.0.1", port=DEFAULT_PORT):
@@ -499,8 +475,7 @@ def add_arguments(p) -> None:
     p.add_argument(
         "--table",
         default=None,
-        help="the session's trial_table.h5 (default: in or "
-        "above the first run's folder)",
+        help="the session's trial_table.h5 (default: in or above the first run's folder)",
     )
     p.add_argument(
         "--moco-dir",
@@ -511,8 +486,7 @@ def add_arguments(p) -> None:
     p.add_argument(
         "--baseline-dir",
         default=None,
-        help="F0 network baselines (<stem>_BASELINE-80Hz.h5); "
-        "adds the baseline layers",
+        help="F0 network baselines (<stem>_BASELINE-80Hz.h5); adds the baseline layers",
     )
     p.add_argument(
         "--data-dir",
@@ -526,7 +500,7 @@ def add_arguments(p) -> None:
         "--blur",
         type=float,
         default=0.0,
-        help="Gaussian blur (px) of the rendered footprints " "(default 0)",
+        help="Gaussian blur (px) of the rendered footprints (default 0)",
     )
     p.add_argument(
         "--kernel",
@@ -546,9 +520,7 @@ def add_arguments(p) -> None:
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
-    p.add_argument(
-        "--no-browser", action="store_true", help="do not open a browser tab"
-    )
+    p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
 
 
 def serve(args) -> int:
@@ -558,8 +530,7 @@ def serve(args) -> int:
     url = f"http://{args.host}:{server.server_address[1]}/"
     names = ", ".join(r.name for r in store.runs)
     print(
-        f"{store.label}: runs {names}; paths {store.paths}; serving {url} "
-        "(Ctrl+C to stop)",
+        f"{store.label}: runs {names}; paths {store.paths}; serving {url} (Ctrl+C to stop)",
         flush=True,
     )
     if not args.no_browser:

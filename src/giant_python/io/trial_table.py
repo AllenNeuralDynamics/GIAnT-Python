@@ -36,9 +36,7 @@ def read_trial_table(path: Union[str, Path]):
     return TrialTable(
         datadr=Path(raw["datadr"]) if raw.get("datadr") else None,
         savedr=Path(raw["savedr"]) if raw.get("savedr") else None,
-        filename=np.atleast_2d(
-            np.asarray(raw.get("filename", []), dtype=object)
-        ),
+        filename=np.atleast_2d(np.asarray(raw.get("filename", []), dtype=object)),
         true_trial_ix=raw.get("true_trial_ix", []),
         epoch=raw.get("epoch", []),
         slap2_info=slap2_info_from_raw(raw.get("slap2_info")),

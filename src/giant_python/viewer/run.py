@@ -56,8 +56,7 @@ def find_summaries(run_dir) -> Path:
     if len(found) == 1:
         return found[0].parent
     raise FileNotFoundError(
-        f"{run_dir}: no experiment_summary.h5"
-        + (" (several below it; give one)" if found else "")
+        f"{run_dir}: no experiment_summary.h5" + (" (several below it; give one)" if found else "")
     )
 
 
@@ -82,12 +81,7 @@ def footprint_width(profile: np.ndarray, r0: float, c0: float, radius=6):
     rr, cc = np.mgrid[-radius : radius + 1, -radius : radius + 1]
     m = rr**2 + cc**2 <= radius**2
     rr, cc = rr[m] + r0, cc[m] + c0
-    ok = (
-        (rr >= 0)
-        & (rr < profile.shape[0])
-        & (cc >= 0)
-        & (cc < profile.shape[1])
-    )
+    ok = (rr >= 0) & (rr < profile.shape[0]) & (cc >= 0) & (cc < profile.shape[1])
     rr, cc = rr[ok], cc[ok]
     x = np.clip(np.nan_to_num(profile[rr, cc]), 0, None)
     if x.sum() <= 0:
@@ -225,11 +219,7 @@ class SiloRun:
                 if f["params"][k].size <= 64 or k == "validKernel"
             }
             self.attrs = {k: _scalar(v) for k, v in f.attrs.items()}
-            self.paths = sorted(
-                int(k[4:])
-                for k in f
-                if k.startswith("Path") and k[4:].isdigit()
-            )
+            self.paths = sorted(int(k[4:]) for k in f if k.startswith("Path") and k[4:].isdigit())
         self._paths: dict = {}
         self._lock = threading.Lock()
 

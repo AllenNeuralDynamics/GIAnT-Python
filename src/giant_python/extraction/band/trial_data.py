@@ -28,9 +28,7 @@ __all__ = [
 ]
 
 
-def compute_ds_frames(
-    first_line: float, last_line: float, dt: float
-) -> np.ndarray:
+def compute_ds_frames(first_line: float, last_line: float, dt: float) -> np.ndarray:
     """Return the downsampled-frame line grid for one trial.
 
     Parameters
@@ -48,9 +46,7 @@ def compute_ds_frames(
     return np.ceil(np.arange(first_line, last_line + 1, dt))
 
 
-def _build_time_windows(
-    ds_frames: np.ndarray, dt: float, lines_per_cycle: int, num_cycles: int
-):
+def _build_time_windows(ds_frames: np.ndarray, dt: float, lines_per_cycle: int, num_cycles: int):
     """Return per-frame time windows and their line/cycle index arrays."""
     dt_read = max(3 * dt, lines_per_cycle)
     max_line = num_cycles * lines_per_cycle
@@ -62,9 +58,7 @@ def _build_time_windows(
         for f in ds_frames
     ]
     line_indices = [(tw - 1) % lines_per_cycle + 1 for tw in time_windows]
-    cycle_indices = [
-        np.floor((tw - 1) / lines_per_cycle) + 1 for tw in time_windows
-    ]
+    cycle_indices = [np.floor((tw - 1) / lines_per_cycle) + 1 for tw in time_windows]
     return time_windows, line_indices, cycle_indices
 
 
@@ -76,10 +70,7 @@ def _build_line_cycle_cache(line_indices: list, cycle_indices: list):
             pairs.add((int(li), int(ci)))
     all_lines = np.array([p[0] for p in pairs])
     all_cycles = np.array([p[1] for p in pairs])
-    mapping = {
-        (int(li), int(ci)): i
-        for i, (li, ci) in enumerate(zip(all_lines, all_cycles))
-    }
+    mapping = {(int(li), int(ci)): i for i, (li, ci) in enumerate(zip(all_lines, all_cycles))}
     return all_lines, all_cycles, mapping
 
 
@@ -98,12 +89,8 @@ def _accumulate_line(
     matching_indices = np.where(matching_mask)[0]
     if len(matching_indices) == 0:
         return
-    value_to_pos = dict(
-        zip(lookup_values.astype(np.uint32), range(len(lookup_values)))
-    )
-    matched = [
-        value_to_pos[int(super_pixel_ids[idx])] for idx in matching_indices
-    ]
+    value_to_pos = dict(zip(lookup_values.astype(np.uint32), range(len(lookup_values))))
+    matched = [value_to_pos[int(super_pixel_ids[idx])] for idx in matching_indices]
     acc["data"][matching_indices, ds_ix] += line_data[matched, 0] * weight
     acc["data_count"][matching_indices, ds_ix] += weight
     if acc["data2"] is not None:
@@ -157,22 +144,14 @@ def accumulate_superpixel_data(
     time_windows, line_indices, cycle_indices = _build_time_windows(
         ds_frames, dt, lines_per_cycle, data_file.numCycles
     )
-    all_lines, all_cycles, mapping = _build_line_cycle_cache(
-        line_indices, cycle_indices
-    )
-    all_line_data = data_file.getLineData(
-        all_lines, all_cycles, 1 if not all_channels else None
-    )
+    all_lines, all_cycles, mapping = _build_line_cycle_cache(line_indices, cycle_indices)
+    all_line_data = data_file.getLineData(all_lines, all_cycles, 1 if not all_channels else None)
 
     acc = {
         "data": np.zeros((num_sp, n_ds), dtype=np.float32),
         "data_count": np.zeros((num_sp, n_ds), dtype=np.float32),
-        "data2": (
-            np.zeros((num_sp, n_ds), dtype=np.float32) if read_second else None
-        ),
-        "data_count2": (
-            np.zeros((num_sp, n_ds), dtype=np.float32) if read_second else None
-        ),
+        "data2": (np.zeros((num_sp, n_ds), dtype=np.float32) if read_second else None),
+        "data_count2": (np.zeros((num_sp, n_ds), dtype=np.float32) if read_second else None),
     }
 
     for ds_ix in range(n_ds):
@@ -257,9 +236,7 @@ def read_band_trial_data(
     acc = accumulate_superpixel_data(
         data_file, ds_frames, dt, super_pixel_ids, num_channels, all_channels
     )
-    alignment = load_alignment_data_h5(
-        trial_table["fn_adata"][dmd_ix, trial_ix]
-    )
+    alignment = load_alignment_data_h5(trial_table["fn_adata"][dmd_ix, trial_ix])
 
     data2 = acc["data2"]
     return {
@@ -295,29 +272,17 @@ def assemble_lowres_data(results: list, num_channels: int) -> dict:
     kept = [(i, r) for i, r in enumerate(results) if r is not None]
     arrays = {
         "lowResData": np.concatenate([r["data"] for _, r in kept], axis=1),
-        "lowResDataCt": np.concatenate(
-            [r["data_count"] for _, r in kept], axis=1
-        ),
-        "lowResMotionR": np.concatenate(
-            [r["alignment"]["motionDSr"] for _, r in kept], axis=0
-        ),
-        "lowResMotionC": np.concatenate(
-            [r["alignment"]["motionDSc"] for _, r in kept], axis=0
-        ),
-        "lowResMotionZ": np.concatenate(
-            [r["alignment"]["motionDSz"] for _, r in kept], axis=0
-        ),
+        "lowResDataCt": np.concatenate([r["data_count"] for _, r in kept], axis=1),
+        "lowResMotionR": np.concatenate([r["alignment"]["motionDSr"] for _, r in kept], axis=0),
+        "lowResMotionC": np.concatenate([r["alignment"]["motionDSc"] for _, r in kept], axis=0),
+        "lowResMotionZ": np.concatenate([r["alignment"]["motionDSz"] for _, r in kept], axis=0),
         "lowResTrialID": np.concatenate(
             [np.ones_like(r["ds_frames"]) * i for i, r in kept], axis=0
         ),
     }
     if num_channels >= 2:
-        arrays["lowResData2"] = np.concatenate(
-            [r["data2"] for _, r in kept], axis=1
-        )
-        arrays["lowResDataCt2"] = np.concatenate(
-            [r["data_count2"] for _, r in kept], axis=1
-        )
+        arrays["lowResData2"] = np.concatenate([r["data2"] for _, r in kept], axis=1)
+        arrays["lowResDataCt2"] = np.concatenate([r["data_count2"] for _, r in kept], axis=1)
     return arrays
 
 

@@ -122,9 +122,7 @@ calibration stretch are placed anew before the injection gives up."""
 
 def _rng(seed: int, *key: int) -> np.random.Generator:
     """Make an independent generator for one purpose (``key``) of a seed."""
-    ss = np.random.SeedSequence(
-        int(seed), spawn_key=tuple(int(k) for k in key)
-    )
+    ss = np.random.SeedSequence(int(seed), spawn_key=tuple(int(k) for k in key))
     return np.random.default_rng(ss)
 
 
@@ -233,12 +231,7 @@ class InjectionSettings:
                 "size_classes must be non-negative sizes",
             ),
             (
-                w is not None
-                and (
-                    len(w) != len(self.size_classes)
-                    or min(w) < 0
-                    or sum(w) <= 0
-                ),
+                w is not None and (len(w) != len(self.size_classes) or min(w) < 0 or sum(w) <= 0),
                 "class_weights must match size_classes",
             ),
             (
@@ -267,10 +260,7 @@ class InjectionSettings:
             ),
             (
                 self.raw_per_photon is not None
-                and not (
-                    math.isfinite(self.raw_per_photon)
-                    and self.raw_per_photon > 0
-                ),
+                and not (math.isfinite(self.raw_per_photon) and self.raw_per_photon > 0),
                 "raw_per_photon must be positive and finite",
             ),
             (self.channel < 0, "channel must be a zero-based channel index"),
@@ -357,9 +347,7 @@ def time_course(t_s, tau_s: float, rise_s: float = 0.0) -> np.ndarray:
 
 def kernel_extent_s(settings: InjectionSettings) -> float:
     """Time after onset beyond which the time course is below 1e-6."""
-    return peak_delay_s(settings.tau_s, settings.rise_s) + settings.tau_s * (
-        6 * math.log(10)
-    )
+    return peak_delay_s(settings.tau_s, settings.rise_s) + settings.tau_s * (6 * math.log(10))
 
 
 @dataclass
@@ -391,27 +379,23 @@ class Events:
     def empty(cls) -> "Events":
         """No events."""
         z = np.zeros(0)
-        return cls(
-            z.astype(np.int64), z.astype(np.int64), z, z.astype(np.int64), z
-        )
+        return cls(z.astype(np.int64), z.astype(np.int64), z, z.astype(np.int64), z)
 
     @classmethod
     def concat(cls, parts: Sequence["Events"]) -> "Events":
         """Events of several parts, in order."""
         if not parts:
             return cls.empty()
-        return cls(
-            *[
-                np.concatenate([getattr(p, k) for p in parts])
-                for k in (
-                    "source",
-                    "trial",
-                    "onset_line",
-                    "size_class",
-                    "size",
-                )
-            ]
-        )
+        return cls(*[
+            np.concatenate([getattr(p, k) for p in parts])
+            for k in (
+                "source",
+                "trial",
+                "onset_line",
+                "size_class",
+                "size",
+            )
+        ])
 
     def __len__(self) -> int:
         """Return the number of events."""
@@ -508,9 +492,7 @@ def draw_events(
                 before = np.abs(t - common[np.maximum(k - 1, 0)])
                 t = t[np.minimum(after, before) >= dead]
             t = np.sort(np.concatenate([t, common]))
-        cls = rng.choice(
-            len(settings.size_classes), t.size, p=settings.weights
-        )
+        cls = rng.choice(len(settings.size_classes), t.size, p=settings.weights)
         parts.append(
             Events(
                 np.full(t.size, j, dtype=np.int64),
@@ -560,9 +542,7 @@ def event_traces(
         if l1 < l0:
             continue
         u = (np.arange(l0, l1 + 1) - t0) * line_period_s
-        out[j, l0 - lo : l1 - lo + 1] += a * time_course(
-            u, settings.tau_s, settings.rise_s
-        )
+        out[j, l0 - lo : l1 - lo + 1] += a * time_course(u, settings.tau_s, settings.rise_s)
     return out
 
 
@@ -641,9 +621,7 @@ class ImageFootprint:
             center = ((h - 1) / 2.0, (w - 1) / 2.0)
         self.center = (float(center[0]), float(center[1]))
         corners = np.array([[0, 0], [0, w - 1], [h - 1, 0], [h - 1, w - 1]])
-        self.radius = float(
-            np.max(np.hypot(*(corners - np.array(self.center)).T))
-        )
+        self.radius = float(np.max(np.hypot(*(corners - np.array(self.center)).T)))
         top = np.unravel_index(np.argmax(self.image), self.image.shape)
         self.peak_offset = (
             float(top[0] - self.center[0]),
@@ -655,9 +633,7 @@ class ImageFootprint:
         dr = np.asarray(dr, dtype=np.float64)
         dc = np.asarray(dc, dtype=np.float64)
         coords = [self.center[0] + dr.ravel(), self.center[1] + dc.ravel()]
-        out = ndimage.map_coordinates(
-            self.image, coords, order=1, mode="constant", cval=0.0
-        )
+        out = ndimage.map_coordinates(self.image, coords, order=1, mode="constant", cval=0.0)
         return out.reshape(dr.shape)
 
     def describe(self) -> dict:
@@ -897,11 +873,7 @@ def place_sources(
         if len(chosen) >= n_sources:
             break
         p = rc[i]
-        if (
-            tree_pts.size
-            and np.min(np.hypot(*(tree_pts - p).T))
-            < settings.min_separation_px
-        ):
+        if tree_pts.size and np.min(np.hypot(*(tree_pts - p).T)) < settings.min_separation_px:
             continue
         chosen.append(p)
         tree_pts = np.vstack([tree_pts, p])
@@ -1006,9 +978,7 @@ def shift_image(image: np.ndarray, shift, shape=None) -> np.ndarray:
     shape = img.shape if shape is None else tuple(shape)
     rr, cc = np.mgrid[0 : shape[0], 0 : shape[1]].astype(np.float64)
     coords = [rr + shift[0], cc + shift[1]]
-    val = ndimage.map_coordinates(
-        np.where(ok > 0, img, 0.0), coords, order=1, cval=0.0
-    )
+    val = ndimage.map_coordinates(np.where(ok > 0, img, 0.0), coords, order=1, cval=0.0)
     wt = ndimage.map_coordinates(ok, coords, order=1, cval=0.0)
     out = np.full(shape, np.nan)
     good = wt > 0.999
@@ -1136,12 +1106,8 @@ def motion_at(alignment: Alignment, lines) -> np.ndarray:
     t, mr, mc = continuous_motion(alignment)
     lines = np.asarray(lines, dtype=np.float64)
     if t.size == 1:
-        return np.stack(
-            [np.full(lines.shape, mr[0]), np.full(lines.shape, mc[0])]
-        )
-    return np.stack(
-        [PchipInterpolator(t, m, extrapolate=True)(lines) for m in (mr, mc)]
-    )
+        return np.stack([np.full(lines.shape, mr[0]), np.full(lines.shape, mc[0])])
+    return np.stack([PchipInterpolator(t, m, extrapolate=True)(lines) for m in (mr, mc)])
 
 
 @dataclass
@@ -1329,9 +1295,7 @@ class SampleModel:
             dc = self._c0[k][None, :] + sh_c[:, k] - self.positions[j, 1]
             v = fp(dr, dc) * self.traces[j[None, :], li[:, k]]
             v[~inside[:, k]] = 0.0
-            out += np.bincount(
-                (rows + k[None, :]).ravel(), v.ravel(), minlength=n_c * n_k
-            )
+            out += np.bincount((rows + k[None, :]).ravel(), v.ravel(), minlength=n_c * n_k)
         return out.reshape(n_c, n_k) * self.photon_scale
 
 
@@ -1431,11 +1395,7 @@ def inject_samples(
     c_lo = (geo.first_line - 1) // p
     c_hi = (geo.last_line - 1) // p + 1
     li = layout.slot_line[model.slots] - 1
-    word = (
-        layout.row_base[li]
-        + channel * layout.n_per_channel[li]
-        + layout.slot_pos[model.slots]
-    )
+    word = layout.row_base[li] + channel * layout.n_per_channel[li] + layout.slot_pos[model.slots]
     seed, *key = (int(k) for k in seed_key)
     for f, local, count, first in _file_spans(layout, c_lo, c_hi):
         mm = np.memmap(
@@ -1460,9 +1420,7 @@ def inject_samples(
                 stats.expected_photons_invalid += float(lam[i][bad].sum())
                 if nz.size == 0:
                     continue
-                inc = np.floor(n[nz] * g + rng.random(nz.size)).astype(
-                    np.int64
-                )
+                inc = np.floor(n[nz] * g + rng.random(nz.size)).astype(np.int64)
                 ok = ~bad[nz]
                 nz, inc = nz[ok], inc[ok]
                 new = np.minimum(old[nz] + inc, SAMPLE_MAX)
@@ -1544,10 +1502,7 @@ def _recording_files(names, keep, paths, data_dir: Path) -> dict:
                 for src in [f] + extra:
                     name = Path(src).name
                     if origin.setdefault(name, src) != src:
-                        raise ValueError(
-                            f"{origin[name]} and {src} would both be copied "
-                            f"as {name}"
-                        )
+                        raise ValueError(f"{origin[name]} and {src} would both be copied as {name}")
     return out
 
 
@@ -1615,9 +1570,7 @@ def _frame_lines(first, last, line_hz: float, hz: float) -> np.ndarray:
     """``ceil(first:dt:last)`` (SILo's 200 Hz frame lines)."""
     from ..registration.multiroi import matlab_colon
 
-    return np.ceil(
-        matlab_colon(float(first), line_hz / hz, float(last))
-    ).astype(np.int64)
+    return np.ceil(matlab_colon(float(first), line_hz / hz, float(last))).astype(np.int64)
 
 
 @dataclass
@@ -1669,25 +1622,16 @@ def plan_path(
     ch = settings.channel
     ref = alignments[0].mean_im[ch]
     if trial_shift is None:
-        trial_shift = np.array(
-            [
-                (
-                    np.zeros(2)
-                    if k == 0
-                    else align_images(ref, a.mean_im[ch], max_shift)
-                )
-                for k, a in enumerate(alignments)
-            ]
-        )
+        trial_shift = np.array([
+            (np.zeros(2) if k == 0 else align_images(ref, a.mean_im[ch], max_shift))
+            for k, a in enumerate(alignments)
+        ])
     trial_shift = np.asarray(trial_shift, dtype=np.float64).reshape(-1, 2)
     if trial_shift.shape[0] != len(alignments):
         raise ValueError("one trial shift per trial is needed")
-    moved = np.stack(
-        [
-            shift_image(a.mean_im[ch], s, ref.shape)
-            for a, s in zip(alignments, trial_shift)
-        ]
-    )
+    moved = np.stack([
+        shift_image(a.mean_im[ch], s, ref.shape) for a, s in zip(alignments, trial_shift)
+    ])
     valid = np.all(np.isfinite(moved), axis=0)
     with np.errstate(invalid="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN pixels
@@ -1785,9 +1729,7 @@ def expected_frames(
     samples = np.zeros((n_ch, layout.slot_line.size, c1 - c0), np.float32)
     for a in range(c0, c1, 256):
         cyc = np.arange(a, min(c1, a + 256))
-        samples[-1][model.slots[:, None], (cyc - c0)[None, :]] = (
-            model.expected(cyc).T
-        )
+        samples[-1][model.slots[:, None], (cyc - c0)[None, :]] = model.expected(cyc).T
     # as extraction reads them: samples behind the DMD curtain are invalid
     orig = read_raster_samples(layout, (c0, c1), mask_unlit=True)
     samples[-1][orig[channel] == INVALID_SAMPLE] = INVALID_SAMPLE
@@ -1799,9 +1741,7 @@ def expected_frames(
     pix = np.asarray(pixels_rc, dtype=np.int64).reshape(-1, 2)
     pix = pix + whole.astype(np.int64)
     h, w = alignment.shape
-    inside = (
-        (pix[:, 0] >= 0) & (pix[:, 0] < h) & (pix[:, 1] >= 0) & (pix[:, 1] < w)
-    )
+    inside = (pix[:, 0] >= 0) & (pix[:, 0] < h) & (pix[:, 1] >= 0) & (pix[:, 1] < w)
     pr = np.clip(pix[:, 0], 0, h - 1)
     pc = np.clip(pix[:, 1], 0, w - 1)
     out = np.full((pix.shape[0], frame_lines.size), np.nan)
@@ -1923,9 +1863,7 @@ def calibrate_frame_peaks(
         settings.photon_scale,
     )
     step = (1.0 / period) / settings.analyze_hz
-    fl = np.unique(np.ceil(np.arange(a - reach, b + gap, step))).astype(
-        np.int64
-    )
+    fl = np.unique(np.ceil(np.arange(a - reach, b + gap, step))).astype(np.int64)
     vals = expected_frames(
         layout,
         alignment,
@@ -1944,12 +1882,9 @@ def calibrate_frame_peaks(
             sel = (fl >= t0 - reach) & (fl <= t0 + tail / period)
             if sel.any():
                 peaks[e] = np.nanmax(vals[j, sel])
-        gain = np.array(
-            [
-                np.nanmean(peaks[src == j]) if np.any(src == j) else np.nan
-                for j in range(n_src)
-            ]
-        )
+        gain = np.array([
+            np.nanmean(peaks[src == j]) if np.any(src == j) else np.nan for j in range(n_src)
+        ])
     gain = gain / settings.photon_scale
     bad = np.flatnonzero(~(gain > 0))
     if bad.size and strict:
@@ -2050,8 +1985,7 @@ def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
         detail["trace_frames"] = (frames / s.photon_scale).astype(np.float32)
         stats.render_seconds = time.perf_counter() - t0
     log.info(
-        "path %d trial %d: %d events, %.0f photons expected, %d drawn, "
-        "%.1f s (+ %.1f s frames)",
+        "path %d trial %d: %d events, %.0f photons expected, %d drawn, %.1f s (+ %.1f s frames)",
         dmd,
         t + 1,
         len(ev),
@@ -2066,9 +2000,7 @@ def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
 def _path_gain(settings: InjectionSettings, layout: RasterLayout):
     """Raw units per photon: given, or measured on the reference trial."""
     if settings.raw_per_photon is not None:
-        return PhotonGain(
-            settings.raw_per_photon, float("nan"), 0, (0, 0), settings.channel
-        )
+        return PhotonGain(settings.raw_per_photon, float("nan"), 0, (0, 0), settings.channel)
     return measure_raw_per_photon(layout, settings.channel)
 
 
@@ -2126,8 +2058,7 @@ def _replace_sources(ctx, plan, bad, attempt, calibrate) -> np.ndarray:
             "sources or size_reference='tissue'"
         )
     log.info(
-        "path %d: %d source(s) without data at their peak pixel placed "
-        "anew (round %d)",
+        "path %d: %d source(s) without data at their peak pixel placed anew (round %d)",
         dmd,
         bad.size,
         attempt,
@@ -2140,9 +2071,7 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
     """Plan, calibrate and inject one path (see :func:`inject_session`)."""
     s, dmd = ctx["settings"], ctx["dmd"]
     ctx["neighbours"] = _neighbours(ctx, cells)
-    ctx["aligns"] = [
-        read_alignment(ctx["moco_dir"] / str(ctx["adata"][t])) for t in cells
-    ]
+    ctx["aligns"] = [read_alignment(ctx["moco_dir"] / str(ctx["adata"][t])) for t in cells]
     plan = plan_path(
         ctx["aligns"],
         options["n_sources"],
@@ -2157,9 +2086,7 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
     ctx["plan"] = plan
     ctx["exclude"] = options["exclude"]
     n_src = plan.positions.shape[0]
-    log.info(
-        "path %d: %d sources (%d candidates)", dmd, n_src, plan.n_candidates
-    )
+    log.info("path %d: %d sources (%d candidates)", dmd, n_src, plan.n_candidates)
     ref = raster_layout(ctx["data_dir"] / str(ctx["names"][cells[0]]))
     ctx["gain"] = _path_gain(s, ref)
     log.info(
@@ -2170,9 +2097,7 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
     )
     peaks = np.ones(n_src)
     if s.size_reference == "frames" and n_src and s.rate_hz > 0:
-        lo, hi = trial_lines(
-            ref, ctx["first"][cells[0]], ctx["last"][cells[0]]
-        )
+        lo, hi = trial_lines(ref, ctx["first"][cells[0]], ctx["last"][cells[0]])
         geometry = trial_geometry(ref, ctx["aligns"][0], (lo, hi))
         # positions that were given stay where they are, and one without
         # data is an error; a source the tool placed is moved instead
@@ -2208,8 +2133,7 @@ def _inject_path(ctx: dict, cells: list, options: dict) -> dict:
                 "size_reference='tissue'"
             )
         log.info(
-            "path %d: frames keep %.2f of an event's peak (median; "
-            "%.2f-%.2f)",
+            "path %d: frames keep %.2f of an event's peak (median; %.2f-%.2f)",
             dmd,
             np.median(peaks),
             peaks.min(),
@@ -2299,18 +2223,13 @@ def inject_session(
         raise ValueError("trials and paths must not repeat")
     keep = np.array(trials) - 1
     data_dir = Path(data_dir or table["datadr"]).absolute()
-    moco_dir = Path(
-        moco_dir or Path(table["savedr"]) / "motion_correction"
-    ).absolute()
-    adata = np.atleast_2d(
-        np.asarray(table["motion_correction"]["fn_adata"], dtype=object)
-    )
+    moco_dir = Path(moco_dir or Path(table["savedr"]) / "motion_correction").absolute()
+    adata = np.atleast_2d(np.asarray(table["motion_correction"]["fn_adata"], dtype=object))
     if int(chunk_cycles) < 1:
         raise ValueError("chunk_cycles must be at least 1")
     if (out_dir / "raw").resolve() == data_dir.resolve():
         raise ValueError(
-            f"{out_dir / 'raw'} is the original's data folder; the copy "
-            "must go elsewhere"
+            f"{out_dir / 'raw'} is the original's data folder; the copy must go elsewhere"
         )
     found = [
         name
@@ -2318,10 +2237,7 @@ def inject_session(
         if (out_dir / name).exists()
     ]
     if found:
-        raise ValueError(
-            f"{out_dir} already holds {', '.join(found)}; inject into a new "
-            "folder"
-        )
+        raise ValueError(f"{out_dir} already holds {', '.join(found)}; inject into a new folder")
     base = {
         "settings": settings,
         "placement": placement or PlacementSettings(),
@@ -2373,19 +2289,12 @@ def inject_session(
             "raw_per_photon": p["gain"].raw_per_photon,
             "mean_pulse": p["gain"].mean_pulse,
             "frame_peak_median": (
-                float(np.median(p["frame_peak"]))
-                if p["frame_peak"].size
-                else None
+                float(np.median(p["frame_peak"])) if p["frame_peak"].size else None
             ),
             "n_events": len(p["events"]),
-            "trials": [
-                {"trial": q["trial"], **asdict(q["stats"])}
-                for q in p["trials"]
-            ],
+            "trials": [{"trial": q["trial"], **asdict(q["stats"])} for q in p["trials"]],
         }
-    copy_table = write_copy_table(
-        table, keep, base["raw_dir"], out_dir, sorted(truth_paths)
-    )
+    copy_table = write_copy_table(table, keep, base["raw_dir"], out_dir, sorted(truth_paths))
     origin = {
         "trial_table": str(Path(trial_table).absolute()),
         "data_dir": str(data_dir),
@@ -2394,9 +2303,7 @@ def inject_session(
         "copy_trial_table": str(copy_table),
         "trials": trials,
     }
-    write_truth(
-        out_dir / TRUTH_NAME, truth_paths, settings, base["placement"], origin
-    )
+    write_truth(out_dir / TRUTH_NAME, truth_paths, settings, base["placement"], origin)
     summary.update(
         out_dir=str(out_dir),
         raw_dir=str(base["raw_dir"]),
@@ -2465,20 +2372,14 @@ def write_truth(
             )
             g.create_dataset("positions_rc", data=plan.positions)
             g.create_dataset("trial_shift_rc", data=plan.trial_shift)
-            g.create_dataset(
-                "trials", data=np.array([t["trial"] for t in p["trials"]])
-            )
+            g.create_dataset("trials", data=np.array([t["trial"] for t in p["trials"]]))
             g.create_dataset(
                 "mean_image",
                 data=plan.mean_image.astype(np.float32),
                 compression="gzip",
             )
             g.create_dataset("valid", data=plan.valid, compression="gzip")
-            half = int(
-                math.ceil(
-                    max((fp.radius for fp in plan.footprints), default=0)
-                )
-            )
+            half = int(math.ceil(max((fp.radius for fp in plan.footprints), default=0)))
             patches, origins = [], []
             for pos, fp in zip(plan.positions, plan.footprints):
                 patch, o = footprint_patch(fp, pos, half)
@@ -2487,16 +2388,10 @@ def write_truth(
             fg = g.create_group("footprint")
             fg.create_dataset(
                 "patch",
-                data=np.array(patches, dtype=np.float32).reshape(
-                    -1, 2 * half + 1, 2 * half + 1
-                ),
+                data=np.array(patches, dtype=np.float32).reshape(-1, 2 * half + 1, 2 * half + 1),
             )
-            fg.create_dataset(
-                "patch_origin_rc", data=np.array(origins).reshape(-1, 2)
-            )
-            fg.attrs["params"] = json.dumps(
-                [fp.describe() for fp in plan.footprints]
-            )
+            fg.create_dataset("patch_origin_rc", data=np.array(origins).reshape(-1, 2))
+            fg.attrs["params"] = json.dumps([fp.describe() for fp in plan.footprints])
             eg = g.create_group("events")
             line_period = {t["trial"]: t["line_period_s"] for t in p["trials"]}
             first = {t["trial"]: t["first_line"] for t in p["trials"]}
@@ -2629,9 +2524,7 @@ def registration_offset(original: Alignment, copy: Alignment) -> dict:
     if not np.array_equal(original.ds_frames, copy.ds_frames):
         raise ValueError("the registrations are of different frames")
     if (original.compensation is None) != (copy.compensation is None):
-        raise ValueError(
-            "only one registration undid the online motion correction"
-        )
+        raise ValueError("only one registration undid the online motion correction")
     d = (_continuous(copy) - _continuous(original)).T
     d = d[np.all(np.isfinite(d), axis=1)]
     if d.shape[0] == 0:
@@ -2666,9 +2559,7 @@ def record_copy_registration(out_dir: Union[str, Path]) -> dict:
     table = load_struct_h5(out_dir / "trial_table.h5")
     if "motion_correction" not in table:
         raise ValueError(f"{out_dir / 'trial_table.h5'} is not registered")
-    adata = np.atleast_2d(
-        np.asarray(table["motion_correction"]["fn_adata"], dtype=object)
-    )
+    adata = np.atleast_2d(np.asarray(table["motion_correction"]["fn_adata"], dtype=object))
     moco = Path(table["savedr"]) / "motion_correction"
     result = {}
     with h5py.File(out_dir / TRUTH_NAME, "r+") as f:
@@ -2685,9 +2576,7 @@ def record_copy_registration(out_dir: Union[str, Path]) -> dict:
                     if key in h:
                         del h[key]
                 h["copy_shift_rc"] = cmp["shift_rc"]
-                h["positions_copy_rc"] = (
-                    h["positions_rc"][()] + cmp["shift_rc"]
-                )
+                h["positions_copy_rc"] = h["positions_rc"][()] + cmp["shift_rc"]
                 h.attrs["copy_alignment"] = str(path)
                 h.attrs["copy_motion_rms_px"] = cmp["rms_px"]
                 h.attrs["copy_motion_max_px"] = cmp["max_px"]
@@ -2716,9 +2605,7 @@ def _add_inject_args(ap: argparse.ArgumentParser) -> None:
     d = InjectionSettings()
     pl = PlacementSettings()
     ap.add_argument("trial_table", help="the original's trial_table.h5")
-    ap.add_argument(
-        "out_dir", help=f"output folder (raw/, trial_table.h5, {TRUTH_NAME})"
-    )
+    ap.add_argument("out_dir", help=f"output folder (raw/, trial_table.h5, {TRUTH_NAME})")
     ap.add_argument(
         "--trials",
         type=int,
@@ -2736,9 +2623,7 @@ def _add_inject_args(ap: argparse.ArgumentParser) -> None:
         help="share of the events at onsets common to all sources (0-1)",
     )
     ap.add_argument("--edge-s", type=float, default=d.edge_s)
-    ap.add_argument(
-        "--sizes", type=float, nargs="+", default=list(d.size_classes)
-    )
+    ap.add_argument("--sizes", type=float, nargs="+", default=list(d.size_classes))
     ap.add_argument("--class-weights", type=float, nargs="+")
     ap.add_argument("--tau-s", type=float, default=d.tau_s)
     ap.add_argument("--rise-s", type=float, default=d.rise_s)
@@ -2770,25 +2655,20 @@ def _add_inject_args(ap: argparse.ArgumentParser) -> None:
         help="do not render each source's noiseless frame trace",
     )
     ap.add_argument("--device", default=d.device)
-    ap.add_argument(
-        "--min-separation-px", type=float, default=pl.min_separation_px
-    )
+    ap.add_argument("--min-separation-px", type=float, default=pl.min_separation_px)
     ap.add_argument("--edge-px", type=float, default=pl.edge_px)
     ap.add_argument("--exclude-px", type=float, default=pl.exclude_px)
     ap.add_argument(
         "--exclude",
-        help="HDF5 with datasets pathK: existing sources (n x 2, zero-based "
-        "row/col, path frame)",
+        help="HDF5 with datasets pathK: existing sources (n x 2, zero-based row/col, path frame)",
     )
     ap.add_argument(
         "--positions",
-        help="HDF5 with datasets pathK: source positions (path frame) "
-        "instead of placing them",
+        help="HDF5 with datasets pathK: source positions (path frame) instead of placing them",
     )
     ap.add_argument(
         "--trial-shifts",
-        help="HDF5 with datasets pathK: one (row, col) shift per injected "
-        "trial",
+        help="HDF5 with datasets pathK: one (row, col) shift per injected trial",
     )
     ap.add_argument("--data-dir", help="raw data folder (default: datadr)")
     ap.add_argument(
@@ -2806,9 +2686,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="command", required=True)
-    _add_inject_args(
-        sub.add_parser("inject", help="make the injected copy and its truth")
-    )
+    _add_inject_args(sub.add_parser("inject", help="make the injected copy and its truth"))
     cmp = sub.add_parser(
         "compare",
         help="after registering OUT_DIR/trial_table.h5: record the copy's "
@@ -2822,9 +2700,7 @@ def _settings_from_args(args) -> Tuple[InjectionSettings, PlacementSettings]:
     """Build the settings of ``inject``."""
     settings = InjectionSettings(
         size_classes=tuple(args.sizes),
-        class_weights=(
-            tuple(args.class_weights) if args.class_weights else None
-        ),
+        class_weights=(tuple(args.class_weights) if args.class_weights else None),
         rate_hz=args.rate_hz,
         min_interval_s=args.min_interval_s,
         sync_share=args.sync_share,

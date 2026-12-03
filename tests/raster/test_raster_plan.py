@@ -24,9 +24,7 @@ NAN = np.nan
 
 # sources of the synthetic path (scene coordinates): four apart, and a pair
 # four pixels from each other
-SOURCES = np.array(
-    [[14, 16], [14, 60], [40, 30], [52, 70], [30, 50], [30, 54]], dtype=float
-)
+SOURCES = np.array([[14, 16], [14, 60], [40, 30], [52, 70], [30, 50], [30, 54]], dtype=float)
 SHIFTS = np.array([[0, 0], [1, -1], [-1, 2], [2, 1], [0, -2]], dtype=float)
 
 
@@ -35,10 +33,7 @@ def _blobs(shape, centres, amps, sigma, shift):
     rr, cc = np.mgrid[: shape[0], : shape[1]].astype(float)
     im = np.zeros(shape)
     for (r0, c0), a in zip(centres, amps):
-        im += a * np.exp(
-            -((rr - r0 - shift[0]) ** 2 + (cc - c0 - shift[1]) ** 2)
-            / (2 * sigma**2)
-        )
+        im += a * np.exp(-((rr - r0 - shift[0]) ** 2 + (cc - c0 - shift[1]) ** 2) / (2 * sigma**2))
     return im
 
 
@@ -56,9 +51,7 @@ def _peaks(shape, centres, amp, sigma, shift):
 
     im = np.zeros(shape)
     for r0, c0 in centres:
-        im += amp * np.outer(
-            axis(shape[0], r0 + shift[0]), axis(shape[1], c0 + shift[1])
-        )
+        im += amp * np.outer(axis(shape[0], r0 + shift[0]), axis(shape[1], c0 + shift[1]))
     return im
 
 
@@ -95,9 +88,7 @@ def _synthetic_trials(shape=(64, 84), seed=0):
 def synthetic_plan():
     """Plan the synthetic path, and keep its intermediates."""
     details = {}
-    plan = plan_path(
-        _synthetic_trials(), params=PlanParams(peak_th=12.0), details=details
-    )
+    plan = plan_path(_synthetic_trials(), params=PlanParams(peak_th=12.0), details=details)
     return plan, details
 
 
@@ -170,9 +161,7 @@ def test_combined_activity_image() -> None:
     assert np.isnan(im[0, 0]) and nan_frac[0, 0] == pytest.approx(1 / 3)
     scaled = act.mean(axis=0) / 1e-3
     np.testing.assert_allclose(im[6, 7] + med[6, 7], 40.0)
-    np.testing.assert_allclose(
-        med[3, 3], np.median(scaled[1:6, 1:6]), rtol=1e-12
-    )
+    np.testing.assert_allclose(med[3, 3], np.median(scaled[1:6, 1:6]), rtol=1e-12)
     empty = combined_activity_image(act[:0], 0.33)
     assert all(np.isnan(x).all() for x in empty)
 
@@ -188,9 +177,7 @@ def test_plan_of_a_synthetic_path(synthetic_plan) -> None:
     np.testing.assert_array_equal(plan.aligned_trials, np.arange(5))
     assert (plan.corr > 0.99).all() and plan.corr_thresh <= 0.9
     # shifts are relative to the template's reference trial
-    np.testing.assert_allclose(
-        plan.shifts - plan.shifts[0], SHIFTS - SHIFTS[0], atol=0.1
-    )
+    np.testing.assert_allclose(plan.shifts - plan.shifts[0], SHIFTS - SHIFTS[0], atol=0.1)
     assert plan.n_sources == 6
     # each source is where it was put, in every trial's own frame
     for t in range(5):
@@ -223,19 +210,15 @@ def test_plan_of_a_synthetic_path(synthetic_plan) -> None:
         members = np.zeros(plan.shape, bool)
         for k in g.sources:
             members |= plan.source_mask(k)
-        crop = members[
-            g.row0 : g.row0 + g.sel.shape[0], g.col0 : g.col0 + g.sel.shape[1]
-        ]
+        crop = members[g.row0 : g.row0 + g.sel.shape[0], g.col0 : g.col0 + g.sel.shape[1]]
         np.testing.assert_array_equal(crop, g.sel)
         assert members.sum() == g.sel.sum() == g.pixels.size
         np.testing.assert_array_equal(
             g.sources_rc,
-            np.column_stack(
-                [
-                    plan.source_rows[g.sources] - g.row0,
-                    plan.source_cols[g.sources] - g.col0,
-                ]
-            ),
+            np.column_stack([
+                plan.source_rows[g.sources] - g.row0,
+                plan.source_cols[g.sources] - g.col0,
+            ]),
         )
     # images: the mean of the aligned trials, NaN ignored
     assert plan.mean_im.shape == (64, 84, 2)
@@ -261,9 +244,7 @@ def test_plan_leaves_out_bad_and_missing_trials() -> None:
     everything = trials + [None, odd, blank, trials[2]]
     keep = np.ones(len(everything), bool)
     keep[8] = False
-    plan = plan_path(
-        everything, params=PlanParams(peak_th=12.0), keep_trials=keep
-    )
+    plan = plan_path(everything, params=PlanParams(peak_th=12.0), keep_trials=keep)
     np.testing.assert_array_equal(plan.keep_trials, keep & (np.arange(9) != 5))
     np.testing.assert_array_equal(plan.valid_trials, np.arange(5))
     np.testing.assert_array_equal(plan.aligned_trials, [0, 1, 2, 3, 4, 6])
@@ -288,9 +269,7 @@ def test_plan_soma_mask_and_given_seeds() -> None:
     assert plan.n_sources == 5
     assert plan.soma_mask.shape == plan.shape and plan.soma_mask.sum() == 750
     assert not plan.soma_mask[plan.source_rows, plan.source_cols].any()
-    seeds = np.array(
-        [[3.0, 20.2, 30.6, 0.5], [2.0, 20.4, 31.4, 0.5], [1.0, 2.0, 2.0, 0.5]]
-    )
+    seeds = np.array([[3.0, 20.2, 30.6, 0.5], [2.0, 20.4, 31.4, 0.5], [1.0, 2.0, 2.0, 0.5]])
     given = plan_path(trials, seeds=seeds)
     # the first two round to one pixel; the last is outside the imaged area
     np.testing.assert_array_equal(given.source_rows, [20])
@@ -302,15 +281,11 @@ def test_plan_soma_mask_and_given_seeds() -> None:
     rr, cc = np.nonzero(plan.soma_mask)
     move = np.round(plan.shifts[3]).astype(int)
     drawn[rr + move[0], cc + move[1]] = True
-    moved = plan_path(
-        trials, drawn, PlanParams(peak_th=12.0), soma_mask_trial=3
-    )
+    moved = plan_path(trials, drawn, PlanParams(peak_th=12.0), soma_mask_trial=3)
     np.testing.assert_array_equal(moved.soma_mask, plan.soma_mask)
     np.testing.assert_array_equal(moved.source_rows, plan.source_rows)
     with pytest.warns(UserWarning, match="not aligned"):
-        loose = plan_path(
-            trials + [None], drawn, PlanParams(peak_th=12.0), soma_mask_trial=5
-        )
+        loose = plan_path(trials + [None], drawn, PlanParams(peak_th=12.0), soma_mask_trial=5)
     np.testing.assert_array_equal(loose.soma_mask, drawn)
     with pytest.raises(ValueError, match="soma_mask"):
         plan_path(trials, np.zeros((100, 100), bool))
@@ -326,9 +301,7 @@ def test_plan_of_trials_of_different_sizes(synthetic_plan) -> None:
     plan, _ = synthetic_plan
     trials = _synthetic_trials()
     # nothing is imaged in the rows and columns cut off here
-    trials[4] = TrialImages(
-        trials[4].mean_im[:60, :80], trials[4].act_im[:60, :80]
-    )
+    trials[4] = TrialImages(trials[4].mean_im[:60, :80], trials[4].act_im[:60, :80])
     small = plan_path(trials, params=PlanParams(peak_th=12.0))
     assert small.shape == plan.shape
     np.testing.assert_array_equal(small.shifts, plan.shifts)
@@ -350,9 +323,7 @@ def test_plan_with_a_trial_without_images(synthetic_plan) -> None:
     trials = _synthetic_trials()
     shape = trials[0].act_im.shape
     blank = TrialImages(np.full(shape + (2,), NAN), np.full(shape, NAN))
-    with_blank = plan_path(
-        trials[:2] + [blank] + trials[2:], params=PlanParams(peak_th=12.0)
-    )
+    with_blank = plan_path(trials[:2] + [blank] + trials[2:], params=PlanParams(peak_th=12.0))
     rest = [0, 1, 3, 4, 5]
     assert with_blank.keep_trials.all()
     np.testing.assert_array_equal(with_blank.template_trials, rest)
@@ -417,9 +388,7 @@ def _assert_plans_equal(a: ExtractionPlan, b: ExtractionPlan) -> None:
         assert (x.row0, x.col0) == (y.row0, y.col0)
         for name in ("sources", "pixels", "sel", "sources_rc"):
             np.testing.assert_array_equal(getattr(x, name), getattr(y, name))
-    for x, y in zip(
-        a.trial_peaks + a.trial_discard, b.trial_peaks + b.trial_discard
-    ):
+    for x, y in zip(a.trial_peaks + a.trial_discard, b.trial_peaks + b.trial_discard):
         assert (x is None) == (y is None)
         if x is not None:
             np.testing.assert_array_equal(x, y)
@@ -437,9 +406,7 @@ def test_write_and_read_plan(tmp_path, synthetic_plan) -> None:
     _assert_plans_equal(plan, back)
     assert back.trial_discard[0].dtype == bool
     # an empty plan, written next to it as a second imaging path
-    empty = plan_path(
-        _synthetic_trials()[:2] + [None], params=PlanParams(peak_th=1e6)
-    )
+    empty = plan_path(_synthetic_trials()[:2] + [None], params=PlanParams(peak_th=1e6))
     write_plan(fn, plan, group="DMD1")
     write_plan(fn, empty, group="DMD2")
     write_plan(fn, empty, group="DMD2")  # replaces the group
@@ -482,10 +449,7 @@ def _matlab_case(case):
             inter_trial_alignment="rigid",
         )
     keep = ref["keep_trials"].astype(bool)
-    trials = [
-        TrialImages(mean[t], act[t]) if keep[t] else None
-        for t in range(keep.size)
-    ]
+    trials = [TrialImages(mean[t], act[t]) if keep[t] else None for t in range(keep.size)]
     return trials, params, ref
 
 
@@ -505,39 +469,27 @@ def test_plan_matches_matlab(case) -> None:
     """
     trials, params, ref = _matlab_case(case)
     details = {}
-    plan = plan_path(
-        trials, params=params, seeds=ref["seeds"], details=details
-    )
+    plan = plan_path(trials, params=params, seeds=ref["seeds"], details=details)
     close = dict(rtol=0, atol=1e-9)
     np.testing.assert_allclose(plan.template, ref["template"], **close)
     np.testing.assert_array_equal(plan.template_trials, ref["template_trials"])
     np.testing.assert_allclose(plan.shifts, ref["shifts"], **close)
     np.testing.assert_allclose(plan.corr, ref["corr"], **close)
     assert plan.corr_thresh == pytest.approx(ref["corr_thresh"], abs=1e-12)
-    np.testing.assert_allclose(
-        plan.act_valid_pix, ref["act_valid_pix"], **close
-    )
+    np.testing.assert_allclose(plan.act_valid_pix, ref["act_valid_pix"], **close)
     np.testing.assert_array_equal(plan.valid_trials, ref["valid_trials"])
     np.testing.assert_allclose(plan.act_aligned, ref["act_aligned"], **close)
     np.testing.assert_allclose(plan.act_im, ref["act_im"], **close)
     if "mean_aligned" in ref:
-        np.testing.assert_allclose(
-            plan.mean_aligned, ref["mean_aligned"], rtol=1e-12, atol=1e-9
-        )
-        np.testing.assert_allclose(
-            plan.mean_im, ref["mean_im"], rtol=1e-12, atol=1e-9
-        )
+        np.testing.assert_allclose(plan.mean_aligned, ref["mean_aligned"], rtol=1e-12, atol=1e-9)
+        np.testing.assert_allclose(plan.mean_im, ref["mean_im"], rtol=1e-12, atol=1e-9)
         np.testing.assert_allclose(details["med_im"], ref["med_im"], **close)
     # from MATLAB's seeds on: exact
-    np.testing.assert_array_equal(
-        details["keep_sources"], ref["keep_sources"].astype(bool)
-    )
+    np.testing.assert_array_equal(details["keep_sources"], ref["keep_sources"].astype(bool))
     np.testing.assert_array_equal(plan.source_rows, ref["source_rows"])
     np.testing.assert_array_equal(plan.source_cols, ref["source_cols"])
     np.testing.assert_array_equal(plan.source_values, ref["source_values"])
-    np.testing.assert_array_equal(
-        plan.px_always_valid, ref["px_always_valid"].astype(bool)
-    )
+    np.testing.assert_array_equal(plan.px_always_valid, ref["px_always_valid"].astype(bool))
     np.testing.assert_array_equal(plan.sel, ref["sel"].astype(bool))
     for mine, matlab in zip(plan.source_pixels, _lists(ref, "source_pixel")):
         np.testing.assert_array_equal(mine, matlab)
@@ -555,9 +507,7 @@ def test_plan_matches_matlab(case) -> None:
         assert (g.col0, g.col0 + g.sel.shape[1] - 1) == tuple(cols)
 
 
-@pytest.mark.parametrize(
-    "case, same_pixel", [("all_trials", 0.85), ("one_trial_out", 1.0)]
-)
+@pytest.mark.parametrize("case, same_pixel", [("all_trials", 0.85), ("one_trial_out", 1.0)])
 def test_own_seeds_are_close_to_matlabs(case, same_pixel) -> None:
     """Seeding with this package's fit gives nearly MATLAB's sources.
 
@@ -610,9 +560,7 @@ def test_default_seeding_on_matlabs_window(case) -> None:
     assert abs(unmerged.n_sources - len(matlab)) <= 1
 
 
-def test_plans_written_before_the_seed_options_read_as_matlabs(
-    tmp_path, synthetic_plan
-) -> None:
+def test_plans_written_before_the_seed_options_read_as_matlabs(tmp_path, synthetic_plan) -> None:
     """A plan file without the seed fields reads back with MATLAB's seed fit.
 
     Such a file was written before the fields existed; it reads back with

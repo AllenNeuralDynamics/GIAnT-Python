@@ -39,9 +39,7 @@ def xcorr_reference(frame, fresh, template, s):
             sw = wt.sum()
             df = f - (wt * f).sum() / sw
             dt = t - (wt * t).sum() / sw
-            out[i, j] = (wt * df * dt).sum() / np.sqrt(
-                (wt * dt**2).sum() * (wt * df**2).sum()
-            )
+            out[i, j] = (wt * df * dt).sum() / np.sqrt((wt * dt**2).sum() * (wt * df**2).sum())
     return out
 
 
@@ -188,9 +186,7 @@ def test_motion_failed_needs_two_frames_with_motion() -> None:
     assert motion_failed(np.array([nan]), np.array([nan]))
 
 
-@pytest.mark.parametrize(
-    "mr,mc", [(0.0, 0.0), (0.3, -0.7), (-1.25, 2.5), (3.0, -0.4), (30, 2)]
-)
+@pytest.mark.parametrize("mr,mc", [(0.0, 0.0), (0.3, -0.7), (-1.25, 2.5), (3.0, -0.4), (30, 2)])
 def test_interp_frame_matches_matlab(mr, mc) -> None:
     """Resampling equals interpFrame, including NaN and edge behaviour."""
     rng = np.random.default_rng(2)
@@ -202,9 +198,7 @@ def test_interp_frame_matches_matlab(mr, mc) -> None:
     view_r = np.arange(1, h + 2 * m + 1) - m + mr
     view_c = np.arange(1, w + 2 * m + 1) - m + mc
     want_im, want_v = interp_reference(frame, view_c, view_r, fresh)
-    im, v = interp_frame(
-        torch.from_numpy(frame), torch.from_numpy(fresh), mr, mc, m
-    )
+    im, v = interp_frame(torch.from_numpy(frame), torch.from_numpy(fresh), mr, mc, m)
     np.testing.assert_array_equal(np.isnan(im.numpy()), np.isnan(want_im))
     np.testing.assert_allclose(im.numpy(), want_im, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(v.numpy(), want_v, rtol=1e-5)
@@ -212,9 +206,7 @@ def test_interp_frame_matches_matlab(mr, mc) -> None:
 
 def test_matlab_helpers() -> None:
     """MATLAB rounding, colon and 2 x 2 downsampling semantics."""
-    np.testing.assert_array_equal(
-        matlab_round([-2.5, -0.5, 0.5, 1.5, 2.4]), [-3, -1, 1, 2, 2]
-    )
+    np.testing.assert_array_equal(matlab_round([-2.5, -0.5, 0.5, 1.5, 2.4]), [-3, -1, 1, 2, 2])
     ds = matlab_colon(1, 133.6, 1000)
     assert ds[0] == 1 and ds.size == 8 and ds[-1] <= 1000
     x = np.arange(30, dtype=np.float32).reshape(5, 6)
@@ -250,13 +242,7 @@ def test_template_state_matches_matlab_rules() -> None:
     count = torch.tensor([[1.0, 1.0], [0.0, 1.0]], dtype=torch.float64)
     t0 = torch.tensor([[1.0, float("nan")], [3.0, float("nan")]])
     state = TemplateState(total, count, t0.double(), min_samples=1)
-    np.testing.assert_allclose(
-        state.template.numpy(), [[2, 3], [np.nan, 1]], equal_nan=True
-    )
-    np.testing.assert_allclose(
-        state.matching_template().numpy(), [[1.5, 3], [3, 1]]
-    )
+    np.testing.assert_allclose(state.template.numpy(), [[2, 3], [np.nan, 1]], equal_nan=True)
+    np.testing.assert_allclose(state.matching_template().numpy(), [[1.5, 3], [3, 1]])
     state.add(torch.tensor([[float("nan"), 7.0], [4.0, 3.0]]))
-    np.testing.assert_allclose(
-        state.template.numpy(), [[2, np.sqrt(8)], [2, np.sqrt(2)]]
-    )
+    np.testing.assert_allclose(state.template.numpy(), [[2, np.sqrt(8)], [2, np.sqrt(2)]])

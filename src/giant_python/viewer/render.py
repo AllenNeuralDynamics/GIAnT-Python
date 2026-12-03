@@ -142,15 +142,11 @@ def interp_weights(lines200: np.ndarray, keep: np.ndarray, ds_lines):
     if k.size == 0:
         return sparse.csc_matrix(shape)
     if k.size == 1:
-        return sparse.csc_matrix(
-            (np.ones(ds.size), (np.full(ds.size, k[0]), j)), shape=shape
-        )
+        return sparse.csc_matrix((np.ones(ds.size), (np.full(ds.size, k[0]), j)), shape=shape)
     lk = lines200[k]
     i = np.clip(np.searchsorted(lk, ds, side="right") - 1, 0, k.size - 2)
     f = np.clip((ds - lk[i]) / (lk[i + 1] - lk[i]), 0.0, 1.0)
-    return sparse.csc_matrix(
-        (np.r_[1 - f, f], (np.r_[k[i], k[i + 1]], np.r_[j, j])), shape=shape
-    )
+    return sparse.csc_matrix((np.r_[1 - f, f], (np.r_[k[i], k[i + 1]], np.r_[j, j])), shape=shape)
 
 
 def frame_dt200(lines200: np.ndarray, default: float) -> float:
@@ -266,9 +262,7 @@ def kernel_weights(
     reach = max(3 * dt, float(lines_per_cycle))
     info = {"dt": dt, "reach": reach, "dt200": dt200, "r": 0.0}
     if kernel == "exact":
-        w, share, r = exact_weights(
-            lines200, discard200, ds_lines, dt80, dt200, reach
-        )
+        w, share, r = exact_weights(lines200, discard200, ds_lines, dt80, dt200, reach)
         info["r"] = r
         return w, share, info
     w, share = frame_weights(lines200, discard200, ds_lines, dt, reach)
@@ -277,9 +271,9 @@ def kernel_weights(
 
 def _bilinear(img: np.ndarray, r, c, mode: str = "nearest", cval=0.0):
     """Bilinear samples of ``img`` at zero-based ``(r, c)``."""
-    return map_coordinates(
-        img, [np.ravel(r), np.ravel(c)], order=1, mode=mode, cval=cval
-    ).reshape(np.shape(r))
+    return map_coordinates(img, [np.ravel(r), np.ravel(c)], order=1, mode=mode, cval=cval).reshape(
+        np.shape(r)
+    )
 
 
 class TrialMap:
@@ -369,9 +363,7 @@ def _patch(rows, cols, vals, margin: int):
     return patch, r0, c0
 
 
-def _place_one(
-    rows, cols, vals, tmap: TrialMap, shape, sigma: float, interp: int = 1
-):
+def _place_one(rows, cols, vals, tmap: TrialMap, shape, sigma: float, interp: int = 1):
     """One footprint in the trial frame: flat pixel indices and values."""
     margin = 2 + int(math.ceil(3 * sigma)) + int(interp > 1)
     patch, r0, c0 = _patch(rows, cols, vals, margin)
@@ -449,9 +441,7 @@ def place_footprints(
     for k in np.split(np.arange(src.size), edges):
         if k.size == 0:
             continue
-        idx, val = _place_one(
-            rows[k], cols[k], vals[k], tmap, shape, sigma, interp_order
-        )
+        idx, val = _place_one(rows[k], cols[k], vals[k], tmap, shape, sigma, interp_order)
         ii.append(idx)
         jj.append(np.full(idx.size, int(src[k[0]])))
         vv.append(val)

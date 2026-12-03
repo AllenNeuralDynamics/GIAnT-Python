@@ -135,9 +135,7 @@ def image_blocks(path_blocks, rows) -> np.ndarray:
     return np.cumsum(new).astype(np.int64)
 
 
-def check_trend_settings(
-    n_perm, fdr_q, max_brief, seed, min_change=0.1
-) -> None:
+def check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change=0.1) -> None:
     """Refuse settings the tests cannot use (ValueError).
 
     ``n_perm`` must be at least 0, ``max_brief`` at least 1, ``fdr_q`` in
@@ -150,9 +148,7 @@ def check_trend_settings(
     if int(n_perm) != n_perm or n_perm < 0:
         raise ValueError(f"n_perm must be a whole number >= 0, not {n_perm}")
     if int(max_brief) != max_brief or max_brief < 1:
-        raise ValueError(
-            f"max_brief must be a whole number >= 1, not {max_brief}"
-        )
+        raise ValueError(f"max_brief must be a whole number >= 1, not {max_brief}")
     if not 0 < fdr_q <= 1:
         raise ValueError(f"fdr_q must be in (0, 1], not {fdr_q}")
     if int(seed) != seed or seed < 0:
@@ -238,9 +234,7 @@ def step_at(x: np.ndarray, k):
         if ss <= _SS_RTOL * ((x[i] - x[i].mean()) ** 2).sum():
             ss = 0.0
         with np.errstate(invalid="ignore", divide="ignore"):
-            t[i] = d[i] / (
-                math.sqrt(ss / (T - 2)) * math.sqrt(1 / k[i] + 1 / (T - k[i]))
-            )
+            t[i] = d[i] / (math.sqrt(ss / (T - 2)) * math.sqrt(1 / k[i] + 1 / (T - k[i])))
     return t, d
 
 
@@ -273,10 +267,7 @@ def _median_without(srt, removed, m: int) -> np.ndarray:
         return np.full(srt.shape[0], np.nan)
     if m % 2:
         return _kth_without(srt, removed, (m - 1) // 2)
-    return (
-        _kth_without(srt, removed, m // 2 - 1)
-        + _kth_without(srt, removed, m // 2)
-    ) / 2
+    return (_kth_without(srt, removed, m // 2 - 1) + _kth_without(srt, removed, m // 2)) / 2
 
 
 def brief_stat(x: np.ndarray, blocks, max_len: int = 3):
@@ -320,9 +311,7 @@ def brief_stat(x: np.ndarray, blocks, max_len: int = 3):
     order = np.argsort(sub, axis=1, kind="stable")
     srt = np.take_along_axis(sub, order, axis=1)
     rank = np.empty_like(order)
-    np.put_along_axis(
-        rank, order, np.broadcast_to(np.arange(m_all), order.shape), axis=1
-    )
+    np.put_along_axis(rank, order, np.broadcast_to(np.arange(m_all), order.shape), axis=1)
     col_of = np.full(T - 1, -1, np.int64)
     col_of[cols] = np.arange(m_all)
     for w in range(1, max_len + 1):
@@ -333,15 +322,9 @@ def brief_stat(x: np.ndarray, blocks, max_len: int = 3):
                 continue
             # the steps that touch the run (a-1 .. e) are all within the block
             removed = rank[:, col_of[a - 1 : e + 1]]
-            sg = _median_without(srt, removed, m_all - (w + 1)) / (
-                _MAD_SD * math.sqrt(2)
-            )
+            sg = _median_without(srt, removed, m_all - (w + 1)) / (_MAD_SD * math.sqrt(2))
             left = [i for i in range(max(a - 2, 0), a) if blocks[i] == b]
-            right = [
-                i
-                for i in range(e + 1, min(e + 2, T - 1) + 1)
-                if blocks[i] == b
-            ]
+            right = [i for i in range(e + 1, min(e + 2, T - 1) + 1) if blocks[i] == b]
             m = x[:, a : e + 1].mean(axis=1)
             ml = x[:, left].mean(axis=1)
             mr = x[:, right].mean(axis=1)
@@ -429,9 +412,7 @@ def trial_orders(seed: int, source: int, n_perm: int, n_trials: int):
     """
     if n_perm <= 0:
         return np.zeros((0, n_trials), np.int64)
-    return np.concatenate(
-        list(_order_chunks(seed, source, n_perm, n_trials, n_perm))
-    )
+    return np.concatenate(list(_order_chunks(seed, source, n_perm, n_trials, n_perm)))
 
 
 def _order_chunks(seed, source, n_perm: int, n_trials: int, rows: int):
@@ -470,9 +451,7 @@ TREND_FIELDS = (
 )
 
 
-def _perm_p(
-    x, resid, t_obs, seed, source, n_perm, blocks, max_brief, rows=None
-):
+def _perm_p(x, resid, t_obs, seed, source, n_perm, blocks, max_brief, rows=None):
     """One source's permutation p-values of the step, brief and resid tests.
 
     ``t_obs``: the observed statistics, in that order. From the trial orders
@@ -494,9 +473,7 @@ def _perm_p(
     return [(1 + h) / (n_perm + 1) for h in hits]
 
 
-def _permute(
-    out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progress
-) -> None:
+def _permute(out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progress) -> None:
     """Fill ``out``'s step, brief and resid p-values of the sources ``idx``.
 
     The sources are rows of ``x`` and ``resid``; in threads (numpy releases
@@ -513,9 +490,7 @@ def _permute(
         """p-values of the j-th tested source."""
         s = idx[j]
         t_obs = [out[f"{nm}_t"][s] for nm in names]
-        return _perm_p(
-            x[j], resid[j], t_obs, seed, s, n_perm, blocks, max_brief
-        )
+        return _perm_p(x[j], resid[j], t_obs, seed, s, n_perm, blocks, max_brief)
 
     with ThreadPoolExecutor(max(1, int(workers))) as pool:
         for j, ps in enumerate(pool.map(one, range(idx.size))):
@@ -660,11 +635,7 @@ def trend_tests(
             }
     with np.errstate(invalid="ignore"):
         d = out["resid_d"]
-        out["call"] = (
-            tested
-            & (out["resid_q"] <= fdr_q)
-            & (np.abs(np.expm1(d)) >= min_change)
-        )
+        out["call"] = tested & (out["resid_q"] <= fdr_q) & (np.abs(np.expm1(d)) >= min_change)
         counts["call"] = {
             "up": int(np.count_nonzero(out["call"] & (d > 0))),
             "down": int(np.count_nonzero(out["call"] & (d < 0))),

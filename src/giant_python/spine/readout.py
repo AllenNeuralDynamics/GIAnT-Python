@@ -4,7 +4,7 @@ For window weights ``h`` (a source's mean footprint) restricted to the
 pixels valid in every trial and normalized to sum 1, and a trial's image
 ``x``::
 
-    F = (h . x) / (h . h)
+    F = (h.x) / (h.h)
 
 as GIAnT-MATLAB's ``spineTrends.m``. Restricting ``h`` to pixels valid in
 all trials keeps the window identical across trials, so a pixel that drops
@@ -47,9 +47,7 @@ def common_valid(stacks, trials=None) -> np.ndarray:
     stacks = [np.asarray(s) for s in stacks]
     if trials is None:
         first = stacks[0]
-        trials = np.flatnonzero(
-            np.isfinite(first.reshape(first.shape[0], -1)).any(axis=1)
-        )
+        trials = np.flatnonzero(np.isfinite(first.reshape(first.shape[0], -1)).any(axis=1))
     trials = np.asarray(trials, dtype=np.int64)
     if trials.size == 0:
         return np.zeros(stacks[0].shape[1:], bool)

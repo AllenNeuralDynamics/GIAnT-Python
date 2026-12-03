@@ -34,8 +34,7 @@ def _scene(shape=(60, 80), n_blobs=25, seed=0):
         im = np.full(shape, 0.2)
         for (r0, c0), a in zip(centres, amps):
             im += a * np.exp(
-                -((rr - r0 - shift[0]) ** 2 + (cc - c0 - shift[1]) ** 2)
-                / (2 * 2.0**2)
+                -((rr - r0 - shift[0]) ** 2 + (cc - c0 - shift[1]) ** 2) / (2 * 2.0**2)
             )
         return im
 
@@ -59,9 +58,7 @@ def test_interp2_linear_is_matlabs() -> None:
     A point on a grid row or column ignores the next one (so a NaN there does
     not spread), fractional points next to a NaN are NaN, outside is NaN.
     """
-    v = np.array(
-        [[1, 2, 3], [4, NAN, 6], [7, 8, 9], [10, 11, 12]], dtype=float
-    )
+    v = np.array([[1, 2, 3], [4, NAN, 6], [7, 8, 9], [10, 11, 12]], dtype=float)
     rr, cc = np.mgrid[:4, :3].astype(float)
     np.testing.assert_array_equal(interp2_linear(v, rr, cc), v)
     np.testing.assert_array_equal(
@@ -182,9 +179,7 @@ def test_dftregistration_clipped_odd_sizes_as_matlab() -> None:
         ref = rng.normal(size=shape)
         for moved_by, expect in cases.items():
             moved = np.roll(ref, moved_by, axis=(0, 1))
-            out = dftregistration_clipped(
-                np.fft.fft2(ref), np.fft.fft2(moved), 80
-            )
+            out = dftregistration_clipped(np.fft.fft2(ref), np.fft.fft2(moved), 80)
             assert out[2:] == expect, (shape, moved_by)
 
 
@@ -212,9 +207,7 @@ def test_consensus_template_of_shifted_copies() -> None:
     # the reference is one of the copies: the template shows the scene
     # moved by that copy's shift (the parabola fit of a whole shift is off
     # by a few thousandths of a pixel)
-    best = min(
-        np.nanmax(np.abs(template[5:-5, 5:-5] - render(s))) for s in shifts
-    )
+    best = min(np.nanmax(np.abs(template[5:-5, 5:-5] - render(s))) for s in shifts)
     assert best < 5e-3
     alone = make_consensus_template(stack[:1], 3)
     np.testing.assert_array_equal(alone[3:-3, 3:-3], stack[0])
@@ -296,9 +289,7 @@ def test_align_trials_recovers_shifts() -> None:
     without an activity image, are left out.
     """
     render = _scene((70, 90), 30, seed=5)
-    true = np.array(
-        [[0.0, 0.0], [1.3, -0.6], [-2.2, 1.9], [0.4, 3.1], [0, 0], [0, 0]]
-    )
+    true = np.array([[0.0, 0.0], [1.3, -0.6], [-2.2, 1.9], [0.4, 3.1], [0, 0], [0, 0]])
     m = np.stack([render(s) for s in true])
     m[:, :, :4] = NAN
     act = np.ones(m.shape)
@@ -326,18 +317,14 @@ def test_mask_to_consensus() -> None:
     """
     mask = np.zeros((6, 8), bool)
     mask[2, 3] = mask[5, 7] = True
-    warp = TrialWarp.from_shifts(
-        [[1.4, -2.5], [NAN, NAN], [0.0, 0.0], [-0.5, 0.5]]
-    )
+    warp = TrialWarp.from_shifts([[1.4, -2.5], [NAN, NAN], [0.0, 0.0], [-0.5, 0.5]])
     out = mask_to_consensus(mask, warp, 0, (6, 8))
     # consensus (r, c) is trial (r + 1.4, c - 2.5): the mask moves by
     # round(-1.4) = -1 rows and round(2.5) = 3 columns
     assert out.sum() == 1 and out[1, 6]
     half = mask_to_consensus(mask, warp, 3, (6, 8))
     assert half.sum() == 1 and half[3, 2]  # +1 row, -1 column
-    np.testing.assert_array_equal(
-        mask_to_consensus(mask, warp, 2, (6, 8)), mask
-    )
+    np.testing.assert_array_equal(mask_to_consensus(mask, warp, 2, (6, 8)), mask)
     for trial in (None, 1):
         padded = mask_to_consensus(mask, warp, trial, (7, 7))
         assert padded.shape == (7, 7) and padded.sum() == 1 and padded[2, 3]

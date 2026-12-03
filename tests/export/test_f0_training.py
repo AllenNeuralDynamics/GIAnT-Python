@@ -194,9 +194,7 @@ def test_repeated_selectors_export_once(tmp_path) -> None:
     Two workers never write the same file.
     """
     syn = write_session(tmp_path / "syn", "rigid", n80=200)
-    s = _export(
-        syn, tmp_path / "out", paths=(1, 1), trials=(2, 2, 1), workers=2
-    )
+    s = _export(syn, tmp_path / "out", paths=(1, 1), trials=(2, 2, 1), workers=2)
     assert [(q["path"], q["trial"]) for q in s["trials"]] == [(1, 1), (1, 2)]
     assert all("error" not in q for q in s["trials"])
 
@@ -221,19 +219,17 @@ def test_selectors_outside_the_run_are_refused(tmp_path, kw) -> None:
     assert not (tmp_path / "out" / "Path1").exists()
     flag, values = next(iter(kw.items()))
     with pytest.raises(SystemExit) as e:
-        main(
-            [
-                "export-f0",
-                str(syn["run"]),
-                str(tmp_path / "o2"),
-                "--table",
-                str(syn["run"] / "trial_table.h5"),
-                "--moco-dir",
-                str(syn["moco"]),
-                f"--{flag}",
-                *[str(v) for v in values],
-            ]
-        )
+        main([
+            "export-f0",
+            str(syn["run"]),
+            str(tmp_path / "o2"),
+            "--table",
+            str(syn["run"] / "trial_table.h5"),
+            "--moco-dir",
+            str(syn["moco"]),
+            f"--{flag}",
+            *[str(v) for v in values],
+        ])
     assert e.value.code == 2
 
 
@@ -275,18 +271,16 @@ def test_invalid_options_keep_earlier_files(exported, kw, cli) -> None:
     if cli is None:  # argparse's choices refuse these
         return
     with pytest.raises(SystemExit) as e:
-        main(
-            [
-                "export-f0",
-                str(syn["run"]),
-                str(out),
-                "--table",
-                str(syn["run"] / "trial_table.h5"),
-                "--moco-dir",
-                str(syn["moco"]),
-                *cli,
-            ]
-        )
+        main([
+            "export-f0",
+            str(syn["run"]),
+            str(out),
+            "--table",
+            str(syn["run"] / "trial_table.h5"),
+            "--moco-dir",
+            str(syn["moco"]),
+            *cli,
+        ])
     assert e.value.code == 2
     assert [f.stat().st_mtime_ns for f in files] == stamps
 
@@ -307,23 +301,21 @@ def test_cli(tmp_path) -> None:
     """Giant export-f0 writes the trials and returns 0."""
     syn = write_session(tmp_path / "syn", "rigid", n80=200)
     out = tmp_path / "out"
-    rc = main(
-        [
-            "export-f0",
-            str(syn["run"]),
-            str(out),
-            "--table",
-            str(syn["run"] / "trial_table.h5"),
-            "--moco-dir",
-            str(syn["moco"]),
-            "--kernel",
-            "matched",
-            "--interp",
-            "cubic",
-            "--label",
-            "syn",
-        ]
-    )
+    rc = main([
+        "export-f0",
+        str(syn["run"]),
+        str(out),
+        "--table",
+        str(syn["run"] / "trial_table.h5"),
+        "--moco-dir",
+        str(syn["moco"]),
+        "--kernel",
+        "matched",
+        "--interp",
+        "cubic",
+        "--label",
+        "syn",
+    ])
     assert rc == 0
     with h5py.File(out / "Path1" / "trial_001.h5", "r") as f:
         assert f.attrs["label"] == "syn" and f.attrs["kernel"] == "matched"
@@ -396,9 +388,7 @@ def test_written_channels_and_mean_image(tmp_path) -> None:
         m, mi = f["movie"][()], f["mean_image"][()]
         valid = f["mask/valid"][()].astype(bool)
         assert m.shape[0] == 1 and mi.shape[0] == 1
-        np.testing.assert_allclose(
-            mi[0][valid], np.nanmean(m[0], 0)[valid], rtol=1e-4
-        )
+        np.testing.assert_allclose(mi[0][valid], np.nanmean(m[0], 0)[valid], rtol=1e-4)
         assert int(f.attrs["activityChannel"]) == 1
     s = _export(syn, tmp_path / "c21", channels=(2, 1))
     with h5py.File(s["trials"][0]["file"], "r") as f:
@@ -463,19 +453,17 @@ def test_channels_outside_the_movie_are_refused(tmp_path, channels) -> None:
     with pytest.raises(ValueError, match="channels"):
         _export(syn, tmp_path / "out", channels=channels)
     with pytest.raises(SystemExit) as e:  # the CLI reports it as a usage error
-        main(
-            [
-                "export-f0",
-                str(syn["run"]),
-                str(tmp_path / "o2"),
-                "--table",
-                str(syn["run"] / "trial_table.h5"),
-                "--moco-dir",
-                str(syn["moco"]),
-                "--channels",
-                *[str(c) for c in channels],
-            ]
-        )
+        main([
+            "export-f0",
+            str(syn["run"]),
+            str(tmp_path / "o2"),
+            "--table",
+            str(syn["run"] / "trial_table.h5"),
+            "--moco-dir",
+            str(syn["moco"]),
+            "--channels",
+            *[str(c) for c in channels],
+        ])
     assert e.value.code == 2
 
 
@@ -529,9 +517,7 @@ def test_temporal_mask_rule() -> None:
     den[200:210, 0] = 10.0  # above 2 x 1 for 10 frames
     den[300:310, 1] = 1.5  # below the threshold
     rule = MaskRule(k=2, margin_px=0, widen_tau=1, share_frames=6)
-    tm = temporal_mask(
-        den, np.ones(2), lines200, np.zeros(n200, bool), ds, rule, 30
-    )
+    tm = temporal_mask(den, np.ones(2), lines200, np.zeros(n200, bool), ds, rule, 30)
     assert not tm[1].any()
     f = np.flatnonzero(tm[0])
     first = int(np.argmin(np.abs(ds - 200 * 54))) - 6
@@ -562,9 +548,7 @@ def test_mask_widening_uses_the_activity_channel_decay() -> None:
             return default if v is None or v == "" else v
 
     p = SimpleNamespace(
-        sources=SimpleNamespace(
-            n=0, rejected_rc=np.zeros((0, 2)), unused_seeds=None
-        )
+        sources=SimpleNamespace(n=0, rejected_rc=np.zeros((0, 2)), unused_seeds=None)
     )
     # tau_full overrides tau_s (6 frames, not 0.024 s x 200 Hz = 4.8)
     both = {
@@ -599,9 +583,7 @@ def test_activity_mask_written(tmp_path) -> None:
     syn = write_session(tmp_path / "syn", "rigid", n80=300)
     _noisy_traces(syn)
     _plan_file(syn)
-    rule = MaskRule(
-        k=2, margin_px=1, widen_tau=1, share_frames=6, spots="none"
-    )
+    rule = MaskRule(k=2, margin_px=1, widen_tau=1, share_frames=6, spots="none")
     s = _export(syn, tmp_path / "m", interp="cubic", activity_mask=rule)
     s2 = _export(
         syn,
@@ -675,9 +657,7 @@ def test_event_statistics(tmp_path) -> None:
     for src in p["sources"]:
         assert src["noise"] == pytest.approx(2.0, rel=0.15)
         assert src["events"] == starts.size
-        assert src["ratePerMin"] == pytest.approx(
-            starts.size / p["keptMinutes"]
-        )
+        assert src["ratePerMin"] == pytest.approx(starts.size / p["keptMinutes"])
         assert src["sizeRaw"]["q50"] == pytest.approx(40.0)
         assert src["sizeDff"]["q50"] == pytest.approx(40.0 / 50)
         assert src["ratesPerMin"]["3"] == pytest.approx(src["ratePerMin"])
@@ -703,23 +683,21 @@ def test_cli_mask_and_event_stats(tmp_path) -> None:
     syn = write_session(tmp_path / "syn", "rigid", n80=300)
     _noisy_traces(syn)
     out = tmp_path / "out"
-    rc = main(
-        [
-            "export-f0",
-            str(syn["run"]),
-            str(out),
-            "--table",
-            str(syn["run"] / "trial_table.h5"),
-            "--moco-dir",
-            str(syn["moco"]),
-            "--activity-mask",
-            "--mask-k",
-            "3",
-            "--mask-spots",
-            "none",
-            "--event-stats",
-        ]
-    )
+    rc = main([
+        "export-f0",
+        str(syn["run"]),
+        str(out),
+        "--table",
+        str(syn["run"] / "trial_table.h5"),
+        "--moco-dir",
+        str(syn["moco"]),
+        "--activity-mask",
+        "--mask-k",
+        "3",
+        "--mask-spots",
+        "none",
+        "--event-stats",
+    ])
     assert rc == 0
     with h5py.File(out / "Path1" / "trial_001.h5", "r") as f:
         assert "mask/activity" in f and f.attrs["activityMaskK"] == 3.0
@@ -784,9 +762,7 @@ def test_event_statistics_per_trial_and_observed_time(tmp_path) -> None:
     s0, s1 = p["paths"][0]["sources"][:2]
     assert s0["events"] == 3  # 2 in trial 1, 1 at the start of trial 2
     assert s1["events"] == 2  # trial 2 has no trace for it
-    assert s1["observedMinutes"] == pytest.approx(
-        s0["observedMinutes"] * n1 / (n1 + n2), rel=0.02
-    )
+    assert s1["observedMinutes"] == pytest.approx(s0["observedMinutes"] * n1 / (n1 + n2), rel=0.02)
     assert s1["ratePerMin"] == pytest.approx(2 / s1["observedMinutes"])
 
 
@@ -826,9 +802,7 @@ def test_mask_fractions_count_finite_samples(tmp_path) -> None:
             np.random.default_rng(1).random(a[::5].shape) < 0.5, np.nan, a[::5]
         )  # 10% of the samples missing: every pixel stays valid
         f[key][...] = a
-    s = _export(
-        syn, tmp_path / "out", trials=(1,), activity_mask=MaskRule(k=2)
-    )
+    s = _export(syn, tmp_path / "out", trials=(1,), activity_mask=MaskRule(k=2))
     q = s["trials"][0]
     with h5py.File(q["file"], "r") as f:
         am = f["mask/activity"][()].astype(bool)

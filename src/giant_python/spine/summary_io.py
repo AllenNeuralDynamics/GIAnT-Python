@@ -131,9 +131,7 @@ class TrialMap:
             return np.isfinite(d).any(axis=1)
         return np.isfinite(self.affine).all(axis=(1, 2))
 
-    def grid_coords(
-        self, trial: int, shape: tuple[int, int]
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def grid_coords(self, trial: int, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
         """Positions in the trial's registered image of every consensus pixel.
 
         One per pixel of the ``(rows, cols)`` consensus grid (zero-based).
@@ -145,8 +143,7 @@ class TrialMap:
             d = self.displacement[trial].astype(np.float64)
             if d.shape[1:] != tuple(shape):
                 raise ValueError(
-                    f"displacement field {d.shape[1:]} does not match the "
-                    f"frame {tuple(shape)}"
+                    f"displacement field {d.shape[1:]} does not match the frame {tuple(shape)}"
                 )
             return rr + d[0], cc + d[1]
         a = self.affine[trial]
@@ -178,9 +175,7 @@ class RunSummary:
         with h5py.File(self.experiment_path, "r") as f:
             self._row_major = _row_major(f)
             self.paths = sorted(
-                int(k[4:])
-                for k in f.keys()
-                if k.startswith("Path") and k[4:].isdigit()
+                int(k[4:]) for k in f.keys() if k.startswith("Path") and k[4:].isdigit()
             )
 
     def _exp(self) -> h5py.File:
@@ -365,9 +360,7 @@ class RunSummary:
                 n_src = ds.shape[0] if self._row_major else ds.shape[-1]
                 # one trial at a time: a session's traces can take GBs
                 out[name] = _per_trial(
-                    lambda a, b: read_array(
-                        ds, self._row_major, (slice(None), ch, slice(a, b))
-                    ),
+                    lambda a, b: read_array(ds, self._row_major, (slice(None), ch, slice(a, b))),
                     edges,
                     n_src,
                     name == "mean_dF",

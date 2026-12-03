@@ -63,9 +63,7 @@ def test_load_registered_trial(tmp_path, layout) -> None:
         f["alignHz"] = np.array([[80.0]])
         f["recNegErr"] = rne[None, :]
         f["slap2/varFacDS"] = vf  # MATLAB rows x cols x frames, reversed
-    tr = load_registered_trial(
-        tmp_path, f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.tif", 2
-    )
+    tr = load_registered_trial(tmp_path, f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.tif", 2)
     assert tr.movie.shape == (n, rows, cols) and tr.align_hz == 80.0
     keep = ~tr.discard
     assert tr.discard[200] and keep.sum() > n - 8
@@ -92,9 +90,7 @@ def test_load_registration_movie(tmp_path, save_tif) -> None:
     act[3, 2, 4] = np.nan
     other = np.full((n, rows, cols), 100, np.float32)
     stem = "E1T1DMD1"
-    name = f"{stem}_REGISTERED_DOWNSAMPLED-80Hz" + (
-        ".tif" if save_tif else ".h5"
-    )
+    name = f"{stem}_REGISTERED_DOWNSAMPLED-80Hz" + (".tif" if save_tif else ".h5")
     movie = MovieWriter(tmp_path / name, (rows, cols), 2 * n, save_tif)
     for a, o in zip(act, other):
         movie.write(a)
@@ -120,9 +116,7 @@ def test_localize_trial_retries_numerical_failures(monkeypatch) -> None:
     )
 
     movie = np.ones((20, 6, 7), np.float32)
-    fake = trial_mod.RegisteredTrial(
-        movie, None, np.ones((6, 7, 1)), np.zeros(20, bool), 80.0
-    )
+    fake = trial_mod.RegisteredTrial(movie, None, np.ones((6, 7, 1)), np.zeros(20, bool), 80.0)
     monkeypatch.setattr(trial_mod, "load_registered_trial", lambda *a: fake)
     seen = []
 
@@ -176,9 +170,7 @@ def test_page_count_not_a_multiple_of_channels(tmp_path) -> None:
         f["alignHz"] = np.array([[80.0]])
         f["recNegErr"] = np.full((1, n), -0.5)
     with pytest.warns(UserWarning, match="not a multiple"):
-        tr = load_registered_trial(
-            tmp_path, f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.tif", 2
-        )
+        tr = load_registered_trial(tmp_path, f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.tif", 2)
     assert tr.movie.shape == (n, rows, cols)
 
 
@@ -240,9 +232,7 @@ def test_load_registered_trial_half_images(tmp_path) -> None:
     np.testing.assert_allclose(tr.half_ims.mean(axis=0), tr.mean_im, rtol=1e-6)
     stack = data.transpose(0, 2, 1).reshape(n, 2, rows, cols)
     first = np.r_[0:40, 80:100]
-    np.testing.assert_allclose(
-        tr.half_ims[0, :, :, 1], stack[first, 1].mean(axis=0), rtol=1e-6
-    )
+    np.testing.assert_allclose(tr.half_ims[0, :, :, 1], stack[first, 1].mean(axis=0), rtol=1e-6)
 
 
 def test_channel_means_equal_the_joint_nanmean() -> None:

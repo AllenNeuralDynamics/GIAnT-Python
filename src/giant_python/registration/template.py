@@ -101,14 +101,10 @@ def consensus(
         if idx.size == 0:
             return ConsensusResult(corr, mot, -1, idx)
         sel = torch.as_tensor(idx, device=frames.device)
-        sub = consensus(
-            frames[sel], freshness[sel], images[sel], rows, cols, search, dtype
-        )
+        sub = consensus(frames[sel], freshness[sel], images[sel], rows, cols, search, dtype)
         corr[np.ix_(idx, idx)] = sub.correlation
         mot[:, idx[:, None], idx[None, :]] = sub.motion
-        return ConsensusResult(
-            corr, mot, int(idx[sub.reference]), idx[sub.members]
-        )
+        return ConsensusResult(corr, mot, int(idx[sub.reference]), idx[sub.members])
     corr = np.ones((n, n))
     mot = np.zeros((2, n, n))
     weights = torch.where(torch.isnan(frames), 0.0, freshness)
@@ -165,9 +161,7 @@ class TemplateState:
     def add(self, image: torch.Tensor) -> None:
         """Add one registered frame (NaN pixels are skipped)."""
         sel = ~torch.isnan(image)
-        self.total = self.total + torch.where(sel, image, 0.0).to(
-            self.total.dtype
-        )
+        self.total = self.total + torch.where(sel, image, 0.0).to(self.total.dtype)
         self.count = self.count + sel
         self.template = self._template()
 

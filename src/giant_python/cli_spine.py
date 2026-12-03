@@ -21,12 +21,8 @@ SPINE_COMMANDS = ("spine",)
 
 def _add_common(p: argparse.ArgumentParser) -> None:
     """Options shared by the spine commands."""
-    p.add_argument(
-        "run_dir", help="Folder with experiment_summary.h5 (a SILo run)."
-    )
-    p.add_argument(
-        "--table", required=True, help="The session's trial_table.h5."
-    )
+    p.add_argument("run_dir", help="Folder with experiment_summary.h5 (a SILo run).")
+    p.add_argument("--table", required=True, help="The session's trial_table.h5.")
     p.add_argument(
         "--baseline-dir",
         default=None,
@@ -59,8 +55,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
         "--align-hz",
         type=float,
         default=None,
-        help="Frame rate of the registered movies (default: the run's "
-        "alignHz, else 80).",
+        help="Frame rate of the registered movies (default: the run's alignHz, else 80).",
     )
     p.add_argument(
         "--motion-thresh",
@@ -95,9 +90,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
 
 def add_spine_commands(subparsers) -> None:
     """Add ``giant spine`` and its subcommands."""
-    spine = subparsers.add_parser(
-        "spine", help="Spine-size readout from a SILo run."
-    )
+    spine = subparsers.add_parser("spine", help="Spine-size readout from a SILo run.")
     sub = spine.add_subparsers(dest="spine_command")
     readout = sub.add_parser(
         "readout",
@@ -210,16 +203,10 @@ def run_spine_command(args: argparse.Namespace) -> int:
 
         return export_html_from_args(args)
     if args.spine_command not in ("readout", "images"):
-        raise ValueError(
-            "give a spine subcommand: readout, images, view or export-html"
-        )
+        raise ValueError("give a spine subcommand: readout, images, view or export-html")
     if args.spine_command == "images" and args.baseline_dir is None:
         raise ValueError("giant spine images needs --baseline-dir")
-    paths = (
-        [int(x) for x in args.paths.split(",") if x.strip()]
-        if args.paths
-        else None
-    )
+    paths = [int(x) for x in args.paths.split(",") if x.strip()] if args.paths else None
 
     def say(msg: str) -> None:
         """Print a progress line to stderr."""

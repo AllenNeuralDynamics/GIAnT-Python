@@ -223,14 +223,10 @@ class SolverParams:
         """Reject values the solver cannot run with."""
         for name in ("debias_variance", "footprint_variance"):
             if getattr(self, name) not in ("fixed", "model"):
-                raise ValueError(
-                    f"{name} must be 'fixed' or 'model', not "
-                    f"{getattr(self, name)!r}"
-                )
+                raise ValueError(f"{name} must be 'fixed' or 'model', not {getattr(self, name)!r}")
         if self.baseline_mode not in BASELINE_MODES:
             raise ValueError(
-                f"baseline_mode must be one of {BASELINE_MODES}, not "
-                f"{self.baseline_mode!r}"
+                f"baseline_mode must be one of {BASELINE_MODES}, not {self.baseline_mode!r}"
             )
         if not 0 < self.outside_footprint < 1:
             raise ValueError("outside_footprint must lie in (0, 1)")
@@ -238,9 +234,7 @@ class SolverParams:
         if isinstance(vk, bool) or not isinstance(vk, (int, np.integer)):
             raise ValueError(f"valid_kernel must be an integer, not {vk!r}")
         if vk < 1 or vk % 2 == 0:
-            raise ValueError(
-                f"valid_kernel must be odd and positive, not {vk}"
-            )
+            raise ValueError(f"valid_kernel must be odd and positive, not {vk}")
         if self.nmf_iter < 1:
             raise ValueError(f"nmf_iter must be >= 1, not {self.nmf_iter}")
         _check_numbers(self)
@@ -304,9 +298,7 @@ class SolverParams:
         """
         r = int(self.sel_radius)
         size = 4 * r + 1
-        ring = np.maximum(
-            0, _impulse_response(r, size) - _impulse_response(r / 2, size)
-        )
+        ring = np.maximum(0, _impulse_response(r, size) - _impulse_response(r / 2, size))
         mask = np.zeros((size, size))
         c = math.ceil(size / 2) - 1
         mask[:, c + 1 :] = 1
@@ -370,20 +362,14 @@ class Subproblem:
         n_px = int(self.sel.sum())
         if self.y.shape[1] != n_px or self.finv.shape != self.y.shape[1:]:
             raise ValueError(
-                f"sel has {n_px} pixels; y is {self.y.shape} and finv "
-                f"{self.finv.shape}"
+                f"sel has {n_px} pixels; y is {self.y.shape} and finv {self.finv.shape}"
             )
         for name in ("pixels", "sources"):
             index = getattr(self, name)
             if index is not None and np.asarray(index).min(initial=0) < 0:
                 raise ValueError(f"{name} holds a negative index")
         r, c = self.sources_rc[:, 0], self.sources_rc[:, 1]
-        inside = (
-            (r >= 0)
-            & (r < self.sel.shape[0])
-            & (c >= 0)
-            & (c < self.sel.shape[1])
-        )
+        inside = (r >= 0) & (r < self.sel.shape[0]) & (c >= 0) & (c < self.sel.shape[1])
         if not inside.all():
             raise ValueError("sources_rc lies outside the crop")
         if np.unique(self.sources_rc, axis=0).shape[0] != len(r):
@@ -444,20 +430,13 @@ def conv_operator(sel: np.ndarray, filt: np.ndarray) -> sparse.csr_matrix:
     fv = filt[fr, fc]
     src_r = rows[:, None] + (filt.shape[0] // 2 - fr)[None, :]
     src_c = cols[:, None] + (filt.shape[1] // 2 - fc)[None, :]
-    inside = (
-        (src_r >= 0)
-        & (src_r < sel.shape[0])
-        & (src_c >= 0)
-        & (src_c < sel.shape[1])
-    )
+    inside = (src_r >= 0) & (src_r < sel.shape[0]) & (src_c >= 0) & (src_c < sel.shape[1])
     src = np.full(src_r.shape, -1, dtype=np.int64)
     src[inside] = order[src_r[inside], src_c[inside]]
     use = src >= 0
     dst = np.broadcast_to(np.arange(n)[:, None], src.shape)
     wts = np.broadcast_to(fv[None, :], src.shape)
-    return sparse.csr_matrix(
-        (wts[use], (dst[use], src[use])), shape=(n, n), dtype=np.float64
-    )
+    return sparse.csr_matrix((wts[use], (dst[use], src[use])), shape=(n, n), dtype=np.float64)
 
 
 def initial_footprints(
@@ -529,8 +508,7 @@ def _mat_valid_kernel(g: h5py.Group, default: int) -> int:
     ones = k == 1  # not astype(bool): 2, -1 or NaN are not ones
     if k.ndim != 2 or k.shape[0] != k.shape[1] or not ones.all():
         raise ValueError(
-            f"validKernel must be a square of ones; it is {k.shape} with "
-            f"{int(ones.sum())} ones"
+            f"validKernel must be a square of ones; it is {k.shape} with {int(ones.sum())} ones"
         )
     return int(k.shape[0])
 
@@ -565,9 +543,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         nmf_iter=int(num("nmfIter", d.nmf_iter)),
         photon_scale=num("photonScale", None),
         debias_variance=_mat_str(g, "debiasVariance", "fixed").lower(),
-        footprint_variance=_mat_str(
-            g, "footprintVariance", d.footprint_variance
-        ).lower(),
+        footprint_variance=_mat_str(g, "footprintVariance", d.footprint_variance).lower(),
         baseline_knot_factor=num("baselineKnotFactor", 0.5),
         baseline_penalty=num("baselinePenalty", 30.0),
         tau_full=num("tau_full", None),
@@ -587,9 +563,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         if name == "Bfilter":
             saved = saved.transpose(2, 0, 1)
         saved = saved.reshape(ours.shape) if saved.size == ours.size else saved
-        if saved.shape != ours.shape or not np.allclose(
-            saved, ours, rtol=1e-9, atol=1e-12
-        ):
+        if saved.shape != ours.shape or not np.allclose(saved, ours, rtol=1e-9, atol=1e-12):
             warnings.warn(
                 f"saved params.{name} differs from the one derived from "
                 "the scalar parameters; the derived one is used",
@@ -615,9 +589,7 @@ def _trial_pixel_index(trial_file: Path, row0, col0, sel) -> np.ndarray:
     return index[r + row0, c + col0]
 
 
-def load_matlab_subproblem(
-    path, dtype=np.float64
-) -> tuple[Subproblem, SolverParams]:
+def load_matlab_subproblem(path, dtype=np.float64) -> tuple[Subproblem, SolverParams]:
     """One of MATLAB's saved subproblems (``sub_###.mat``) and its params.
 
     ``extractTrial`` saves them with ``params.saveSubproblemsDir`` set:

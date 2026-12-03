@@ -115,13 +115,11 @@ def solve_hash(params: SiloParams, options, container_hash: str, span) -> str:
 
     How, which container, which subproblems.
     """
-    return stage_hash(
-        {
-            **_solve_record(params, options),
-            "container": container_hash,
-            "span": [int(span[0]), int(span[1])],
-        }
-    )
+    return stage_hash({
+        **_solve_record(params, options),
+        "container": container_hash,
+        "span": [int(span[0]), int(span[1])],
+    })
 
 
 def with_f0_frames(subs: list, discard, params: SiloParams) -> list:
@@ -165,10 +163,7 @@ def solve_subproblem_list(subs, params, options, pool=None) -> list:
         [-s.n_pixels * s.n_frames * (s.n_sources + 1) for s in subs],
         kind="stable",
     )
-    futures = {
-        int(i): pool.submit(_solve_one, subs[i], params, options)
-        for i in order
-    }
+    futures = {int(i): pool.submit(_solve_one, subs[i], params, options) for i in order}
     return [futures[i].result() for i in range(len(subs))]
 
 
@@ -206,9 +201,7 @@ def results_attrs(
     extra = {}
     if cparams.get("baseline") and params.baseline_mode != "fit":
         # only a baseline the solver used ('fit' ignores the container's)
-        extra["network_baseline"] = json.dumps(
-            cparams["baseline"], sort_keys=True
-        )
+        extra["network_baseline"] = json.dumps(cparams["baseline"], sort_keys=True)
     return {
         "settings_hash": h,
         "solve_settings": solve_settings(params, options),
@@ -323,9 +316,7 @@ def solve_container(
     if extracted and span[1] > span[0]:
         c = read_container(container_path, data=True)
         idx = list(range(*span))
-        subs = with_f0_frames(
-            [c.subproblem(k, sp) for k in idx], c.discard, params
-        )
+        subs = with_f0_frames([c.subproblem(k, sp) for k in idx], c.discard, params)
     results = solve_subproblem_list(subs, sp, options, pool)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     write_results(
@@ -454,23 +445,17 @@ def dispatch(
                 items[-1]["work"] += w
                 continue
             span = [0, n_sub] if k is None else [k, k + 1]
-            items.append(
-                {
-                    "container": f.name,
-                    "container_hash": h,
-                    "span": span,
-                    "work": w,
-                }
-            )
+            items.append({
+                "container": f.name,
+                "container_hash": h,
+                "span": span,
+                "work": w,
+            })
         for it in items:
             whole = it["span"] == [0, _n_sub(entries, it["container"])]
             it["results"] = (
                 Path(it["container"]).stem
-                + (
-                    ""
-                    if whole
-                    else "_s%04d-%04d" % (it["span"][0], it["span"][1] - 1)
-                )
+                + ("" if whole else "_s%04d-%04d" % (it["span"][0], it["span"][1] - 1))
                 + ".h5"
             )
         work = sum(it["work"] for it in items)
@@ -509,9 +494,7 @@ def read_job(path) -> dict:
     if job.get("format") != JOB_FORMAT:
         raise ValueError(f"{path} is not a SILo job file")
     if int(job.get("format_version", 0)) > JOB_VERSION:
-        raise ValueError(
-            f"{path}: job format {job['format_version']} is newer"
-        )
+        raise ValueError(f"{path}: job format {job['format_version']} is newer")
     return job
 
 
@@ -561,8 +544,7 @@ def solve_job(
             h = attr(f, "settings_hash")
             if h != it["container_hash"]:
                 raise ValueError(
-                    f"{f} is not the container the job was made for "
-                    "(settings hash differs)"
+                    f"{f} is not the container the job was made for (settings hash differs)"
                 )
             done[it["results"]] = solve_container(
                 f,

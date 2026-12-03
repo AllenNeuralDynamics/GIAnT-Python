@@ -29,18 +29,11 @@ def neuron(rng: np.random.Generator, size=SIZE):
         length = 150 + 100 * rng.random()
         along = np.array([np.sin(ang), np.cos(ang)])
         across = np.array([np.cos(ang), -np.sin(ang)])
-        wiggle = 8 * np.sin(
-            2 * np.pi * (t * (1 + rng.random()) + rng.random())
-        )
+        wiggle = 8 * np.sin(2 * np.pi * (t * (1 + rng.random()) + rng.random()))
         path = p0 + t * length * along + wiggle * across
         for q in range(0, path.shape[0], 20):
-            truth += 30 * np.exp(
-                -((rr - path[q, 0]) ** 2 + (cc - path[q, 1]) ** 2)
-                / (2 * 1.5**2)
-            )
-            sp = path[q] + (3 + 2 * rng.random()) * across * np.sign(
-                rng.standard_normal()
-            )
+            truth += 30 * np.exp(-((rr - path[q, 0]) ** 2 + (cc - path[q, 1]) ** 2) / (2 * 1.5**2))
+            sp = path[q] + (3 + 2 * rng.random()) * across * np.sign(rng.standard_normal())
             truth += (40 + 80 * rng.random()) * np.exp(
                 -((rr - sp[0]) ** 2 + (cc - sp[1]) ** 2) / (2 * 1.1**2)
             )
@@ -99,9 +92,7 @@ def trials(
         img = interp2_cubic(filled, y_r, y_c)
         img = np.where(np.isnan(img), 5.0, img).reshape(h, w)
         for half in range(2):
-            x = img + 0.2 * np.sqrt(np.maximum(img, 0)) * rng.standard_normal(
-                (h, w)
-            )
+            x = img + 0.2 * np.sqrt(np.maximum(img, 0)) * rng.standard_normal((h, w))
             x[~scan] = np.nan  # the scan mask is fixed in the trial's frame
             mh[t, half] = x
         m[t] = mh[t].mean(axis=0)
@@ -138,8 +129,6 @@ def field_error(coords, u, a0, truth, scan):
 
     def wrms(e):
         """Structure-weighted RMS over trials and pixels."""
-        return np.sqrt(
-            np.sum((e**2).sum(axis=2).mean(axis=0) * wgt) / wgt.sum()
-        )
+        return np.sqrt(np.sum((e**2).sum(axis=2).mean(axis=0) * wgt) / wgt.sum())
 
     return wrms(rel(est) - rel(tru)), wrms(rel(rig) - rel(tru))

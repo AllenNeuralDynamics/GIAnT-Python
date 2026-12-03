@@ -131,9 +131,7 @@ class StatsWorker:
         if not self.failed:
             regs = list(regs)
             tensors = [t for t in regs + [var_factor] if t.is_cuda]
-            self._submit(
-                self._call, tensors, "add", k, regs, var_factor, motion
-            )
+            self._submit(self._call, tensors, "add", k, regs, var_factor, motion)
 
     def finish(self) -> Future:
         """Queue the maps after the last frame.

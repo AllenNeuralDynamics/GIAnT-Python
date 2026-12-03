@@ -142,9 +142,7 @@ class TimeKernel:
         if self.decay is not None:
             y = _geometric_sum(x, self.decay, self.lag + 1, True)
             return self.gain * y
-        y = tnf.conv1d(
-            tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_fwd), self.fwd
-        )
+        y = tnf.conv1d(tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_fwd), self.fwd)
         return y.reshape(x.shape)
 
     def conv_adj(self, x: torch.Tensor) -> torch.Tensor:
@@ -152,9 +150,7 @@ class TimeKernel:
         if self.decay is not None:
             y = _geometric_sum(x, self.decay, self.lag + 1, False)
             return self.gain * y
-        y = tnf.conv1d(
-            tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_adj), self.adj
-        )
+        y = tnf.conv1d(tnf.pad(x.reshape(-1, 1, x.shape[-1]), self.pad_adj), self.adj)
         return y.reshape(x.shape)
 
 
@@ -242,9 +238,7 @@ class ActivityProblem:
     def value_grad(self, s: torch.Tensor):
         """Loss and gradient at S; keeps the curvature for the products."""
         fixed_q = self.s0 is not None and self.q is not None
-        f, g, c = variance_loss(
-            self.z, self.model(s), self.w, self.s0, 1 if fixed_q else 2
-        )
+        f, g, c = variance_loss(self.z, self.model(s), self.w, self.s0, 1 if fixed_q else 2)
         if not fixed_q:
             # curvature summed over pixels: source pairs x frames
             self.q = self.hht @ c
@@ -305,9 +299,7 @@ class ActivityProblem:
         lag = self.kernel.lag
         idx = torch.arange(n_t, device=free.device).expand(free.shape)
         last = torch.where(free, idx, -1).cummax(-1).values
-        prv = torch.cat(
-            [torch.full_like(last[..., :1], -1), last[..., :-1]], -1
-        )
+        prv = torch.cat([torch.full_like(last[..., :1], -1), last[..., :-1]], -1)
         nxt = torch.where(free, idx, n_t).flip(-1).cummin(-1).values.flip(-1)
         nxt = torch.cat([nxt[..., 1:], torch.full_like(nxt[..., :1], n_t)], -1)
         gap_p, gap_n = idx - prv, nxt - idx
@@ -316,9 +308,7 @@ class ActivityProblem:
         cn = torch.where((nxt < n_t) & (gap_n <= lag), a ** gap_n.to(dt), 0.0)
         reach = gap_n.clamp(max=lag + 1)
         tail = self._tail_curvature()
-        m = tail[..., :-1] - a ** (2 * reach.to(dt)) * tail.gather(
-            -1, idx + reach
-        )
+        m = tail[..., :-1] - a ** (2 * reach.to(dt)) * tail.gather(-1, idx + reach)
         scale = fm.to(dt) / (self.kernel.gain**2 * m)
         prv, nxt = prv.clamp(min=0), nxt.clamp(max=n_t - 1)
         cp, cn = cp.to(diag.dtype), cn.to(diag.dtype)
@@ -548,9 +538,7 @@ def _model_step(problem, g, diag, lo, hi, alive, tol, cg_iter, rounds):
         search = todo & (_dot(delta, delta) > 0)
         if not search.any():
             break
-        d, hd, q, raw, t, n = _arc_search(
-            problem, g, d, hd, q, delta, t, lo, hi, search
-        )
+        d, hd, q, raw, t, n = _arc_search(problem, g, d, hd, q, delta, t, lo, hi, search)
         n_prod += n
         t = (2 * t).clamp(max=1.0)
         # the variables that the bounds cut are held there from now on;
@@ -641,9 +629,7 @@ def projected_newton(  # noqa: C901
         floor = diag.flatten(1).amax(1).clamp_min(1e-300) * 1e-12
         diag = torch.maximum(diag, _per_member(floor, diag))
         tol = torch.sqrt(opt / opt0).clamp(1e-8, cg_tol)
-        d, q, n = _model_step(
-            problem, g, diag, lo, hi, alive, tol, cg_iter, rounds
-        )
+        d, q, n = _model_step(problem, g, diag, lo, hi, alive, tol, cg_iter, rounds)
         n_prod += n
         pred = torch.where(alive, -q, pred)
         done = alive & (-q <= ftol * (1 + f.abs()))

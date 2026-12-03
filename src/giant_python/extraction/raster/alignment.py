@@ -146,9 +146,7 @@ class CubicInterpolant:
         im = np.asarray(im, dtype=np.float64)
         h, w = im.shape
         if h < 3 or w < 3:
-            raise ValueError(
-                f"cubic interpolation needs 3 x 3, not {im.shape}"
-            )
+            raise ValueError(f"cubic interpolation needs 3 x 3, not {im.shape}")
         e = np.empty((h + 2, w))
         e[1:-1] = im
         e[0] = 3 * im[0] - 3 * im[1] + im[2]
@@ -239,20 +237,14 @@ def _first_nanmax(values: np.ndarray) -> int:
 def _parabola_offset(c: np.ndarray, rr: int, cc: int) -> tuple[float, float]:
     """xcorr2_nans' sub-pixel offset of the correlation maximum."""
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratio_r = np.fmin(
-            1e6, (c[rr, cc] - c[rr - 1, cc]) / (c[rr, cc] - c[rr + 1, cc])
-        )
-        ratio_c = np.fmin(
-            1e6, (c[rr, cc] - c[rr, cc - 1]) / (c[rr, cc] - c[rr, cc + 1])
-        )
+        ratio_r = np.fmin(1e6, (c[rr, cc] - c[rr - 1, cc]) / (c[rr, cc] - c[rr + 1, cc]))
+        ratio_c = np.fmin(1e6, (c[rr, cc] - c[rr, cc - 1]) / (c[rr, cc] - c[rr, cc + 1]))
         d_r = (1 - ratio_r) / (1 + ratio_r) / 2
         d_c = (1 - ratio_c) / (1 + ratio_c) / 2
     return float(d_r), float(d_c)
 
 
-def _shifted_template_values(
-    template: np.ndarray, t_valid: np.ndarray, d: int
-):
+def _shifted_template_values(template: np.ndarray, t_valid: np.ndarray, d: int):
     """Yield the template at ``t_valid`` moved by every shift of ``[-d, d]^2``.
 
     Yields ``(i, j, values)`` with the values in MATLAB's column-major order
@@ -264,10 +256,7 @@ def _shifted_template_values(
     cols, rows = np.nonzero(t_valid.T)  # column-major order
     shifts = range(-d, d + 1)
     wraps = rows.size > 0 and (
-        rows.min() - d < 0
-        or rows.max() + d >= h
-        or cols.min() - d < 0
-        or cols.max() + d >= w
+        rows.min() - d < 0 or rows.max() + d >= h or cols.min() - d < 0 or cols.max() + d >= w
     )
     if not wraps:
         flat = template.ravel()
@@ -318,9 +307,7 @@ def xcorr2_nans(
     frame = np.asarray(frame, dtype=np.float64)
     template = np.asarray(template, dtype=np.float64)
     if frame.shape != template.shape:
-        raise ValueError(
-            f"frame is {frame.shape}, the template {template.shape}"
-        )
+        raise ValueError(f"frame is {frame.shape}, the template {template.shape}")
     d = int(matlab_round(np.ravel(d_shift)[0]))
     sc = np.asarray(shifts_center, dtype=np.float64).ravel().astype(int)
     h, w = frame.shape
@@ -454,9 +441,7 @@ def make_consensus_template(stack: np.ndarray, max_shift: int) -> np.ndarray:
     total = np.zeros(template.shape)
     count = np.zeros(template.shape)
     for f in members:
-        plane = interp2_linear(
-            y[f], view_r - motion[0, f, ref], view_c - motion[1, f, ref]
-        )
+        plane = interp2_linear(y[f], view_r - motion[0, f, ref], view_c - motion[1, f, ref])
         ok = ~np.isnan(plane)
         total[ok] += plane[ok]
         count += ok
@@ -500,14 +485,10 @@ class TrialWarp:
 
     def __post_init__(self) -> None:
         """Normalize the arrays' types and shapes."""
-        self.affine = np.asarray(self.affine, dtype=np.float64).reshape(
-            -1, 2, 3
-        )
+        self.affine = np.asarray(self.affine, dtype=np.float64).reshape(-1, 2, 3)
         self.nodes = np.asarray(self.nodes, dtype=np.float64).reshape(-1, 2)
         if self.disp is None:
-            self.disp = np.zeros(
-                (self.affine.shape[0], self.nodes.shape[0], 2)
-            )
+            self.disp = np.zeros((self.affine.shape[0], self.nodes.shape[0], 2))
         self.disp = np.asarray(self.disp, dtype=np.float64).reshape(
             self.affine.shape[0], self.nodes.shape[0], 2
         )
@@ -637,9 +618,7 @@ class TrialWarp:
             a[1, 0] * r + a[1, 1] * c + a[1, 2],
         )
 
-    def inverse(
-        self, trial: int, rows_t, cols_t
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def inverse(self, trial: int, rows_t, cols_t) -> tuple[np.ndarray, np.ndarray]:
         """Consensus points that a trial's image points are read from.
 
         Port of ``trialWarpInverse.m`` (zero-based): the inverse of the
@@ -662,12 +641,10 @@ class TrialWarp:
         rt = np.asarray(rows_t, dtype=np.float64)
         ct = np.asarray(cols_t, dtype=np.float64)
         shape = np.broadcast_shapes(rt.shape, ct.shape)
-        y = np.vstack(
-            [
-                np.broadcast_to(rt, shape).ravel(),
-                np.broadcast_to(ct, shape).ravel(),
-            ]
-        )
+        y = np.vstack([
+            np.broadcast_to(rt, shape).ravel(),
+            np.broadcast_to(ct, shape).ravel(),
+        ])
         a = self.affine[trial]
         x = np.linalg.solve(a[:, :2], y - a[:, 2:3])
         if self.nodes.shape[0]:
@@ -679,9 +656,7 @@ class TrialWarp:
                     break
         return x[0].reshape(shape), x[1].reshape(shape)
 
-    def grid_coords(
-        self, trial: int, shape: tuple[int, int]
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def grid_coords(self, trial: int, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
         """:meth:`coords` of every pixel of a ``(rows, cols)`` grid."""
         rr = np.arange(shape[0], dtype=np.float64)[:, None]
         cc = np.arange(shape[1], dtype=np.float64)[None, :]
@@ -722,13 +697,9 @@ def warp_trial_image(
         The resampled image, in the shape of ``im``.
     """
     if method not in ("linear", "cubic"):
-        raise ValueError(
-            f"interpolation {method!r} is not 'linear' or 'cubic'"
-        )
+        raise ValueError(f"interpolation {method!r} is not 'linear' or 'cubic'")
     im = np.asarray(im, dtype=np.float64)
-    r_t, c_t = (
-        warp.grid_coords(trial, im.shape[:2]) if coords is None else coords
-    )
+    r_t, c_t = warp.grid_coords(trial, im.shape[:2]) if coords is None else coords
 
     def one(plane):
         """One channel."""
@@ -743,9 +714,7 @@ def warp_trial_image(
     return np.stack([one(im[:, :, k]) for k in range(im.shape[2])], axis=2)
 
 
-def warp_image_affine(
-    im: np.ndarray, a: np.ndarray, method: str = "linear"
-) -> np.ndarray:
+def warp_image_affine(im: np.ndarray, a: np.ndarray, method: str = "linear") -> np.ndarray:
     """Resample an image through one affine map (``warpImageAffine.m``).
 
     ``out[x] = im[a @ [x, 1]]``, zero-based, NaN outside or next to NaN.
@@ -802,9 +771,7 @@ def mask_to_consensus(
     # MATLAB rounds its one-based (positive) coordinates: halves go up
     r_t = np.floor(r_t + 0.5).astype(np.int64)
     c_t = np.floor(c_t + 0.5).astype(np.int64)
-    ok = (
-        (r_t >= 0) & (r_t < mask.shape[0]) & (c_t >= 0) & (c_t < mask.shape[1])
-    )
+    ok = (r_t >= 0) & (r_t < mask.shape[0]) & (c_t >= 0) & (c_t < mask.shape[1])
     out[ok] = mask[r_t[ok], c_t[ok]]
     return out
 
@@ -898,9 +865,7 @@ def align_trials(
     shifts = np.full((n_trials, 2), np.nan)
     corr = np.full(n_trials, np.nan)
     with np.errstate(invalid="ignore"):
-        fill = (
-            np.nanmin(template) - 1 if not np.isnan(template).all() else np.nan
-        )
+        fill = np.nanmin(template) - 1 if not np.isnan(template).all() else np.nan
     t_fft = np.fft.fft2(np.fmax(template, fill))
     padded = np.full(template.shape, np.nan)
     for t in range(n_trials):
@@ -908,12 +873,8 @@ def align_trials(
             continue
         padded[:] = np.nan
         padded[s : s + h, s : s + w] = m[t]
-        out = dftregistration_clipped(
-            t_fft, np.fft.fft2(np.fmax(padded, fill)), clip
-        )
-        shifts[t], corr[t] = xcorr2_nans(
-            padded, template, (-out[2], -out[3]), s
-        )
+        out = dftregistration_clipped(t_fft, np.fft.fft2(np.fmax(padded, fill)), clip)
+        shifts[t], corr[t] = xcorr2_nans(padded, template, (-out[2], -out[3]), s)
     return RigidAlignment(template, samples, shifts, corr)
 
 
@@ -965,9 +926,7 @@ def _affine_template(s, tforms, trials):
 
     NaN where fewer than half of the trials are seen.
     """
-    stack = np.stack(
-        [warp_image_affine(s[t], tforms[t], "linear") for t in trials]
-    )
+    stack = np.stack([warp_image_affine(s[t], tforms[t], "linear") for t in trials])
     template = _nanmean0(stack)
     template[(~np.isnan(stack)).sum(axis=0) < len(trials) / 2] = np.nan
     return template
@@ -996,12 +955,10 @@ def _refine_affine(s, template, a):
     c = c.astype(np.float64)
     r0, c0, sc = r.mean(), c.mean(), 100.0  # centred, scaled coordinates
     u, v = (r - r0) / sc, (c - c0) / sc
-    corners = np.array(
-        [
-            [r.min(), r.max(), r.min(), r.max()],
-            [c.min(), c.min(), c.max(), c.max()],
-        ]
-    )
+    corners = np.array([
+        [r.min(), r.max(), r.min(), r.max()],
+        [c.min(), c.min(), c.max(), c.max()],
+    ])
     g_r, g_c = matlab_gradient(s)
     cubic = CubicInterpolant(s)
     a = a.copy()
@@ -1022,9 +979,7 @@ def _refine_affine(s, template, a):
         d_lin = np.array([[dp[0], dp[1]], [dp[3], dp[4]]]) / sc
         d_t = np.array([dp[2], dp[5]]) - d_lin @ np.array([r0, c0])
         # limit the step to 1 px anywhere on the template
-        step = np.max(
-            np.sqrt(((d_lin @ corners + d_t[:, None]) ** 2).sum(axis=0))
-        )
+        step = np.max(np.sqrt(((d_lin @ corners + d_t[:, None]) ** 2).sum(axis=0)))
         if step > 1:
             d_lin, d_t = d_lin / step, d_t / step
         a[:, :2] += d_lin
@@ -1120,9 +1075,7 @@ def _plane_basis(nodes: np.ndarray, rows: np.ndarray, cols: np.ndarray):
         mu = nodes.mean(axis=0)
         sc = np.max(np.std(nodes, axis=0, ddof=1)) + _EPS
         p = np.column_stack([(nodes - mu) / sc, np.ones(k)])
-        pq = np.column_stack(
-            [(rows - mu[0]) / sc, (cols - mu[1]) / sc, np.ones(rows.size)]
-        )
+        pq = np.column_stack([(rows - mu[0]) / sc, (cols - mu[1]) / sc, np.ones(rows.size)])
     else:
         p = np.ones((k, 1))
         pq = np.ones((rows.size, 1))
@@ -1142,9 +1095,7 @@ def _blend(nodes, sigma, rows, cols) -> np.ndarray:
 
     Relative to the nearest centre (so far points do not underflow).
     """
-    d2 = (rows[:, None] - nodes[None, :, 0]) ** 2 + (
-        cols[:, None] - nodes[None, :, 1]
-    ) ** 2
+    d2 = (rows[:, None] - nodes[None, :, 0]) ** 2 + (cols[:, None] - nodes[None, :, 1]) ** 2
     phi = np.exp(-(d2 - d2.min(axis=1, keepdims=True)) / (2 * sigma**2))
     return phi / phi.sum(axis=1, keepdims=True)
 
@@ -1179,9 +1130,7 @@ def patch_field_matrix(
     return l_plane + _blend(nodes, sigma, r, c) @ e, e, l_plane
 
 
-def patch_field_apply(
-    nodes: np.ndarray, sigma: float, rows, cols, d: np.ndarray
-) -> np.ndarray:
+def patch_field_apply(nodes: np.ndarray, sigma: float, rows, cols, d: np.ndarray) -> np.ndarray:
     """``patch_field_matrix(nodes, sigma, rows, cols)[0] @ d`` without the matrix.
 
     Port of ``patchFieldApply.m``: the plane's coefficients and the centres'
@@ -1258,10 +1207,7 @@ def kmeans(
             labels = new
             counts = np.bincount(labels, minlength=k).astype(np.float64)
             for dim in range(x.shape[1]):
-                cen[:, dim] = (
-                    np.bincount(labels, weights=x[:, dim], minlength=k)
-                    / counts
-                )
+                cen[:, dim] = np.bincount(labels, weights=x[:, dim], minlength=k) / counts
         total = float(((x - cen[labels]) ** 2).sum())
         if best is None or total < best[0]:
             best = (total, labels.copy(), cen.copy())
@@ -1470,9 +1416,7 @@ def _refine_field(s, template, d, lmat, r, c, pix, e_mat, lambda_rel):
             shape=(2 * k, n),
         )
         a12 = -(xs @ grad)
-        b1 = np.concatenate(
-            [np.bincount(pix, wk * tz * y, k), np.bincount(pix, wk * y, k)]
-        )
+        b1 = np.concatenate([np.bincount(pix, wk * tz * y, k), np.bincount(pix, wk * y, k)])
         b2 = -(grad.T @ (sw * y))
         lam = lambda_rel * np.median(np.diag(a22))
         a22 = a22 + lam * penalty
@@ -1482,12 +1426,7 @@ def _refine_field(s, template, d, lmat, r, c, pix, e_mat, lambda_rel):
         a = a + (1e-10 * np.mean(np.diag(a)) + _EPS) * np.eye(4 * k)
         beta = np.linalg.solve(a, np.concatenate([b1, b2]))
         lb = lmat @ np.column_stack([beta[2 * k : 3 * k], beta[3 * k :]])
-        err = (
-            y
-            - (tz * beta[pix] + beta[k + pix])
-            + gr * lb[:, 0]
-            + gc * lb[:, 1]
-        )
+        err = y - (tz * beta[pix] + beta[k + pix]) + gr * lb[:, 0] + gc * lb[:, 1]
         sc = 1.4826 * _group_median(np.abs(err[ok]), pix[ok], k) + _EPS
         uu = err[ok] / (4.685 * sc[pix[ok]])
         w[ok] = (1 - uu**2) ** 2 * (np.abs(uu) < 1)
@@ -1677,9 +1616,7 @@ class _FieldLayout:
         self.nodes = np.asarray(nodes, dtype=np.float64).reshape(-1, 2)
         self.k = self.nodes.shape[0]
         if self.k > 1:
-            dd = np.sqrt(
-                ((self.nodes[:, None] - self.nodes[None]) ** 2).sum(axis=2)
-            )
+            dd = np.sqrt(((self.nodes[:, None] - self.nodes[None]) ** 2).sum(axis=2))
             np.fill_diagonal(dd, np.inf)
             self.sigma = float(np.median(dd.min(axis=1)) / 2)
         else:
@@ -1688,9 +1625,7 @@ class _FieldLayout:
         self.pix = self.patch[rows, cols].astype(np.intp) - 1
         self.r = rows.astype(np.float64)
         self.c = cols.astype(np.float64)
-        self.lmat, self.e_mat, _ = patch_field_matrix(
-            self.nodes, self.sigma, self.r, self.c
-        )
+        self.lmat, self.e_mat, _ = patch_field_matrix(self.nodes, self.sigma, self.r, self.c)
 
     def template(self, s, disp, trials):
         """Average the trials warped into the common frame at the fit pixels."""

@@ -67,9 +67,7 @@ def _compute_f0_column(
     for dix in range(n_samps_in_hull, 0, -1):
         start = dix - 1
         xi = sample_times[start::n_samps_in_hull]
-        f00[:, dix - 1] = np.interp(
-            sample_times, xi, f0_col[xi], left=np.nan, right=np.nan
-        )
+        f00[:, dix - 1] = np.interp(sample_times, xi, f0_col[xi], left=np.nan, right=np.nan)
     ff = np.nanmin(f00, axis=1)
 
     doubt = np.sum(~np.isnan(f00), axis=1) < int(np.ceil(n_samps_in_hull / 2))
@@ -90,9 +88,7 @@ def _compute_f0_column(
     return pchip(np.arange(total_frames))
 
 
-def compute_f0(
-    f_in: np.ndarray, denoise_window: int, hull_window: int
-) -> np.ndarray:
+def compute_f0(f_in: np.ndarray, denoise_window: int, hull_window: int) -> np.ndarray:
     """Estimate a slowly-varying fluorescence baseline ``F0``.
 
     Port of ``computeF0``: (1) a centered rolling-median denoise, (2) a
@@ -123,22 +119,19 @@ def compute_f0(
 
     total_frames = f.shape[0]
     if total_frames < 4:
-        return np.ones_like(f_in, dtype=float) * np.nanmean(
-            f_in, axis=0, keepdims=True
-        )
+        return np.ones_like(f_in, dtype=float) * np.nanmean(f_in, axis=0, keepdims=True)
 
     hull_window = int(min(hull_window, total_frames // 4))
     delta_des = max(4.0, denoise_window / 6.0)
 
     sample_times = np.rint(
-        np.linspace(
-            0, total_frames - 1, num=int(np.ceil(total_frames / delta_des) + 1)
-        )
+        np.linspace(0, total_frames - 1, num=int(np.ceil(total_frames / delta_des) + 1))
     ).astype(int)
     n_samps_in_hull = int(np.ceil(hull_window / delta_des))
 
     f0 = (
-        pd.DataFrame(f)
+        pd
+        .DataFrame(f)
         .rolling(window=denoise_window, center=True, min_periods=1)
         .median()
         .to_numpy()
@@ -150,9 +143,7 @@ def compute_f0(
     for cix in range(f0.shape[1]):
         if np.all(np.isnan(f0[:, cix])):
             continue
-        f0[:, cix] = _compute_f0_column(
-            f0[:, cix], sample_times, n_samps_in_hull, total_frames
-        )
+        f0[:, cix] = _compute_f0_column(f0[:, cix], sample_times, n_samps_in_hull, total_frames)
 
     return f0.reshape(orig_shape)
 

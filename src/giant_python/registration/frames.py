@@ -108,9 +108,7 @@ class FrameFormer:
         self.pixels, inv = np.unique(pix, return_inverse=True)
         counts = np.bincount(inv, minlength=self.pixels.size)
         order = np.argsort(inv, kind="stable")
-        rank = np.arange(slots.size) - np.repeat(
-            np.cumsum(counts) - counts, counts
-        )
+        rank = np.arange(slots.size) - np.repeat(np.cumsum(counts) - counts, counts)
         width = int(counts.max()) if counts.size else 0
         table = np.full((self.pixels.size, width), -1, dtype=np.int64)
         table[inv[order], rank] = slots[order]
@@ -119,9 +117,7 @@ class FrameFormer:
         # slots by line index, padded: (P, widest line); a pixel's slots as
         # positions in that layout, for turning slot sums into pixel sums
         p = layout.lines_per_cycle
-        per_line = [
-            slots[layout.slot_line[slots] == ln] for ln in range(1, p + 1)
-        ]
+        per_line = [slots[layout.slot_line[slots] == ln] for ln in range(1, p + 1)]
         self._line_width = max(1, max(len(x) for x in per_line))
         line_slots = np.full((p, self._line_width), -1, dtype=np.int64)
         flat_of = np.full(layout.slot_line.size, -1, dtype=np.int64)
@@ -131,9 +127,7 @@ class FrameFormer:
         self._line_slots = torch.from_numpy(line_slots).to(self.device)
         pix_flat = np.where(table >= 0, flat_of[np.maximum(table, 0)], -1)
         self._pix_flat = torch.from_numpy(pix_flat).to(self.device)
-        self._samples = torch.from_numpy(np.ascontiguousarray(samples)).to(
-            self.device
-        )
+        self._samples = torch.from_numpy(np.ascontiguousarray(samples)).to(self.device)
 
     @property
     def n_pixels(self) -> int:
@@ -155,9 +149,7 @@ class FrameFormer:
         c = c_min[:, :, None] + np.arange(k_max)[None, None, :]
         ok = c <= c_max[:, :, None]
         lines = c * p + line_idx[:, :, None]
-        w = np.where(
-            ok, np.exp(-np.abs((times[:, None, None] - lines) / dt)), 0.0
-        )
+        w = np.where(ok, np.exp(-np.abs((times[:, None, None] - lines) / dt)), 0.0)
         local = c - self.cycle0
         if np.any(ok & ((local < 0) | (local >= self.n_cycles))):
             raise ValueError("frame kernel reaches cycles that were not read")
@@ -177,9 +169,7 @@ class FrameFormer:
         band = self.band if band is None else band
         dev = self.device
         n_f, n_pix = local.shape[0], self.n_pixels
-        num = torch.zeros(
-            len(channels), n_f, n_pix, dtype=torch.float64, device=dev
-        )
+        num = torch.zeros(len(channels), n_f, n_pix, dtype=torch.float64, device=dev)
         den = torch.zeros_like(num)
         used = w > 0
         lo = np.where(used, local, np.iinfo(np.int64).max).min((1, 2))
@@ -218,9 +208,7 @@ class FrameFormer:
             s_den = torch.bmm(wt, valid.to(torch.float64).transpose(1, 2))
             s_num = s_num.permute(1, 0, 2).reshape(nf, -1)
             s_den = s_den.permute(1, 0, 2).reshape(nf, -1)
-            add_n = torch.zeros(
-                nf, self.n_pixels, dtype=torch.float64, device=dev
-            )
+            add_n = torch.zeros(nf, self.n_pixels, dtype=torch.float64, device=dev)
             add_d = torch.zeros_like(add_n)
             for j in range(self._pix_flat.shape[1]):
                 pos = self._pix_flat[:, j]
@@ -230,9 +218,7 @@ class FrameFormer:
             num[k].index_add_(0, rows, add_n)
             den[k].index_add_(0, rows, add_d)
 
-    def sums(
-        self, times, dt: int, channels=None
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    def sums(self, times, dt: int, channels=None) -> Tuple[torch.Tensor, torch.Tensor]:
         """Weighted sample sums of frames.
 
         Parameters
@@ -299,9 +285,7 @@ class FrameFormer:
             num, den = self._accumulate(local[sel], wg, channels)
             yield (int(r), int(c)), sel, num, den
 
-    def frames(
-        self, times, dt: int, channels=None
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    def frames(self, times, dt: int, channels=None) -> Tuple[torch.Tensor, torch.Tensor]:
         """Frames and freshness, as ``slap2Frames`` returns them.
 
         Returns
@@ -344,9 +328,7 @@ class PixelFormer(FrameFormer):
         )
         self._flat_pix[flat] = pix
         self._slot_pix = pix
-        self._slot_line = torch.div(
-            flat, self._line_width, rounding_mode="floor"
-        )
+        self._slot_line = torch.div(flat, self._line_width, rounding_mode="floor")
 
     def pixel_sums(self, times, dt: int, channels=None, shift_fn=None):
         """Yield sums of frames, grouped by the displacement of their samples.
@@ -395,9 +377,7 @@ class PixelFormer(FrameFormer):
         lo = np.where(used, local, np.iinfo(np.int64).max).min((1, 2))
         hi = np.where(used, local, -1).max((1, 2))
         for group in _bands(lo, hi, self.band):
-            self._pixel_band(
-                local[group], w[group], used[group], channels, group, num, den
-            )
+            self._pixel_band(local[group], w[group], used[group], channels, group, num, den)
         return num, den
 
     def _to_pixels(self, sums: torch.Tensor, index: torch.Tensor):
@@ -435,14 +415,10 @@ class PixelFormer(FrameFormer):
             valid = x != INVALID_SAMPLE
             xv = torch.where(valid, x, 0).to(torch.float64)
             s_num = torch.bmm(xv, wt).reshape(-1, nf)  # places, F
-            self._add_frames(
-                num[k], group, self._to_pixels(s_num, self._flat_pix)
-            )
+            self._add_frames(num[k], group, self._to_pixels(s_num, self._flat_pix))
             if bool(valid.all()):
                 if den_valid is None:
-                    den_valid = self._to_pixels(
-                        wt.sum(1)[self._slot_line], self._slot_pix
-                    )
+                    den_valid = self._to_pixels(wt.sum(1)[self._slot_line], self._slot_pix)
                 d = den_valid
             else:
                 s_den = torch.bmm(valid.to(torch.float64), wt)

@@ -106,9 +106,7 @@ def current_results(files, plan: str) -> list:
             )
         groups.setdefault(key, []).append(path)
     if len(groups) > 1:
-        names = "; ".join(
-            ", ".join(Path(p).name for p in v) for v in groups.values()
-        )
+        names = "; ".join(", ".join(Path(p).name for p in v) for v in groups.values())
         raise ValueError(
             "results of more than one solve of the same plan (other solve "
             f"settings or inputs): {names}. Remove the stale files."
@@ -142,14 +140,9 @@ def _subproblem_gains(path, k: int, g: h5py.Group):
     """
     step = json.loads(g.attrs["info"]).get("baseline_step")
     if not step or "gain" not in step:
-        raise ValueError(
-            f"{path}: subproblem {k} has no gain record "
-            "(not a 'gain' baseline mode)"
-        )
+        raise ValueError(f"{path}: subproblem {k} has no gain record (not a 'gain' baseline mode)")
     shared = step.get("shared")
-    if shared is not None and not np.allclose(
-        np.asarray(shared, dtype=np.float64), 1.0
-    ):
+    if shared is not None and not np.allclose(np.asarray(shared, dtype=np.float64), 1.0):
         raise ValueError(
             f"{path}: subproblem {k} has a shared baseline time "
             "course ('gain_shared'); its baseline is not "
@@ -158,9 +151,7 @@ def _subproblem_gains(path, k: int, g: h5py.Group):
     p = np.asarray(g["pixels"][()], dtype=np.int64).ravel()
     v = np.asarray(step["gain"], dtype=np.float64).ravel()
     if p.size != v.size:
-        raise ValueError(
-            f"{path}: subproblem {k} has {p.size} pixels but {v.size} gains"
-        )
+        raise ValueError(f"{path}: subproblem {k} has {p.size} pixels but {v.size} gains")
     return p, v
 
 
@@ -205,10 +196,7 @@ def trial_gains(results_files) -> tuple[np.ndarray, np.ndarray]:
                 if k in seen:
                     p0, v0 = seen[k]
                     if not (np.array_equal(p0, p) and np.array_equal(v0, v)):
-                        raise ValueError(
-                            f"subproblem {k} has two different results "
-                            f"({path})"
-                        )
+                        raise ValueError(f"subproblem {k} has two different results ({path})")
                     continue
                 seen[k] = (p, v)
     if n_sub is not None and extracted:
@@ -238,9 +226,7 @@ def results_files(work_dir, path: int, trial: int) -> list:
     d = Path(work_dir) / "results"
     stem = f"path{path}_trial{trial + 1:04d}"
     files = sorted(
-        p
-        for p in d.glob(f"{stem}*.h5")
-        if p.stem == stem or p.stem.startswith(stem + "_s")
+        p for p in d.glob(f"{stem}*.h5") if p.stem == stem or p.stem.startswith(stem + "_s")
     )
     if not files:
         return []

@@ -70,10 +70,7 @@ class MaskRule:
                 raise ValueError(f"mask {name} {v!r} is not finite and >= 0")
         if self.k <= 0:
             raise ValueError("mask k must be > 0")
-        if (
-            int(self.share_frames) != self.share_frames
-            or self.share_frames < 0
-        ):
+        if int(self.share_frames) != self.share_frames or self.share_frames < 0:
             raise ValueError("mask share_frames must be an integer >= 0")
         if self.spots not in SPOT_MODES:
             raise ValueError(f"mask spots must be one of {SPOT_MODES}")
@@ -120,9 +117,7 @@ def nearest_frames(ds_lines, lines200) -> np.ndarray:
     return np.where(left, i - 1, i).astype(np.int64)
 
 
-def temporal_mask(
-    den, sigma, lines200, discard200, ds_lines, rule: MaskRule, tau200
-) -> np.ndarray:
+def temporal_mask(den, sigma, lines200, discard200, ds_lines, rule: MaskRule, tau200) -> np.ndarray:
     """Mask each source's 80 Hz frames, ``(sources, frames80)`` bool.
 
     Parameters
@@ -226,9 +221,7 @@ def activity_mask(
                 rr, cc = rr + a0, cc + b0
             ok = (rr >= r0) & (rr < r1) & (cc >= c0) & (cc < c1)
             if ok.any():  # every masked frame x every pixel of the disk
-                out[
-                    fr[:, None], (rr[ok] - r0)[None, :], (cc[ok] - c0)[None, :]
-                ] = 1
+                out[fr[:, None], (rr[ok] - r0)[None, :], (cc[ok] - c0)[None, :]] = 1
     if rule.spots == "seeds" and spots_rc is not None and len(spots_rc):
         qr, qc = np.mgrid[r0:r1, c0:c1]
         hit = np.zeros(qr.shape, bool)

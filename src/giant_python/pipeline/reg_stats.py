@@ -67,17 +67,13 @@ def read_alignment(path: Union[str, Path]) -> dict:
         ds = _vector(f, "DSframes")
         out = {
             "ds": ds.astype(np.int64),
-            "motion": np.stack(
-                [_vector(f, "motionDSr"), _vector(f, "motionDSc")], 1
-            ),
+            "motion": np.stack([_vector(f, "motionDSr"), _vector(f, "motionDSc")], 1),
             "n_channels": int(_scalar(f, "numChannels")),
             "align_hz": float(_scalar(f, "alignHz")),
             "trim_rows": _vector(f, "slap2/trimRows").astype(np.int64),
             "trim_cols": _vector(f, "slap2/trimCols").astype(np.int64),
             "out_shape": _out_shape(f["slap2"], row_major),
-            "compensated": bool(
-                _scalar(f, "slap2/onlineCompensation/enabled", 0)
-            ),
+            "compensated": bool(_scalar(f, "slap2/onlineCompensation/enabled", 0)),
             "unlit_masked": bool(_scalar(f, "slap2/unlitMasked", 0)),
             "settings": None,
         }
@@ -139,8 +135,7 @@ def _check_compensation(dat, source, ds, saved: Optional[dict]) -> None:
         mine = np.asarray(rec[key], dtype=np.float64).ravel()
         if not np.array_equal(mine, np.asarray(value).ravel()):
             raise ValueError(
-                f"{dat}: online compensation ({key}) differs from the "
-                "alignment file's record"
+                f"{dat}: online compensation ({key}) differs from the alignment file's record"
             )
 
 
@@ -181,9 +176,7 @@ def _source(dat, first, last, alignment, params, device):
             f"{dat}: frame times differ from the alignment file's "
             f"({ds.size} vs {alignment['ds'].size} frames)"
         )
-    source = make_source(
-        layout, former, first, last, init, ds, dtk, params.compensate_online
-    )
+    source = make_source(layout, former, first, last, init, ds, dtk, params.compensate_online)
     win = source.window
     if not (
         np.array_equal(win.trim_rows, alignment["trim_rows"])
@@ -216,10 +209,7 @@ def _movie_reader(path: Path, n_channels: int):
         pages = tf.pages
         n = len(pages) // n_channels
         for k in range(n):
-            frame = [
-                pages[k * n_channels + ch].asarray().T
-                for ch in range(n_channels)
-            ]
+            frame = [pages[k * n_channels + ch].asarray().T for ch in range(n_channels)]
             yield k, np.stack(frame).astype(np.float32, copy=False)
 
 
@@ -291,9 +281,7 @@ def trial_stats(
         mr, mc = align["motion"][k]
         # as registration: a frame without data is missing, whatever motion
         # an alignment file (GIAnT-MATLAB's) gives it
-        if not (
-            np.isfinite(mr) and np.isfinite(mc) and np.isfinite(frame).any()
-        ):
+        if not (np.isfinite(mr) and np.isfinite(mc) and np.isfinite(frame).any()):
             acc.add_missing(k)
             continue
         x = torch.from_numpy(np.ascontiguousarray(frame)).to(dev)
@@ -334,14 +322,8 @@ def _up_to_date(out: Path, adata: Path, movie: Path) -> bool:
         align = read_alignment(adata)
     except (OSError, KeyError, ValueError):
         return False
-    want = alignment_digest(
-        align["ds"], align["motion"][:, 0], align["motion"][:, 1]
-    )
-    return (
-        version == STATS_VERSION
-        and digest == want
-        and size == movie.stat().st_size
-    )
+    want = alignment_digest(align["ds"], align["motion"][:, 0], align["motion"][:, 1])
+    return version == STATS_VERSION and digest == want and size == movie.stat().st_size
 
 
 def _stats_job(job: dict) -> dict:

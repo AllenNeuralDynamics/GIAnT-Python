@@ -83,15 +83,13 @@ log = logging.getLogger(__name__)
 
 def _localize_hash(session: SiloSession, params: SiloParams, d, t, baseline):
     """Compute the settings hash of one localization."""
-    return _hash(
-        {
-            "stage": "localize",
-            "settings": params.stage_settings("localize"),
-            "movie": _file_id(session.movie(d, t)),
-            "alignment": _file_id(session.alignment(d, t)),
-            "baseline": baseline,
-        }
-    )
+    return _hash({
+        "stage": "localize",
+        "settings": params.stage_settings("localize"),
+        "movie": _file_id(session.movie(d, t)),
+        "alignment": _file_id(session.alignment(d, t)),
+        "baseline": baseline,
+    })
 
 
 def _baseline_file(baseline_dir, movie: Path) -> Optional[Path]:
@@ -127,9 +125,7 @@ def _network_baseline(session, params, d, t, baseline_dir) -> Path:
     """
     from .silo_baseline import check_baseline_record
 
-    base = _baseline_file(
-        baseline_folder(session, baseline_dir), registered_name(session, d, t)
-    )
+    base = _baseline_file(baseline_folder(session, baseline_dir), registered_name(session, d, t))
     if not base.exists():
         raise FileNotFoundError(
             f"no network baseline: {base} (predict it with --f0-ckpt, or "
@@ -160,9 +156,7 @@ def _recorded(path, name: str, default: str = "median") -> str:
     return default if value is None else str(value)
 
 
-def _check_same(
-    what: str, used, given, option: str, flag: str = "--baseline"
-) -> None:
+def _check_same(what: str, used, given, option: str, flag: str = "--baseline") -> None:
     """Refuse a stage whose settings differ from the stage before it."""
     if used != given:
         raise ValueError(
@@ -274,9 +268,7 @@ def _localize_job(job: dict) -> dict:
     if p.localization_keep_null:
         lp = replace(
             lp,
-            null_seed=trial_null_seed(
-                lp.null_seed, *job["unit"], draws=lp.null_draws
-            ),
+            null_seed=trial_null_seed(lp.null_seed, *job["unit"], draws=lp.null_draws),
         )
     loc, trial = localize_trial(
         job["moco_dir"],
@@ -345,11 +337,7 @@ def _peaks_job(job: dict) -> dict:
 def _units(session: SiloSession, units, paths=None) -> list:
     """Kept trial-paths ``(d, t)``, zero-based, of ``units`` or all."""
     if units is None:
-        units = [
-            (d, t)
-            for d in range(session.n_paths)
-            for t in range(session.n_trials)
-        ]
+        units = [(d, t) for d in range(session.n_paths) for t in range(session.n_trials)]
     out = []
     for d, t in units:
         if paths is not None and d not in paths:
@@ -393,59 +381,48 @@ def localize_jobs(
     jobs = []
     for d, t in _units(session, units):
         movie = session.movie(d, t)
-        base = (
-            _network_baseline(session, params, d, t, baseline_dir)
-            if network
-            else None
-        )
-        h = _localize_hash(
-            session, params, d, t, None if base is None else _file_id(base)
-        )
+        base = _network_baseline(session, params, d, t, baseline_dir) if network else None
+        h = _localize_hash(session, params, d, t, None if base is None else _file_id(base))
         out = session.localize_file(d, t)
         if (
             not overwrite
             and _attr(out, "settings_hash") == h
             # files made before the baseline was recorded: those made with
             # the network are redone (the plan stage would refuse them)
-            and _recorded(out, "localization_baseline")
-            == params.localization_baseline
+            and _recorded(out, "localization_baseline") == params.localization_baseline
             # the patchwise alignment needs the half images, which files
             # localized for another alignment lack
             and (not _needs_halves(params) or _has_halves(out))
         ):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
-        jobs.append(
-            {
-                "unit": (d, t),
-                "params": asdict(params),
-                "moco_dir": str(session.moco_dir),
+        jobs.append({
+            "unit": (d, t),
+            "params": asdict(params),
+            "moco_dir": str(session.moco_dir),
+            "movie": movie.name,
+            "num_channels": session.num_channels,
+            "align_hz": session.align_hz,
+            "baseline_dir": (str(base.parent) if base is not None else None),
+            "fit_peaks": fit_peaks,
+            "out": str(out),
+            "attrs": {
+                "settings_hash": h,
                 "movie": movie.name,
-                "num_channels": session.num_channels,
+                "path": d + 1,
+                "trial": t + 1,
                 "align_hz": session.align_hz,
-                "baseline_dir": (
-                    str(base.parent) if base is not None else None
+                "num_channels": session.num_channels,
+                "localization_baseline": params.localization_baseline,
+                # the file localized with (extraction must use it too)
+                # and its network, for the summary
+                "network_baseline": (
+                    json.dumps(baseline_provenance(base), sort_keys=True)
+                    if base is not None
+                    else ""
                 ),
-                "fit_peaks": fit_peaks,
-                "out": str(out),
-                "attrs": {
-                    "settings_hash": h,
-                    "movie": movie.name,
-                    "path": d + 1,
-                    "trial": t + 1,
-                    "align_hz": session.align_hz,
-                    "num_channels": session.num_channels,
-                    "localization_baseline": params.localization_baseline,
-                    # the file localized with (extraction must use it too)
-                    # and its network, for the summary
-                    "network_baseline": (
-                        json.dumps(baseline_provenance(base), sort_keys=True)
-                        if base is not None
-                        else ""
-                    ),
-                },
-            }
-        )
+            },
+        })
     return jobs
 
 
@@ -466,16 +443,14 @@ def peaks_jobs(session: SiloSession, params: SiloParams, units=None) -> list:
         f = session.localize_file(d, t)
         attrs = localization_attrs(f)
         if attrs is not None and not int(attrs.get("peaks_fitted", 0)):
-            jobs.append(
-                {
-                    "unit": (d, t),
-                    "file": str(f),
-                    "peak_th": loc.peak_th,
-                    "min_peak_distance": loc.min_peak_distance,
-                    "seed_fit": params.seed_fit,
-                    "seed_merge_px": params.seed_merge_px,
-                }
-            )
+            jobs.append({
+                "unit": (d, t),
+                "file": str(f),
+                "peak_th": loc.peak_th,
+                "min_peak_distance": loc.min_peak_distance,
+                "seed_fit": params.seed_fit,
+                "seed_merge_px": params.seed_merge_px,
+            })
     return jobs
 
 
@@ -497,16 +472,12 @@ def localize(
         Per localized unit (and per peak fit): ``unit`` and ``seconds``.
     """
     ex = execution or SiloExecution()
-    jobs = localize_jobs(
-        session, params, units, baseline_dir, True, ex.overwrite
-    )
+    jobs = localize_jobs(session, params, units, baseline_dir, True, ex.overwrite)
     threads = max(1, (os.cpu_count() or 1) // max(1, ex.workers))
     done = run_jobs(_localize_job, jobs, ex.workers, threads)
     # peaks still missing (e.g. a streaming run stopped before its
     # background fits ended): fit them now
-    done += run_jobs(
-        _peaks_job, peaks_jobs(session, params, units), ex.workers, threads
-    )
+    done += run_jobs(_peaks_job, peaks_jobs(session, params, units), ex.workers, threads)
     return done
 
 
@@ -524,9 +495,7 @@ def _plan_inputs(session: SiloSession, d: int, half_ims: bool = False):
     for t in range(session.n_trials):
         f = session.localize_file(d, t)
         recs.append(
-            read_localization(f, peaks=False, half_ims=half_ims)
-            if session.keep[d, t]
-            else None
+            read_localization(f, peaks=False, half_ims=half_ims) if session.keep[d, t] else None
         )
     return recs
 
@@ -567,15 +536,13 @@ def check_plan_localizations(session, d) -> None:
 def _plan_hash(session, params, d, seeds, annotations) -> str:
     """Compute the settings hash of a path's plan."""
     locs = _localization_hashes(session, d)
-    return _hash(
-        {
-            "stage": "plan",
-            "settings": params.stage_settings("plan"),
-            "localization": locs,
-            "seeds": None if seeds is None else np.asarray(seeds).tolist(),
-            "annotations": annotations,
-        }
-    )
+    return _hash({
+        "stage": "plan",
+        "settings": params.stage_settings("plan"),
+        "localization": locs,
+        "seeds": None if seeds is None else np.asarray(seeds).tolist(),
+        "annotations": annotations,
+    })
 
 
 def write_user_rois(path: Path, labels: Sequence[str], masks) -> None:
@@ -684,9 +651,7 @@ def plan_one(
         write_user_rois(
             tmp,
             [r.label for r in rois],
-            np.array([r.mask for r in rois]).reshape(
-                (len(rois),) + plan.shape
-            ),
+            np.array([r.mask for r in rois]).reshape((len(rois),) + plan.shape),
         )
         with h5py.File(tmp, "a") as f:
             f.attrs["settings_hash"] = h
@@ -791,9 +756,7 @@ def plan(
 # ---------------------------------------------------------------- prepare
 
 
-def load_trial_for(
-    session: SiloSession, params: SiloParams, plan, d, t, rois, device="cpu"
-):
+def load_trial_for(session: SiloSession, params: SiloParams, plan, d, t, rois, device="cpu"):
     """Trial ``t`` of path ``d`` at the plan's selected pixels.
 
     Returns
@@ -907,9 +870,7 @@ def localization_baseline(session: SiloSession, d: int, t: int):
     return json.loads(v) if v else None
 
 
-def load_trial_baseline(
-    session: SiloSession, params: SiloParams, trial, base: Path, d, t
-):
+def load_trial_baseline(session: SiloSession, params: SiloParams, trial, base: Path, d, t):
     """Read the network's baseline at a loaded trial's selected pixels.
 
     :func:`~giant_python.extraction.raster.baseline_map.read_trial_baseline`,
@@ -922,9 +883,7 @@ def load_trial_baseline(
     with h5py.File(session.alignment(d, t), "r") as f:
         # the registered frames' lines (DSframes, as read_alignment)
         ds_lines = np.asarray(f["DSframes"], np.float64).ravel()
-    tb = read_trial_baseline(
-        base, trial.trial_rc, ds_lines, trial.photon_scale
-    )
+    tb = read_trial_baseline(base, trial.trial_rc, ds_lines, trial.photon_scale)
     rec = check_baseline_record(base, None, session.alignment(d, t), params)
     if rec is not None:
         # identified when it was predicted; a file without a record names
@@ -1025,16 +984,12 @@ def prepare(
         h = _prepare_hash(session, params, ph, d, t, base)
         out = session.container_file(d, t)
         skip = session.skip_file(d, t)
-        if not ex.overwrite and (
-            _attr(out, "settings_hash") == h or skip_hash(skip) == h
-        ):
+        if not ex.overwrite and (_attr(out, "settings_hash") == h or skip_hash(skip) == h):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
         try:
-            trial = load_trial_for(
-                session, params, p, d, t, rois, ex.loader_device
-            )
+            trial = load_trial_for(session, params, p, d, t, rois, ex.loader_device)
         except ValueError as exc:
             if NO_DATA not in str(exc):
                 raise
@@ -1042,11 +997,7 @@ def prepare(
             continue
         if skip.exists():
             skip.unlink()
-        tb = (
-            None
-            if base is None
-            else load_trial_baseline(session, params, trial, base, d, t)
-        )
+        tb = None if base is None else load_trial_baseline(session, params, trial, base, d, t)
         write_container(
             out,
             trial,
@@ -1065,9 +1016,7 @@ def prepare(
         # the hash of the settings (not of the params JSON, see settings_hash)
         with h5py.File(out, "a") as f:
             f.attrs["settings_hash"] = h
-        done.append(
-            {"unit": (d, t), "file": out, "seconds": time.perf_counter() - t0}
-        )
+        done.append({"unit": (d, t), "file": out, "seconds": time.perf_counter() - t0})
     return done
 
 
@@ -1090,9 +1039,7 @@ def _mark_skipped(session, d, t, reason, prepare_hash, plan_hash) -> None:
             p.unlink()
 
 
-def _container_params(
-    params: SiloParams, plan_hash: str, d: int, t: int, baseline=None
-) -> dict:
+def _container_params(params: SiloParams, plan_hash: str, d: int, t: int, baseline=None) -> dict:
     """Build what a container records of its settings.
 
     With the network this includes the baseline source, and the identity of the
@@ -1179,10 +1126,7 @@ def _finish(p: _Pending) -> float:
 
     t0 = time.perf_counter()
     results = p.results or [f.result() for f in p.futures]
-    solved = {
-        k: (pix, src, r)
-        for k, ((pix, src), r) in enumerate(zip(p.placements, results))
-    }
+    solved = {k: (pix, src, r) for k, ((pix, src), r) in enumerate(zip(p.placements, results))}
     write_results(p.out, p.record, solved, p.attrs)
     return time.perf_counter() - t0
 
@@ -1267,9 +1211,7 @@ def _submit(subs, sp, options, pool, done: Optional[_Done] = None):
     return [by_index[i] for i in range(len(subs))], []
 
 
-def _save_container(
-    folder, session, params, plan, ph, chash, trial, d, t, baseline=None
-) -> None:
+def _save_container(folder, session, params, plan, ph, chash, trial, d, t, baseline=None) -> None:
     """Write a loaded trial's container (``--save-subproblems``)."""
     from ..extraction.raster.container import write_container
 
@@ -1397,9 +1339,7 @@ def _loaded_ahead(source, load, workers: int, limit):
             while len(queue) < workers:
                 if taken is None and error is None:
                     taken, error = _take(source)
-                if taken is None or not _fits(
-                    [v for v, _ in queue], taken, per_line, limit
-                ):
+                if taken is None or not _fits([v for v, _ in queue], taken, per_line, limit):
                     break
                 queue.append((taken, pool.submit(load, taken)))
                 taken = None
@@ -1504,25 +1444,18 @@ def stream(  # noqa: C901
                 that a later trial's missing file does not stop the earlier ones.
                 """
                 for t in (int(x) for x in plan.valid_trials):
-                    base = _extraction_baseline(
-                        session, params, d, t, baseline_dir
-                    )
+                    base = _extraction_baseline(session, params, d, t, baseline_dir)
                     chash = _prepare_hash(session, params, ph, d, t, base)
                     rhash = solve_hash(params, options, chash, (0, n_sub))
                     out = session.results_file(d, t)
                     skip = session.skip_file(d, t)
                     if not execution.overwrite and (
-                        _attr(out, "settings_hash") == rhash
-                        or skip_hash(skip) == chash
+                        _attr(out, "settings_hash") == rhash or skip_hash(skip) == chash
                     ):
-                        report.append(
-                            {"unit": (d, t), "skipped": "up to date"}
-                        )
+                        report.append({"unit": (d, t), "skipped": "up to date"})
                         continue
                     lines = session.last_line[d, t] - session.first_line[d, t]
-                    yield _Unit(
-                        d, t, base, chash, rhash, out, skip, float(lines + 1)
-                    )
+                    yield _Unit(d, t, base, chash, rhash, out, skip, float(lines + 1))
 
             def load(u: _Unit) -> dict:
                 """Load one trial and make its subproblems (a loader task)."""
@@ -1547,14 +1480,10 @@ def stream(  # noqa: C901
                 tb = (
                     None
                     if u.base is None
-                    else load_trial_baseline(
-                        session, params, trial, u.base, u.d, u.t
-                    )
+                    else load_trial_baseline(session, params, trial, u.base, u.d, u.t)
                 )
                 load_s = time.perf_counter() - t0
-                phases = {
-                    k: round(float(v), 3) for k, v in trial.timings.items()
-                }
+                phases = {k: round(float(v), 3) for k, v in trial.timings.items()}
                 record = TrialRecord.from_trial(trial)
                 if save_subproblems is not None:
                     _save_container(
@@ -1614,9 +1543,7 @@ def stream(  # noqa: C901
 
             for u, item in _loaded(units(), load, execution):
                 if "skipped" in item:
-                    report.append(
-                        {"unit": (u.d, u.t), "skipped": item["skipped"]}
-                    )
+                    report.append({"unit": (u.d, u.t), "skipped": item["skipped"]})
                     continue
                 subs = item.pop("subs")
                 submitted = time.perf_counter() - clock0
@@ -1625,9 +1552,7 @@ def stream(  # noqa: C901
                 del subs
                 if pending is not None:
                     wait_s = _finish(pending)
-                    solve_times[(pending.d, pending.t)] = _solve_span(
-                        pending, clock0
-                    )
+                    solve_times[(pending.d, pending.t)] = _solve_span(pending, clock0)
                 else:
                     wait_s = 0.0
                 u.out.parent.mkdir(parents=True, exist_ok=True)
@@ -1644,14 +1569,12 @@ def stream(  # noqa: C901
                     done,
                 )
                 load_s = item["load"]
-                report.append(
-                    {
-                        "unit": (u.d, u.t),
-                        "load": load_s,
-                        "load_phases": item["load_phases"],
-                        "wait": wait_s,
-                    }
-                )
+                report.append({
+                    "unit": (u.d, u.t),
+                    "load": load_s,
+                    "load_phases": item["load_phases"],
+                    "wait": wait_s,
+                })
                 if execution.verbose:
                     print(
                         f"SILo path {u.d + 1} trial {u.t + 1}: loaded in "
@@ -1667,9 +1590,7 @@ def stream(  # noqa: C901
                 _finish(pending)
         raise
     if pending is not None:
-        report.append(
-            {"unit": (pending.d, pending.t), "wait": _finish(pending)}
-        )
+        report.append({"unit": (pending.d, pending.t), "wait": _finish(pending)})
         solve_times[(pending.d, pending.t)] = _solve_span(pending, clock0)
     for entry in report:
         if "load" in entry and entry["unit"] in solve_times:
@@ -1709,9 +1630,7 @@ def _ready_paths(  # noqa: C901
     still planned. With one worker everything runs here, in order.
     """
     t0 = time.perf_counter()
-    jobs = localize_jobs(
-        session, params, None, baseline_dir, False, ex.overwrite
-    )
+    jobs = localize_jobs(session, params, None, baseline_dir, False, ex.overwrite)
     timer["localize_units"] = len(jobs)
     cpus = os.cpu_count() or 1
     paths = [d for d in range(session.n_paths) if session.keep[d].any()]
@@ -1728,13 +1647,9 @@ def _ready_paths(  # noqa: C901
         return
     loc_pool = None
     if jobs:
-        loc_pool = make_pool(
-            min(ex.workers, len(jobs)), max(1, cpus // ex.workers)
-        )
+        loc_pool = make_pool(min(ex.workers, len(jobs)), max(1, cpus // ex.workers))
         pools.append(loc_pool)
-    plan_pool = make_pool(
-        max(1, len(paths)), max(1, cpus // max(1, len(paths)))
-    )
+    plan_pool = make_pool(max(1, len(paths)), max(1, cpus // max(1, len(paths))))
     pools.append(plan_pool)
     pending = {d: 0 for d in paths}
     futures = {}
@@ -1868,16 +1783,12 @@ def run_silo(
     from .silo_collect import collect
     from .silo_session import now
 
-    params = default_baseline_source(
-        params, baseline_dir is not None or f0_ckpt is not None
-    )
+    params = default_baseline_source(params, baseline_dir is not None or f0_ckpt is not None)
     params, ex = resolve_silo_options(params, execution)
     start = now()
     timer: dict = {"start": start}
     t_all = time.perf_counter()
-    session = SiloSession.open(
-        table, moco_dir, data_dir, out_dir, work_dir, annotations
-    )
+    session = SiloSession.open(table, moco_dir, data_dir, out_dir, work_dir, annotations)
     seeds = read_seeds(seeds_file, session.n_paths) if seeds_file else None
     bdir = baseline_folder(session, baseline_dir)
     if not params.needs_network_baseline and (baseline_dir or f0_ckpt):
@@ -1941,9 +1852,7 @@ def run_silo(
         t0 = time.perf_counter()
         timer["peaks"] = [f.result() for f in peak_futures]
         if peak_pool is None and params.trial_peaks:
-            timer["peaks"] = run_jobs(
-                _peaks_job, peaks_jobs(session, params), 1, 1
-            )
+            timer["peaks"] = run_jobs(_peaks_job, peaks_jobs(session, params), 1, 1)
         timer["peaks_wait"] = time.perf_counter() - t0
     finally:
         for p in pools + ([peak_pool] if peak_pool is not None else []):

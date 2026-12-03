@@ -358,21 +358,14 @@ def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
             z = (ok & (xa == 0) & (xb == 0)).sum(1).to(torch.float64)
             n_valid[sl] = n.cpu().numpy()
             both_zero[sl] = (z / n.clamp(min=1)).cpu().numpy()
-        dim = np.flatnonzero(
-            (n_valid >= MIN_PAIR_CYCLES) & (both_zero >= DIM_ZERO_SHARE)
-        )
+        dim = np.flatnonzero((n_valid >= MIN_PAIR_CYCLES) & (both_zero >= DIM_ZERO_SHARE))
         out["pairs"][ch] = dim.size
         cycles = 0
         for a in range(0, dim.size, PAIR_CHUNK):
             sel = dim[a : a + PAIR_CHUNK]
             xa, xb = rows(ch, first[sel]), rows(ch, second[sel])
             xp, xq = rows(ch, before[sel]), rows(ch, after[sel])
-            alone = (
-                (xa != INVALID_SAMPLE)
-                & (xb != INVALID_SAMPLE)
-                & (xp == 0)
-                & (xq == 0)
-            )
+            alone = (xa != INVALID_SAMPLE) & (xb != INVALID_SAMPLE) & (xp == 0) & (xq == 0)
             xa = torch.where(alone, xa, 0).to(torch.int64)
             xb = torch.where(alone, xb, 0).to(torch.int64)
             height = xa + xb
@@ -384,22 +377,14 @@ def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
                 ("height_split", split),
             ):
                 h = height[mask].clamp(1, HEIGHT_BINS) - 1
-                out[key][ch] += (
-                    torch.bincount(h, minlength=HEIGHT_BINS).cpu().numpy()
-                )
+                out[key][ch] += torch.bincount(h, minlength=HEIGHT_BINS).cpu().numpy()
             frac = xa[split].to(torch.float64) / height[split]
             bins = (frac * SPLIT_BINS).to(torch.int64).clamp(0, SPLIT_BINS - 1)
-            out["split_fraction"][ch] += (
-                torch.bincount(bins, minlength=SPLIT_BINS).cpu().numpy()
-            )
+            out["split_fraction"][ch] += torch.bincount(bins, minlength=SPLIT_BINS).cpu().numpy()
             tall = (height[split].clamp(1, HEIGHT_BINS) - 1) * JOINT_BINS
             tall = tall // HEIGHT_BINS
-            both = torch.bincount(
-                tall * SPLIT_BINS + bins, minlength=JOINT_BINS * SPLIT_BINS
-            )
-            out["split_joint"][ch] += (
-                both.reshape(JOINT_BINS, SPLIT_BINS).cpu().numpy()
-            )
+            both = torch.bincount(tall * SPLIT_BINS + bins, minlength=JOINT_BINS * SPLIT_BINS)
+            out["split_joint"][ch] += both.reshape(JOINT_BINS, SPLIT_BINS).cpu().numpy()
         out["pair_cycles"][ch] = cycles
     return out
 
@@ -599,10 +584,7 @@ def burst_statistics(samples, nxt: np.ndarray) -> dict:
         sums = [np.zeros(n_s), np.zeros(n_s)]
         for a in range(0, starts.size, PAIR_CHUNK):
             sel = starts[a : a + PAIR_CHUNK]
-            xs = [
-                samples[ch, torch.from_numpy(c[sel]).to(dev)].to(torch.int32)
-                for c in chain
-            ]
+            xs = [samples[ch, torch.from_numpy(c[sel]).to(dev)].to(torch.int32) for c in chain]
             ok = xs[0] != INVALID_SAMPLE
             for x in xs[1:]:
                 ok &= x != INVALID_SAMPLE
@@ -660,9 +642,7 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
     return [c[whole] for c in chain], None
 
 
-def level_statistics(
-    samples, nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray
-) -> dict:
+def level_statistics(samples, nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray) -> dict:
     """Variance of a sample and its covariance with the samples after it on the line.
 
     Both are taken by local brightness. With events that add up, both are
@@ -756,9 +736,7 @@ def level_statistics(
             vals = torch.stack(cols, 1)[good].cpu().numpy()
             bins = b[good].cpu().numpy()
             for j in range(vals.shape[1]):
-                acc[:, j] += np.bincount(
-                    bins, weights=vals[:, j], minlength=n_l
-                )
+                acc[:, j] += np.bincount(bins, weights=vals[:, j], minlength=n_l)
         n = np.maximum(acc[:, 0], 1)
         out["level_samples"][ch] = acc[:, 0].astype(np.int64)
         out["level_mean"][ch] = acc[:, 1] / n
@@ -809,9 +787,7 @@ def trial_layout(
     al = read_alignment(adata)
     comp = bool(al["compensated"])
     params = registration_params(al, settings)
-    layout, source, ds = _source(
-        dat, first_line, last_line, al, params, device
-    )
+    layout, source, ds = _source(dat, first_line, last_line, al, params, device)
     former, win = source.former, source.window
     h, w = win.shape
     pad_r, pad_c = al["out_shape"][0] - h, al["out_shape"][1] - w
@@ -823,9 +799,7 @@ def trial_layout(
     # the raster pixels whose samples the frames use: with compensation
     # every pixel of the plane (the window is the raster's extent, and a
     # sample may land on another pixel), else those inside the window
-    inside = (
-        np.arange(former.pixels.size) if comp else source.pixels.cpu().numpy()
-    )
+    inside = np.arange(former.pixels.size) if comp else source.pixels.cpu().numpy()
     ids = former.pixels[inside]  # one-based DMD pixel IDs, ascending
     # window positions (zero-based) of those raster pixels
     in_rows = former.rows[inside] - (int(win.trim_rows[0]) - 1)
@@ -839,9 +813,7 @@ def trial_layout(
     nxt = nxt_all[slots]
     nxt = np.where(nxt >= 0, renumber[np.maximum(nxt, 0)], -1)
     samples = former._samples
-    stats = slot_statistics(
-        samples[:, torch.from_numpy(slots).to(samples.device)]
-    )
+    stats = slot_statistics(samples[:, torch.from_numpy(slots).to(samples.device)])
     shared = np.where(plane, nxt_all, -1)
     pulses = pulse_statistics(samples, shared, line_end)
     pulses.update(burst_statistics(samples, shared))
@@ -969,12 +941,10 @@ def read_layout(path: Union[str, Path]) -> dict:
         version = int(f.attrs.get("layout_version", 0))
         if version not in READABLE_VERSIONS:
             raise ValueError(
-                f"{path}: layout version {version}, expected one of "
-                f"{READABLE_VERSIONS}"
+                f"{path}: layout version {version}, expected one of {READABLE_VERSIONS}"
             )
         out["attrs"] = {
-            k: (v.item() if isinstance(v, np.generic) else v)
-            for k, v in f.attrs.items()
+            k: (v.item() if isinstance(v, np.generic) else v) for k, v in f.attrs.items()
         }
 
         def visit(name, obj) -> None:
@@ -1066,9 +1036,7 @@ def reference_frames(
         if not np.all(np.isfinite(motion[i])):
             continue
         # the cycles with a line in reach, and their samples' weights
-        near = np.flatnonzero(
-            (cycles * p + p >= t - reach) & (cycles * p + 1 <= t + reach)
-        )
+        near = np.flatnonzero((cycles * p + p >= t - reach) & (cycles * p + 1 <= t + reach))
         line = cycles[near][None, :] * p + slot_line[:, None]  # one-based
         dist = np.abs(t - line)
         wgt = np.where(dist <= reach, np.exp(-dist / dt), 0.0)
@@ -1214,8 +1182,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--out",
         default=None,
-        help="Folder for the layout files (default: next to each "
-        "registered movie).",
+        help="Folder for the layout files (default: next to each registered movie).",
     )
     parser.add_argument(
         "--datadr",
@@ -1225,8 +1192,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--moco",
         default=None,
-        help="Motion-correction folder (default: <savedr>/"
-        "motion_correction).",
+        help="Motion-correction folder (default: <savedr>/motion_correction).",
     )
     parser.add_argument(
         "--device",

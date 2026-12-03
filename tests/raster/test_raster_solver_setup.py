@@ -102,10 +102,7 @@ def test_params_reject_bad_values() -> None:
         SolverParams(baseline_window_s=0.1, denoise_window_s=0.1)
     with pytest.raises(ValueError, match="baseline_window_s"):
         SolverParams(baseline_window_s=0.2, denoise_window_s=0.196)
-    assert (
-        SolverParams(baseline_window_s=0.3, denoise_window_s=0.2).lp_factor
-        == 2
-    )
+    assert SolverParams(baseline_window_s=0.3, denoise_window_s=0.2).lp_factor == 2
 
 
 def test_initial_footprints_match_matlab() -> None:
@@ -213,9 +210,7 @@ def _write_matlab_subproblem(folder, y, finv, sel, rc, params, row0, col0):
         f.create_dataset("colSupport", data=np.array([[col0 + 1.0, 0]]).T)
         f.create_dataset("srcIdx", data=np.array([[4.0, 9.0]]))
         debias = np.array([[ord(c)] for c in "Model"], dtype=np.uint16)
-        empty = f.create_group("params").create_dataset(
-            "photonScale", data=np.zeros(2, np.uint64)
-        )
+        empty = f.create_group("params").create_dataset("photonScale", data=np.zeros(2, np.uint64))
         empty.attrs["MATLAB_empty"] = 1
         _write_matlab_params(f["params"], params, debiasVariance=debias)
     return folder / "sub_001.mat"
@@ -331,9 +326,7 @@ def test_subproblem_fixture_starts_as_matlab() -> None:
     """The fixture's starting footprints are MATLAB's."""
     with h5py.File(SUBPROBLEM, "r") as f:
         sel = f["in/sel"][()].astype(bool)
-        hs, h, valid = initial_footprints(
-            sel, f["in/sources_rc"][()], PARAMS_B.sigma_px
-        )
+        hs, h, valid = initial_footprints(sel, f["in/sources_rc"][()], PARAMS_B.sigma_px)
         assert np.array_equal(hs, f["init/Hs"][()])
         _close(h, f["init/H"][()])
         assert np.array_equal(valid, f["init/Hvalid"][()].astype(bool))

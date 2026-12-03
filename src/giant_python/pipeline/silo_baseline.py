@@ -136,10 +136,7 @@ def same_file(recorded: Optional[dict], path: Path) -> bool:
     if not recorded:
         return False
     now = _file_id(path)
-    if (
-        recorded.get("name") != now["name"]
-        or recorded.get("size") != now["size"]
-    ):
+    if recorded.get("name") != now["name"] or recorded.get("size") != now["size"]:
         return False
     if recorded.get("mtime_ns") == now["mtime_ns"]:
         return True
@@ -212,9 +209,7 @@ def check_baseline_record(
     again = f"predict {Path(baseline).name} again (remove it and its record)"
     # a record without the file's identity was written before a prediction
     # that did not finish: the file (written whole by slap2-f0) is its
-    if rec.get("baseline") is not None and not same_file(
-        rec["baseline"], baseline
-    ):
+    if rec.get("baseline") is not None and not same_file(rec["baseline"], baseline):
         raise ValueError(
             f"{path.name} does not describe {Path(baseline).name} (replaced "
             f"since?): remove the record, or {again}"
@@ -260,9 +255,7 @@ def f0_movie(moco_dir, stem: str) -> Optional[Path]:
     chosen = None
     for ext in (".tif", ".h5"):
         p = Path(moco_dir) / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz{ext}"
-        if p.exists() and (
-            chosen is None or p.stat().st_mtime > chosen.stat().st_mtime
-        ):
+        if p.exists() and (chosen is None or p.stat().st_mtime > chosen.stat().st_mtime):
             chosen = p
     return chosen
 
@@ -294,9 +287,7 @@ def _check_kept(session, params, baseline_dir, units, todo, identity) -> None:
         if (d, t) in todo:
             continue
         base = baseline_path(baseline_dir, session.movie(d, t))
-        rec = check_baseline_record(
-            base, session.movie(d, t), session.alignment(d, t), params
-        )
+        rec = check_baseline_record(base, session.movie(d, t), session.alignment(d, t), params)
         made = (rec or {}).get("checkpoint") or {}
         if made.get("sha256") and made["sha256"] != identity["sha256"]:
             raise ValueError(
@@ -339,14 +330,10 @@ def _run(args: list, log: Path, verbose: bool):
     with open(log, "a", encoding="utf-8") as out:
         out.write(" ".join(args) + "\n")
         out.flush()
-        return subprocess.run(
-            args, stdout=out, stderr=subprocess.STDOUT, env=env
-        )
+        return subprocess.run(args, stdout=out, stderr=subprocess.STDOUT, env=env)
 
 
-def _predict_args(
-    exe, session, params, ckpt, baseline_dir, todo, device, out_frames
-) -> list:
+def _predict_args(exe, session, params, ckpt, baseline_dir, todo, device, out_frames) -> list:
     """Build the ``predict-registered`` command line for the trial-paths ``todo``.
 
     It uses the run's trial preparation settings.
@@ -465,9 +452,7 @@ def predict_baselines(
             done=False,
             digests=digests,
         )
-    args = _predict_args(
-        exe, session, params, ckpt, baseline_dir, todo, device, out_frames
-    )
+    args = _predict_args(exe, session, params, ckpt, baseline_dir, todo, device, out_frames)
     t0 = time.perf_counter()
     log = baseline_dir / "predict.log"
     proc = _run(args, log, verbose)

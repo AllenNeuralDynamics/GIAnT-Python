@@ -87,9 +87,7 @@ def compute_mean_image(
     most_common_mot = np.argmax(np.bincount(mot_inds))
     sel_r = ref_r + int(unique_motion[most_common_mot, 0])
     sel_c = ref_c + int(unique_motion[most_common_mot, 1])
-    mean_im[0, ref_d, sel_r, sel_c] = np.nanmean(
-        low_res_data_norm[:, frames_to_keep], axis=1
-    )
+    mean_im[0, ref_d, sel_r, sel_c] = np.nanmean(low_res_data_norm[:, frames_to_keep], axis=1)
     if num_channels >= 2:
         # The two-channel input contract requires the second-channel array.
         mean_im[1, ref_d, sel_r, sel_c] = np.nanmean(
@@ -169,9 +167,7 @@ def accumulate_activity_image(
     col_indices_roi = (col_indices - col_start).astype(np.intp, copy=False)
 
     prealloc_size = int(min(batch_size + 2 * temporal_pad, n_frames))
-    batch_rho = np.empty(
-        (prealloc_size, num_fast_zs, roi_h, roi_w), dtype=np.float32
-    )
+    batch_rho = np.empty((prealloc_size, num_fast_zs, roi_h, roi_w), dtype=np.float32)
     nan_mask = np.empty_like(batch_rho, dtype=bool)
     interior_shape = (
         max(prealloc_size - 2, 0),
@@ -184,9 +180,7 @@ def accumulate_activity_image(
     batch_rho_pow2_core = np.empty(interior_shape, dtype=np.float32)
     time_indices_pre = np.arange(prealloc_size)[:, None]
 
-    for batch_idx in progress(
-        range(num_batches), desc="Creating activity map", verbose=verbose
-    ):
+    for batch_idx in progress(range(num_batches), desc="Creating activity map", verbose=verbose):
         batch_start = batch_idx * batch_size
         batch_end = min(batch_start + batch_size, n_frames)
         padded_start = max(0, batch_start - temporal_pad)
@@ -200,12 +194,8 @@ def accumulate_activity_image(
         nm.fill(True)
         time_indices = time_indices_pre[:curr_size]
         batch_vals = rho[:, padded_start:padded_end].T
-        br[time_indices, depth_indices, row_indices_roi, col_indices_roi] = (
-            batch_vals
-        )
-        nm[time_indices, depth_indices, row_indices_roi, col_indices_roi] = (
-            np.isnan(batch_vals)
-        )
+        br[time_indices, depth_indices, row_indices_roi, col_indices_roi] = batch_vals
+        nm[time_indices, depth_indices, row_indices_roi, col_indices_roi] = np.isnan(batch_vals)
 
         br[nm] = 0
         core_t = curr_size - 2
@@ -237,9 +227,7 @@ def accumulate_activity_image(
         np.multiply(b3c, lmc, out=b3c, casting="unsafe")
         r_lo, r_hi = row_start + 1, row_stop - 1
         c_lo, c_hi = col_start + 1, col_stop - 1
-        act_im[:, r_lo:r_hi, c_lo:c_hi] += np.sum(
-            b3c, axis=0, dtype=np.float32
-        )
+        act_im[:, r_lo:r_hi, c_lo:c_hi] += np.sum(b3c, axis=0, dtype=np.float32)
 
     return act_im
 
@@ -309,9 +297,7 @@ def finalize_activity_image(
     """
     nan_mask = np.full_like(act_im, True, dtype=bool)
     valid_sel_pix = np.flatnonzero(nan_ct <= 0.5)
-    nan_mask[np.unravel_index(sel_pix_idxs[valid_sel_pix], nan_mask.shape)] = (
-        False
-    )
+    nan_mask[np.unravel_index(sel_pix_idxs[valid_sel_pix], nan_mask.shape)] = False
     act_im[nan_mask] = np.nan
 
     if ref_r is not None and ref_c is not None:
@@ -327,15 +313,11 @@ def finalize_activity_image(
             min_samples=phase_min_samples,
         )
     else:
-        med_act_im = ndimage.generic_filter(
-            act_im, np.nanmedian, size=(1, 5, 11)
-        )
+        med_act_im = ndimage.generic_filter(act_im, np.nanmedian, size=(1, 5, 11))
     # Check original input support, not median support. The vertical-only
     # footprint preserves horizontal edges and never combines depth planes.
     valid_input = (~nan_mask) & np.isfinite(act_im)
-    window_height = (
-        phase_window_height if ref_r is not None and ref_c is not None else 5
-    )
+    window_height = phase_window_height if ref_r is not None and ref_c is not None else 5
     # With no output override, ndimage preserves the boolean input dtype.
     vertical_interior = cast(
         NDArray[np.bool_],
@@ -400,15 +382,9 @@ def phase_matched_nanmedian(  # noqa: C901
     """
     image = np.asarray(image)
     if image.ndim != 3 or any(size == 0 for size in image.shape):
-        raise ValueError(
-            "image must have non-empty shape (depth, row, column)"
-        )
+        raise ValueError("image must have non-empty shape (depth, row, column)")
     for name, value in (("height", height), ("width", width)):
-        if (
-            not isinstance(value, (int, np.integer))
-            or value < 1
-            or value % 2 == 0
-        ):
+        if not isinstance(value, (int, np.integer)) or value < 1 or value % 2 == 0:
             raise ValueError(f"{name} must be a positive odd integer")
     for name, value in (
         ("min_samples", min_samples),
@@ -434,27 +410,17 @@ def phase_matched_nanmedian(  # noqa: C901
     if ref_d.size != ref_r.size:
         raise ValueError("ref_d must have the same size as ref_r")
     for coordinates in (ref_c, ref_d):
-        if not np.all(np.isfinite(coordinates)) or np.any(
-            coordinates != np.rint(coordinates)
-        ):
-            raise ValueError(
-                "reference columns and depths must be finite integers"
-            )
+        if not np.all(np.isfinite(coordinates)) or np.any(coordinates != np.rint(coordinates)):
+            raise ValueError("reference columns and depths must be finite integers")
     ref_c, ref_d = ref_c.astype(np.intp), ref_d.astype(np.intp)
 
     selected = np.asarray(valid_pix_idxs)
-    if selected.ndim != 1 or (
-        selected.size and not np.issubdtype(selected.dtype, np.integer)
-    ):
-        raise ValueError(
-            "valid_pix_idxs must be a one-dimensional integer array"
-        )
+    if selected.ndim != 1 or (selected.size and not np.issubdtype(selected.dtype, np.integer)):
+        raise ValueError("valid_pix_idxs must be a one-dimensional integer array")
     if np.any(selected < 0) or np.any(selected >= image.size):
         raise ValueError("valid_pix_idxs contains an out-of-bounds index")
     selected = np.unique(selected.astype(np.intp))
-    result = np.full(
-        image.shape, np.nan, dtype=np.result_type(image.dtype, np.float32)
-    )
+    result = np.full(image.shape, np.nan, dtype=np.result_type(image.dtype, np.float32))
     if not selected.size:
         return result
 
@@ -463,16 +429,12 @@ def phase_matched_nanmedian(  # noqa: C901
     # Group references by (depth, column); unlike the legacy filter, do not
     # collapse all rows in a column to one shared trajectory.
     references = {}
-    for depth, column, row in zip(
-        ref_d[in_bounds], ref_c[in_bounds], ref_r[in_bounds]
-    ):
+    for depth, column, row in zip(ref_d[in_bounds], ref_c[in_bounds], ref_r[in_bounds]):
         references.setdefault(int(depth * nc + column), []).append(row)
     depths, rows, cols = np.unravel_index(selected, image.shape)
     keys = depths * nc + cols
     order = np.argsort(keys, kind="stable")
-    boundaries = np.r_[
-        0, np.flatnonzero(np.diff(keys[order])) + 1, selected.size
-    ]
+    boundaries = np.r_[0, np.flatnonzero(np.diff(keys[order])) + 1, selected.size]
     phase = np.full(selected.size, np.nan)
     for start, stop in zip(boundaries[:-1], boundaries[1:]):
         positions = order[start:stop]
@@ -485,8 +447,7 @@ def phase_matched_nanmedian(  # noqa: C901
         left = np.clip(insertion - 1, 0, centers.size - 1)
         right = np.clip(insertion, 0, centers.size - 1)
         nearest = np.where(
-            np.abs(pixel_rows - centers[left])
-            <= np.abs(pixel_rows - centers[right]),
+            np.abs(pixel_rows - centers[left]) <= np.abs(pixel_rows - centers[right]),
             left,
             right,
         )
@@ -509,35 +470,21 @@ def phase_matched_nanmedian(  # noqa: C901
             positions = output_positions[start : start + chunk_size]
             sample_r = rows[positions, None] + row_offsets
             sample_c = cols[positions, None] + col_offsets
-            inside = (
-                (sample_r >= 0)
-                & (sample_r < nr)
-                & (sample_c >= 0)
-                & (sample_c < nc)
-            )
-            sample_flat = (
-                depths[positions, None] * nr + sample_r
-            ) * nc + sample_c
-            lookup = np.minimum(
-                np.searchsorted(selected, sample_flat), selected.size - 1
-            )
+            inside = (sample_r >= 0) & (sample_r < nr) & (sample_c >= 0) & (sample_c < nc)
+            sample_flat = (depths[positions, None] * nr + sample_r) * nc + sample_c
+            lookup = np.minimum(np.searchsorted(selected, sample_flat), selected.size - 1)
             yield positions, lookup, inside & (selected[lookup] == sample_flat)
 
     for positions, lookup, support in windows(outputs):
         accept = (
             support
             & np.isfinite(values[lookup])
-            & (
-                np.abs(phase[lookup] - phase[positions, None])
-                <= phase_tolerance
-            )
+            & (np.abs(phase[lookup] - phase[positions, None]) <= phase_tolerance)
         )
         enough = np.count_nonzero(accept, axis=1) >= min_samples
         if not np.any(enough):
             continue
-        samples = np.where(
-            accept[enough], values[lookup[enough]], np.nan
-        ).astype(result.dtype)
+        samples = np.where(accept[enough], values[lookup[enough]], np.nan).astype(result.dtype)
         medians = np.nanmedian(samples, axis=1)
         flat = selected[positions[enough]]
         result.ravel()[flat] = medians
@@ -556,9 +503,7 @@ def phase_matched_nanmedian(  # noqa: C901
             axis=1,
             dtype=np.float64,
         )
-        result.ravel()[selected[positions[enough]]] = (
-            totals[enough] / counts[enough]
-        )
+        result.ravel()[selected[positions[enough]]] = totals[enough] / counts[enough]
     return result
 
 
@@ -599,18 +544,10 @@ def snake_aligned_nanmedian(
         raise ValueError("no reference centers fall inside the image")
 
     rows_by_column = [np.sort(ref_r[ref_c == column]) for column in columns]
-    spacing_samples = [
-        np.diff(rows) for rows in rows_by_column if rows.size > 1
-    ]
-    row_spacings = (
-        np.concatenate(spacing_samples)
-        if spacing_samples
-        else np.empty(0, dtype=float)
-    )
+    spacing_samples = [np.diff(rows) for rows in rows_by_column if rows.size > 1]
+    row_spacings = np.concatenate(spacing_samples) if spacing_samples else np.empty(0, dtype=float)
     snake_spacing = (
-        float(np.median(row_spacings[row_spacings > 0]))
-        if np.any(row_spacings > 0)
-        else None
+        float(np.median(row_spacings[row_spacings > 0])) if np.any(row_spacings > 0) else None
     )
 
     run_starts = np.r_[0, np.flatnonzero(np.diff(columns) > 1) + 1]
@@ -620,32 +557,25 @@ def snake_aligned_nanmedian(
     for segment, (start, stop) in enumerate(zip(run_starts, run_stops)):
         segment_at_reference[start:stop] = segment
         if snake_spacing is None:
-            center_rows[start:stop] = [
-                np.median(rows) for rows in rows_by_column[start:stop]
-            ]
+            center_rows[start:stop] = [np.median(rows) for rows in rows_by_column[start:stop]]
             continue
         for index in range(start + 1, stop):
             delta = center_rows[index] - center_rows[index - 1]
-            center_rows[index] -= (
-                np.rint(delta / snake_spacing) * snake_spacing
-            )
+            center_rows[index] -= np.rint(delta / snake_spacing) * snake_spacing
 
     all_columns = np.arange(n_cols)
     insertions = np.searchsorted(columns, all_columns)
     right = np.clip(insertions, 0, columns.size - 1)
     left = np.clip(insertions - 1, 0, columns.size - 1)
     nearest = np.where(
-        np.abs(all_columns - columns[left])
-        <= np.abs(columns[right] - all_columns),
+        np.abs(all_columns - columns[left]) <= np.abs(columns[right] - all_columns),
         left,
         right,
     )
     trajectory = center_rows[nearest]
     trajectory_segment = segment_at_reference[nearest]
 
-    result = np.full_like(
-        image, np.nan, dtype=np.result_type(image, np.float32)
-    )
+    result = np.full_like(image, np.nan, dtype=np.result_type(image, np.float32))
     col_offsets = np.arange(-(width // 2), width // 2 + 1)
     row_offsets = np.arange(-(height // 2), height // 2 + 1)
 
@@ -655,30 +585,16 @@ def snake_aligned_nanmedian(
         sample_cols = cols[:, None] + col_offsets[None, :]
         valid_cols = (sample_cols >= 0) & (sample_cols < n_cols)
         clipped_cols = np.clip(sample_cols, 0, n_cols - 1)
-        valid_cols &= (
-            trajectory_segment[clipped_cols] == trajectory_segment[cols, None]
-        )
-        path_delta = np.rint(
-            trajectory[clipped_cols] - trajectory[cols, None]
-        ).astype(np.intp)
+        valid_cols &= trajectory_segment[clipped_cols] == trajectory_segment[cols, None]
+        path_delta = np.rint(trajectory[clipped_cols] - trajectory[cols, None]).astype(np.intp)
         path_rows = rows[:, None] + path_delta
 
         sample_rows = path_rows[:, :, None] + row_offsets[None, None, :]
-        sample_cols = np.broadcast_to(
-            clipped_cols[:, :, None], sample_rows.shape
-        )
-        sample_depths = np.broadcast_to(
-            depths[:, None, None], sample_rows.shape
-        )
-        valid = (
-            valid_cols[:, :, None]
-            & (sample_rows >= 0)
-            & (sample_rows < n_rows)
-        )
+        sample_cols = np.broadcast_to(clipped_cols[:, :, None], sample_rows.shape)
+        sample_depths = np.broadcast_to(depths[:, None, None], sample_rows.shape)
+        valid = valid_cols[:, :, None] & (sample_rows >= 0) & (sample_rows < n_rows)
         samples = np.full(sample_rows.shape, np.nan, dtype=result.dtype)
-        samples[valid] = image[
-            sample_depths[valid], sample_rows[valid], sample_cols[valid]
-        ]
+        samples[valid] = image[sample_depths[valid], sample_rows[valid], sample_cols[valid]]
         medians = np.nanmedian(samples, axis=(1, 2))
         result.ravel()[flat] = medians
     return result

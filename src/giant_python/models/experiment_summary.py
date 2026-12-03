@@ -210,13 +210,8 @@ class PathSummary:
 
     def __post_init__(self):
         """Validate path identity without copying any numerical arrays."""
-        if (
-            not isinstance(self.path_index, (int, np.integer))
-            or self.path_index < 0
-        ):
-            raise ValueError(
-                "path_index must be a nonnegative, 0-based integer"
-            )
+        if not isinstance(self.path_index, (int, np.integer)) or self.path_index < 0:
+            raise ValueError("path_index must be a nonnegative, 0-based integer")
 
 
 @dataclass

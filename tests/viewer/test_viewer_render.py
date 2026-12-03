@@ -62,9 +62,7 @@ def test_kernel_dt_and_matched_kernel() -> None:
     assert kernel_dt(np.array([5.0]), np.arange(0, 540, 54.0), 2.5) == 135
     lines = np.ceil(1 + 53.4 * np.arange(100))
     assert render_dt("exporter", 134, lines) == 134
-    assert render_dt("matched", 134, lines) == pytest.approx(
-        np.sqrt(134**2 - 54**2)
-    )
+    assert render_dt("matched", 134, lines) == pytest.approx(np.sqrt(134**2 - 54**2))
     with pytest.raises(ValueError):
         render_dt("other", 134, lines)
 
@@ -180,12 +178,10 @@ def test_rendered_activity_reproduces_the_movie(tmp_path, mode) -> None:
             np.testing.assert_allclose(a, m, atol=0.02 * m.max())
             for img in (act[f, near], signal[f, near]):
                 cen = (
-                    np.array(
-                        [
-                            (img * tr.rows[near]).sum(),
-                            (img * tr.cols[near]).sum(),
-                        ]
-                    )
+                    np.array([
+                        (img * tr.rows[near]).sum(),
+                        (img * tr.cols[near]).sum(),
+                    ])
                     / img.sum()
                 )
                 np.testing.assert_allclose(cen, want, atol=0.03)
@@ -232,9 +228,7 @@ def test_movie_found_by_stem(tmp_path) -> None:
         names = f["motion_correction/fn_reg_ds"][()].astype(str)
         del f["motion_correction/fn_reg_ds"]
         f["motion_correction/fn_reg_ds"] = (
-            np.char.replace(names, ".h5", ".tif")
-            .astype(object)
-            .astype(h5py.string_dtype())
+            np.char.replace(names, ".h5", ".tif").astype(object).astype(h5py.string_dtype())
         )
     session = Session(table, syn["moco"], syn["base"])
     assert session.has_movie(0, 0)
@@ -291,15 +285,11 @@ def test_exact_kernel_undoes_the_double_smoothing() -> None:
     ok = (ds > 3000) & (ds < n - 3000)
     peak, rms = {}, {}
     for kern in KERNELS:
-        w, share, info = kernel_weights(
-            kern, lines200, none, ds, dt80, reach * dt80
-        )
+        w, share, info = kernel_weights(kern, lines200, none, ds, dt80, reach * dt80)
         assert np.allclose(share, 0)
         via = w.T @ f200
         peak[kern] = via[ok].max() / f80[ok].max()
-        rms[kern] = np.sqrt(np.mean((via[ok] - f80[ok]) ** 2)) / np.sqrt(
-            np.mean(f80[ok] ** 2)
-        )
+        rms[kern] = np.sqrt(np.mean((via[ok] - f80[ok]) ** 2)) / np.sqrt(np.mean(f80[ok] ** 2))
         if kern == "exact":
             assert info["r"] == pytest.approx((54 / 134) ** 2)
     assert peak["exact"] == pytest.approx(1.0, abs=0.01)
@@ -373,9 +363,7 @@ def test_cubic_placement_keeps_the_shape(mode) -> None:
                 img = h.toarray()[:, 0].reshape(H, W)
                 want = gaussian((H, W), centre, at=at)
                 assert img.sum() == pytest.approx(want.sum(), rel=0.01)
-                err.setdefault(order, []).append(
-                    np.abs(img - want).max() / want.max()
-                )
+                err.setdefault(order, []).append(np.abs(img - want).max() / want.max())
         assert max(err[3]) < 0.02
         assert max(err[3]) < max(err[1])
 

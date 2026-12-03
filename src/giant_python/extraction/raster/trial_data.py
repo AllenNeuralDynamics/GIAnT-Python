@@ -105,8 +105,7 @@ class TrialLoadParams:
         a = int(a)
         if not 1 <= a <= num_channels:
             raise ValueError(
-                f"activity_channel {a} is not one of the {num_channels} "
-                "channels (1-based)"
+                f"activity_channel {a} is not one of the {num_channels} channels (1-based)"
             )
         return list(range(a - 1, num_channels)) + list(range(a - 1))
 
@@ -304,9 +303,7 @@ def online_compensation(
         return None, motion_r, motion_c
     margin = 2 * max(3 * kernel_lines, layout.lines_per_cycle) + 8
     lead = tuple(int(v) for v in oc["yLead"])
-    offsets = line_offsets(
-        layout, (line_range[0] - margin, line_range[1] + margin), lead
-    )
+    offsets = line_offsets(layout, (line_range[0] - margin, line_range[1] + margin), lead)
     mapping = np.asarray(oc["mapping"], np.float64)
     ref = np.asarray(oc["refOffset"], np.float64)
     d = mapping @ (np.stack([oc["frameRefX"], oc["frameRefY"]]) - ref[:, None])
@@ -339,9 +336,7 @@ def block_compensation(comp: Optional[OnlineCompensation], lines):
     if comp is None:
         return None, (0.0, 0.0)
     idx = np.asarray(lines, dtype=np.int64) - 1
-    ref = matlab_round(
-        [np.median(comp.offsets.x[idx]), np.median(comp.offsets.y_eff[idx])]
-    )
+    ref = matlab_round([np.median(comp.offsets.x[idx]), np.median(comp.offsets.y_eff[idx])])
     shift = comp.mapping @ (ref - comp.ref_offset)
     return replace(comp, ref_offset=ref), (float(shift[0]), float(shift[1]))
 
@@ -440,9 +435,7 @@ class RasterPixelFrames:
         c0, c1 = (lo - 1) // p, (hi - 1) // p + 1
         # samples behind the DMD curtain get no weight, as in registration
         samples = read_raster_samples(sub, (c0, c1), mask_unlit=True)
-        self.former = PixelFormer(
-            sub, samples, c0, 1, device, exclusive=True, band=band
-        )
+        self.former = PixelFormer(sub, samples, c0, 1, device, exclusive=True, band=band)
 
     def _landing(self, rows, cols, dr: int, dc: int) -> np.ndarray:
         """Index into ``ids`` of pixels moved by ``(dr, dc)``; -1 if none."""
@@ -477,14 +470,10 @@ class RasterPixelFrames:
         size = (len(self.channels), self.n_ids + 1, times.size)
         if self.comp is None:
             # one group: each sampled pixel's sums go to its own row
-            ((_, _, s_num, s_den),) = f.pixel_sums(
-                times, self.dt, self.channels
-            )
+            ((_, _, s_num, s_den),) = f.pixel_sums(times, self.dt, self.channels)
             rows = torch.from_numpy(self._landing(f.rows, f.cols, 0, 0))
             rows = rows.to(dev)
-            values = torch.full(
-                size, float("nan"), dtype=torch.float64, device=dev
-            )
+            values = torch.full(size, float("nan"), dtype=torch.float64, device=dev)
             weight = torch.zeros(size[1:], dtype=torch.float64, device=dev)
             values.index_copy_(1, rows, s_num.div_(s_den))
             weight.index_copy_(0, rows, s_den[0])
@@ -656,23 +645,16 @@ class _WholePixels:
         lo_r, lo_c = np.floor(m_r), np.floor(m_c)
         hi_r, hi_c = np.ceil(m_r), np.ceil(m_c)
         fr, fc = m_r - lo_r, m_c - lo_c
-        coef = np.stack(
-            [(1 - fc) * (1 - fr), fc * (1 - fr), (1 - fc) * fr, fc * fr]
-        )
-        off = np.stack(
-            [
-                lo_r * self.width + lo_c,
-                lo_r * self.width + hi_c,
-                hi_r * self.width + lo_c,
-                hi_r * self.width + hi_c,
-            ]
-        ).astype(np.int64)
+        coef = np.stack([(1 - fc) * (1 - fr), fc * (1 - fr), (1 - fc) * fr, fc * fr])
+        off = np.stack([
+            lo_r * self.width + lo_c,
+            lo_r * self.width + hi_c,
+            hi_r * self.width + lo_c,
+            hi_r * self.width + hi_c,
+        ]).astype(np.int64)
         coef = torch.from_numpy(coef).to(dev)
         off = torch.from_numpy(off).to(dev)
-        neighbours = (
-            (self.table[self.base + off[k][None, :]], coef[k])
-            for k in range(4)
-        )
+        neighbours = ((self.table[self.base + off[k][None, :]], coef[k]) for k in range(4))
         return _weighted_sum(values, weight, neighbours)
 
 
@@ -783,19 +765,12 @@ def frames_at(
     mark = _mark_pixels(shape, r_d, c_d, m_r, m_c)
     rt, ct = np.nonzero(mark)
     ids = trim_cols[ct] + layout.n_cols * (trim_rows[rt] - 1)
-    raw = RasterPixelFrames(
-        layout, ids, times, dt, channels, comp, device, band
-    )
+    raw = RasterPixelFrames(layout, ids, times, dt, channels, comp, device, band)
     dev = raw.former.device
     tpos = np.full(shape[0] * shape[1] + 1, ids.size, dtype=np.int64)
     tpos[np.flatnonzero(mark) + 1] = np.arange(ids.size)
     whole = None
-    if (
-        whole_pixels
-        and r_d.size
-        and np.all(r_d == np.round(r_d))
-        and np.all(c_d == np.round(c_d))
-    ):
+    if whole_pixels and r_d.size and np.all(r_d == np.round(r_d)) and np.all(c_d == np.round(c_d)):
         whole = _WholePixels(tpos, shape, r_d, c_d, m_r, m_c, dev)
     tpos = torch.from_numpy(tpos).to(dev)
     r_t, c_t = torch.from_numpy(r_d).to(dev), torch.from_numpy(c_d).to(dev)
@@ -859,9 +834,7 @@ def upsample_motion(ds_frames, motion, lines) -> np.ndarray:
     ok = np.isfinite(motion)
     lines = np.asarray(lines, dtype=np.float64)
     if ok.sum() > 1:
-        return PchipInterpolator(ds_frames[ok], motion[ok], extrapolate=True)(
-            lines
-        )
+        return PchipInterpolator(ds_frames[ok], motion[ok], extrapolate=True)(lines)
     if not ok.any():
         raise ValueError("the trial's registration has no motion")
     return np.full(lines.shape, float(motion[ok][0]))
@@ -1074,11 +1047,7 @@ def finish_pixels(
     y[:, :, discard] = np.nan
     if n_px == 0:
         return
-    blocks = [
-        (ch, slice(a, a + rows))
-        for ch in range(n_ch)
-        for a in range(0, n_px, rows)
-    ]
+    blocks = [(ch, slice(a, a + rows)) for ch in range(n_ch) for a in range(0, n_px, rows)]
     # most pixels miss only the discarded frames: count their passes once
     common = _start_at_zero(~np.asarray(discard, dtype=bool)[None, :])
     common_passes = _fill_passes(common, window)
@@ -1114,9 +1083,7 @@ def finish_pixels(
         )
 
 
-def nansvd(
-    d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac=0.3
-):
+def nansvd(d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac=0.3):
     """Compute the truncated SVD of data with gaps (``nansvd.m``).
 
     Rows and columns with at least ``nan_frac`` of their values missing are
@@ -1304,19 +1271,13 @@ class _Traces:
         self.sum_roi = [np.nansum(mean_px[m], 0) for m in masks]
         self.global_f = np.full((n_ch, n_frames), np.nan)
         self.roi_f = np.full((len(masks), n_ch, n_frames), np.nan)
-        self.roi_px = [
-            np.full((n_ch, q.numel(), n_frames), np.nan) for q in self.q_roi
-        ]
+        self.roi_px = [np.full((n_ch, q.numel(), n_frames), np.nan) for q in self.q_roi]
 
     def add(self, frames: slice, y: torch.Tensor) -> None:
         """Add the frames of one part: ``y`` is (channels, points, frames)."""
         for k in range(y.shape[0]):
-            g = _ratio(
-                y[k].index_select(0, self.q_lab), self.m_lab[:, k], False
-            )
-            self.global_f[self.order[k], frames] = (
-                g.cpu().numpy() * self.sum_f[k]
-            )
+            g = _ratio(y[k].index_select(0, self.q_lab), self.m_lab[:, k], False)
+            self.global_f[self.order[k], frames] = g.cpu().numpy() * self.sum_f[k]
             for r, q in enumerate(self.q_roi):
                 t = y[k].index_select(0, q)
                 f = _ratio(t, self.m_roi[r][:, k], True).cpu().numpy()
@@ -1435,8 +1396,7 @@ def _layout_inputs(dat_path) -> tuple:
         names = [
             f
             for f in os.listdir(folder)
-            if f.lower().endswith(".dat")
-            and os.path.splitext(f)[0].startswith(group)
+            if f.lower().endswith(".dat") and os.path.splitext(f)[0].startswith(group)
         ]
     metas = set()
     for f in names:

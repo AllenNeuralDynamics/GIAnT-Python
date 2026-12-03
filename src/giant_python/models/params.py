@@ -265,9 +265,7 @@ class MultiRoiRegistrationParams:
             "include_integration_rois",
         ):
             if getattr(self, name):
-                raise NotImplementedError(
-                    f"{name}=True is not supported yet in GIAnT-Python"
-                )
+                raise NotImplementedError(f"{name}=True is not supported yet in GIAnT-Python")
 
     def _validate_growth_and_output(self) -> None:
         """Validate the growth-schedule and output-compression settings."""
@@ -279,11 +277,7 @@ class MultiRoiRegistrationParams:
             _positive("junction_jump_px", self.junction_jump_px)
         for name in ("var_factor_deflate", "movie_deflate"):
             value = getattr(self, name)
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, Integral)
-                or not 0 <= value <= 9
-            ):
+            if isinstance(value, bool) or not isinstance(value, Integral) or not 0 <= value <= 9:
                 raise ValueError(f"{name} must be an integer from 0 to 9")
 
     def to_matlab(self) -> dict:
@@ -307,9 +301,7 @@ class MultiRoiRegistrationParams:
             "minFronts": float(self.min_fronts),
             "seedAcceptQuantile": float(self.seed_accept_quantile),
             "junctionJumpPx": (
-                float("nan")
-                if self.junction_jump_px is None
-                else float(self.junction_jump_px)
+                float("nan") if self.junction_jump_px is None else float(self.junction_jump_px)
             ),
             "polish": self.polish,
             "polishRadius": float(self.polish_radius),
@@ -372,9 +364,7 @@ class AnnotationOptions:
         """Validate the explicit and automatic annotation policies."""
         if not isinstance(self.enabled, bool):
             raise ValueError("enabled must be a bool")
-        if self.interactive is not None and not isinstance(
-            self.interactive, bool
-        ):
+        if self.interactive is not None and not isinstance(self.interactive, bool):
             raise ValueError("interactive must be a bool or None")
 
 
@@ -460,9 +450,7 @@ def resolve_registration_options(
         Fresh validated objects.
     """
     return (
-        MultiRoiRegistrationParams(
-            **_option_values(params, MultiRoiRegistrationParams)
-        ),
+        MultiRoiRegistrationParams(**_option_values(params, MultiRoiRegistrationParams)),
         ExecutionOptions(**_option_values(execution, ExecutionOptions)),
     )
 
@@ -886,8 +874,7 @@ class SiloParams:
         )
         if self.peak_method != "getactimpeaks":
             raise NotImplementedError(
-                f"peakMethod {self.peak_method!r} is not ported yet; only "
-                "'getactimpeaks'"
+                f"peakMethod {self.peak_method!r} is not ported yet; only 'getactimpeaks'"
             )
         if not self.nan_thresh <= 1:
             # a share of missing samples: above 1 pixels without any sample
@@ -904,24 +891,16 @@ class SiloParams:
             _positive(name, getattr(self, name))
         _positive("spot_min_events", self.spot_min_events, integer=True)
         if self.spot_min_events < 5:
-            raise ValueError(
-                "spot_min_events must be at least 5 (a cloud's fit)"
-            )
+            raise ValueError("spot_min_events must be at least 5 (a cloud's fit)")
         for name in ("spot_split_corr", "spot_min_power"):
             v = getattr(self, name)
-            if (
-                isinstance(v, bool)
-                or not isinstance(v, Real)
-                or not 0 <= v <= 1
-            ):
+            if isinstance(v, bool) or not isinstance(v, Real) or not 0 <= v <= 1:
                 raise ValueError(f"{name} must lie in [0, 1]")
 
     def _baseline_defaults(self) -> None:
         """Fill the settings left at None from ``baseline_source``."""
         _choice("baseline_source", self.baseline_source, ("median", "network"))
-        for name, value in BASELINE_SOURCE_DEFAULTS[
-            self.baseline_source
-        ].items():
+        for name, value in BASELINE_SOURCE_DEFAULTS[self.baseline_source].items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, value)
 
@@ -959,17 +938,14 @@ class SiloParams:
         if not isinstance(self.localization_keep_null, bool):
             raise ValueError("localization_keep_null must be a bool")
         null_seeding = self.seed_acceptance != "image"
-        if (
-            self.localization_keep_null or null_seeding
-        ) and self.localization_null != "bootstrap":
+        if (self.localization_keep_null or null_seeding) and self.localization_null != "bootstrap":
             raise ValueError(
                 "seed_acceptance 'null' or 'null_sd' and "
                 "localization_keep_null need localization_null='bootstrap'"
             )
         if null_seeding and not self.localization_keep_null:
             raise ValueError(
-                f"seed_acceptance={self.seed_acceptance!r} needs "
-                "localization_keep_null"
+                f"seed_acceptance={self.seed_acceptance!r} needs localization_keep_null"
             )
 
     def _solver_defaults(self) -> None:
@@ -977,12 +953,8 @@ class SiloParams:
         if self.footprint_variance is None:
             from ..extraction.raster.solver_setup import SolverParams
 
-            object.__setattr__(
-                self, "footprint_variance", SolverParams.footprint_variance
-            )
-        _choice(
-            "footprint_variance", self.footprint_variance, ("model", "fixed")
-        )
+            object.__setattr__(self, "footprint_variance", SolverParams.footprint_variance)
+        _choice("footprint_variance", self.footprint_variance, ("model", "fixed"))
 
     def _check_localization(self) -> None:
         """Check the localization options in ways that their type cannot."""
@@ -991,24 +963,14 @@ class SiloParams:
             self.localization_baseline,
             ("median", "network"),
         )
-        if (
-            not self.localization_variance_floor
-            and self.localization_baseline != "network"
-        ):
+        if not self.localization_variance_floor and self.localization_baseline != "network":
             # localization needs an external baseline without the floor
             raise ValueError(
-                "localization_variance_floor=False needs "
-                "localization_baseline='network'"
+                "localization_variance_floor=False needs localization_baseline='network'"
             )
         seed = self.localization_null_seed
-        if (
-            isinstance(seed, bool)
-            or not isinstance(seed, Integral)
-            or seed < 0
-        ):
-            raise ValueError(
-                "localization_null_seed must be a nonnegative integer"
-            )
+        if isinstance(seed, bool) or not isinstance(seed, Integral) or seed < 0:
+            raise ValueError("localization_null_seed must be a nonnegative integer")
 
     @property
     def evidence_test(self) -> bool:
@@ -1108,10 +1070,7 @@ class SiloParams:
 
         Localization, or the solver's baseline mode.
         """
-        return (
-            self.localization_baseline == "network"
-            or self.baseline_mode != "fit"
-        )
+        return self.localization_baseline == "network" or self.baseline_mode != "fit"
 
     def localization_params(self, align_hz: float):
         """Build the per-trial localization's parameters.
@@ -1261,18 +1220,14 @@ class SiloParams:
             "tau_full": float(sp.tau_frames),
             "tau2_samps": float(sp.tau2_frames),
             "baselineWindow_samps": float(sp.baseline_window),
-            "denoiseWindow_samps": float(
-                self.denoise_window_s * self.analyze_hz
-            ),
+            "denoiseWindow_samps": float(self.denoise_window_s * self.analyze_hz),
             "k": np.asarray(sp.k, dtype=np.float64),
             "k2": np.asarray(sp.k2, dtype=np.float64),
             "Hfilter": np.asarray(sp.hfilter, dtype=np.float64),
             # MATLAB's Bfilter is size x size x 3
             "Bfilter": np.ascontiguousarray(sp.bfilter.transpose(1, 2, 0)),
             # MATLAB's name; MATLAB itself always has 3 x 3
-            "validKernel": np.ones(
-                (self.valid_kernel, self.valid_kernel), dtype=np.bool_
-            ),
+            "validKernel": np.ones((self.valid_kernel, self.valid_kernel), dtype=np.bool_),
         }
         if self.evidence_test:
             margin = self.evidence_margin
@@ -1524,9 +1479,7 @@ class SiloExecution:
         for name in ("device", "loader_device"):
             value = getattr(self, name)
             if not isinstance(value, str) or not _DEVICE.fullmatch(value):
-                raise ValueError(
-                    f"{name} must be 'cpu', 'cuda' or 'cuda:N', not {value!r}"
-                )
+                raise ValueError(f"{name} must be 'cpu', 'cuda' or 'cuda:N', not {value!r}")
         _choice("dtype", self.dtype, ("float64", "float32"))
         if self.batch_bytes is not None:
             _positive("batch_bytes", self.batch_bytes)
@@ -1541,9 +1494,7 @@ class SiloExecution:
         """
         from ..extraction.raster.solver import SolverOptions
 
-        return SolverOptions(
-            device=self.device, dtype=self.dtype, batch_bytes=self.batch_bytes
-        )
+        return SolverOptions(device=self.device, dtype=self.dtype, batch_bytes=self.batch_bytes)
 
 
 SiloParamsInput = Optional[Union[SiloParams, dict]]

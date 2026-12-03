@@ -136,12 +136,7 @@ def validate_relative_names(values: object, field: str) -> None:
         name = str(entry)
         posix = PurePosixPath(name)
         windows = PureWindowsPath(name)
-        if (
-            posix.is_absolute()
-            or windows.anchor
-            or ".." in posix.parts
-            or ".." in windows.parts
-        ):
+        if posix.is_absolute() or windows.anchor or ".." in posix.parts or ".." in windows.parts:
             raise ValueError(
                 f"{field} must contain relative filenames without '..': "
                 f"{name!r}. Rebase the metadata explicitly before staging; "
@@ -203,11 +198,7 @@ def validate_paths(args: argparse.Namespace) -> InputPaths:
         require_file(annotations / "annotations.h5")
         sources += (annotations,)
     results = validate_destination(args.results_dir, sources)
-    joblib_temp = (
-        require_directory(args.joblib_temp)
-        if args.joblib_temp is not None
-        else None
-    )
+    joblib_temp = require_directory(args.joblib_temp) if args.joblib_temp is not None else None
     return InputPaths(table, data, motion, results, annotations, joblib_temp)
 
 
@@ -227,9 +218,7 @@ def prepare_run(args: argparse.Namespace) -> PreparedRun:
     if "fn_adata" not in table.motion_correction:
         raise ValueError("The table requires motion_correction/fn_adata")
     validate_relative_names(table.filename, "filename")
-    validate_relative_names(
-        table.motion_correction["fn_adata"], "motion_correction/fn_adata"
-    )
+    validate_relative_names(table.motion_correction["fn_adata"], "motion_correction/fn_adata")
     params = BandSiloParams(
         analyze_hz=args.analyze_hz,
         decay_tau_s=args.decay_tau_s,
@@ -285,9 +274,7 @@ def stage_and_extract(run: PreparedRun, args: argparse.Namespace) -> None:
     results_dir.mkdir(parents=True, exist_ok=False)
     staged_table = results_dir / "input_trial_table.h5"
     shutil.copy2(paths.table, staged_table)
-    stage_directory(
-        paths.motion, results_dir / "motion_correction", args.stage_motion
-    )
+    stage_directory(paths.motion, results_dir / "motion_correction", args.stage_motion)
     if args.stage_data != "none":
         staged_data = results_dir / "input"
         stage_directory(data_dir, staged_data, args.stage_data)

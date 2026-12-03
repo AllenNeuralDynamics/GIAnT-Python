@@ -136,8 +136,7 @@ def _trials_and_window(n: int, images: dict, nfr, say):
         ok &= has[k]
     if frames.any() and not ok.any():
         say(
-            f"Path{n}: no trial has values in every one of {', '.join(window)}"
-            "; nothing is read out"
+            f"Path{n}: no trial has values in every one of {', '.join(window)}; nothing is read out"
         )
     return np.flatnonzero(ok), window
 
@@ -194,9 +193,7 @@ def _normalize(r: dict, images: dict, window: list, used) -> dict:
     return norm
 
 
-def _trends(
-    n, norm: dict, acq, opts: dict, workers, say, note, activity_channel=1
-) -> tuple:
+def _trends(n, norm: dict, acq, opts: dict, workers, say, note, activity_channel=1) -> tuple:
     """Run the trend tests of every image's normalized source sizes.
 
     :func:`~giant_python.spine.trends.trend_tests`, over the trials in which
@@ -270,9 +267,7 @@ def _trends(
         # trial positions as trial-table indices
         for test in ("step", "resid"):
             k = r[f"{test}_k"]
-            arrays[f"{test}_after"] = np.where(
-                k > 0, rows[np.maximum(k - 1, 0)], -1
-            )
+            arrays[f"{test}_after"] = np.where(k > 0, rows[np.maximum(k - 1, 0)], -1)
         bs = r["brief_start"]
         arrays["brief_first"] = np.where(bs >= 0, rows[np.maximum(bs, 0)], -1)
         v = np.full(n_trials, np.nan)
@@ -308,15 +303,11 @@ def _check_coverage_settings(frac, dilate, min_window, max_share) -> None:
     if not 0 <= frac < 1:
         raise ValueError(f"unimaged_frac must be in [0, 1), not {frac}")
     if int(dilate) != dilate or dilate < 0:
-        raise ValueError(
-            f"unimaged_dilate must be a whole number >= 0, not {dilate}"
-        )
+        raise ValueError(f"unimaged_dilate must be a whole number >= 0, not {dilate}")
     if not 0 <= min_window <= 1:
         raise ValueError(f"min_window must be in [0, 1], not {min_window}")
     if not 0 < max_share <= 1:
-        raise ValueError(
-            f"unimaged_max_share must be in (0, 1], not {max_share}"
-        )
+        raise ValueError(f"unimaged_max_share must be in (0, 1], not {max_share}")
 
 
 def _leave_out_unimaged(n, images: dict, opts: tuple, report, note):
@@ -329,22 +320,15 @@ def _leave_out_unimaged(n, images: dict, opts: tuple, report, note):
     frac, dilate, max_share = opts
     if frac <= 0:
         return images, None
-    means = [
-        s for s, a in images.values() if a.get("source") == "per_trial_mean_im"
-    ]
+    means = [s for s, a in images.values() if a.get("source") == "per_trial_mean_im"]
     if not means:
         note(
-            f"Path{n}: no per-trial mean images, so pixels a trial did not "
-            "image are not looked for"
+            f"Path{n}: no per-trial mean images, so pixels a trial did not image are not looked for"
         )
         return images, None
-    un, skipped = unimaged_pixels(
-        means, frac, dilate, max_share=max_share, with_skipped=True
-    )
+    un, skipped = unimaged_pixels(means, frac, dilate, max_share=max_share, with_skipped=True)
     if skipped.size:
-        report["paths"].setdefault(n, {})["unimaged_skipped"] = [
-            int(t) + 1 for t in skipped
-        ]
+        report["paths"].setdefault(n, {})["unimaged_skipped"] = [int(t) + 1 for t in skipped]
         note(
             f"Path{n}: in trial(s) "
             f"{', '.join(str(int(t) + 1) for t in skipped)} the dark band "
@@ -355,18 +339,13 @@ def _leave_out_unimaged(n, images: dict, opts: tuple, report, note):
     if not per.any():
         return images, un
     hit = np.flatnonzero(per)
-    report["paths"].setdefault(n, {})["unimaged"] = {
-        str(int(t) + 1): int(per[t]) for t in hit
-    }
+    report["paths"].setdefault(n, {})["unimaged"] = {str(int(t) + 1): int(per[t]) for t in hit}
     note(
         f"Path{n}: {int(per.sum())} pixels in {hit.size} trial(s) "
         f"({', '.join(str(int(t) + 1) for t in hit)}) were not imaged "
         "(near-zero band at the scan's edge); left out of every image"
     )
-    out = {
-        k: (np.where(un, np.nan, s).astype(np.float32), a)
-        for k, (s, a) in images.items()
-    }
+    out = {k: (np.where(un, np.nan, s).astype(np.float32), a) for k, (s, a) in images.items()}
     return out, un
 
 
@@ -398,9 +377,7 @@ def _sized_images(norm: dict) -> list:
     An image can keep its key with none, e.g. one that covers no window.
     """
     return [
-        k
-        for k, v in norm.items()
-        if k != "ok" and np.isfinite(np.asarray(v, np.float64)).any()
+        k for k, v in norm.items() if k != "ok" and np.isfinite(np.asarray(v, np.float64)).any()
     ]
 
 
@@ -498,9 +475,7 @@ def _write_atomic(dest, write) -> None:
 
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(
-        prefix=f"{dest.name}.", suffix=".tmp", dir=dest.parent
-    )
+    fd, name = tempfile.mkstemp(prefix=f"{dest.name}.", suffix=".tmp", dir=dest.parent)
     os.close(fd)
     tmp = Path(name)
     try:
@@ -528,12 +503,10 @@ def _f0_cache_key(stems, baseline_dir, moco_dir, tmap, shape, settings):
             continue
         b = Path(baseline_dir) / f"{stem}_BASELINE-80Hz.h5"
         a = Path(moco_dir) / f"{stem}_ALIGNMENTDATA.h5"
-        ids.append(
-            [
-                file_identity(b) if b.is_file() else None,
-                file_identity(a) if a.is_file() else None,
-            ]
-        )
+        ids.append([
+            file_identity(b) if b.is_file() else None,
+            file_identity(a) if a.is_file() else None,
+        ])
     disp = tmap.displacement
     return stack_key(
         "f0net-v1",
@@ -727,9 +700,7 @@ def make_spine_summary(  # noqa: C901
     if (baseline_dir is None) != (moco_dir is None):
         raise ValueError("give both --baseline-dir and --moco-dir, or neither")
     check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change)
-    _check_coverage_settings(
-        unimaged_frac, unimaged_dilate, min_window, unimaged_max_share
-    )
+    _check_coverage_settings(unimaged_frac, unimaged_dilate, min_window, unimaged_max_share)
     if gain_work_dir is not None and baseline_dir is None:
         raise ValueError("--gain-work-dir needs --baseline-dir")
     run = RunSummary(run_dir)
@@ -774,9 +745,7 @@ def make_spine_summary(  # noqa: C901
         "run": {
             "experiment_summary": file_identity(run.experiment_path),
             "per_trial_summary": (
-                file_identity(run.per_trial_path)
-                if run.per_trial_path.is_file()
-                else None
+                file_identity(run.per_trial_path) if run.per_trial_path.is_file() else None
             ),
         },
         "trial_table": file_identity(table_path),
@@ -792,8 +761,7 @@ def make_spine_summary(  # noqa: C901
         stems, acq = table_trials(table_path, n)
         if len(stems) != run.n_trials(n):
             raise ValueError(
-                f"Path{n}: {len(stems)} trials in the table, "
-                f"{run.n_trials(n)} in the run"
+                f"Path{n}: {len(stems)} trials in the table, {run.n_trials(n)} in the run"
             )
         if baseline_dir is not None:
             shape = run.shape(n)
@@ -826,10 +794,7 @@ def make_spine_summary(  # noqa: C901
                 inputs["gain_results"][n] = {
                     "plan": file_identity(plan_file(gain_work_dir, n)),
                     "results": [
-                        [
-                            file_identity(f)
-                            for f in results_files(gain_work_dir, n, t)
-                        ]
+                        [file_identity(f) for f in results_files(gain_work_dir, n, t)]
                         for t in range(len(stems))
                     ],
                 }
@@ -903,12 +868,8 @@ def make_spine_summary(  # noqa: C901
             many = np.isfinite(rel) & (spread > 0)
             report["paths"].setdefault(n, {})["gain"] = {
                 "median": float(np.nanmedian(gain)),
-                "shared_pixel_share": float(
-                    many.mean() / max(np.isfinite(gain).mean(), 1e-12)
-                ),
-                "median_rel_spread_shared": (
-                    float(np.median(rel[many])) if many.any() else 0.0
-                ),
+                "shared_pixel_share": float(many.mean() / max(np.isfinite(gain).mean(), 1e-12)),
+                "median_rel_spread_shared": (float(np.median(rel[many])) if many.any() else 0.0),
             }
         if n in stacks:
             st = stacks[n]
@@ -925,9 +886,7 @@ def make_spine_summary(  # noqa: C901
             )
             short = np.flatnonzero(st.untrimmed)
             if short.size:
-                report["paths"].setdefault(n, {})["f0_untrimmed"] = [
-                    int(t) + 1 for t in short
-                ]
+                report["paths"].setdefault(n, {})["f0_untrimmed"] = [int(t) + 1 for t in short]
                 note(
                     f"Path{n}: f0_net of trial(s) "
                     f"{', '.join(str(t + 1) for t in short)} averages the "
@@ -959,10 +918,7 @@ def make_spine_summary(  # noqa: C901
                 # the same windows as the sources: valid pixels only
                 vflat = valid.ravel()
                 r["n_pixels"] = np.array(
-                    [
-                        np.count_nonzero(vflat[rs.pixels(k)[0]])
-                        for k in range(len(rs))
-                    ],
+                    [np.count_nonzero(vflat[rs.pixels(k)[0]]) for k in range(len(rs))],
                     np.int64,
                 )
                 for name, (stack, _) in images.items():
@@ -977,12 +933,8 @@ def make_spine_summary(  # noqa: C901
             else:
                 for name, (stack, _) in images.items():
                     r[name], r["n_pixels"] = project(stack, rs, valid)
-                _drop_small_windows(
-                    n, r, rs, valid, images, min_window, report, note
-                )
-                r["align_px"] = _window_motion(
-                    run, n, affine_base, rs, valid, used, shape, note
-                )
+                _drop_small_windows(n, r, rs, valid, images, min_window, report, note)
+                r["align_px"] = _window_motion(run, n, affine_base, rs, valid, used, shape, note)
             readout[set_name] = r
             gaps = _not_covered(r, images, window, used)
             if gaps:
@@ -1009,9 +961,7 @@ def make_spine_summary(  # noqa: C901
             report["paths"].setdefault(n, {})["trends"] = summ
             # the default image is one with sizes (an image with fewer than
             # three trials has no trend tests, and so no calls)
-            prim = primary_image(
-                _sized_images(normalized[set_name]), run.activity_channel()
-            )
+            prim = primary_image(_sized_images(normalized[set_name]), run.activity_channel())
             if prim is not None and prim in trends[set_name]:
                 _report_calls(
                     n,
@@ -1052,22 +1002,18 @@ def make_spine_summary(  # noqa: C901
             "trends": trends,
             "activity": activity,
         }
-        report["paths"].setdefault(n, {}).update(
-            {
-                "images": list(images),
-                "window_images": list(window),
-                "trials_used": int(used.size),
-                "valid_pixels": int(valid.sum()),
-                "rois": {k: len(v) for k, v in rois.items()},
-            }
-        )
+        report["paths"].setdefault(n, {}).update({
+            "images": list(images),
+            "window_images": list(window),
+            "trials_used": int(used.size),
+            "valid_pixels": int(valid.sum()),
+            "rois": {k: len(v) for k, v in rois.items()},
+        })
     say(f"writing {out}")
     stored = {"paths": report["paths"], "notes": notes}
     _write_atomic(
         out,
-        lambda tmp: write_product(
-            tmp, content, settings, inputs, run_dir, report=stored
-        ),
+        lambda tmp: write_product(tmp, content, settings, inputs, run_dir, report=stored),
     )
     report["reused"] = False
     return report

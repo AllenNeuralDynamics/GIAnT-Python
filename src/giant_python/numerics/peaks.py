@@ -50,9 +50,7 @@ def _validate_theta(theta: np.ndarray) -> None:
         )
 
 
-def gaussian_peaks_integrated(
-    theta: np.ndarray, yxdata: np.ndarray
-) -> np.ndarray:
+def gaussian_peaks_integrated(theta: np.ndarray, yxdata: np.ndarray) -> np.ndarray:
     """Evaluate integrated axis-aligned 2-D Gaussians at selected pixels.
 
     Each Gaussian is integrated over unit pixels on a regular grid (port of
@@ -200,12 +198,8 @@ def _gaussian_peaks_integrated_val_jac(
     dval_dmx = amp[np.newaxis, :] * iy_m * d_ix_dmx_m
 
     sqrt2 = rt2
-    d_iy_ds_m = (
-        iy / sy[np.newaxis, :] + sqrt2 * (uy_b * exp_uyb2 - uy_t * exp_uyt2)
-    )[y_idx, :]
-    d_ix_ds_m = (
-        ix / sx[np.newaxis, :] + sqrt2 * (ux_l * exp_uxl2 - ux_r * exp_uxr2)
-    )[x_idx, :]
+    d_iy_ds_m = (iy / sy[np.newaxis, :] + sqrt2 * (uy_b * exp_uyb2 - uy_t * exp_uyt2))[y_idx, :]
+    d_ix_ds_m = (ix / sx[np.newaxis, :] + sqrt2 * (ux_l * exp_uxl2 - ux_r * exp_uxr2))[x_idx, :]
     dval_dsy = amp[np.newaxis, :] * d_iy_ds_m * ix_m
     dval_dsx = amp[np.newaxis, :] * iy_m * d_ix_ds_m
 
@@ -264,9 +258,7 @@ def _lsq_curvefit(
         or not np.array_equal(lb_flat[3::5], lb_flat[4::5])
         or not np.array_equal(ub_flat[3::5], ub_flat[4::5])
     ):
-        raise ValueError(
-            "Shared-width fitting requires equal y/x widths and bounds"
-        )
+        raise ValueError("Shared-width fitting requires equal y/x widths and bounds")
     x = np.clip(theta0.ravel().copy(), lb_flat, ub_flat)
 
     val, jac = _gaussian_peaks_integrated_val_jac(x.reshape(-1, 5), xdata)
@@ -299,9 +291,7 @@ def _lsq_curvefit(
             delta = np.column_stack([updates, updates[:, 3]]).ravel()
         x_new = np.clip(x + delta, lb_flat, ub_flat)
 
-        val_new, jac_new = _gaussian_peaks_integrated_val_jac(
-            x_new.reshape(-1, 5), xdata
-        )
+        val_new, jac_new = _gaussian_peaks_integrated_val_jac(x_new.reshape(-1, 5), xdata)
         r_new = val_new - ydata
         cost_new = np.dot(r_new, r_new)
         nfev += 1
@@ -362,9 +352,7 @@ def _fit_isotropic_then_anisotropic(
     iso_lb[:, 4] = iso_lb[:, 3]
     iso_ub[:, 4] = iso_ub[:, 3]
     if np.any(iso_lb[:, 3] > iso_ub[:, 3]):
-        raise ValueError(
-            "Isotropic fitting requires overlapping y/x width bounds"
-        )
+        raise ValueError("Isotropic fitting requires overlapping y/x width bounds")
 
     clipped = np.clip(theta0, lb, ub)
     iso0 = clipped.copy()
@@ -379,14 +367,10 @@ def _fit_isotropic_then_anisotropic(
         max_nfev=max_nfev,
         shared_widths=True,
     )
-    return _lsq_curvefit(
-        isotropic, xdata, ydata, lb_flat, ub_flat, max_nfev=max_nfev
-    )
+    return _lsq_curvefit(isotropic, xdata, ydata, lb_flat, ub_flat, max_nfev=max_nfev)
 
 
-def _make_bounds(
-    plocs: np.ndarray, height: int, width: int
-) -> Tuple[np.ndarray, np.ndarray]:
+def _make_bounds(plocs: np.ndarray, height: int, width: int) -> Tuple[np.ndarray, np.ndarray]:
     """Return flattened LM bounds for peaks located at ``plocs``.
 
     Amplitude is unbounded above; means are constrained to +/- 1.5 px of the
@@ -406,24 +390,20 @@ def _make_bounds(
         Row-major-flattened lower/upper bounds.
     """
     n = plocs.shape[0]
-    lb = np.column_stack(
-        [
-            np.zeros(n),
-            np.maximum(0, plocs[:, 0] - 1.5),
-            np.maximum(0, plocs[:, 1] - 1.5),
-            np.ones(n) * 0.35,
-            np.ones(n) * 0.35,
-        ]
-    )
-    ub = np.column_stack(
-        [
-            np.full(n, np.inf),
-            np.minimum(height - 1, plocs[:, 0] + 1.5),
-            np.minimum(width - 1, plocs[:, 1] + 1.5),
-            np.full(n, 8.0),
-            np.full(n, 1.0),
-        ]
-    )
+    lb = np.column_stack([
+        np.zeros(n),
+        np.maximum(0, plocs[:, 0] - 1.5),
+        np.maximum(0, plocs[:, 1] - 1.5),
+        np.ones(n) * 0.35,
+        np.ones(n) * 0.35,
+    ])
+    ub = np.column_stack([
+        np.full(n, np.inf),
+        np.minimum(height - 1, plocs[:, 0] + 1.5),
+        np.minimum(width - 1, plocs[:, 1] + 1.5),
+        np.full(n, 8.0),
+        np.full(n, 1.0),
+    ])
     return lb.ravel(), ub.ravel()
 
 
@@ -440,9 +420,7 @@ def _peak_mask(tf: np.ndarray, height: int, width: int) -> np.ndarray:
 def _buffer_mask(pim: np.ndarray, buffer_size: int) -> np.ndarray:
     """Dilate the peak mask by a ``buffer_size`` square (identity if <= 0)."""
     if buffer_size > 0:
-        return ndimage.binary_dilation(
-            pim, structure=np.ones((buffer_size, buffer_size))
-        )
+        return ndimage.binary_dilation(pim, structure=np.ones((buffer_size, buffer_size)))
     return pim
 
 
@@ -493,9 +471,7 @@ def _process_cc_new_peak(
     amp_new = act_im_2d[py_new, px_new] * _AMP_SCALE
 
     n_before = thetaf.shape[0]
-    thetaf = np.vstack(
-        [thetaf, [amp_new, float(py_new), float(px_new), 0.5, 0.5]]
-    )
+    thetaf = np.vstack([thetaf, [amp_new, float(py_new), float(px_new), 0.5, 0.5]])
     p_locs = np.vstack([p_locs, [float(py_new), float(px_new)]])
     new_idx = n_before
 
@@ -514,10 +490,7 @@ def _process_cc_new_peak(
 
     mu_y_new = thetaf[new_idx, 1]
     mu_x_new = thetaf[new_idx, 2]
-    if (
-        abs(mu_y_new - round(mu_y_new)) < 1e-3
-        and abs(mu_x_new - round(mu_x_new)) < 1e-3
-    ):
+    if abs(mu_y_new - round(mu_y_new)) < 1e-3 and abs(mu_x_new - round(mu_x_new)) < 1e-3:
         refit_mask = in_cc.copy()
         refit_mask[new_idx] = False
         if np.any(refit_mask):
@@ -595,11 +568,7 @@ def _refine_residual_peaks(
         max_vals = ndimage.maximum(e, labeled_full, label_ids)
         max_pos = ndimage.maximum_position(e, labeled_full, label_ids)
 
-        new_peaks = [
-            (max_pos[i], label_ids[i])
-            for i in range(n_labels)
-            if max_vals[i] > peak_th
-        ]
+        new_peaks = [(max_pos[i], label_ids[i]) for i in range(n_labels) if max_vals[i] > peak_th]
         if not new_peaks:
             break
 
@@ -627,9 +596,7 @@ def _refine_residual_peaks(
 
         act_sel_pix = ndimage.binary_dilation(p_im, structure=np.ones((9, 9)))
         act_sel_pix &= ~np.isnan(act_im_2d)
-        labeled_full, _ = cast(
-            tuple[np.ndarray, int], ndimage.label(act_sel_pix)
-        )
+        labeled_full, _ = cast(tuple[np.ndarray, int], ndimage.label(act_sel_pix))
 
     return thetaf
 
@@ -692,24 +659,20 @@ def detect_peaks_2d(
     act_sel_pix = ndimage.binary_dilation(p_tmp, structure=np.ones((9, 9)))
     act_sel_pix &= ~np.isnan(act_im_2d)
 
-    thetaf = np.column_stack(
-        [
-            amp,
-            py.astype(float),
-            px.astype(float),
-            0.5 * np.ones(n_peaks),
-            0.5 * np.ones(n_peaks),
-        ]
-    )
+    thetaf = np.column_stack([
+        amp,
+        py.astype(float),
+        px.astype(float),
+        0.5 * np.ones(n_peaks),
+        0.5 * np.ones(n_peaks),
+    ])
     p_locs = np.column_stack([py.astype(float), px.astype(float)])
 
     sel_yx = np.column_stack(np.where(act_sel_pix)).astype(float)
     sel_vals = act_im_2d[act_sel_pix] - mu_bg
 
     lb_f, ub_f = _make_bounds(p_locs, height, width)
-    thetaf = _fit_isotropic_then_anisotropic(
-        thetaf, sel_yx, sel_vals, lb_f, ub_f, max_nfev=5000
-    )
+    thetaf = _fit_isotropic_then_anisotropic(thetaf, sel_yx, sel_vals, lb_f, ub_f, max_nfev=5000)
 
     p_im = _peak_mask(thetaf, height, width)
     buffer_mask = _buffer_mask(p_im, buffer_size)
@@ -741,12 +704,7 @@ def detect_peaks_2d(
         sy = thetaf[:, 3]
         sx = thetaf[:, 4]
         adj_thresh = peak_thresh / (
-            np.pi
-            / 2
-            * sy
-            * sx
-            * erf(1 / (np.sqrt(2) * sy))
-            * erf(1 / (np.sqrt(2) * sx))
+            np.pi / 2 * sy * sx * erf(1 / (np.sqrt(2) * sy)) * erf(1 / (np.sqrt(2) * sx))
         )
         thetaf = thetaf[thetaf[:, 0] >= adj_thresh]
 
@@ -804,9 +762,7 @@ def get_act_im_peaks(
 
     source_seeds_list = []
     for z in range(n_z):
-        labels, _ = cast(
-            tuple[np.ndarray, int], ndimage.label(np.isfinite(act_im[z]))
-        )
+        labels, _ = cast(tuple[np.ndarray, int], ndimage.label(np.isfinite(act_im[z])))
         counts = np.bincount(labels.ravel())
         for label, bounds in enumerate(ndimage.find_objects(labels), start=1):
             if bounds is None or counts[label] < _MIN_COMPONENT_PIXELS:
@@ -816,9 +772,7 @@ def get_act_im_peaks(
             plane_crop = act_im[z][bounds]
             valid_vals = plane_crop[component]
             mu_bg = float(np.median(valid_vals))
-            sigma_bg = (
-                float(np.median(np.abs(valid_vals - mu_bg))) / _MAD_TO_SIGMA
-            )
+            sigma_bg = float(np.median(np.abs(valid_vals - mu_bg))) / _MAD_TO_SIGMA
             if sigma_bg <= 0:
                 continue
 
@@ -836,13 +790,11 @@ def get_act_im_peaks(
             if thetaf.shape[0] > 0:
                 z_col = np.full(thetaf.shape[0], z, dtype=float)
                 source_seeds_list.append(
-                    np.column_stack(
-                        [
-                            z_col,
-                            thetaf[:, 1] + bounds[0].start,
-                            thetaf[:, 2] + bounds[1].start,
-                        ]
-                    )
+                    np.column_stack([
+                        z_col,
+                        thetaf[:, 1] + bounds[0].start,
+                        thetaf[:, 2] + bounds[1].start,
+                    ])
                 )
 
     return np.vstack(source_seeds_list) if source_seeds_list else empty

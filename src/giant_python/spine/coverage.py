@@ -129,9 +129,7 @@ def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
     # the pixels every trial with values has (a trial without any value,
     # e.g. one not extracted, does not empty them)
     has = ~missing.reshape(shape[0], -1).all(axis=1)
-    common = (
-        ~missing[has].any(axis=0) if has.any() else np.zeros(shape[1:], bool)
-    )
+    common = ~missing[has].any(axis=0) if has.any() else np.zeros(shape[1:], bool)
     dark = np.ones(shape, bool)
     for c in chans:
         with warnings.catch_warnings():
@@ -171,9 +169,7 @@ def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int):
     touching = np.unique(lab[edge])
     band = (np.isin(lab, touching[touching > 0]) & cand)[1:-1, 1:-1]
     if dilate > 0 and band.any():
-        band = ndimage.binary_dilation(
-            band, structure=_EIGHT, iterations=int(dilate)
-        )
+        band = ndimage.binary_dilation(band, structure=_EIGHT, iterations=int(dilate))
     return band & ~missing
 
 

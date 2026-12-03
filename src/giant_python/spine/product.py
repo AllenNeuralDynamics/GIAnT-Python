@@ -138,9 +138,7 @@ def write_roiset(g: h5py.Group, rois: RoiSet) -> None:
 
 def read_roiset(g: h5py.Group, shape: tuple) -> RoiSet:
     """Read an :class:`RoiSet` stored by :func:`write_roiset`."""
-    labels = [
-        x.decode() if isinstance(x, bytes) else str(x) for x in g["labels"][()]
-    ]
+    labels = [x.decode() if isinstance(x, bytes) else str(x) for x in g["labels"][()]]
     return RoiSet(
         kind=str(g.attrs["kind"]),
         shape=tuple(shape),
@@ -206,14 +204,10 @@ def _write_unimaged(g: h5py.Group, unimaged) -> None:
     if unimaged is None:
         return
     un = np.asarray(unimaged, np.uint8)
-    g.create_dataset(
-        "unimaged", data=un, chunks=(1,) + un.shape[1:], **_IMAGE_OPTS
-    )
+    g.create_dataset("unimaged", data=un, chunks=(1,) + un.shape[1:], **_IMAGE_OPTS)
 
 
-def write_product(
-    path, paths: dict, settings: dict, inputs: dict, run_dir, report=None
-) -> None:
+def write_product(path, paths: dict, settings: dict, inputs: dict, run_dir, report=None) -> None:
     """Write a ``spine_summary`` file.
 
     Parameters
@@ -257,12 +251,8 @@ def write_product(
                     **_IMAGE_OPTS,
                 )
                 for ak, av in attrs.items():
-                    d.attrs[ak] = (
-                        av if not isinstance(av, dict) else json.dumps(av)
-                    )
-            g.create_dataset(
-                "valid", data=np.asarray(p["valid"], np.uint8), **_IMAGE_OPTS
-            )
+                    d.attrs[ak] = av if not isinstance(av, dict) else json.dumps(av)
+            g.create_dataset("valid", data=np.asarray(p["valid"], np.uint8), **_IMAGE_OPTS)
             _write_unimaged(g, p.get("unimaged"))
             for set_name, rois in p["rois"].items():
                 write_roiset(g.create_group(f"rois/{set_name}"), rois)
@@ -305,20 +295,13 @@ def read_product(path) -> dict:
             }
             for grp in ("trials", "reference", "images"):
                 p[grp] = {k: g[grp][k][()] for k in g.get(grp, {})}
-            p["image_attrs"] = {
-                k: dict(g["images"][k].attrs) for k in g.get("images", {})
-            }
+            p["image_attrs"] = {k: dict(g["images"][k].attrs) for k in g.get("images", {})}
             p["valid"] = g["valid"][()].astype(bool)
             if "unimaged" in g:
                 p["unimaged"] = g["unimaged"][()].astype(bool)
-            p["rois"] = {
-                k: read_roiset(g["rois"][k], shape) for k in g.get("rois", {})
-            }
+            p["rois"] = {k: read_roiset(g["rois"][k], shape) for k in g.get("rois", {})}
             for grp in ("readout", "normalized", "activity"):
-                p[grp] = {
-                    s: {k: g[grp][s][k][()] for k in g[grp][s]}
-                    for s in g.get(grp, {})
-                }
+                p[grp] = {s: {k: g[grp][s][k][()] for k in g[grp][s]} for s in g.get(grp, {})}
             p["trends"] = {
                 s: {
                     name: dict({k: t[k][()] for k in t}, attrs=dict(t.attrs))

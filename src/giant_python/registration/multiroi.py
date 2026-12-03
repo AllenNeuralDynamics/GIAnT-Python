@@ -126,8 +126,7 @@ def resolve_device(device: str) -> torch.device:
         device = "cuda" if torch.cuda.is_available() else "cpu"
     dev = torch.device(device)
     if dev.type == "cuda" and (
-        not torch.cuda.is_available()
-        or (dev.index or 0) >= torch.cuda.device_count()
+        not torch.cuda.is_available() or (dev.index or 0) >= torch.cuda.device_count()
     ):
         raise ValueError(f"CUDA device {device!r} is not available")
     return dev
@@ -266,9 +265,7 @@ class OutputSink:
         self.n_frames = int(n_frames)
         self.sum = torch.zeros(n_channels, ho, wo, device=device)
         self.count = torch.zeros(n_channels, ho, wo, device=device)
-        self.movie_ds = np.full(
-            (n_frames, ho // 4, wo // 4), np.nan, dtype=np.float32
-        )
+        self.movie_ds = np.full((n_frames, ho // 4, wo // 4), np.nan, dtype=np.float32)
         self.movie = MovieWriter(
             movie_path,
             out_shape,
@@ -277,24 +274,18 @@ class OutputSink:
             movie_deflate,
         )
         try:
-            self.adata = AlignmentFile(
-                adata_path, out_shape, n_frames, var_deflate
-            )
+            self.adata = AlignmentFile(adata_path, out_shape, n_frames, var_deflate)
         except BaseException:
             self.movie.abort()
             raise
 
     def add_missing(self, k: int) -> None:
         """Record frame ``k`` as missing: all-NaN pages and variance."""
-        blank = torch.full(
-            self.sum.shape[1:], float("nan"), device=self.sum.device
-        )
+        blank = torch.full(self.sum.shape[1:], float("nan"), device=self.sum.device)
         nan = float("nan")
         self.add(k, [blank] * self.sum.shape[0], blank, (nan, nan))
 
-    def add(
-        self, k: int, regs, var_factor: torch.Tensor, motion=None
-    ) -> torch.Tensor:
+    def add(self, k: int, regs, var_factor: torch.Tensor, motion=None) -> torch.Tensor:
         """Record frame ``k``'s registered channels; return their sum.
 
         ``motion`` (row, column) is the frame's motion, which the summary
@@ -454,9 +445,7 @@ def register_sequential(
             for ch in range(vals.shape[0]):
                 img = window.image(vals[ch, i], float("nan"))
                 regs.append(interp_frame(img, fimg, mr, mc, m))
-            state.add(
-                sink.add(a + i, [r for r, _ in regs], regs[0][1], (mr, mc))
-            )
+            state.add(sink.add(a + i, [r for r, _ in regs], regs[0][1], (mr, mc)))
             init_r = int(np.clip(matlab_round(mr), -m, m))
             init_c = int(np.clip(matlab_round(mc), -m, m))
         log.info("%d of %d frames", b, n)
@@ -493,12 +482,8 @@ def register_grow(
     qc = GrowthQC.missing(ds.size)
     if present.any():
         reach = 2 * max(3 * source.dt, source.former.layout.lines_per_cycle)
-        seeds, candidates, independent = seeds_from_consensus(
-            cons, init, ds[present], reach
-        )
-        grower = Grower(
-            cache, state, params, seeds, candidates, dtype, independent
-        )
+        seeds, candidates, independent = seeds_from_consensus(cons, init, ds[present], reach)
+        grower = Grower(cache, state, params, seeds, candidates, dtype, independent)
         grown, qc = grower.run()
         timer.mark("grow")
         if params.polish:
@@ -531,10 +516,7 @@ def motion_failed(motion_r, motion_c) -> bool:
     ok = np.isfinite(motion_r) & np.isfinite(motion_c)
     if ok.sum() < min(2, ok.size):
         return True
-    return bool(
-        np.std(motion_c[ok], ddof=1) > 1.5
-        or np.std(motion_r[ok], ddof=1) > 1.5
-    )
+    return bool(np.std(motion_c[ok], ddof=1) > 1.5 or np.std(motion_r[ok], ddof=1) > 1.5)
 
 
 def alignment_fields(
@@ -553,9 +535,7 @@ def alignment_fields(
     h, w = window.shape
     record = {"enabled": np.int8(0)}
     if source.compensation is not None:
-        record = compensation_record(
-            source.compensation, source.references(ds)
-        )
+        record = compensation_record(source.compensation, source.references(ds))
     ho, wo = h + 2 * m, w + 2 * m
     x_off, y_off, z_off = read_line_offsets(layout, ds)
     return {
@@ -586,9 +566,7 @@ def alignment_fields(
     }
 
 
-def open_trial(
-    dat_path, first_line, last_line, params, device, mask_unlit=True
-):
+def open_trial(dat_path, first_line, last_line, params, device, mask_unlit=True):
     """Read a trial's samples and frame times.
 
     ``mask_unlit`` (default) marks the samples taken behind the DMD curtain
@@ -622,9 +600,7 @@ def open_trial(
     return layout, FrameFormer(layout, samples, c0, 1, device), init, ds, dtk
 
 
-def trial_stats(
-    source, ds, margin: int, n_channels: int
-) -> Optional[StatsWorker]:
+def trial_stats(source, ds, margin: int, n_channels: int) -> Optional[StatsWorker]:
     """Start the trial's statistics (:class:`.stats.worker.StatsWorker`).
 
     On a GPU their accumulator is set up on a thread of its own while the
@@ -756,9 +732,7 @@ def register_trial(
                 source, state, cons, init, ds, params, sink, dtype, timer
             )
         else:
-            motion_r, motion_c, peak = register_sequential(
-                source, state, ds, params, sink, dtype
-            )
+            motion_r, motion_c, peak = register_sequential(source, state, ds, params, sink, dtype)
             timer.mark("register")
         sink.movie.close()
         timer.mark("movie")
@@ -773,9 +747,7 @@ def register_trial(
             )
         elif failed:
             log.warning("too much motion in %s; saving anyway", dat_path)
-        fields = alignment_fields(
-            layout, source, ds, motion_r, motion_c, sink, params, failed
-        )
+        fields = alignment_fields(layout, source, ds, motion_r, motion_c, sink, params, failed)
         if qc is not None:
             fields["growthQC"] = qc.fields()
         sink.finish(fields, settings_record(params))
@@ -784,9 +756,5 @@ def register_trial(
         raise
     timer.mark("alignment file")
     timer.times["stats (within)"] = sink.stats_seconds
-    log.info(
-        "timings (s): %s", {k: round(v, 2) for k, v in timer.times.items()}
-    )
-    return TrialRegistration(
-        ds, motion_r, motion_c, peak, failed, qc, timer.times
-    )
+    log.info("timings (s): %s", {k: round(v, 2) for k, v in timer.times.items()})
+    return TrialRegistration(ds, motion_r, motion_c, peak, failed, qc, timer.times)

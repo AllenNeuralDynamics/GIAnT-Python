@@ -40,9 +40,7 @@ from .trial_data import read_band_trial_data
 from .types import TrialTraceResult
 
 
-def _empty_trace_result(
-    n_sources: int, num_channels: int, n_soma: int
-) -> TrialTraceResult:
+def _empty_trace_result(n_sources: int, num_channels: int, n_soma: int) -> TrialTraceResult:
     """Return the all-empty result tuple for a skipped trial.
 
     Parameters
@@ -79,9 +77,7 @@ def _empty_trace_result(
     )
 
 
-def _interp_trial_alignment(
-    frames: np.ndarray, a_data: dict, background_ds: np.ndarray
-):
+def _interp_trial_alignment(frames: np.ndarray, a_data: dict, background_ds: np.ndarray):
     """Interpolate alignment motion/background onto the trial's frame grid.
 
     Motion and per-superpixel background are linearly interpolated from the
@@ -108,12 +104,9 @@ def _interp_trial_alignment(
     motion_r = np.interp(frames, ds, a_data["motionDSr"])
     motion_c = np.interp(frames, ds, a_data["motionDSc"])
     motion_z = np.interp(frames, ds, a_data["motionDSz"])
-    background = np.array(
-        [
-            np.interp(frames, ds, background_ds[i])
-            for i in range(background_ds.shape[0])
-        ]
-    )
+    background = np.array([
+        np.interp(frames, ds, background_ds[i]) for i in range(background_ds.shape[0])
+    ])
     online_y = nearest_interp(frames, ds, a_data["onlineYshift"])
     online_x = nearest_interp(frames, ds, a_data["onlineXshift"])
     online_z = nearest_interp(frames, ds, a_data["onlineZshift"])
@@ -179,9 +172,7 @@ def _bin_trial_motion(
     )
 
     mot_inds = -1 * np.ones((len(mot_inds),), dtype=np.int32)
-    stacked = np.round(
-        np.stack((motion_r, motion_c), axis=1)[frames_to_keep, :]
-    )
+    stacked = np.round(np.stack((motion_r, motion_c), axis=1)[frames_to_keep, :])
     unique_motion, inv = np.unique(stacked, axis=0, return_inverse=True)
     mot_inds[frames_to_keep] = np.reshape(inv, -1)
 
@@ -201,9 +192,7 @@ def _bin_trial_motion(
     return unique_motion, mot_inds, mot_inds_to_keep, frames_to_keep
 
 
-def _weighted_trace_average(
-    x: torch.Tensor, data: torch.Tensor
-) -> torch.Tensor:
+def _weighted_trace_average(x: torch.Tensor, data: torch.Tensor) -> torch.Tensor:
     """Average superpixels using each projected source profile's intensities.
 
     ``x`` is (superpixels, sources), ``data`` is (superpixels, frames), and
@@ -229,20 +218,13 @@ def _backproject(x: torch.Tensor, data: torch.Tensor) -> torch.Tensor:
     return (data.T @ x) / norm.masked_fill(norm <= 0, 1.0)
 
 
-def _validate_transient_settings(
-    transient_options, simple_trace_extraction, analyze_hz
-) -> None:
+def _validate_transient_settings(transient_options, simple_trace_extraction, analyze_hz) -> None:
     """Validate mutually exclusive trace modes and the transient grid rate."""
     if transient_options is not None:
         if simple_trace_extraction:
-            raise ValueError(
-                "Simple and convolution trace extraction are mutually "
-                "exclusive"
-            )
+            raise ValueError("Simple and convolution trace extraction are mutually exclusive")
         if not isinstance(transient_options, TransientOptions):
-            raise TypeError(
-                "transient_options must be TransientOptions or None"
-            )
+            raise TypeError("transient_options must be TransientOptions or None")
         from ...models.params import _positive
 
         _positive("analyze_hz", analyze_hz)
@@ -322,18 +304,14 @@ def _solve_trial_phi_f0(
         least-squares fit. The optional residual term is the backprojection
         of ``data - background - x @ phi`` (zero for simple extraction).
     """
-    _validate_transient_settings(
-        transient_options, simple_trace_extraction, analyze_hz
-    )
+    _validate_transient_settings(transient_options, simple_trace_extraction, analyze_hz)
     n_sources = a_final.shape[1]
     n_frames = data.shape[1]
     phi = torch.full((n_frames, n_sources), float("nan"), dtype=torch.float32)
     f0 = torch.full((n_frames, n_sources), float("nan"), dtype=torch.float32)
     denoised = torch.full_like(phi, float("nan"))
     events = torch.full_like(phi, float("nan"))
-    f_residual = torch.full_like(
-        phi, 0.0 if simple_trace_extraction else float("nan")
-    )
+    f_residual = torch.full_like(phi, 0.0 if simple_trace_extraction else float("nan"))
     residual = data - background
 
     # One shifted superpixel<-pixel H per trial motion bin (same builder the
@@ -347,25 +325,17 @@ def _solve_trial_phi_f0(
         dmd_pixels_per_row,
     )
 
-    extract = (
-        _weighted_trace_average
-        if simple_trace_extraction
-        else solve_phi_motion
-    )
+    extract = _weighted_trace_average if simple_trace_extraction else solve_phi_motion
     designs = {}
     for motion_idx in mot_inds_to_keep:
         motion_frames = np.flatnonzero(mot_inds == motion_idx)
         x = torch.sparse.mm(h_mots[motion_idx], a_final[sel_pix_idxs, :])
         # F0 is never fitted with transient events.
-        residual_frames = torch.from_numpy(
-            residual[:, motion_frames].astype(np.float32)
-        )
+        residual_frames = torch.from_numpy(residual[:, motion_frames].astype(np.float32))
         phi[motion_frames, :] = extract(x, residual_frames)
         if transient_options is not None:
             designs[int(motion_idx)] = x.detach().cpu().numpy()
-        background_frames = torch.from_numpy(
-            background[:, motion_frames].astype(np.float32)
-        )
+        background_frames = torch.from_numpy(background[:, motion_frames].astype(np.float32))
         if simple_trace_extraction:
             f0[motion_frames, :] = extract(x, background_frames)
         else:
@@ -464,15 +434,11 @@ def _compute_f_soma(
         Per-ROI fluorescence.
     """
     n_frames = data.shape[1]
-    f_soma = np.full(
-        (n_frames, len(soma_sps), num_channels), np.nan, dtype=np.float32
-    )
+    f_soma = np.full((n_frames, len(soma_sps), num_channels), np.nan, dtype=np.float32)
     for i, roi_sps in enumerate(soma_sps):
         f_soma[:, i, 0] = np.nansum(data[roi_sps, :], axis=0)
         if num_channels >= 2:
-            f_soma[:, i, 1] = np.nansum(
-                cast(np.ndarray, data2)[roi_sps, :], axis=0
-            )
+            f_soma[:, i, 1] = np.nansum(cast(np.ndarray, data2)[roi_sps, :], axis=0)
     f_soma[~frames_to_keep, :, :] = np.nan
     return f_soma
 
@@ -569,9 +535,7 @@ def compute_high_res_traces(
         # can have alternating line spacings. Use the explicit nominal rate.
         steps = np.diff(frame_grid)
         if np.any(steps <= 0):
-            raise ValueError(
-                "Convolution traces require chronological frames; retain gaps"
-            )
+            raise ValueError("Convolution traces require chronological frames; retain gaps")
     (
         motion_r,
         motion_c,
@@ -630,9 +594,7 @@ def compute_high_res_traces(
     )
 
     global_f = _compute_global_f(data, data2, frames_to_keep, num_channels)
-    f_soma = _compute_f_soma(
-        data, data2, soma_sps, frames_to_keep, num_channels
-    )
+    f_soma = _compute_f_soma(data, data2, soma_sps, frames_to_keep, num_channels)
 
     return TrialTraceResult(
         phi.numpy(),

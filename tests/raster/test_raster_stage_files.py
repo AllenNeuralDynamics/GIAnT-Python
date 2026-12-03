@@ -25,9 +25,7 @@ def test_localization_round_trip(tmp_path) -> None:
     act_im[0, 0] = np.nan
     discard = rng.random(40) < 0.2
     path = tmp_path / "loc.h5"
-    write_localization(
-        path, mean_im, act_im, act_im * 2, discard, None, {"trial": 3}
-    )
+    write_localization(path, mean_im, act_im, act_im * 2, discard, None, {"trial": 3})
     rec = read_localization(path)
     np.testing.assert_array_equal(rec.mean_im, mean_im)
     assert rec.mean_im.dtype == np.float32
@@ -48,9 +46,7 @@ def test_localization_round_trip(tmp_path) -> None:
     np.testing.assert_array_equal(images.peaks, peaks)
     assert not list(tmp_path.glob("*.partial"))
     # a new localization replaces the earlier one's peaks
-    write_localization(
-        path, mean_im, act_im, act_im, discard, None, {"trial": 3}
-    )
+    write_localization(path, mean_im, act_im, act_im, discard, None, {"trial": 3})
     assert not side.exists() and read_localization(path).peaks is None
 
 

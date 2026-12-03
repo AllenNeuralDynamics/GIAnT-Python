@@ -73,9 +73,7 @@ def make_layout(
         slot_pixel=np.array(slot_pixel),
         dmd_curtain=None if curtain is None else np.asarray(curtain, float),
         line_shear=(
-            None
-            if curtain is None
-            else np.zeros(n_rows) if shear is None else np.asarray(shear)
+            None if curtain is None else np.zeros(n_rows) if shear is None else np.asarray(shear)
         ),
     )
 
@@ -139,9 +137,7 @@ def online_offsets(n_lines: int, seed: int = 4):
     return x, y, y_dmd
 
 
-def write_recording(
-    layout: RasterLayout, seed: int = 3, invalid=0.0, online=None
-):
+def write_recording(layout: RasterLayout, seed: int = 3, invalid=0.0, online=None):
     """Write Poisson samples of the moving scene; return the true motion.
 
     The sample of pixel (r, c) on line l is the scene at
@@ -194,16 +190,11 @@ def write_recording(
                 mode="nearest",
             )
             if layout.dmd_curtain is not None:
-                lam = lam * lit_mirrors(
-                    layout, pr[sel] + y_d[ln], pc[sel] + x_h[ln]
-                )
+                lam = lam * lit_mirrors(layout, pr[sel] + y_d[ln], pc[sel] + x_h[ln])
             for ch, gain in enumerate((1.0, 0.5)):
                 x = rng.poisson(gain * lam).astype(np.int16)
                 x[rng.random(x.size) < invalid] = -32768
-                base = (
-                    layout.row_base[line - 1]
-                    + ch * layout.n_per_channel[line - 1]
-                )
+                base = layout.row_base[line - 1] + ch * layout.n_per_channel[line - 1]
                 words[c, base + layout.slot_pos[sel]] = x
     with open(layout.files[0], "wb") as f:
         f.write(np.zeros(HEADER_WORDS, np.int16).tobytes())

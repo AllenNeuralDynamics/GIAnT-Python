@@ -69,9 +69,7 @@ def is_cycle_split(path: Union[str, Path]) -> bool:
     """
     import re
 
-    return (
-        re.search(r"CYCLE-?\d+$", Path(path).stem, re.IGNORECASE) is not None
-    )
+    return re.search(r"CYCLE-?\d+$", Path(path).stem, re.IGNORECASE) is not None
 
 
 _LINE_MAGIC = 322379495
@@ -189,9 +187,7 @@ def _text(value) -> str:
     return str(value)
 
 
-def read_mat_datetime_ms(
-    path: Union[str, Path], name: str, offset_ms: float = 0.0
-):
+def read_mat_datetime_ms(path: Union[str, Path], name: str, offset_ms: float = 0.0):
     """Read a MATLAB ``datetime`` saved in a v7.3 MAT file, as wall-clock ms.
 
     MATLAB stores a ``datetime`` as an MCOS object whose ``data`` property is

@@ -34,9 +34,7 @@ def ref_pixs_to_drc(
     plane = int(dmd_pixels_per_column) * int(dmd_pixels_per_row)
     npc = int(dmd_pixels_per_column)
     ref_d = np.floor_divide(ref_pixs, plane).astype(np.int32)
-    ref_c = np.floor_divide(
-        ref_pixs - ref_d.astype(np.int64) * plane, npc
-    ).astype(np.int32)
+    ref_c = np.floor_divide(ref_pixs - ref_d.astype(np.int64) * plane, npc).astype(np.int32)
     ref_r = np.mod(ref_pixs, npc).astype(np.int32)
     return ref_d, ref_c, ref_r
 
@@ -152,9 +150,7 @@ def build_selected_pixel_mask(
     sel_pix_idxs : ndarray of int
         Flattened indices of the selected pixels.
     """
-    sel_pix_mask = np.zeros(
-        (num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row), dtype=bool
-    )
+    sel_pix_mask = np.zeros((num_fast_zs, dmd_pixels_per_column, dmd_pixels_per_row), dtype=bool)
     for i in range(len(unique_motion_to_keep_yx)):
         sel_pix_mask[
             ref_d,
@@ -225,10 +221,8 @@ def selected_pixels_2d_for_plane(
     sel_pix_z = sel_pix_idxs // plane_size
     sel_pix_remainder = sel_pix_idxs % plane_size
     z_idxs = np.flatnonzero(sel_pix_z == plane_z)
-    sel_pixels_2d = np.column_stack(
-        [
-            sel_pix_remainder[z_idxs] // dmd_pixels_per_row,
-            sel_pix_remainder[z_idxs] % dmd_pixels_per_row,
-        ]
-    )
+    sel_pixels_2d = np.column_stack([
+        sel_pix_remainder[z_idxs] // dmd_pixels_per_row,
+        sel_pix_remainder[z_idxs] % dmd_pixels_per_row,
+    ])
     return z_idxs, sel_pixels_2d

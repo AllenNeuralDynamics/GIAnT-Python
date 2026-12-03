@@ -36,9 +36,7 @@ def test_band_at_the_scan_edge_is_found() -> None:
     assert un[3:, :, 11:14].all()
     assert un[3:, :, 10].all() and not un[3:, :, :10].any()  # dilation
     assert not un[:, :, 14:].any()  # missing pixels are not marked
-    assert not unimaged_pixels([ch1, ch2], frac=0.5, dilate=0, max_share=1.0)[
-        3:, :, 10
-    ].any()
+    assert not unimaged_pixels([ch1, ch2], frac=0.5, dilate=0, max_share=1.0)[3:, :, 10].any()
 
 
 def test_dimming_inside_the_field_or_in_one_channel_is_kept() -> None:

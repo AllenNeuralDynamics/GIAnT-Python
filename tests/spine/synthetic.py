@@ -180,29 +180,21 @@ def make_session(
             },
             "user_rois": {
                 "labels": np.array([["roi A", "roi B"]], dtype=object),
-                "mask": np.stack(
-                    [
-                        np.pad(np.ones((4, 4)), ((2, H - 6), (2, W - 6))),
-                        np.pad(np.ones((3, 5)), ((10, H - 13), (20, W - 25))),
-                    ]
-                )[:, None]
+                "mask": np.stack([
+                    np.pad(np.ones((4, 4)), ((2, H - 6), (2, W - 6))),
+                    np.pad(np.ones((3, 5)), ((10, H - 13), (20, W - 25))),
+                ])[:, None]
                 > 0,
             },
         }
-        per[f"Path{p}"] = {
-            "visualizations": {"per_trial_mean_im": mean_t[:, :, None]}
-        }
+        per[f"Path{p}"] = {"visualizations": {"per_trial_mean_im": mean_t[:, :, None]}}
         if with_f0_silo:
             f0 = np.stack([imgs, imgs * 0.1], axis=1)[:, :, None]
-            per[f"Path{p}"]["visualizations"]["per_trial_F0_im"] = _in_box(
-                f0, f0_silo_box
-            )
+            per[f"Path{p}"]["visualizations"]["per_trial_F0_im"] = _in_box(f0, f0_silo_box)
         for t in range(N_TRIALS):
             stem = f"E1T{t + 1}DMD{p}"
             img = trial_image(p, t)
-            frames = np.repeat(
-                img.T[None], N_FRAMES, axis=0
-            )  # frame, col, row
+            frames = np.repeat(img.T[None], N_FRAMES, axis=0)  # frame, col, row
             frames[:5] = 1e4  # the trimmed start: must not enter
             with h5py.File(base / f"{stem}_BASELINE-80Hz.h5", "w") as f:
                 f.create_dataset("baseline", data=frames.astype(np.float16))
@@ -214,22 +206,13 @@ def make_session(
     save_struct_h5(run / "per_trial_summary.h5", per)
     fn = np.array(
         [
-            [
-                f"E1T{t + 1}DMD{p}_REGISTERED_DOWNSAMPLED-80Hz.tif"
-                for t in range(N_TRIALS)
-            ]
+            [f"E1T{t + 1}DMD{p}_REGISTERED_DOWNSAMPLED-80Hz.tif" for t in range(N_TRIALS)]
             for p in (1, 2)
         ],
         dtype=object,
     )
     raw = np.array(
-        [
-            [
-                f"activity_x_DMD{p}-TRIAL{t + 2:06d}.dat"
-                for t in range(N_TRIALS)
-            ]
-            for p in (1, 2)
-        ],
+        [[f"activity_x_DMD{p}-TRIAL{t + 2:06d}.dat" for t in range(N_TRIALS)] for p in (1, 2)],
         dtype=object,
     )
     table = root / "trial_table.h5"

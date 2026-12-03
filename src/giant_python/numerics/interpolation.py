@@ -3,9 +3,7 @@
 import numpy as np
 
 
-def nearest_interp(
-    x: np.ndarray, xp: np.ndarray, yp: np.ndarray
-) -> np.ndarray:
+def nearest_interp(x: np.ndarray, xp: np.ndarray, yp: np.ndarray) -> np.ndarray:
     """Nearest-neighbor interpolation (MATLAB ``interp1(...,'nearest')``).
 
     Parameters

@@ -75,9 +75,7 @@ def _write_roi_group(grp, i: int, rec: dict, mask_list: list, str_dt) -> None:
     group = grp.create_group(f"roi_{i:03d}")
     roi_type = rec.get("type", "polygon")
     group.create_dataset("type", data=roi_type, dtype=str_dt)
-    group.create_dataset(
-        "label", data=rec.get("label", f"ROI{i + 1}"), dtype=str_dt
-    )
+    group.create_dataset("label", data=rec.get("label", f"ROI{i + 1}"), dtype=str_dt)
     if i < len(mask_list):
         group.create_dataset(
             "mask",
@@ -86,6 +84,4 @@ def _write_roi_group(grp, i: int, rec: dict, mask_list: list, str_dt) -> None:
             shuffle=True,
         )
     if roi_type == "polygon" and "position" in rec:
-        group.create_dataset(
-            "position", data=np.asarray(rec["position"], dtype=np.float64)
-        )
+        group.create_dataset("position", data=np.asarray(rec["position"], dtype=np.float64))

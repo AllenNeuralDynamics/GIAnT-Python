@@ -28,10 +28,7 @@ from .test_raster_silo_stages import (  # noqa: F401
 
 def _units(n, lines=100.0):
     """``n`` units of a path, each of ``lines`` lines."""
-    return [
-        silo._Unit(0, t, None, "", "", Path(f"r{t}.h5"), Path(""), lines)
-        for t in range(n)
-    ]
+    return [silo._Unit(0, t, None, "", "", Path(f"r{t}.h5"), Path(""), lines) for t in range(n)]
 
 
 def test_loaded_keeps_order_and_limits(monkeypatch) -> None:
@@ -125,9 +122,7 @@ def test_loaded_hands_on_earlier_units_before_a_failed_check() -> None:
         yield from _units(2)
         raise FileNotFoundError("no baseline")
 
-    gen = silo._loaded(
-        units(), lambda u: {"t": u.t}, SiloExecution(load_workers=3)
-    )
+    gen = silo._loaded(units(), lambda u: {"t": u.t}, SiloExecution(load_workers=3))
     got = []
     with pytest.raises(FileNotFoundError, match="no baseline"):
         for u, item in gen:
@@ -137,7 +132,10 @@ def test_loaded_hands_on_earlier_units_before_a_failed_check() -> None:
 
 @pytest.mark.parametrize("load_workers", [1, 3])
 def test_streamed_run_checks_later_trials_when_it_reaches_them(
-    tmp_path, fake, monkeypatch, load_workers  # noqa: F811
+    tmp_path,
+    fake,
+    monkeypatch,
+    load_workers,  # noqa: F811
 ) -> None:
     """A later trial whose check fails (here its baseline) does not stop the earlier trials.
 
@@ -160,11 +158,7 @@ def test_streamed_run_checks_later_trials_when_it_reaches_them(
     with pytest.raises(FileNotFoundError, match="no baseline"):
         silo.run_silo(s, PARAMS, replace(EX, load_workers=load_workers))
     session = SiloSession.open(s)
-    written = [
-        t
-        for t in range(session.n_trials)
-        if session.results_file(0, t).exists()
-    ]
+    written = [t for t in range(session.n_trials) if session.results_file(0, t).exists()]
     assert written == list(range(session.n_trials - 1))
 
 
@@ -205,7 +199,9 @@ def test_options_are_checked() -> None:
 
 @pytest.mark.parametrize("memory", [None, 1e-9])
 def test_streamed_run_loading_ahead_is_the_same(
-    tmp_path, fake, memory  # noqa: F811
+    tmp_path,
+    fake,
+    memory,  # noqa: F811
 ) -> None:
     """Loading three trials ahead gives the results files and summaries of loading one at a time."""
     one = make_session(tmp_path / "one")
@@ -242,12 +238,8 @@ def test_held_bytes_count_what_a_loaded_trial_keeps() -> None:
     from types import SimpleNamespace
 
     y = np.zeros((2, 10, 50), np.float32)
-    sub = SimpleNamespace(
-        y=y, finv=np.zeros((10, 50), np.float32), baseline=None
-    )
-    with_base = SimpleNamespace(
-        y=y, finv=sub.finv, baseline=np.zeros((10, 50), np.float32)
-    )
+    sub = SimpleNamespace(y=y, finv=np.zeros((10, 50), np.float32), baseline=None)
+    with_base = SimpleNamespace(y=y, finv=sub.finv, baseline=np.zeros((10, 50), np.float32))
     rec = SimpleNamespace(
         global_f=np.zeros((2, 50)),
         roi_f=np.zeros((1, 2, 50)),

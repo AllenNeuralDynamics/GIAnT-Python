@@ -152,9 +152,7 @@ def candidate_statistic(
     return rc, second[is_max]
 
 
-def seed_heights(
-    act_im: np.ndarray, rows: np.ndarray, cols: np.ndarray
-) -> np.ndarray:
+def seed_heights(act_im: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     """Each source's seed height, as the seed threshold measures it.
 
     The second-largest value of the 3 x 3 neighbourhood of the source's
@@ -190,7 +188,7 @@ def seed_heights(
     h, w = act.shape
     for i, (r, c) in enumerate(zip(np.ravel(rows), np.ravel(cols))):
         r, c = int(r), int(c)
-        win = act[max(r - 1, 0): r + 2, max(c - 1, 0): c + 2].ravel()
+        win = act[max(r - 1, 0) : r + 2, max(c - 1, 0) : c + 2].ravel()
         win = np.sort(win[np.isfinite(win)])
         if win.size:
             out[i] = (win[-2] if win.size > 1 else win[-1]) - mu
@@ -257,9 +255,7 @@ def null_threshold(
     if null.ndim == 2:
         null = null[None]
     mu, sigma = null_background(null)
-    z = np.concatenate(
-        [(candidate_statistic(im, exclusion)[1] - mu) / sigma for im in null]
-    )
+    z = np.concatenate([(candidate_statistic(im, exclusion)[1] - mu) / sigma for im in null])
     z = np.sort(z)[::-1]
     draws = null.shape[0]
     k = int(min(tail_k * draws, z.size))
@@ -347,14 +343,10 @@ def seed_sources(
     """
     method = str(method).lower()
     if method not in SEEDING_METHODS:
-        raise ValueError(
-            f"method must be one of {SEEDING_METHODS}, not {method!r}"
-        )
+        raise ValueError(f"method must be one of {SEEDING_METHODS}, not {method!r}")
     _check_acceptance(acceptance, null_im)
     if method == "wmf":
-        raise NotImplementedError(
-            "WMF seeding (findSourcesWMF) is not ported yet"
-        )
+        raise NotImplementedError("WMF seeding (findSourcesWMF) is not ported yet")
     act_im = np.asarray(act_im, dtype=np.float64)
     mask = None
     if soma_mask is not None and np.any(soma_mask):
@@ -362,9 +354,7 @@ def seed_sources(
     usable = ~np.isnan(act_im) if mask is None else ~np.isnan(act_im) & ~mask
     if not usable.any():  # SILo.m: no sources without a pixel to seed in
         return np.zeros((0, 4))
-    background, peak_th = _threshold(
-        acceptance, peak_th, null_im, false_per_field, mask, info
-    )
+    background, peak_th = _threshold(acceptance, peak_th, null_im, false_per_field, mask, info)
     return get_act_im_peaks(
         act_im,
         peak_th,
@@ -380,14 +370,9 @@ def seed_sources(
 def _check_acceptance(acceptance: str, null_im) -> None:
     """Reject an unknown acceptance, or a null one without the null."""
     if acceptance not in SEED_ACCEPTANCE:
-        raise ValueError(
-            f"acceptance must be one of {SEED_ACCEPTANCE}, "
-            f"not {acceptance!r}"
-        )
+        raise ValueError(f"acceptance must be one of {SEED_ACCEPTANCE}, not {acceptance!r}")
     if acceptance != "image" and null_im is None:
-        raise ValueError(
-            f"acceptance={acceptance!r} needs the null image (null_im)"
-        )
+        raise ValueError(f"acceptance={acceptance!r} needs the null image (null_im)")
 
 
 def _threshold(acceptance, peak_th, null_im, false_per_field, mask, info):
@@ -397,9 +382,7 @@ def _threshold(acceptance, peak_th, null_im, false_per_field, mask, info):
     """
     background = None
     if acceptance == "null":
-        background, peak_th, tail = null_threshold(
-            null_im, false_per_field, mask
-        )
+        background, peak_th, tail = null_threshold(null_im, false_per_field, mask)
         if info is not None:
             info.update(tail)
     elif acceptance == "null_sd":

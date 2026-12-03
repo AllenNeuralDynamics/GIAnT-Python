@@ -86,11 +86,7 @@ def temporal_kernel(t1: float, t2: float) -> np.ndarray:
     r0 = 1 + 2 * (k1**2 + k2**2 + k3**2)
     r1 = 2 * (k1 + k1 * k2 + k2 * k3)
     r2 = 2 * k2 + k1**2 + 2 * k1 * k3
-    err = (
-        (r1 / r0 - t1) ** 2
-        + (r2 / r0 - t2) ** 2
-        + 1e-6 * (k1**2 + k2**2 + k3**2)
-    )
+    err = (r1 / r0 - t1) ** 2 + (r2 / r0 - t2) ** 2 + 1e-6 * (k1**2 + k2**2 + k3**2)
     # only kernels that can be normalised: a sum near 0 (negative lag-2
     # correlations) would blow the taps up
     err = np.where(1 + 2 * (k1 + k2 + k3) >= 0.5, err, np.inf)
@@ -148,9 +144,7 @@ def noise_model(
     if use.sum() >= 10:
         use &= b_mean <= np.median(b_mean[use])
     if use.sum() < 10:
-        raise NullUnavailable(
-            "too few imaged pixels to measure the noise model"
-        )
+        raise NullUnavailable("too few imaged pixels to measure the noise model")
     gain = float(np.median(var[use] / bv_mean[use]))
 
     # lags in recorded frames: each measured frame is paired with the one k
@@ -325,22 +319,18 @@ def null_movie(
             drawn = drawn[drop:]
             d0 += drop
         f = _filter_rows_cols(drawn.reshape(-1, rows, cols), kr, kc)
-        f = np.concatenate(
-            [
-                np.zeros((max(0, h - a), rows, cols), np.float32),
-                f,
-                np.zeros((max(0, b + h - n_t), rows, cols), np.float32),
-            ]
-        )
+        f = np.concatenate([
+            np.zeros((max(0, h - a), rows, cols), np.float32),
+            f,
+            np.zeros((max(0, b + h - n_t), rows, cols), np.float32),
+        ])
         n_out = f.shape[0] - kt.size + 1  # 'valid' in time: frames a .. b-1
         g = np.zeros((n_out, rows, cols), np.float32)
         for j, w in enumerate(kt[::-1]):
             g += np.float32(w) * f[j : j + n_out]
         f = g
         corr = _variance_factor(lam_all, a, b, h, vidx, rows, cols, kt, kr, kc)
-        flat_out[a:b, vidx] = (
-            f.reshape(b - a, -1)[:, vidx] * gain_z[a:b] * corr
-        )
+        flat_out[a:b, vidx] = f.reshape(b - a, -1)[:, vidx] * gain_z[a:b] * corr
     out[nans] = np.nan
     return out
 
@@ -430,8 +420,7 @@ def null_calibration(
     t0 = time.time()
     with np.errstate(invalid="ignore", divide="ignore"):
         ph = np.nanmean(
-            baseline.astype(np.float64)
-            / (noise["gain"] * var_factor.astype(np.float64)),
+            baseline.astype(np.float64) / (noise["gain"] * var_factor.astype(np.float64)),
             axis=0,
         )
     photons = np.full(valid.size, np.nan)
@@ -440,9 +429,7 @@ def null_calibration(
 
     null_ims = []
     for k in range(params.null_draws):
-        z0 = null_movie(
-            baseline, var_factor, std, nans, vidx, noise, params.null_seed + k
-        )
+        z0 = null_movie(baseline, var_factor, std, nans, vidx, noise, params.null_seed + k)
         sk0, _ = activity_score(z0, nans, params, sd_u)
         sk0[~valid] = np.nan
         null_ims.append(sk0)
@@ -453,12 +440,7 @@ def null_calibration(
     # imaged area) can never be maxima there; they do not set the scale
     from scipy import ndimage
 
-    edge = (
-        ndimage.maximum_filter(
-            nans, size=(1, 3, 3), mode="constant", cval=1
-        ).mean(0)
-        > 0.5
-    )
+    edge = ndimage.maximum_filter(nans, size=(1, 3, 3), mode="constant", cval=1).mean(0) > 0.5
     ok = valid & ~edge & (photons > 0) & np.isfinite(null_ims).all(0)
     if ok.sum() < 2:
         raise NullUnavailable("too few imaged pixels for the null calibration")

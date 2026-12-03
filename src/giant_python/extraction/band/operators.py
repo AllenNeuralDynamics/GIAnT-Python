@@ -46,21 +46,11 @@ def expand_psf(
 
     expanded_center_y = (psf_shape[0] * ex_fac - 1) / 2
     expanded_center_x = (psf_shape[1] * ex_fac - 1) / 2
-    orig_y = torch.linspace(
-        -expanded_center_y, expanded_center_y, psf_shape[0]
-    )
-    orig_x = torch.linspace(
-        -expanded_center_x, expanded_center_x, psf_shape[1]
-    )
-    expanded_y = torch.linspace(
-        -expanded_center_y, expanded_center_y, psf_shape[0] * ex_fac
-    )
-    expanded_x = torch.linspace(
-        -expanded_center_x, expanded_center_x, psf_shape[1] * ex_fac
-    )
-    interp_spline = RectBivariateSpline(
-        orig_y.numpy(), orig_x.numpy(), psf_tensor.numpy()
-    )
+    orig_y = torch.linspace(-expanded_center_y, expanded_center_y, psf_shape[0])
+    orig_x = torch.linspace(-expanded_center_x, expanded_center_x, psf_shape[1])
+    expanded_y = torch.linspace(-expanded_center_y, expanded_center_y, psf_shape[0] * ex_fac)
+    expanded_x = torch.linspace(-expanded_center_x, expanded_center_x, psf_shape[1] * ex_fac)
+    interp_spline = RectBivariateSpline(orig_y.numpy(), orig_x.numpy(), psf_tensor.numpy())
     psf_tensor_expanded = torch.from_numpy(
         interp_spline(expanded_y.numpy(), expanded_x.numpy())
     ).float()
@@ -73,9 +63,7 @@ def expand_psf(
     return psf_tensor, psf_center, psf_tensor_expanded, psf_center_expanded
 
 
-def shrink_psf(
-    psf2d: np.ndarray, scale_y: float = 1.0, scale_x: float = 0.75
-) -> np.ndarray:
+def shrink_psf(psf2d: np.ndarray, scale_y: float = 1.0, scale_x: float = 0.75) -> np.ndarray:
     """Spatially shrink a PSF on the same grid (TEMPORARY).
 
     Resamples the PSF on a grid whose coordinates are divided by the per-axis
@@ -115,9 +103,7 @@ def shrink_psf(
     return shrunk
 
 
-def gaussian_kernel_2d(
-    sigma: float, truncate: float = 4.0
-) -> Tuple[torch.Tensor, Tuple[int, int]]:
+def gaussian_kernel_2d(sigma: float, truncate: float = 4.0) -> Tuple[torch.Tensor, Tuple[int, int]]:
     """Build a sum-normalized isotropic 2-D Gaussian kernel (TEMPORARY).
 
     Used by the temporary difference-of-Gaussians activity-image experiment,
@@ -185,10 +171,7 @@ def build_convolution_matrix(
     psf_np = psf_tensor.numpy()
     psf_shape = psf_np.shape
     valid_mask = (
-        (rel_rows >= 0)
-        & (rel_rows < psf_shape[0])
-        & (rel_cols >= 0)
-        & (rel_cols < psf_shape[1])
+        (rel_rows >= 0) & (rel_rows < psf_shape[0]) & (rel_cols >= 0) & (rel_cols < psf_shape[1])
     )
     out = np.zeros((n, n), dtype=np.float32)
     out[valid_mask] = psf_np[rel_rows[valid_mask], rel_cols[valid_mask]]
@@ -234,9 +217,7 @@ def build_motion_h_matrices(
     base_sparse_cols = sparse_h_inds[1]
     motion_shifts = unique_motion_to_keep_yx[:, 0].astype(
         np.int64, copy=False
-    ) * dmd_pixels_per_row + unique_motion_to_keep_yx[:, 1].astype(
-        np.int64, copy=False
-    )
+    ) * dmd_pixels_per_row + unique_motion_to_keep_yx[:, 1].astype(np.int64, copy=False)
     shifted_inds = np.empty((2, base_sparse_cols.shape[0]), dtype=np.int64)
     shifted_inds[0] = base_sparse_rows
     for i, pix_shift in enumerate(motion_shifts):
@@ -292,20 +273,12 @@ def build_sparse_h(
 
     row_offsets = np.arange(psf_h, dtype=np.int32) - (psf_h // 2)
     col_offsets = np.arange(psf_w, dtype=np.int32) - (psf_w // 2)
-    row_offsets_flat = np.broadcast_to(
-        row_offsets.reshape(-1, 1), (psf_h, psf_w)
-    ).ravel()
-    col_offsets_flat = np.broadcast_to(
-        col_offsets.reshape(1, -1), (psf_h, psf_w)
-    ).ravel()
+    row_offsets_flat = np.broadcast_to(row_offsets.reshape(-1, 1), (psf_h, psf_w)).ravel()
+    col_offsets_flat = np.broadcast_to(col_offsets.reshape(1, -1), (psf_h, psf_w)).ravel()
     psf_vals_flat = psf2d.ravel()
 
-    sparse_h_inds = np.zeros(
-        (2, num_super_pixels * filter_size), dtype=np.int32
-    )
-    sparse_h_vals = np.zeros(
-        (num_super_pixels * filter_size,), dtype=np.float32
-    )
+    sparse_h_inds = np.zeros((2, num_super_pixels * filter_size), dtype=np.int32)
+    sparse_h_vals = np.zeros((num_super_pixels * filter_size,), dtype=np.float32)
     sparse_h_inds[0] = np.repeat(subsample_matrix_inds[:, 1] - 1, filter_size)
     for sp in range(num_super_pixels):
         start = sp * filter_size

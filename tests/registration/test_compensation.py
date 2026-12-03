@@ -30,9 +30,7 @@ def test_dmd_y_leads_header_switches() -> None:
     x2 = np.array([0, 0, 0, 0, 0, 0, 0, 0, 3, 3])
     y2 = np.array([0, 0, 0, 0, 0, 0, 0, 0, 4, 4])
     sw2 = np.array([9])
-    np.testing.assert_array_equal(
-        dmd_y(x2, y2, sw2), [0, 0, 4, 4, 4, 4, 4, 4, 4, 4]
-    )
+    np.testing.assert_array_equal(dmd_y(x2, y2, sw2), [0, 0, 4, 4, 4, 4, 4, 4, 4, 4])
 
 
 @pytest.fixture(scope="module")
@@ -102,17 +100,13 @@ def test_compensated_frames_match_definition(online_recording) -> None:
         former.cols.min(),
         former.cols.max(),
     )
-    num, den = frames_reference(
-        layout, samples, src.compensation, times, 20, box
-    )
+    num, den = frames_reference(layout, samples, src.compensation, times, 20, box)
     with np.errstate(invalid="ignore"):
         want = (num / den).astype(np.float32)
     got = src.window.image(vals, float("nan")).numpy()
     np.testing.assert_array_equal(np.isnan(got), np.isnan(want))
     np.testing.assert_allclose(got, want, rtol=1e-6)
-    np.testing.assert_allclose(
-        src.window.image(fresh, 0.0).numpy(), den[0], rtol=1e-6
-    )
+    np.testing.assert_allclose(src.window.image(fresh, 0.0).numpy(), den[0], rtol=1e-6)
 
 
 def total_motion_error(res, adata, truth, header):
@@ -126,19 +120,17 @@ def total_motion_error(res, adata, truth, header):
     dt = 20
     kernel = np.exp(-np.abs(np.arange(-3 * dt, 3 * dt + 1)) / dt)
     kernel /= kernel.sum()
-    true = np.stack(
-        [np.convolve(truth[:, i], kernel, "same") for i in (0, 1)]
-    )[:, res.ds_frames - 1]
+    true = np.stack([np.convolve(truth[:, i], kernel, "same") for i in (0, 1)])[
+        :, res.ds_frames - 1
+    ]
     est = np.stack([res.motion_r, res.motion_c])
     oc = adata["slap2"]["onlineCompensation"]
     if oc["enabled"].item():
         ref = oc["refOffset"].ravel()
-        est = est + np.stack(
-            [
-                oc["frameRefY"].ravel() - ref[1],
-                oc["frameRefX"].ravel() - ref[0],
-            ]
-        )
+        est = est + np.stack([
+            oc["frameRefY"].ravel() - ref[1],
+            oc["frameRefX"].ravel() - ref[0],
+        ])
     else:
         x, y = header
         est = est + np.stack([y[res.ds_frames - 1], x[res.ds_frames - 1]])
@@ -147,9 +139,7 @@ def total_motion_error(res, adata, truth, header):
     return float(np.sqrt(np.mean(err**2)))
 
 
-def test_compensated_registration_recovers_motion(
-    online_recording, tmp_path, monkeypatch
-) -> None:
+def test_compensated_registration_recovers_motion(online_recording, tmp_path, monkeypatch) -> None:
     """Total motion follows the truth with compensation, not without."""
     from giant_python.io.hdf5 import load_struct_h5
 
@@ -157,9 +147,7 @@ def test_compensated_registration_recovers_motion(
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     errors = {}
     for comp in (True, False):
-        params = multiroi.MultiRoiRegistrationParams(
-            maxshift=6, compensate_online=comp
-        )
+        params = multiroi.MultiRoiRegistrationParams(maxshift=6, compensate_online=comp)
         res = multiroi.register_trial(
             layout.files[0],
             1,

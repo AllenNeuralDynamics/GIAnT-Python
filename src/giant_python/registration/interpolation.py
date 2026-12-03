@@ -18,9 +18,7 @@ import torch
 def _corner(x: torch.Tensor, ri: torch.Tensor, ci: torch.Tensor):
     """Values at rows ``ri`` and columns ``ci``, NaN outside ``x``."""
     h, w = x.shape
-    out = x.index_select(0, ri.clamp(0, h - 1)).index_select(
-        1, ci.clamp(0, w - 1)
-    )
+    out = x.index_select(0, ri.clamp(0, h - 1)).index_select(1, ci.clamp(0, w - 1))
     bad_r = (ri < 0) | (ri >= h)
     bad_c = (ci < 0) | (ci >= w)
     out = out.masked_fill(bad_r[:, None], float("nan"))
@@ -85,9 +83,7 @@ def interp_frame(
         pr = margin + abs(math.floor(motion_r)) + 2
         pc = margin + abs(math.floor(motion_c)) + 2
         pads = [
-            torch.nn.functional.pad(
-                x[None], (pc, pc, pr, pr), value=float("nan")
-            )[0]
+            torch.nn.functional.pad(x[None], (pc, pc, pr, pr), value=float("nan"))[0]
             for x in (frame, freshness)
         ]
 
@@ -110,9 +106,7 @@ def interp_frame(
     r_lo, r_hi, c_lo, c_hi = idx
     num = None
     den = None
-    for k, (ri, ci) in enumerate(
-        ((r_lo, c_lo), (r_lo, c_hi), (r_hi, c_lo), (r_hi, c_hi))
-    ):
+    for k, (ri, ci) in enumerate(((r_lo, c_lo), (r_lo, c_hi), (r_hi, c_lo), (r_hi, c_hi))):
         cf = coef[k] * corner(1, ri, ci)
         term = cf * corner(0, ri, ci)
         num = term if num is None else num + term

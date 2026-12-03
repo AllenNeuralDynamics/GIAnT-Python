@@ -75,9 +75,7 @@ def test_baseline_trial_mean_checks_frame_count(tmp_path) -> None:
 
 def test_to_consensus_undoes_a_shift() -> None:
     """A shifted trial image lands back on the consensus scene."""
-    tmap = TrialMap(
-        np.array([[[1, 0, 0], [0, 1, 0]], [[1, 0, 2], [0, 1, -1]]], float)
-    )
+    tmap = TrialMap(np.array([[[1, 0, 0], [0, 1, 0]], [[1, 0, 2], [0, 1, -1]]], float))
     scene = syn.scene(1)
     trial = np.full_like(scene, np.nan)
     trial[2:, :-1] = scene[:-2, 1:]  # trial pixel = consensus pixel + (2, -1)
@@ -102,15 +100,9 @@ def test_network_f0_stack_recovers_the_scene(tmp_path) -> None:
     The trimmed frames do not enter.
     """
     s = syn.make_session(tmp_path)
-    tmap = TrialMap(
-        np.stack([[[1, 0, dr], [0, 1, dc]] for dr, dc in syn.SHIFTS]).astype(
-            float
-        )
-    )
+    tmap = TrialMap(np.stack([[[1, 0, dr], [0, 1, dc]] for dr, dc in syn.SHIFTS]).astype(float))
     stems = [f"E1T{t + 1}DMD1" for t in range(syn.N_TRIALS)]
-    st = network_f0_stack(
-        s["baselines"], s["moco"], stems, tmap, (syn.H, syn.W), trim_s=0.1
-    )
+    st = network_f0_stack(s["baselines"], s["moco"], stems, tmap, (syn.H, syn.W), trim_s=0.1)
     assert st.images.shape == (syn.N_TRIALS, syn.H, syn.W)
     assert (st.n_frames == syn.N_FRAMES - 16).all()
     for t in range(syn.N_TRIALS):
@@ -130,9 +122,7 @@ def test_network_f0_stack_skips_missing_trials(tmp_path) -> None:
     affine[:, :, :2] = np.eye(2)
     affine[2] = np.nan  # trial 3 not aligned
     stems = ["E1T1DMD1", None, "E1T3DMD1", "missing"]
-    st = network_f0_stack(
-        s["baselines"], s["moco"], stems, TrialMap(affine), (syn.H, syn.W)
-    )
+    st = network_f0_stack(s["baselines"], s["moco"], stems, TrialMap(affine), (syn.H, syn.W))
     assert np.isfinite(st.images[0]).any()
     assert all(np.isnan(st.images[t]).all() for t in (1, 2, 3))
     assert list(st.n_frames[1:]) == [0, 0, 0]
@@ -186,9 +176,7 @@ def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path) -> None:
     affine = np.zeros((syn.N_TRIALS, 2, 3))
     affine[:, :, :2] = np.eye(2)
     stems = [f"E1T{t + 1}DMD1" for t in range(syn.N_TRIALS)]
-    network_f0_stack(
-        s["baselines"], s["moco"], stems, CountingMap(affine), (syn.H, syn.W)
-    )
+    network_f0_stack(s["baselines"], s["moco"], stems, CountingMap(affine), (syn.H, syn.W))
     assert len(calls) == 1
 
 

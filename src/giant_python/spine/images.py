@@ -96,9 +96,7 @@ def read_rec_neg_err(alignment_path) -> np.ndarray:
         return np.asarray(f["recNegErr"][()], dtype=np.float64).ravel()
 
 
-def baseline_trial_mean(
-    path, keep: np.ndarray, chunk: int = 64
-) -> tuple[np.ndarray, int]:
+def baseline_trial_mean(path, keep: np.ndarray, chunk: int = 64) -> tuple[np.ndarray, int]:
     """Mean of a network baseline file over the kept frames.
 
     The file is read in blocks of ``chunk`` frames, so a trial never has to
@@ -126,9 +124,7 @@ def baseline_trial_mean(
         if ds.ndim != 3:
             raise ValueError(f"{path}: /baseline must be (frame, col, row)")
         if ds.shape[0] != keep.size:
-            raise ValueError(
-                f"{path}: {ds.shape[0]} frames, but {keep.size} frame flags"
-            )
+            raise ValueError(f"{path}: {ds.shape[0]} frames, but {keep.size} frame flags")
         total = np.zeros(ds.shape[1:], np.float64)
         count = np.zeros(ds.shape[1:], np.int64)
         for i0 in range(0, ds.shape[0], chunk):
@@ -144,9 +140,7 @@ def baseline_trial_mean(
     return np.ascontiguousarray(mean.T), int(keep.sum())
 
 
-def to_consensus(
-    image: np.ndarray, trial_map, trial: int, shape: tuple[int, int]
-) -> np.ndarray:
+def to_consensus(image: np.ndarray, trial_map, trial: int, shape: tuple[int, int]) -> np.ndarray:
     """Resample a trial's image into the consensus frame.
 
     Parameters

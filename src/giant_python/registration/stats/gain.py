@@ -199,9 +199,7 @@ def slot_sums(samples: torch.Tensor, channel: int) -> np.ndarray:
     if samples.shape[2] < 3:
         return np.zeros((n, 7), dtype=np.int64)
     step = _pass_size(samples.device)
-    parts = [
-        _slot_sums(samples[channel, a : a + step]) for a in range(0, n, step)
-    ]
+    parts = [_slot_sums(samples[channel, a : a + step]) for a in range(0, n, step)]
     return np.concatenate(parts) if parts else np.zeros((0, 7), np.int64)
 
 
@@ -297,9 +295,7 @@ def pair_curve(sums: np.ndarray, n_bins: int = N_BINS) -> dict:
     mean and split into ``n_bins`` groups of equal size.
     """
     # group sums in float64: exact below 2^53, no int64 overflow
-    n_trip, s_mid, s2, s3a, s3b, n_both, za, zb, zab = np.asarray(
-        sums, dtype=np.float64
-    ).T
+    n_trip, s_mid, s2, s3a, s3b, n_both, za, zb, zab = np.asarray(sums, dtype=np.float64).T
     use = np.flatnonzero((n_trip >= 3) & (s_mid > 0))
     order = use[np.argsort(s_mid[use] / n_trip[use], kind="stable")]
     rows = []
@@ -314,11 +310,7 @@ def pair_curve(sums: np.ndarray, n_bins: int = N_BINS) -> dict:
             zb[grp].sum() / nb,
             zab[grp].sum() / nb,
         )
-        nu = (
-            -0.5 * (np.log(pa) + np.log(pb))
-            if 0 < pa < 1 and 0 < pb < 1
-            else np.nan
-        )
+        nu = -0.5 * (np.log(pa) + np.log(pb)) if 0 < pa < 1 and 0 < pb < 1 else np.nan
         shared = np.log(pab / (pa * pb)) / nu if pab > 0 and nu > 0 else np.nan
         rows.append(
             (mid / n_trip[grp].sum(), s2[grp].sum() / den,
@@ -345,9 +337,7 @@ def curve_from_sums(sums: np.ndarray, n_bins: int = N_BINS) -> GainCurve:
     without zeros keeps its gains; its non-zero rate is NaN.
     """
     # group sums in float64: exact below 2^53, no int64 overflow
-    n_valid, total, zeros, n_trip, s1, s2, s3 = np.asarray(
-        sums, dtype=np.float64
-    ).T
+    n_valid, total, zeros, n_trip, s1, s2, s3 = np.asarray(sums, dtype=np.float64).T
     use = np.flatnonzero((n_trip >= 3) & (total > 0))
     mean = total[use] / n_valid[use]
     order = use[np.argsort(mean, kind="stable")]
@@ -359,9 +349,7 @@ def curve_from_sums(sums: np.ndarray, n_bins: int = N_BINS) -> GainCurve:
         zero = zeros[grp].sum() / n_valid[grp].sum()
         nu = -np.log(zero) if 0 < zero < 1 else np.nan
         den = 6.0 * float(s1[grp].sum())
-        rows.append(
-            (mu, s2[grp].sum() / den, s3[grp].sum() / den, nu / mu, grp.size)
-        )
+        rows.append((mu, s2[grp].sum() / den, s3[grp].sum() / den, nu / mu, grp.size))
     arr = np.array(rows, dtype=np.float64).reshape(-1, 5)
     keep = np.isfinite(arr[:, :3]).all(1)
     arr = arr[keep]
@@ -374,9 +362,7 @@ def curve_from_sums(sums: np.ndarray, n_bins: int = N_BINS) -> GainCurve:
     )
 
 
-def measure_gain_curves(
-    samples: torch.Tensor, nxt=None, n_bins: int = N_BINS
-) -> list:
+def measure_gain_curves(samples: torch.Tensor, nxt=None, n_bins: int = N_BINS) -> list:
     """Every channel's :class:`GainCurve` from a trial's raw samples.
 
     Parameters
@@ -397,9 +383,7 @@ def measure_gain_curves(
     for ch in range(samples.shape[0]):
         curve = curve_from_sums(slot_sums(samples, ch), n_bins)
         if nxt is not None:
-            for k, v in pair_curve(
-                pair_sums(samples, ch, nxt), n_bins
-            ).items():
+            for k, v in pair_curve(pair_sums(samples, ch, nxt), n_bins).items():
                 setattr(curve, k, v)
         out.append(curve)
     return out

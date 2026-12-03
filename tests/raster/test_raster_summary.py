@@ -237,12 +237,8 @@ def test_experiment_summary_values(written) -> None:
     np.testing.assert_array_equal(
         e["sources"]["temporal"]["kinetic_score"].ravel(), [0.9, np.nan, 0.5]
     )
-    np.testing.assert_array_equal(
-        e["sources"]["temporal"]["SNR"].ravel(), [1.5, np.nan, 6.0]
-    )
-    np.testing.assert_array_equal(
-        e["sources"]["rejected"]["seed_coords"], [[0, 4, 5]]
-    )
+    np.testing.assert_array_equal(e["sources"]["temporal"]["SNR"].ravel(), [1.5, np.nan, 6.0])
+    np.testing.assert_array_equal(e["sources"]["rejected"]["seed_coords"], [[0, 4, 5]])
     np.testing.assert_array_equal(
         e["visualizations"]["act_im_peaks"],
         [[0, 3, 3], [0, 9, 12], [0, 10, 15]],
@@ -262,9 +258,7 @@ def test_experiment_summary_values(written) -> None:
     first = np.interp(o2.record.frame_lines[0], a.ds_frames, a.motion_c)
     assert fi["offlineXshifts"].ravel()[30] == pytest.approx(first - 2.0)
     assert "offlineZshifts" not in fi
-    np.testing.assert_array_equal(
-        fi["trial_alignment_affine"][2], [[1, 0, 1], [0, 1, -2]]
-    )
+    np.testing.assert_array_equal(fi["trial_alignment_affine"][2], [[1, 0, 1], [0, 1, -2]])
     np.testing.assert_array_equal(e["global"]["F"][:, :30], o1.record.global_f)
     roi_f = e["user_rois"]["F"]
     np.testing.assert_array_equal(roi_f[:, 1, :30], o1.record.roi_f[:, 0])
@@ -397,9 +391,7 @@ def test_nearest_interpolation() -> None:
     """MATLAB's interp1 'nearest' with 'extrap': ties go right."""
     ds = np.array([1.0, 5.0, 9.0])
     v = np.array([10.0, 20.0, 30.0])
-    np.testing.assert_array_equal(
-        _nearest(ds, v, [0, 2, 3, 4, 7, 12]), [10, 10, 20, 20, 30, 30]
-    )
+    np.testing.assert_array_equal(_nearest(ds, v, [0, 2, 3, 4, 7, 12]), [10, 10, 20, 20, 30, 30])
     np.testing.assert_array_equal(_nearest(ds[:1], v[:1], [0, 4]), [10, 10])
 
 
@@ -469,9 +461,7 @@ def test_evidence_test_judges_weak_seeds_only() -> None:
     )
     h = seed_heights(plan.act_im, plan.source_rows, plan.source_cols)
     cut = float(np.median(h))
-    kin = kinetics_test(
-        result, 0.024, 200.0, 0.0, min_event_rate=1e6, judge_below=cut
-    )
+    kin = kinetics_test(result, 0.024, 200.0, 0.0, min_event_rate=1e6, judge_below=cut)
     np.testing.assert_allclose(kin.seed_height, h)
     np.testing.assert_array_equal(kin.weak, ~(h >= cut))
     assert kin.weak.any() and not kin.weak.all()

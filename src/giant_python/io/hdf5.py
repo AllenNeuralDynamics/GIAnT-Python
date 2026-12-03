@@ -223,18 +223,14 @@ def write_matlab_value(grp: h5py.Group, key: str, value) -> None:
         return
     str_dt = h5py.string_dtype(encoding="utf-8")
     if isinstance(value, str):
-        grp.create_dataset(
-            key, data=np.array([[value]], dtype=object), dtype=str_dt
-        )
+        grp.create_dataset(key, data=np.array([[value]], dtype=object), dtype=str_dt)
         return
     arr = _matlab_array(value)
     if arr.size == 0:
         return
     if arr.dtype.kind in ("U", "S", "O"):
         text = np.vectorize(_decode_one, otypes=[object])(arr)
-        grp.create_dataset(
-            key, data=np.ascontiguousarray(text.T), dtype=str_dt
-        )
+        grp.create_dataset(key, data=np.ascontiguousarray(text.T), dtype=str_dt)
         return
     grp.create_dataset(key, data=np.ascontiguousarray(arr.T))
 

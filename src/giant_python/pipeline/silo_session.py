@@ -98,13 +98,9 @@ def recording_ids(dat: Path) -> list:
         files = sorted(
             p
             for p in folder.glob(f"{base}*.dat")
-            if re.fullmatch(
-                re.escape(base) + r"-?CYCLE-?\d+", p.stem, re.IGNORECASE
-            )
+            if re.fullmatch(re.escape(base) + r"-?CYCLE-?\d+", p.stem, re.IGNORECASE)
         )
-    meta = sorted(
-        p for p in folder.glob("*.meta") if dat.stem.startswith(p.stem)
-    )
+    meta = sorted(p for p in folder.glob("*.meta") if dat.stem.startswith(p.stem))
     return [file_id(p) for p in files + meta]
 
 
@@ -326,15 +322,11 @@ class SiloSession:
             raise ValueError(f"{table} is not a SLAP2 trial table")
         if fields["fn_reg_ds"] is None or fields["fn_adata"] is None:
             raise ValueError(f"{table} has no registration (giant register)")
-        savedr = Path(
-            str(savedr.ravel()[0]) if savedr is not None else table.parent
-        )
+        savedr = Path(str(savedr.ravel()[0]) if savedr is not None else table.parent)
         datadr = Path(
             data_dir
             if data_dir is not None
-            else (
-                str(datadr.ravel()[0]) if datadr is not None else table.parent
-            )
+            else (str(datadr.ravel()[0]) if datadr is not None else table.parent)
         )
         moco_dir = Path(moco_dir or savedr / "motion_correction")
         out_dir = Path(out_dir or savedr / "source_extraction")
@@ -409,16 +401,9 @@ class SiloSession:
             for t in range(self.n_trials):
                 if not str(self.filename[d, t] or ""):
                     continue
-                ok = (
-                    self.alignment(d, t).exists()
-                    and not self.registration_failed[d, t]
-                )
+                ok = self.alignment(d, t).exists() and not self.registration_failed[d, t]
                 if inputs == "all":
-                    ok = (
-                        ok
-                        and self.movie(d, t) is not None
-                        and self.raw(d, t).exists()
-                    )
+                    ok = ok and self.movie(d, t) is not None and self.raw(d, t).exists()
                 keep[d, t] = ok
         if not keep.any():
             raise ValueError(
@@ -428,9 +413,7 @@ class SiloSession:
         self.keep = keep
         d, t = (int(i[0]) for i in np.nonzero(keep))
         with h5py.File(self.alignment(d, t), "r") as f:
-            self.num_channels = int(
-                np.asarray(f["numChannels"][()]).ravel()[0]
-            )
+            self.num_channels = int(np.asarray(f["numChannels"][()]).ravel()[0])
             self.align_hz = float(np.asarray(f["alignHz"][()]).ravel()[0])
 
     # stage files
@@ -444,9 +427,7 @@ class SiloSession:
 
     def container_file(self, d: int, t: int) -> Path:
         """Container of trial-path ``(d, t)``."""
-        return (
-            self.work_dir / "containers" / f"path{d + 1}_trial{t + 1:04d}.h5"
-        )
+        return self.work_dir / "containers" / f"path{d + 1}_trial{t + 1:04d}.h5"
 
     def skip_file(self, d: int, t: int) -> Path:
         """Marker of a trial-path that is not extracted."""
@@ -481,9 +462,7 @@ class SiloSession:
         return self.work_dir / "baselines"
 
 
-def write_skip(
-    path: Path, reason: str, settings_hash: str, plan_hash: str = ""
-) -> None:
+def write_skip(path: Path, reason: str, settings_hash: str, plan_hash: str = "") -> None:
     """Mark a trial-path as not extracted.
 
     Writes ``*.skip.json``: the reason, the settings hash of the prepare stage

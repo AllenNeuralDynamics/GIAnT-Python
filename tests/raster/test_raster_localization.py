@@ -34,10 +34,7 @@ def _fixture():
             ref[kind] = dict(
                 act_im=g["act_im"][()].T,
                 summary=g["summary"][()].T,
-                peaks={
-                    th: np.atleast_2d(g[f"peaks_{th}"][()].T)
-                    for th in (3, 5, 8)
-                },
+                peaks={th: np.atleast_2d(g[f"peaks_{th}"][()].T) for th in (3, 5, 8)},
             )
     return movie, vf, base, ref
 
@@ -46,9 +43,7 @@ def _seed_offsets(py, ml):
     """Distance from each MATLAB seed (1-based) to the nearest Python seed."""
     if ml.size == 0 or py.size == 0:
         return np.array([])
-    d = np.hypot(
-        ml[:, 1:2] - 1 - py[None, :, 1], ml[:, 2:3] - 1 - py[None, :, 2]
-    )
+    d = np.hypot(ml[:, 1:2] - 1 - py[None, :, 1], ml[:, 2:3] - 1 - py[None, :, 2])
     return d.min(1)
 
 
@@ -97,13 +92,9 @@ def test_moving_windows_match_matlab() -> None:
     x = np.array([1, np.nan, 3, 4, np.nan, 6, 7, 8, 9, 10], np.float32)
     mean = movmean_nan(x[:, None], 4).ravel()
     med = movmedian_nan(x[:, None], 4).ravel()
-    np.testing.assert_allclose(
-        mean, [1, 2, 8 / 3, 3.5, 13 / 3, 17 / 3, 7, 7.5, 8.5, 9], rtol=1e-6
-    )
+    np.testing.assert_allclose(mean, [1, 2, 8 / 3, 3.5, 13 / 3, 17 / 3, 7, 7.5, 8.5, 9], rtol=1e-6)
     np.testing.assert_allclose(med, [1, 2, 3, 3.5, 4, 6, 7, 7.5, 8.5, 9])
-    assert matlab_prctile(np.array([3, 1, 4, 1, 5, 9, 2, 6.0]), 90) == (
-        pytest.approx(8.1)
-    )
+    assert matlab_prctile(np.array([3, 1, 4, 1, 5, 9, 2, 6.0]), 90) == (pytest.approx(8.1))
 
 
 def test_no_surround_is_the_gaussian_alone() -> None:

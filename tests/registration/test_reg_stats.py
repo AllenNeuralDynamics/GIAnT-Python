@@ -89,9 +89,7 @@ def _registered(source, ds, motion, margin):
     for k in range(ds.size):
         fimg = win.image(fresh[k], 0.0)
         regs = [
-            interp_frame(
-                win.image(vals[ch, k], float("nan")), fimg, *motion[k], margin
-            )
+            interp_frame(win.image(vals[ch, k], float("nan")), fimg, *motion[k], margin)
             for ch in range(vals.shape[0])
         ]
         yield [r for r, _ in regs], regs[0][1]
@@ -109,8 +107,7 @@ def _coefficients(layout, source, ds, motion, margin, t, p):
     w_out = win.shape[1] + 2 * margin
     ids = source.former.pixels[source.pixels.numpy()]
     where = {
-        (int(r), int(c)): i
-        for i, (r, c) in enumerate(zip(win.rows.numpy(), win.cols.numpy()))
+        (int(r), int(c)): i for i, (r, c) in enumerate(zip(win.rows.numpy(), win.cols.numpy()))
     }
     dt = int(source.dt)
     reach = max(3 * dt, layout.lines_per_cycle)
@@ -150,9 +147,7 @@ def test_geometry_matches_definition(recording) -> None:
     pix = ok[:: max(1, ok.numel() // 6)][:6]
     f0, f1 = 8, 16
     e = f1 + geo.n_lags
-    res = geo.registered(
-        f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix]
-    )
+    res = geo.registered(f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix])
     for j, p in enumerate(pix.tolist()):
         for t in range(f0, f1):
             at = _coefficients(layout, source, ds, motion, m, t, p)
@@ -301,9 +296,7 @@ def test_components_of_tall_and_wide_inputs() -> None:
         u, s, total = _components(y, 3)
         uu, ss, _ = np.linalg.svd(y, full_matrices=False)
         np.testing.assert_allclose(s, ss[:3], rtol=1e-9)
-        np.testing.assert_allclose(
-            np.abs(u.T @ uu[:, :3]), np.eye(3), atol=1e-8
-        )
+        np.testing.assert_allclose(np.abs(u.T @ uu[:, :3]), np.eye(3), atol=1e-8)
         assert (np.sum(y.T @ u, 0) >= 0).all()
         assert total == pytest.approx(np.sum(y**2))
     # rank 1 (tall and wide): one component, finite, and weights for it
@@ -368,9 +361,7 @@ def _stats(layout, samples, motion_seed=0, last=9000.0):
 
 def _interior(maps):
     """Pixels whose maps are defined in every channel."""
-    return np.isfinite(maps["slow_rel"]).all(0) & np.isfinite(
-        maps["fast_rel"]
-    ).all(0)
+    return np.isfinite(maps["slow_rel"]).all(0) & np.isfinite(maps["fast_rel"]).all(0)
 
 
 @pytest.fixture(scope="module")
@@ -446,9 +437,7 @@ def test_events_raise_fast_skewness(uniform) -> None:
         "cpu",
         pytest.param(
             "cuda",
-            marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="no CUDA device"
-            ),
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA device"),
         ),
     ],
 )
@@ -535,9 +524,7 @@ def test_command_treats_empty_frames_as_missing(patched, tmp_path) -> None:
             f[key][...] = m
     missing = trial_stats(*args, tmp_path / "b.h5", "cpu", {"maxshift": 6})
     for k in finite["maps"]:
-        np.testing.assert_array_equal(
-            finite["maps"][k], missing["maps"][k], err_msg=k
-        )
+        np.testing.assert_array_equal(finite["maps"][k], missing["maps"][k], err_msg=k)
     for k in ("spatial_factor", "pair_bin_factor"):  # frame 10 left out
         assert finite["attrs"][k] == missing["attrs"][k]
 
@@ -554,9 +541,7 @@ def test_rerun_without_stats_removes_old_file(patched, tmp_path) -> None:
 
 
 @pytest.mark.parametrize("step", ["start", "setup", "add", "finish", "write"])
-def test_failed_statistics_leave_registration(
-    patched, tmp_path, step, monkeypatch, caplog
-) -> None:
+def test_failed_statistics_leave_registration(patched, tmp_path, step, monkeypatch, caplog) -> None:
     """A statistics step that fails is logged.
 
     The step fails on the worker thread, or writing the file, with its
@@ -571,9 +556,7 @@ def test_failed_statistics_leave_registration(
     params = multiroi.MultiRoiRegistrationParams(maxshift=6)
     ref = tmp_path / "ref"
     ref.mkdir()
-    multiroi.register_trial(
-        layout.files[0], 1, 3000, ref / MOVIE, ref / ADATA, params, stats=False
-    )
+    multiroi.register_trial(layout.files[0], 1, 3000, ref / MOVIE, ref / ADATA, params, stats=False)
 
     def fail(*args, **kwargs) -> NoReturn:
         """Fail as a broken step."""
@@ -602,9 +585,7 @@ def test_failed_statistics_leave_registration(
     d = tmp_path / "run"
     d.mkdir()
     stats_path(d / MOVIE).write_bytes(b"from an earlier registration")
-    multiroi.register_trial(
-        layout.files[0], 1, 3000, d / MOVIE, d / ADATA, params
-    )
+    multiroi.register_trial(layout.files[0], 1, 3000, d / MOVIE, d / ADATA, params)
     assert "summary statistics" in caplog.text
     assert not stats_path(d / MOVIE).exists()
     assert sorted(p.name for p in d.iterdir()) == [ADATA, MOVIE]
@@ -624,14 +605,10 @@ def test_command_checks_online_compensation(tmp_path, monkeypatch) -> None:
 
     from .synthetic import online_offsets
 
-    layout = make_layout(
-        tmp_path / "online_DMD1-TRIAL000001.dat", n_cycles=1400, seed=5
-    )
+    layout = make_layout(tmp_path / "online_DMD1-TRIAL000001.dat", n_cycles=1400, seed=5)
     write_recording(layout, seed=6, online=online_offsets(layout.total_lines))
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
-    params = multiroi.MultiRoiRegistrationParams(
-        maxshift=6, compensate_online=True
-    )
+    params = multiroi.MultiRoiRegistrationParams(maxshift=6, compensate_online=True)
     d = tmp_path / "reg"
     d.mkdir()
     args = (layout.files[0], 1, 6000, d / MOVIE, d / ADATA)
@@ -649,9 +626,7 @@ def test_command_checks_online_compensation(tmp_path, monkeypatch) -> None:
         trial_stats(*args, tmp_path / "other.h5", "cpu", {"maxshift": 6})
 
 
-def test_statistics_file_that_cannot_be_moved(
-    patched, tmp_path, monkeypatch, caplog
-) -> None:
+def test_statistics_file_that_cannot_be_moved(patched, tmp_path, monkeypatch, caplog) -> None:
     """If the statistics file cannot be moved into place, the other outputs are published.
 
     The movie and the alignment file are published all the same, without
@@ -672,9 +647,7 @@ def test_statistics_file_that_cannot_be_moved(
         return replace(src, dst)
 
     monkeypatch.setattr(os, "replace", refuse_stats)
-    multiroi.register_trial(
-        layout.files[0], 1, 3000, tmp_path / MOVIE, tmp_path / ADATA, params
-    )
+    multiroi.register_trial(layout.files[0], 1, 3000, tmp_path / MOVIE, tmp_path / ADATA, params)
     assert "not published" in caplog.text
     assert sorted(p.name for p in tmp_path.iterdir()) == [ADATA, MOVIE]
 
@@ -795,17 +768,11 @@ def test_combine_trials_of_different_sizes() -> None:
     assert out["n_trials"][0, 5, 31] == 1  # cols 30-31: the second only
     assert out["n_trials"][0, 19, 31] == 0
     assert np.isnan(out["var"][0, 19, 31])
-    two = {
-        "maps": {
-            k: np.concatenate([v, v]) for k, v in trials[1]["maps"].items()
-        }
-    }
+    two = {"maps": {k: np.concatenate([v, v]) for k, v in trials[1]["maps"].items()}}
     with pytest.raises(ValueError, match="channels"):
         combine_trials([trials[0], two], shifts=np.zeros((2, 2)))
     # fractional shifts: interior pixels count every trial despite rounding
-    out = combine_trials(
-        [trials[0], trials[0]], shifts=np.array([[0.3, 0.7], [0.1, 0.9]])
-    )
+    out = combine_trials([trials[0], trials[0]], shifts=np.array([[0.3, 0.7], [0.1, 0.9]]))
     assert (out["n_trials"][0, 2:-2, 2:-2] == 2).all()
 
 
@@ -824,9 +791,7 @@ def test_pair_sums_match_definition(tmp_path) -> None:
     pix = ok[:: max(1, ok.numel() // 6)][:6]
     f0, f1 = 8, 14
     e = f1 + geo.n_lags
-    res = geo.registered(
-        f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix]
-    )
+    res = geo.registered(f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix])
     nxt = next_slots(layout.slot_line, layout.slot_pos)
     for j, p in enumerate(pix.tolist()):
         for t in range(f0, f1):

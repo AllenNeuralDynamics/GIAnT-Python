@@ -92,9 +92,7 @@ def test_bilinear_outside_the_frame() -> None:
     A whole-pixel position on the last row needs no neighbour beyond it.
     """
     stack = _plane(1, 3, 3)
-    values, weight = sample_bilinear(
-        stack, np.array([[2.0, 1.0], [2.4, 1.0], [-1.0, -1.0]])
-    )
+    values, weight = sample_bilinear(stack, np.array([[2.0, 1.0], [2.4, 1.0], [-1.0, -1.0]]))
     np.testing.assert_allclose(values[0], 100 + 20 + 5)
     np.testing.assert_allclose(weight[0], 1.0)
     np.testing.assert_allclose(values[1], 125)
@@ -190,9 +188,7 @@ def test_map_baseline_missing_pixels_and_fallback() -> None:
     filled = map_baseline(stack, rc, ds, fl, 25.0, fallback_data=data)
     np.testing.assert_array_equal(filled.missing, mapped.missing)
     miss = mapped.missing
-    np.testing.assert_allclose(
-        filled.values[miss], initial_baseline(data[miss], params)
-    )
+    np.testing.assert_allclose(filled.values[miss], initial_baseline(data[miss], params))
     np.testing.assert_allclose(filled.values[~miss], mapped.values[~miss])
     with pytest.raises(ValueError, match="fallback_data"):
         map_baseline(stack, rc, ds, fl, 25.0, fallback_data=data[:, :5])
@@ -210,9 +206,7 @@ def test_map_baseline_dropped_frames_are_interpolated_over() -> None:
     want = truth(4.0, 4.0, fl)
     np.testing.assert_allclose(mapped.values[0], want, rtol=5e-3)
     kept = map_baseline(stack, rc, ds, fl, 1.0)
-    none = map_baseline(
-        stack, rc, ds, fl, 1.0, drop_frames=np.zeros_like(drop)
-    )
+    none = map_baseline(stack, rc, ds, fl, 1.0, drop_frames=np.zeros_like(drop))
     np.testing.assert_array_equal(kept.values, none.values)
     with pytest.raises(ValueError, match="drop_frames"):
         map_baseline(bad, rc, ds, fl, 1.0, drop_frames=drop[:-1])

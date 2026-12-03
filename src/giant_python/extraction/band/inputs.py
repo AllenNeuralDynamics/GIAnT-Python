@@ -50,19 +50,11 @@ def load_lookup_table(path: Union[str, Path], n_dmds: int) -> dict:
     for d in range(n_dmds):
         p = lt.get(f"Path{d + 1}", lt.get(f"DMD{d + 1}"))
         if p is None:
-            raise ValueError(
-                f"Missing lookup-table group Path{d + 1} or DMD{d + 1}"
-            )
+            raise ValueError(f"Missing lookup-table group Path{d + 1} or DMD{d + 1}")
         key = f"DMD{d + 1}"
-        all_super_pixel_ids[key] = (
-            np.asarray(p["allSuperPixelIDs"]).reshape(-1, 1).astype(np.int32)
-        )
-        sparse_mask_inds[key] = np.asarray(p["sparseMaskInds"]).astype(
-            np.int32
-        )
-        fastz_to_refz[key] = (
-            np.asarray(p["fastZ2RefZ"]).reshape(-1, 1).astype(np.int32)
-        )
+        all_super_pixel_ids[key] = np.asarray(p["allSuperPixelIDs"]).reshape(-1, 1).astype(np.int32)
+        sparse_mask_inds[key] = np.asarray(p["sparseMaskInds"]).astype(np.int32)
+        fastz_to_refz[key] = np.asarray(p["fastZ2RefZ"]).reshape(-1, 1).astype(np.int32)
     return {
         "allSuperPixelIDs": all_super_pixel_ids,
         "sparseMaskInds": sparse_mask_inds,
@@ -72,20 +64,13 @@ def load_lookup_table(path: Union[str, Path], n_dmds: int) -> dict:
 
 def _ref_stack_group(ref_stack: dict, dmd_ix: int) -> dict:
     """Return a Path/DMD reference subgroup; raise ValueError if missing."""
-    group = ref_stack.get(
-        f"Path{dmd_ix + 1}", ref_stack.get(f"DMD{dmd_ix + 1}")
-    )
+    group = ref_stack.get(f"Path{dmd_ix + 1}", ref_stack.get(f"DMD{dmd_ix + 1}"))
     if group is None:
-        raise ValueError(
-            f"Missing reference-stack group Path{dmd_ix + 1} "
-            f"or DMD{dmd_ix + 1}"
-        )
+        raise ValueError(f"Missing reference-stack group Path{dmd_ix + 1} or DMD{dmd_ix + 1}")
     return group
 
 
-def find_reference_file(
-    datadr: Union[str, Path], dmd_ix: int
-) -> Optional[str]:
+def find_reference_file(datadr: Union[str, Path], dmd_ix: int) -> Optional[str]:
     """Find the REFERENCE tif for a DMD under ``datadr`` (recursive glob).
 
     Parameters
@@ -173,12 +158,7 @@ def default_psf(dilation: int) -> np.ndarray:
         The PSF template image.
     """
     name = f"dil-{int(dilation):02d}.tif"
-    resource = (
-        resources.files("giant_python")
-        .joinpath("assets")
-        .joinpath("psfs")
-        .joinpath(name)
-    )
+    resource = resources.files("giant_python").joinpath("assets").joinpath("psfs").joinpath(name)
     with resources.as_file(resource) as p:
         return read_tiff(str(p)).astype(np.float32)
 
@@ -203,10 +183,7 @@ def load_psf(dilation: int, n_dmds: int) -> dict:
     """
     psfs = [default_psf(dilation) for _ in range(n_dmds)]
     psf_combined = build_combined_psf(psfs)
-    return {
-        f"DMD{i + 1}": threshold_and_crop_psf(psf_combined[i])
-        for i in range(n_dmds)
-    }
+    return {f"DMD{i + 1}": threshold_and_crop_psf(psf_combined[i]) for i in range(n_dmds)}
 
 
 def load_alignment_data_h5(path: Union[str, Path]) -> dict:
@@ -232,11 +209,7 @@ def _resolve_fn_adata(fn_adata: np.ndarray, moco_save_dr: str) -> np.ndarray:
     for d in range(n_dmds):
         for t in range(n_trials):
             entry = fn_adata[d, t]
-            out[d, t] = (
-                ""
-                if entry in (None, "")
-                else os.path.join(moco_save_dr, str(entry))
-            )
+            out[d, t] = "" if entry in (None, "") else os.path.join(moco_save_dr, str(entry))
     return out
 
 
@@ -262,16 +235,12 @@ def load_trial_table(path: Union[str, Path, TrialTable]) -> dict:
     moco_save_dr = os.path.join(result_dr, "motion_correction")
     align_params = {
         key: to_serializable(val)
-        for key, val in (
-            motion_correction.get("align_params", {}) or {}
-        ).items()
+        for key, val in (motion_correction.get("align_params", {}) or {}).items()
     }
     filenames = np.atleast_2d(np.asarray(tt.filename, dtype=object))
     first_line = np.atleast_2d(np.asarray(slap2.first_line))
     last_line = np.atleast_2d(np.asarray(slap2.last_line))
-    fn_adata = np.atleast_2d(
-        np.asarray(motion_correction["fn_adata"], dtype=object)
-    )
+    fn_adata = np.atleast_2d(np.asarray(motion_correction["fn_adata"], dtype=object))
     n_dmds, n_trials = filenames.shape
     return {
         "trial_table": tt,

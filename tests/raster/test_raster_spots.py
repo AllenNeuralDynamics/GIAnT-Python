@@ -29,9 +29,7 @@ from .test_raster_silo_stages import (  # noqa: F401  (fixture)
 
 def test_link_groups() -> None:
     """Single linkage within link_px; sources without a position alone."""
-    rc = np.array(
-        [[0, 0], [0, 2], [0, 4.2], [10, 10], [np.nan, np.nan], [30, 30]]
-    )
+    rc = np.array([[0, 0], [0, 2], [0, 4.2], [10, 10], [np.nan, np.nan], [30, 30]])
     lab = sp.link_groups(rc, 2.5)
     assert lab[0] == lab[1] == lab[2]  # a chain links
     assert len({lab[0], lab[3], lab[4], lab[5]}) == 4
@@ -146,9 +144,7 @@ def test_summary_warp_matches_the_plan() -> None:
     Rigid, affine and patchwise (its displacement field sampled on the
     canvas).
     """
-    a = np.array(
-        [[[1.0, 0, 0.5], [0, 1, -1.0]], [[1.0, 0.02, 0], [0, 0.98, 2]]]
-    )
+    a = np.array([[[1.0, 0, 0.5], [0, 1, -1.0]], [[1.0, 0.02, 0], [0, 0.98, 2]]])
     w = TrialWarp(a)
     sw = SummaryWarp(a)
     r, c = np.array([3.2, 10.0]), np.array([4.5, 7.25])
@@ -324,9 +320,7 @@ def test_event_corr_uses_the_activity_channel(tmp_path) -> None:
     ev[:, 1, 1] = shared
     summary = tmp_path / "experiment_summary.h5"
     with h5py.File(summary, "w") as f:
-        f["Path1/sources/spatial/coords"] = np.array(
-            [[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]]
-        )
+        f["Path1/sources/spatial/coords"] = np.array([[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]])
         f["Path1/sources/temporal/events"] = ev
     st = sp.SpotSettings()
     for ch, label in ((2, "merge"), (1, "undecided")):
@@ -372,9 +366,7 @@ def test_reannotation_uses_the_recorded_run(tmp_path) -> None:
     ev[:, 1, 1] = shared
     summary = tmp_path / "experiment_summary.h5"
     with h5py.File(summary, "w") as f:
-        f["Path2/sources/spatial/coords"] = np.array(
-            [[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]]
-        )
+        f["Path2/sources/spatial/coords"] = np.array([[0.0, 0.0], [5.0, 5.0], [5.0, 6.5]])
         f["Path2/sources/temporal/events"] = ev
         f["params/activityChannel"] = np.array([[2.0]])
         f["params/baselineMode"] = np.array([b"fit"])

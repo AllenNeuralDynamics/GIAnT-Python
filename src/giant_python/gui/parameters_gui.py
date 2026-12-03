@@ -57,9 +57,7 @@ def run_parameter_gui(
         ttk.Entry(frame, textvariable=var, width=15).grid(row=row, column=1)
         entries[attr] = var
         row += 1
-    ttk.Label(frame, text="Sparse Factor (log):").grid(
-        row=row, column=0, sticky=tk.W
-    )
+    ttk.Label(frame, text="Sparse Factor (log):").grid(row=row, column=0, sticky=tk.W)
     sparse_var = tk.StringVar(value=str(float(np.log(base.sparse_fac))))
     ttk.Entry(frame, textvariable=sparse_var, width=15).grid(row=row, column=1)
     row += 1
@@ -78,15 +76,11 @@ def run_parameter_gui(
         ttk.Entry(frame, textvariable=var, width=15).grid(row=row, column=1)
         entries[attr] = var
         row += 1
-    ttk.Label(frame, text="Debias Convolution Traces?").grid(
-        row=row, column=0, sticky=tk.W
-    )
+    ttk.Label(frame, text="Debias Convolution Traces?").grid(row=row, column=0, sticky=tk.W)
     debias_var = tk.BooleanVar(value=base.trace_debias)
     ttk.Checkbutton(frame, variable=debias_var).grid(row=row, column=1)
     row += 1
-    ttk.Label(frame, text="Draw User ROIs?").grid(
-        row=row, column=0, sticky=tk.W
-    )
+    ttk.Label(frame, text="Draw User ROIs?").grid(row=row, column=0, sticky=tk.W)
     draw_rois_var = tk.BooleanVar(value=roi.enabled)
     ttk.Checkbutton(frame, variable=draw_rois_var).grid(row=row, column=1)
     row += 1
@@ -109,14 +103,10 @@ def run_parameter_gui(
                 "peak_buffer": int(entries["peak_buffer"].get()),
                 "z_tol": float(entries["z_tol"].get()),
                 "sparse_fac": float(np.exp(float(sparse_var.get()))),
-                "trace_beta_fraction": float(
-                    entries["trace_beta_fraction"].get()
-                ),
+                "trace_beta_fraction": float(entries["trace_beta_fraction"].get()),
                 "trace_max_iter": int(entries["trace_max_iter"].get()),
                 "trace_tolerance": float(entries["trace_tolerance"].get()),
-                "trace_event_threshold": float(
-                    entries["trace_event_threshold"].get()
-                ),
+                "trace_event_threshold": float(entries["trace_event_threshold"].get()),
                 "trace_debias": bool(debias_var.get()),
             }
             result["options"] = (
@@ -135,9 +125,7 @@ def run_parameter_gui(
     button_frame = ttk.Frame(frame)
     button_frame.grid(row=row, column=0, columnspan=2, pady=10)
     ttk.Button(button_frame, text="OK", command=on_ok).pack(side=tk.LEFT)
-    ttk.Button(button_frame, text="Cancel", command=on_cancel).pack(
-        side=tk.LEFT
-    )
+    ttk.Button(button_frame, text="Cancel", command=on_cancel).pack(side=tk.LEFT)
     root.grab_set()
     root.mainloop()
     return result["options"]

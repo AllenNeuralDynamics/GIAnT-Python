@@ -26,14 +26,11 @@ def _require_band_mode(
 ) -> None:
     """Reject unsupported routing before loading data or a backend."""
     if microscope != "slap2":
-        raise ValueError(
-            "Only microscope='slap2', scan_mode='band' is supported"
-        )
+        raise ValueError("Only microscope='slap2', scan_mode='band' is supported")
     mode = "band" if scan_mode is None else scan_mode
     if mode != "band":
         raise ValueError(
-            f"Source extraction for scan_mode={mode!r} is unsupported; "
-            "only 'band' is supported"
+            f"Source extraction for scan_mode={mode!r} is unsupported; only 'band' is supported"
         )
 
 
@@ -74,9 +71,7 @@ def extract_sources(
         If an unsupported microscope or scan mode is requested.
     """
     _require_band_mode(microscope, scan_mode)
-    return extract_band_sources(
-        input, params, execution=execution, annotations=annotations
-    )
+    return extract_band_sources(input, params, execution=execution, annotations=annotations)
 
 
 def extract_band_sources(

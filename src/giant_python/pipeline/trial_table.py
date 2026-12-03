@@ -142,11 +142,7 @@ def _recording_mtime(dat_dir: Path, name: str, all_names) -> float:
     if m is None:
         return _mtime_datenum(dat_dir / name)
     stem = name[: m.start()]
-    parts = [
-        n
-        for n in all_names
-        if n.startswith(stem) and re.match(r"CYCLE-?\d+", n[len(stem) :])
-    ]
+    parts = [n for n in all_names if n.startswith(stem) and re.match(r"CYCLE-?\d+", n[len(stem) :])]
     return max(_mtime_datenum(dat_dir / n) for n in parts)
 
 
@@ -154,26 +150,14 @@ def _name_timestamp(stamp: str) -> float:
     """``datenum`` of a yyyyMMddHHmmss string, or NaN if not a valid date."""
     v = [int(stamp[0:4]), int(stamp[4:6]), int(stamp[6:8])]
     v += [int(stamp[8:10]), int(stamp[10:12]), int(stamp[12:14])]
-    if not (
-        1 <= v[1] <= 12
-        and 1 <= v[2] <= 31
-        and v[3] < 24
-        and v[4] < 60
-        and v[5] < 60
-    ):
+    if not (1 <= v[1] <= 12 and 1 <= v[2] <= 31 and v[3] < 24 and v[4] < 60 and v[5] < 60):
         return math.nan
     try:
         t = datetime.datetime(*v)
     except ValueError:  # e.g. 31 February, which MATLAB's datenum rolls over
         base = datetime.datetime(v[0], v[1], 1)
-        t = base + datetime.timedelta(
-            days=v[2] - 1, hours=v[3], minutes=v[4], seconds=v[5]
-        )
-    return (
-        t.toordinal()
-        + 366
-        + (t.hour * 3600 + t.minute * 60 + t.second) / 86400.0
-    )
+        t = base + datetime.timedelta(days=v[2] - 1, hours=v[3], minutes=v[4], seconds=v[5])
+    return t.toordinal() + 366 + (t.hour * 3600 + t.minute * 60 + t.second) / 86400.0
 
 
 def acquisition_order(names: Sequence[str]) -> Tuple[np.ndarray, bool]:
@@ -201,9 +185,7 @@ def acquisition_order(names: Sequence[str]) -> Tuple[np.ndarray, bool]:
     trial = np.zeros(n)
     base = []
     for k, name in enumerate(names):
-        stem = re.sub(
-            r"-CYCLE-?\d+\.dat$|\.dat$", "", name, flags=re.IGNORECASE
-        )
+        stem = re.sub(r"-CYCLE-?\d+\.dat$|\.dat$", "", name, flags=re.IGNORECASE)
         m = re.search(r"-TRIAL(\d+)$", stem, flags=re.IGNORECASE)
         if m:
             trial[k] = float(m.group(1))
@@ -247,10 +229,7 @@ def _copy_time_reason(
     if check_order and np.any(np.diff(mtime_s) < -2):
         return "they are out of order relative to the file names"
     if span_s < 0.5 * min_span_s:
-        return (
-            f"they span {span_s:.0f} s, but the trials add up to at least "
-            f"{min_span_s:.0f} s"
-        )
+        return f"they span {span_s:.0f} s, but the trials add up to at least {min_span_s:.0f} s"
     return ""
 
 
@@ -274,25 +253,16 @@ def _find_reference(dat_dir: Path, dmd: int) -> Path:
         """Files below ``dat_dir`` matching a pattern, sorted."""
         return sorted(p for p in dat_dir.rglob(pattern) if p.is_file())
 
-    found = find(f"*DMD{dmd}*_CONFIG1-REFERENCE*") or find(
-        f"*DMD{dmd}*-REFERENCE*"
-    )
+    found = find(f"*DMD{dmd}*_CONFIG1-REFERENCE*") or find(f"*DMD{dmd}*-REFERENCE*")
     if not found:
-        raise FileNotFoundError(
-            f"Could not find reference image within folder: {dat_dir}"
-        )
+        raise FileNotFoundError(f"Could not find reference image within folder: {dat_dir}")
     if len(found) == 1:
         return found[0]
     tifs = find(f"*DMD{dmd}_CONFIG1-REFERENCE*.tif")
     if not tifs:
-        raise ValueError(
-            "Too many reference stacks found in the specified directory!"
-        )
+        raise ValueError("Too many reference stacks found in the specified directory!")
     if len(tifs) > 1:
-        raise ValueError(
-            "Too many CONFIG1 reference stacks found in the specified "
-            "directory!"
-        )
+        raise ValueError("Too many CONFIG1 reference stacks found in the specified directory!")
     return tifs[0]
 
 
@@ -355,9 +325,7 @@ def read_reference_stack(path: Union[str, Path]) -> dict:
         "IM": im,
         "channels": np.asarray(channels, dtype=np.float64),
         "Zs": np.asarray(zs, dtype=np.float64),
-        "dmdPixel2SampleTransform": _json_array(
-            meta["dmdPixel2SampleTransform"]
-        ),
+        "dmdPixel2SampleTransform": _json_array(meta["dmdPixel2SampleTransform"]),
     }
 
 
@@ -430,9 +398,9 @@ def _paths_in_order(names, info, mtime):
 
 def _warn_copy_times(p1, p2, line_period_s, names_ok) -> None:
     """Warn when modification times, used for trial times, look like copies."""
-    reason = _copy_time_reason(
-        p1.mtime, p1.lines, line_period_s, names_ok
-    ) or _copy_time_reason(p2.mtime, p2.lines, line_period_s, names_ok)
+    reason = _copy_time_reason(p1.mtime, p1.lines, line_period_s, names_ok) or _copy_time_reason(
+        p2.mtime, p2.lines, line_period_s, names_ok
+    )
     if reason:
         warnings.warn(
             f"File modification times in epoch 1 do not look like acquisition "
@@ -579,10 +547,7 @@ def build_trial_table_slap2(
     names = [n for n in all_names if not _later_cycle_file(n)]
     if not names:
         raise FileNotFoundError(f"No .dat files in {dat_dir}")
-    ref_stack = {
-        f"Path{d}": read_reference_stack(_find_reference(dat_dir, d))
-        for d in (1, 2)
-    }
+    ref_stack = {f"Path{d}": read_reference_stack(_find_reference(dat_dir, d)) for d in (1, 2)}
     print(f"Loading metadata from {len(names)} DAT files...")
     info = {n: read_dat_info(dat_dir / n) for n in names}
     mtime = {n: _recording_mtime(dat_dir, n, all_names) for n in names}
@@ -625,17 +590,13 @@ def build_trial_table_slap2(
         },
     }
     if write:
-        return _write_tables(
-            table, save_dir_str, max_duration_s, line_period_s
-        )
+        return _write_tables(table, save_dir_str, max_duration_s, line_period_s)
     if max_duration_s is None:
         return table
     return trim_trial_table(table, max_duration_s, line_period_s)[0]
 
 
-def trim_trial_table(
-    table: dict, max_duration_s: float, line_period_s: float
-) -> Tuple[dict, dict]:
+def trim_trial_table(table: dict, max_duration_s: float, line_period_s: float) -> Tuple[dict, dict]:
     """Keep only the first seconds of a SLAP2 session's trial table.
 
     As the GIAnT integration-test capsule's ``trimTrialTableSLAP2``: whole
@@ -685,9 +646,7 @@ def trim_trial_table(
         return arr.reshape(2, -1)[:, keep] if arr.size == 2 * n_in else arr
 
     out = dict(table)
-    out["filename"] = np.asarray(table["filename"], dtype=object).reshape(
-        2, -1
-    )[:, keep]
+    out["filename"] = np.asarray(table["filename"], dtype=object).reshape(2, -1)[:, keep]
     out["true_trial_ix"] = cols(table["true_trial_ix"])
     out["epoch"] = cols(table["epoch"])
     new_s2 = dict(s2)

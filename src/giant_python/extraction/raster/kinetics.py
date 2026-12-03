@@ -160,9 +160,7 @@ def source_kinetics(
     n_events : ndarray of int, shape (sources,)
         Events averaged per source.
     """
-    present = [
-        np.asarray(t, dtype=np.float64) for t in traces if t is not None
-    ]
+    present = [np.asarray(t, dtype=np.float64) for t in traces if t is not None]
     present = [t for t in present if t.size]
     n_src = present[0].shape[0] if present else 0
     score = np.full(n_src, np.nan)
@@ -206,11 +204,7 @@ def source_kinetics(
                 if lo < 0 or hi > n_t - 1:
                     continue
                 q = lo + int(np.argmax(x[s, lo : hi + 1]))
-                if (
-                    q + lag > n_t - 1
-                    or not valid[s, q]
-                    or not valid[s, q + lag]
-                ):
+                if q + lag > n_t - 1 or not valid[s, q] or not valid[s, q + lag]:
                     continue
                 sum0[s] += x[s, q]
                 sum_l[s] += x[s, q + lag]
@@ -309,9 +303,7 @@ def reject_fast_sources(
     return KineticsTest(keep=keep, score=score, n_events=n_events)
 
 
-def mean_snr(
-    snrs: Sequence[Optional[np.ndarray]], n_sources: int
-) -> np.ndarray:
+def mean_snr(snrs: Sequence[Optional[np.ndarray]], n_sources: int) -> np.ndarray:
     """Each source's SNR averaged over the trials that have one.
 
     ``snrs`` holds each trial's per-source SNR (the solver's: the SD of the

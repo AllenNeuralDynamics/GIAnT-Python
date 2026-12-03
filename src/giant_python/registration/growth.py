@@ -71,9 +71,7 @@ class FrameCache:
         Larger caches are kept in CPU memory and moved per batch.
     """
 
-    def __init__(
-        self, source, ds, chunk: int = 64, max_device_bytes: float = 3e9
-    ) -> None:
+    def __init__(self, source, ds, chunk: int = 64, max_device_bytes: float = 3e9) -> None:
         """Form and store all frames."""
         self.window = source.window
         self.device = source.former.device
@@ -138,9 +136,7 @@ class FrameCache:
             imgs.append(total)
         h, w = self.window.shape
         if not imgs:
-            return torch.empty(
-                0, h + 2 * margin, w + 2 * margin, device=self.device
-            )
+            return torch.empty(0, h + 2 * margin, w + 2 * margin, device=self.device)
         return torch.stack(imgs)
 
 
@@ -217,14 +213,11 @@ class GrowthQC:
         out.peak[idx] = self.peak
         out.margin[idx] = self.margin
         out.round[idx] = self.round
-        out.anchor[idx] = np.where(
-            self.anchor >= 0, idx[np.maximum(self.anchor, 0)], -1
-        )
+        out.anchor[idx] = np.where(self.anchor >= 0, idx[np.maximum(self.anchor, 0)], -1)
         out.retries[idx] = self.retries
         out.kind[idx] = self.kind
         out.junctions = [
-            (int(idx[k]), int(idx[g]), jump, outcome)
-            for k, g, jump, outcome in self.junctions
+            (int(idx[k]), int(idx[g]), jump, outcome) for k, g, jump, outcome in self.junctions
         ]
         out.seeds_tried = self.seeds_tried
         out.seeds_accepted = self.seeds_accepted
@@ -287,9 +280,7 @@ class Grower:
         )
         self.seeds = [(int(k), *self._init_of((r, c))) for k, r, c in seeds]
         self.candidates = [int(k) for k in candidates]
-        self.independent = (
-            np.ones(n, dtype=bool) if independent is None else independent
-        )
+        self.independent = np.ones(n, dtype=bool) if independent is None else independent
         self.tried = set()
         self.retry = {}  # frame -> (init_r, init_c, search, anchor)
         self.sub_round = 0
@@ -325,9 +316,7 @@ class Grower:
             ks = [items[i][0] for i in idx]
             mov, fresh = self.cache.moving(ks)
             crop = tmpl[m - r : m - r + h, m - c : m - c + w]
-            mot, pk, corr = match_maps(
-                mov, fresh, crop, win.rows, win.cols, s, self.dtype
-            )
+            mot, pk, corr = match_maps(mov, fresh, crop, win.rows, win.cols, s, self.dtype)
             rr, cc, _ = peak_index(corr)
             on_edge = (rr == 0) | (rr == 2 * s) | (cc == 0) | (cc == 2 * s)
             motion[idx] = mot.cpu().numpy() + np.array([r, c])
@@ -358,9 +347,7 @@ class Grower:
         self.root[ks] = roots
         for i, (k, a) in enumerate(zip(ks, anchors)):
             if a >= 0:
-                self.step[k] = np.hypot(*(motions[i] - self.motion[a])) / abs(
-                    k - a
-                )
+                self.step[k] = np.hypot(*(motions[i] - self.motion[a])) / abs(k - a)
         imgs = self.cache.registered_sum(ks, motions, self.m)
         self.state.update(imgs)
 
@@ -402,13 +389,7 @@ class Grower:
     def try_seeds(self, ks) -> None:
         """Wide-search seed candidates; accept those passing the checks."""
         # each frame once: a frame matched twice would be added twice
-        ks = list(
-            dict.fromkeys(
-                int(k)
-                for k in ks
-                if not self.aligned[k] and k not in self.tried
-            )
-        )
+        ks = list(dict.fromkeys(int(k) for k in ks if not self.aligned[k] and k not in self.tried))
         if not ks:
             return
         self.tried.update(ks)
@@ -650,16 +631,11 @@ class Grower:
         }
         self._withdraw(order)
         new = self._chain(order, self.motion[strong])
-        old = self._match(
-            [
-                (int(f), *self._init_of(mo), 1)
-                for f, mo in zip(order, saved["motion"])
-            ]
-        )
+        old = self._match([
+            (int(f), *self._init_of(mo), 1) for f, mo in zip(order, saved["motion"])
+        ])
         better = np.nanmean(new[1]) > np.nanmean(old[1])
-        self.qc.junctions.append(
-            (int(k), int(g), jump, "regrown" if better else "kept")
-        )
+        self.qc.junctions.append((int(k), int(g), jump, "regrown" if better else "kept"))
         if better:
             anchors = np.concatenate([[strong], order[:-1]])
             self._accept(
@@ -702,8 +678,7 @@ class Grower:
                 raise RuntimeError("growth did not converge")
             self._sub_round()
         log.info(
-            "grown in %d sub-rounds; %d of %d seed candidates accepted; "
-            "%d junction conflicts",
+            "grown in %d sub-rounds; %d of %d seed candidates accepted; %d junction conflicts",
             self.sub_round,
             self.qc.seeds_accepted,
             self.qc.seeds_tried,
@@ -722,9 +697,7 @@ class Grower:
             sel = ~torch.isnan(img)
             total = st.total - torch.where(sel, img, 0.0).to(st.total.dtype)
             count = st.count - sel.to(st.count.dtype)
-            loo = torch.sqrt(total / count).masked_fill(
-                count < st.min_samples, float("nan")
-            )
+            loo = torch.sqrt(total / count).masked_fill(count < st.min_samples, float("nan"))
             both = (st.initial + loo) / 2
             tmpl = torch.where(torch.isnan(st.initial), loo, both)
             tmpl = torch.where(torch.isnan(loo), st.initial, tmpl)
@@ -778,9 +751,7 @@ def seeds_from_consensus(cons, init, ds, reach=None):
     """
     near = np.clip(np.searchsorted(ds, init), 0, ds.size - 1)
     left = np.clip(near - 1, 0, ds.size - 1)
-    near = np.where(
-        np.abs(ds[left] - init) <= np.abs(ds[near] - init), left, near
-    )
+    near = np.where(np.abs(ds[left] - init) <= np.abs(ds[near] - init), left, near)
     ref = cons.reference
     seeds, taken = [], set()
     for i in cons.members:
@@ -793,9 +764,7 @@ def seeds_from_consensus(cons, init, ds, reach=None):
     members = set(int(i) for i in cons.members)
     candidates = list(
         dict.fromkeys(
-            int(near[i])
-            for i in range(init.size)
-            if i not in members and int(near[i]) not in taken
+            int(near[i]) for i in range(init.size) if i not in members and int(near[i]) not in taken
         )
     )
     independent = np.ones(ds.size, dtype=bool)

@@ -324,9 +324,7 @@ def test_truth_baseline_gets_a_copy() -> None:
         b *= 1.5
         return b
 
-    tr = draw_refit_data(
-        sub, fit, PARAMS, np.random.default_rng(0), truth_baseline=in_place
-    )
+    tr = draw_refit_data(sub, fit, PARAMS, np.random.default_rng(0), truth_baseline=in_place)
     np.testing.assert_array_equal(fit.baseline, before)
     np.testing.assert_array_equal(tr.b_fit, before[0])
     np.testing.assert_allclose(tr.b, 1.5 * before[0])

@@ -69,13 +69,9 @@ def test_kinetics_scores_match_matlab(ref) -> None:
 def test_movmean_omitnan() -> None:
     """Window placement of MATLAB's movmean (even and odd), NaN left out."""
     x = np.array([[1.0, np.nan, 3, 4, 5, 6]])
-    np.testing.assert_allclose(
-        movmean_omitnan(x, 3)[0], [1, 2, 3.5, 4, 5, 5.5]
-    )
+    np.testing.assert_allclose(movmean_omitnan(x, 3)[0], [1, 2, 3.5, 4, 5, 5.5])
     # even window: two before, one after
-    np.testing.assert_allclose(
-        movmean_omitnan(x, 4)[0], [1, 2, 8 / 3, 4, 4.5, 5]
-    )
+    np.testing.assert_allclose(movmean_omitnan(x, 4)[0], [1, 2, 8 / 3, 4, 4.5, 5])
     assert np.isnan(movmean_omitnan(np.full((1, 4), np.nan), 3)).all()
 
 
@@ -89,9 +85,7 @@ def test_source_minutes(ref) -> None:
         weak_sources,
     )
 
-    np.testing.assert_allclose(
-        source_minutes([np.zeros((2, 1200)), None], 2, 200.0), [0.1, 0.1]
-    )
+    np.testing.assert_allclose(source_minutes([np.zeros((2, 1200)), None], 2, 200.0), [0.1, 0.1])
     traces = [np.array(t, dtype=np.float64) for t in ref["LS"]]
     n = traces[0].shape[0]
     expect = source_minutes(traces, n, 200.0)
@@ -103,9 +97,7 @@ def test_source_minutes(ref) -> None:
     _, n_events = source_kinetics(traces, 0.024, 200.0)
     rate = n_events / minutes
     cut = float(np.median(rate))
-    np.testing.assert_array_equal(
-        weak_sources(np.ones(n), rate, min_event_rate=cut), rate < cut
-    )
+    np.testing.assert_array_equal(weak_sources(np.ones(n), rate, min_event_rate=cut), rate < cut)
     # a recording twice as long with the same events has half the rate
     twice = source_minutes(traces + traces, n, 200.0)
     np.testing.assert_allclose(twice, 2 * minutes)
@@ -132,22 +124,14 @@ def test_weak_sources_and_mean_snr() -> None:
         weak_sources,
     )
 
-    snr = mean_snr(
-        [np.array([1.0, np.nan, 3.0]), None, np.array([3.0, np.nan, 5.0])], 3
-    )
+    snr = mean_snr([np.array([1.0, np.nan, 3.0]), None, np.array([3.0, np.nan, 5.0])], 3)
     np.testing.assert_allclose(snr, [2.0, np.nan, 4.0])
     # only NaN is left out, as the summary's mean SNR
     assert mean_snr([np.array([1.0]), np.array([np.inf])], 1)[0] == np.inf
     rates = np.array([0.0, 9.0, 2.0])
-    np.testing.assert_array_equal(
-        weak_sources(snr, rates), [False, False, False]
-    )
-    np.testing.assert_array_equal(
-        weak_sources(snr, rates, min_snr=3.0), [True, False, False]
-    )
-    np.testing.assert_array_equal(
-        weak_sources(snr, rates, min_event_rate=3.0), [True, False, True]
-    )
+    np.testing.assert_array_equal(weak_sources(snr, rates), [False, False, False])
+    np.testing.assert_array_equal(weak_sources(snr, rates, min_snr=3.0), [True, False, False])
+    np.testing.assert_array_equal(weak_sources(snr, rates, min_event_rate=3.0), [True, False, True])
     # a source without a rate (no valid frame) is not judged by it
     np.testing.assert_array_equal(
         weak_sources(snr, [np.nan, 9.0, 2.0], min_event_rate=3.0),

@@ -57,9 +57,7 @@ def shift_tables(
     centre = finite.mean() if finite.numel() else template.new_zeros(())
     # NaN padding makes shifts that leave the template unusable
     wp = w + 2 * s
-    padded = torch.full(
-        (h + 2 * s, wp), float("nan"), dtype=dtype, device=template.device
-    )
+    padded = torch.full((h + 2 * s, wp), float("nan"), dtype=dtype, device=template.device)
     padded[s : s + h, s : s + w] = (template - centre).to(dtype)
     sh = torch.arange(-s, s + 1, device=template.device)
     offset = sh.repeat(n) * wp + sh.repeat_interleave(n)  # dr fastest
@@ -120,9 +118,7 @@ def correlation_map(
     return corr.reshape(-1, n, n).transpose(1, 2)
 
 
-def peak_motion(
-    corr: torch.Tensor, search: int
-) -> Tuple[torch.Tensor, torch.Tensor]:
+def peak_motion(corr: torch.Tensor, search: int) -> Tuple[torch.Tensor, torch.Tensor]:
     """Motion and correlation at the maximum of correlation maps.
 
     Ties go to the first maximum in MATLAB's column-major order. The motion
@@ -146,21 +142,15 @@ def peak_motion(
     n = 2 * search + 1
     c = corr.to(torch.float64)
     rr, cc, peak = peak_index(c)
-    shifts = torch.arange(
-        -search, search + 1, device=c.device, dtype=torch.float64
-    )
+    shifts = torch.arange(-search, search + 1, device=c.device, dtype=torch.float64)
     mot = torch.stack([shifts[rr], shifts[cc]], 1)
     inner = (rr > 0) & (rr < n - 1) & (cc > 0) & (cc < n - 1)
     bi = torch.arange(b, device=c.device)
     r1 = rr.clamp(1, n - 2)
     c1 = cc.clamp(1, n - 2)
     c0 = c[bi, r1, c1]
-    ratio_r = torch.clamp(
-        (c0 - c[bi, r1 - 1, c1]) / (c0 - c[bi, r1 + 1, c1]), max=1e6
-    )
-    ratio_c = torch.clamp(
-        (c0 - c[bi, r1, c1 - 1]) / (c0 - c[bi, r1, c1 + 1]), max=1e6
-    )
+    ratio_r = torch.clamp((c0 - c[bi, r1 - 1, c1]) / (c0 - c[bi, r1 + 1, c1]), max=1e6)
+    ratio_c = torch.clamp((c0 - c[bi, r1, c1 - 1]) / (c0 - c[bi, r1, c1 + 1]), max=1e6)
     d_r = (1 - ratio_r) / (1 + ratio_r) / 2
     d_c = (1 - ratio_c) / (1 + ratio_c) / 2
     sub = torch.stack([mot[:, 0] - d_r, mot[:, 1] - d_c], 1)
@@ -276,9 +266,7 @@ def wide_correlation(
         raise ValueError("the template must pad the frames equally")
     f = frames.to(dt)
     wt = torch.where(torch.isnan(f), 0.0, weights.to(dt))
-    mean0 = (wt * torch.nan_to_num(f)).sum((1, 2), keepdim=True) / wt.sum(
-        (1, 2), keepdim=True
-    )
+    mean0 = (wt * torch.nan_to_num(f)).sum((1, 2), keepdim=True) / wt.sum((1, 2), keepdim=True)
     fc = torch.where(wt > 0, f - mean0, 0.0)
     t = template.to(dt)
     tv = ~torch.isnan(t)
@@ -301,9 +289,7 @@ def wide_correlation(
     v_f = s_ff - sw * m_f * m_f
     v_t = s_tt - sw * m_t * m_t
     corr = cov / torch.sqrt(v_f * v_t)
-    return corr.masked_fill(
-        sw < 1e-9 * sw.amax((1, 2), keepdim=True), float("nan")
-    )
+    return corr.masked_fill(sw < 1e-9 * sw.amax((1, 2), keepdim=True), float("nan"))
 
 
 def match(
@@ -346,9 +332,7 @@ def match(
     """
     search = int(round(search))
     tables = shift_tables(template, rows, cols, search, dtype)
-    motion, peak = peak_motion(
-        correlation_map(frames, weights, tables, search), search
-    )
+    motion, peak = peak_motion(correlation_map(frames, weights, tables, search), search)
     if torch.isnan(motion).any():
         raise RegistrationError("Computed motion contains NaN.")
     return motion, peak

@@ -117,8 +117,7 @@ def draw_refit_data(
     """
     if truth.baseline is None:
         raise ValueError(
-            "the truth needs its baseline: fit it with "
-            "SolverOptions(keep_baseline=True)"
+            "the truth needs its baseline: fit it with SolverOptions(keep_baseline=True)"
         )
     f = np.asarray(sub.finv, dtype=np.float64)
     x = conv_same(truth_scale * truth.events[0], params.k)
@@ -128,9 +127,7 @@ def draw_refit_data(
     if truth_baseline is not None:
         b_fit = b
         b = np.asarray(
-            truth_baseline(
-                b.copy(), sub, baseline_rng or np.random.default_rng()
-            ),
+            truth_baseline(b.copy(), sub, baseline_rng or np.random.default_rng()),
             dtype=np.float64,
         )
         if b.shape != b_fit.shape:
@@ -200,9 +197,7 @@ def score_refit(
             if xr.std() > 0 and x0.std() > 0:
                 row["r"] = float(np.corrcoef(xr, x0)[0, 1])
         if active.any():
-            row["f0_ratio_active"] = float(
-                f01[s][active].mean() / truth.f0[s][active].mean()
-            )
+            row["f0_ratio_active"] = float(f01[s][active].mean() / truth.f0[s][active].mean())
         sources.append(row)
         for e in find_events(x0, lag):
             win = slice(e - 2, e + lag + 1)
@@ -243,11 +238,7 @@ def by_size(events: list[dict], edges=SIZE_EDGES) -> list[dict]:
                 n=int(m.sum()),
                 share_found=float(f.sum() / m.sum()),
                 recovered_all=float(m1[m].sum() / m0[m].sum()),
-                recovered_found=(
-                    float(m1[f].sum() / m0[f].sum())
-                    if f.any()
-                    else float("nan")
-                ),
+                recovered_found=(float(m1[f].sum() / m0[f].sum()) if f.any() else float("nan")),
             )
         )
     return rows
@@ -386,8 +377,7 @@ def refit_test(
             for i, (sb, tr) in enumerate(zip(one, truths))
         ]
     again = [
-        replace(sb, y=tr.z[None], baseline=g, _coords=None)
-        for sb, tr, g in zip(one, truths, given)
+        replace(sb, y=tr.z[None], baseline=g, _coords=None) for sb, tr, g in zip(one, truths, given)
     ]
     refits = solve_subproblems(again, refit_params, opt)
     sources, events = [], []
@@ -476,9 +466,7 @@ def blur_error(sigma: float):
         norm = norm[rows, cols]
         img = np.zeros(sub.sel.shape + (truth.b.shape[1],))
         img[rows, cols] = truth.b
-        blurred = ndimage.gaussian_filter(
-            img, (sigma, sigma, 0), mode="constant"
-        )
+        blurred = ndimage.gaussian_filter(img, (sigma, sigma, 0), mode="constant")
         return blurred[rows, cols] / norm[:, None]
 
     return given

@@ -26,9 +26,7 @@ def _shift_field(shifts, bump=None):
     extra row displacement.
     """
     T = len(shifts)
-    disp = np.broadcast_to(
-        np.asarray(shifts, float)[:, :, None, None], (T, 2, syn.H, syn.W)
-    ).copy()
+    disp = np.broadcast_to(np.asarray(shifts, float)[:, :, None, None], (T, 2, syn.H, syn.W)).copy()
     if bump is not None:
         t, r0, c0, a = bump
         rr, cc = np.mgrid[0 : syn.H, 0 : syn.W]
@@ -48,16 +46,12 @@ def test_primary_and_structural_images() -> None:
     names = ["mean_ch1", "mean_ch2", "f0_net", "f0_gain", "f0_silo_ch1"]
     assert primary_image(names, 1) == "f0_gain"
     assert primary_image(names[:3], 1) == "f0_net"
-    assert primary_image(["mean_ch1", "mean_ch2", "f0_silo_ch2"], 2) == (
-        "f0_silo_ch2"
-    )
+    assert primary_image(["mean_ch1", "mean_ch2", "f0_silo_ch2"], 2) == ("f0_silo_ch2")
     assert primary_image(["mean_ch1", "mean_ch2"], 2) == "mean_ch2"
     assert primary_image(["f0_silo_ch1"], 2) is None
     assert structural_image(names, 1) == "mean_ch2"
     assert structural_image(names, 2) == "mean_ch1"
-    assert structural_image(["mean_ch3", "mean_ch2", "mean_ch1"], 1) == (
-        "mean_ch2"
-    )
+    assert structural_image(["mean_ch3", "mean_ch2", "mean_ch1"], 1) == ("mean_ch2")
     assert structural_image(["mean_ch1", "f0_net"], 1) is None
 
 

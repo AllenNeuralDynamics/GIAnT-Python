@@ -101,9 +101,7 @@ def test_file_reproduces_the_registered_movie(patched, tmp_path) -> None:
     assert at["lines_per_cycle"] == layout.lines_per_cycle
     assert at["margin"] == 5
     c0, n = at["cycle0"], at["n_cycles"]
-    raw = read_raster_samples(
-        layout, (c0, c0 + n), mask_unlit=at["unlit_masked"]
-    )
+    raw = read_raster_samples(layout, (c0, c0 + n), mask_unlit=at["unlit_masked"])
     samples = raw[:, lay["slots/index"]]
     movie = _movie(root / "motion_correction" / MOVIE, at["num_channels"])
     assert movie.shape[1] == lay["frames/lines"].size
@@ -139,9 +137,7 @@ def test_slots_and_their_statistics(patched, tmp_path) -> None:
     step_c = np.abs(cols[nxt[has]] - cols[has])
     assert step_r.max() <= 1 and step_c.max() <= 1
     assert np.array_equal(lay["slots/line"][nxt[has]], lay["slots/line"][has])
-    assert np.array_equal(
-        lay["slots/pos"][nxt[has]], lay["slots/pos"][has] + 1
-    )
+    assert np.array_equal(lay["slots/pos"][nxt[has]], lay["slots/pos"][has] + 1)
     c0, n = at["cycle0"], at["n_cycles"]
     raw = read_raster_samples(layout, (c0, c0 + n))[:, idx].astype(float)
     ok = raw != INVALID_SAMPLE
@@ -235,21 +231,15 @@ def test_compensated_registration_is_reproduced(tmp_path, monkeypatch) -> None:
     slot_flat = lay["slots/row"].astype(np.int64) * w + lay["slots/col"]
     pix_flat = lay["pixels/row"].astype(np.int64) * w + lay["pixels/col"]
     listed = lay["slots/pixel"] >= 0
-    np.testing.assert_array_equal(
-        pix_flat[lay["slots/pixel"][listed]], slot_flat[listed]
-    )
+    np.testing.assert_array_equal(pix_flat[lay["slots/pixel"][listed]], slot_flat[listed])
     assert np.isin(slot_flat[listed], pix_flat).all() and listed.mean() > 0.9
-    raw = read_raster_samples(
-        layout, (c0, c0 + n), mask_unlit=at["unlit_masked"]
-    )
+    raw = read_raster_samples(layout, (c0, c0 + n), mask_unlit=at["unlit_masked"])
     samples = raw[:, lay["slots/index"]]
     movie = _movie(tmp_path / "motion_correction" / MOVIE, at["num_channels"])
     assert movie.shape[1] == lay["frames/lines"].size
     # frames whose lines span an offset switch among them
     changed = np.flatnonzero(np.any(np.diff(ref, axis=0) != 0, axis=1))
-    frames = np.unique(
-        np.r_[0, 1, changed[:6], changed[:6] + 1, movie.shape[1] - 1]
-    )
+    frames = np.unique(np.r_[0, 1, changed[:6], changed[:6] + 1, movie.shape[1] - 1])
     got = reference_frames(lay, samples, frames)
     want = movie[:, frames]
     assert np.array_equal(np.isnan(got), np.isnan(want))
@@ -274,9 +264,7 @@ def test_version_3_files_are_read(patched, tmp_path) -> None:
     new = read_layout(out)
     assert new["attrs"]["layout_version"] == 4
     assert not new["attrs"]["compensated"] and "lines/x" not in new
-    np.testing.assert_array_equal(
-        new["slots/row"], new["pixels/row"][new["slots/pixel"]]
-    )
+    np.testing.assert_array_equal(new["slots/row"], new["pixels/row"][new["slots/pixel"]])
     with h5py.File(out, "r+") as f:
         f.attrs["layout_version"] = 3
         del f["slots/row"], f["slots/col"]
@@ -312,9 +300,7 @@ def _shared_pulses(rate, nxt, rng, p_split=0.35, k=5.0, theta=22.0):
     split = (rng.random(s.size) < p_split) & (nxt[s] >= 0)
     frac = np.where(split, rng.random(s.size), 1.0)
     np.add.at(out, (s, c), height * frac)
-    np.add.at(
-        out, (nxt[s[split]], c[split]), height[split] * (1 - frac[split])
-    )
+    np.add.at(out, (nxt[s[split]], c[split]), height[split] * (1 - frac[split]))
     return np.round(out)
 
 
@@ -389,14 +375,8 @@ def test_pairs_next_to_unseen_samples_are_left_out() -> None:
     one2 = (x[5] > 0) & (x[6] == 0)
     both2 = (x[5] > 0) & (x[6] > 0)
     assert out["pair_cycles"][0] == alone.sum() + alone2.sum()
-    assert (
-        out["height_single"][0].sum()
-        == (one & alone).sum() + (one2 & alone2).sum()
-    )
-    assert (
-        out["height_split"][0].sum()
-        == (both & alone).sum() + (both2 & alone2).sum()
-    )
+    assert out["height_single"][0].sum() == (one & alone).sum() + (one2 & alone2).sum()
+    assert out["height_split"][0].sum() == (both & alone).sum() + (both2 & alone2).sum()
 
 
 def test_run_starts_are_not_measured() -> None:
@@ -527,9 +507,7 @@ def test_pulse_statistics_without_dim_pairs() -> None:
     assert out["pairs"][0] == 360 and n1 > 5000 and n2 / (n1 + n2) < 0.01
     rate = (n1 + n2) / out["pair_cycles"][0]
     assert abs(n2 / (n1 + n2) - rate) < 0.004  # the coincidences
-    none = pulse_statistics(
-        torch.zeros((1, 3, 10), dtype=torch.int16), np.full(3, -1)
-    )
+    none = pulse_statistics(torch.zeros((1, 3, 10), dtype=torch.int16), np.full(3, -1))
     assert none["pairs"][0] == 0 and none["height_single"].sum() == 0
 
 
@@ -675,8 +653,7 @@ def _level_case(rng, visits, n_cycles=3000):
     want = np.zeros(9)
     for k in range(4):
         want[k] = sum(
-            lengths[n] * (parts[: n + 1 - k] * parts[k : n + 1]).sum()
-            for n in range(k, 4)
+            lengths[n] * (parts[: n + 1 - k] * parts[k : n + 1]).sum() for n in range(k, 4)
         )
     return x, nxt, pixel, slot_line, want / total
 
@@ -693,9 +670,7 @@ def test_level_statistics_measure_the_events(visits) -> None:
     rng = np.random.default_rng(5 + visits)
     x, nxt, pixel, line, want = _level_case(rng, visits)
     x[3, :50] = INVALID_SAMPLE
-    out = level_statistics(
-        torch.from_numpy(x.astype(np.int16))[None], nxt, pixel, line
-    )
+    out = level_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt, pixel, line)
     assert out["level_revisits"] == (1 if visits > 1 else 0)
     assert out["level_edges"].tolist() == list(LEVEL_EDGES)
     n = out["level_samples"][0]
@@ -748,22 +723,16 @@ def test_level_statistics_second_observation_is_on_a_later_line() -> None:
     # the first of the later line's two samples, whichever copy asks
     assert (slot_pos[other[0]] == slot_pos[chain[0]] % half).all()
     # one line per pixel set: no second observation within the cycle
-    _, none = _second_visits(
-        nxt, slot_line * half + slot_pos % half, slot_line
-    )
+    _, none = _second_visits(nxt, slot_line * half + slot_pos % half, slot_line)
     assert none is None
     rate = np.where(pair % 2 == 0, 0.05, 0.4)[:, None]
     x = _bursts(np.repeat(rate, n_cycles, 1), nxt, rng)
-    out = level_statistics(
-        torch.from_numpy(x.astype(np.int16))[None], nxt, pixel, slot_line
-    )
+    out = level_statistics(torch.from_numpy(x.astype(np.int16))[None], nxt, pixel, slot_line)
     lengths = np.array([0.5, 0.35, 0.12, 0.03])
     parts = 40.0 + 10 * np.arange(4)
     total = sum(lengths[n] * parts[: n + 1].sum() for n in range(4))
     var = sum(lengths[n] * (parts[: n + 1] ** 2).sum() for n in range(4))
-    cov = sum(
-        lengths[n] * (parts[:n] * parts[1 : n + 1]).sum() for n in range(1, 4)
-    )
+    cov = sum(lengths[n] * (parts[:n] * parts[1 : n + 1]).sum() for n in range(1, 4))
     assert out["level_revisits"] == 1
     full = np.flatnonzero(out["level_samples"][0] > 2e5)
     per_mean = out["level_moments"][0][full] / out["level_mean"][0][full, None]

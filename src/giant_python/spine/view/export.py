@@ -122,16 +122,10 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
         # the smallest q, and the largest statistic among the tests at it
         q_best = q.min(axis=0)
         t_best = np.where(q == q_best[None, :], t_abs, -np.inf).max(axis=0)
-        call = np.array(
-            [bool(x) for x in tr.get("call", [False] * len(q_best))]
-        )
+        call = np.array([bool(x) for x in tr.get("call", [False] * len(q_best))])
         order = np.lexsort((-t_best, q_best, ~call))
         marked = set(picked)
-        picked += [
-            int(k)
-            for k in order
-            if np.isfinite(q_best[k]) and int(k) not in marked
-        ][:top]
+        picked += [int(k) for k in order if np.isfinite(q_best[k]) and int(k) not in marked][:top]
     seen: list = []
     for k in picked:
         if k not in seen:
@@ -173,8 +167,7 @@ def _check_choices(store, paths: dict, sources, crop_images, product) -> None:
         bad = [x for x in crop_images if x not in have]
         if bad:
             raise ValueError(
-                f"{name} has no image(s) {', '.join(bad)} (it has "
-                f"{', '.join(sorted(have))})"
+                f"{name} has no image(s) {', '.join(bad)} (it has {', '.join(sorted(have))})"
             )
     if sources:
         have = set()
@@ -183,8 +176,7 @@ def _check_choices(store, paths: dict, sources, crop_images, product) -> None:
         bad = [s for s in sources if s not in have]
         if bad:
             raise ValueError(
-                f"{name} has no source(s) {', '.join(str(s) for s in bad)} "
-                "in the chosen paths"
+                f"{name} has no source(s) {', '.join(str(s) for s in bad)} in the chosen paths"
             )
 
 
@@ -285,11 +277,9 @@ def export_html(
                 data["crops"][crop_key(n, k, image, "image", "")] = pack(
                     store.crops(0, n, k, image, "image", "average"), "image"
                 )
-                data["crops"][crop_key(n, k, image, "change", "average")] = (
-                    pack(
-                        store.crops(0, n, k, image, "change", "average"),
-                        "change",
-                    )
+                data["crops"][crop_key(n, k, image, "change", "average")] = pack(
+                    store.crops(0, n, k, image, "change", "average"),
+                    "change",
                 )
         included[n] = [src["ids"][k] + 1 for k in ks]
         say(f"Path{n}: crops of {len(ks)} sources in {', '.join(cimgs)}")
@@ -297,13 +287,8 @@ def export_html(
     b64 = base64.b64encode(gzip.compress(blob, 6)).decode("ascii")
     page = PAGE.read_text(encoding="utf-8")
     t = title or f"Spine sizes {pr.name}"
-    page = page.replace(
-        "<title>Spine size viewer</title>", f"<title>{_esc(t)}</title>", 1
-    )
-    tag = (
-        '<script id="spine-static" type="application/octet-stream">'
-        f"{b64}</script>\n<script>"
-    )
+    page = page.replace("<title>Spine size viewer</title>", f"<title>{_esc(t)}</title>", 1)
+    tag = f'<script id="spine-static" type="application/octet-stream">{b64}</script>\n<script>'
     page = page.replace("<script>", tag, 1)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -326,9 +311,7 @@ def add_arguments(p) -> None:
     """``giant spine export-html``'s options."""
     p.add_argument("product", help="a spine_summary_<key>.h5 file")
     p.add_argument("--out", required=True, help="the page to write (.html)")
-    p.add_argument(
-        "--paths", default=None, help="paths, e.g. 1,2 (default: all)"
-    )
+    p.add_argument("--paths", default=None, help="paths, e.g. 1,2 (default: all)")
     p.add_argument(
         "--sources",
         default=None,
@@ -344,16 +327,11 @@ def add_arguments(p) -> None:
     p.add_argument(
         "--crop-images",
         default=None,
-        help="images of the crops, e.g. f0_net,f0_gain (default: the F0 "
-        "images)",
+        help="images of the crops, e.g. f0_net,f0_gain (default: the F0 images)",
     )
-    p.add_argument(
-        "--marks", default=None, help="spine_marks.csv whose marks to show"
-    )
+    p.add_argument("--marks", default=None, help="spine_marks.csv whose marks to show")
     p.add_argument("--title", default=None, help="the page's title")
-    p.add_argument(
-        "--name", default=None, help="the product's name on the page"
-    )
+    p.add_argument("--name", default=None, help="the product's name on the page")
     p.add_argument(
         "--crop-half",
         type=int,
@@ -378,9 +356,7 @@ def export_html_from_args(args) -> int:
         sources=ints(args.sources),
         top=args.top,
         crop_images=(
-            [x for x in args.crop_images.split(",") if x.strip()]
-            if args.crop_images
-            else None
+            [x for x in args.crop_images.split(",") if x.strip()] if args.crop_images else None
         ),
         marks=args.marks,
         title=args.title,

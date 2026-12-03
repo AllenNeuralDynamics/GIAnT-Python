@@ -185,9 +185,7 @@ def _check_column_major(f: h5py.File) -> None:
     """Reject trial tables that are not MATLAB-written (column-major)."""
     flag = f.get("row_major")
     if flag is not None and int(np.asarray(flag[()]).ravel()[0]) != 0:
-        raise ValueError(
-            "only MATLAB-written (column-major) trial tables can be updated"
-        )
+        raise ValueError("only MATLAB-written (column-major) trial tables can be updated")
 
 
 def _check_recordings(jobs: list) -> None:
@@ -206,8 +204,7 @@ def _check_recordings(jobs: list) -> None:
     if problems:
         listed = "; ".join(f"{p.name}: {e}" for p, e in problems.items())
         raise ValueError(
-            f"{len(problems)} recording(s) cannot be registered, so nothing "
-            f"was written: {listed}"
+            f"{len(problems)} recording(s) cannot be registered, so nothing was written: {listed}"
         )
 
 
@@ -234,9 +231,7 @@ def _stage(grp: h5py.Group, fields: dict) -> dict:
     return staged
 
 
-def _update_trial_table(
-    path: Path, fields: dict, group: str = "motion_correction"
-) -> None:
+def _update_trial_table(path: Path, fields: dict, group: str = "motion_correction") -> None:
     """Replace ``fields`` in one of the table's groups.
 
     Other entries of the group (and their attributes) are left as they
@@ -309,12 +304,8 @@ def register_multiroi(
     files = np.atleast_2d(np.asarray(tt.filename, dtype=object))
     n_dmd, n_trials = files.shape
     epoch = np.asarray(tt.epoch, dtype=float).reshape(n_dmd, n_trials)
-    first = np.asarray(tt.slap2_info.first_line, dtype=float).reshape(
-        n_dmd, n_trials
-    )
-    last = np.asarray(tt.slap2_info.last_line, dtype=float).reshape(
-        n_dmd, n_trials
-    )
+    first = np.asarray(tt.slap2_info.first_line, dtype=float).reshape(n_dmd, n_trials)
+    last = np.asarray(tt.slap2_info.last_line, dtype=float).reshape(n_dmd, n_trials)
     moco = Path(tt.savedr) / "motion_correction"
     device = resolve_device(execution.device)
     settings = settings_record(params)
@@ -335,29 +326,25 @@ def register_multiroi(
                     log.info("%s is already registered; skipping", adata)
                     failed[d, t] = saved  # as recorded when registered
                     continue
-            jobs.append(
-                {
-                    "dat": Path(tt.datadr) / str(files[d, t]),
-                    # fractional for continuous recordings; MATLAB keeps
-                    # them unrounded (ceil(first:dt:last))
-                    "first": float(first[d, t]),
-                    "last": float(last[d, t]),
-                    "movie": moco / movie,
-                    "adata": moco / adata,
-                    "params": params,
-                    "device": str(device),
-                    "threads": None,
-                    "stats": bool(stats),
-                }
-            )
+            jobs.append({
+                "dat": Path(tt.datadr) / str(files[d, t]),
+                # fractional for continuous recordings; MATLAB keeps
+                # them unrounded (ceil(first:dt:last))
+                "first": float(first[d, t]),
+                "last": float(last[d, t]),
+                "movie": moco / movie,
+                "adata": moco / adata,
+                "params": params,
+                "device": str(device),
+                "threads": None,
+                "stats": bool(stats),
+            })
             where.append((d, t))
     _check_recordings(jobs)
     moco.mkdir(parents=True, exist_ok=True)
     workers = 1
     if device.type == "cpu":
-        workers = max(
-            1, min(execution.max_workers, len(jobs), os.cpu_count() or 1)
-        )
+        workers = max(1, min(execution.max_workers, len(jobs), os.cpu_count() or 1))
     if workers > 1:
         for job in jobs:
             job["threads"] = max(1, (os.cpu_count() or 1) // workers)

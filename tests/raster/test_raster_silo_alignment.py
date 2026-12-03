@@ -47,9 +47,7 @@ from .test_raster_silo_stages import (  # noqa: F401
     make_session,
 )
 
-PATCHWISE = replace(
-    PARAMS, inter_trial_alignment="patchwise", align_patch_px=200
-)
+PATCHWISE = replace(PARAMS, inter_trial_alignment="patchwise", align_patch_px=200)
 
 
 @pytest.fixture
@@ -157,15 +155,11 @@ def test_plan_with_a_refined_alignment(tmp_path, mode) -> None:
     trials = _synthetic_trials()
     for t in trials:
         t.half_ims = np.stack([t.mean_im, t.mean_im * 1.01])
-    rigid = plan_path(
-        trials, params=PlanParams(peak_th=12.0, inter_trial_alignment="rigid")
-    )
+    rigid = plan_path(trials, params=PlanParams(peak_th=12.0, inter_trial_alignment="rigid"))
     details = {}
     plan = plan_path(
         trials,
-        params=PlanParams(
-            peak_th=12.0, inter_trial_alignment=mode, align_patch_px=600
-        ),
+        params=PlanParams(peak_th=12.0, inter_trial_alignment=mode, align_patch_px=600),
         details=details,
     )
     np.testing.assert_array_equal(plan.valid_trials, rigid.valid_trials)
@@ -175,9 +169,7 @@ def test_plan_with_a_refined_alignment(tmp_path, mode) -> None:
     x0 = np.array([(h - 1) / 2, (w - 1) / 2])
     for t in plan.aligned_trials:
         r, c = plan.warp.coords(t, x0[:1], x0[1:])
-        np.testing.assert_allclose(
-            plan.shifts[t], [r[0] - x0[0], c[0] - x0[1]], atol=1e-12
-        )
+        np.testing.assert_allclose(plan.shifts[t], [r[0] - x0[0], c[0] - x0[1]], atol=1e-12)
         np.testing.assert_array_equal(
             plan.mean_aligned[t],
             warp_trial_image(plan.mean_ims[t], plan.warp, t),
@@ -215,9 +207,7 @@ def test_localization_file_keeps_half_images(tmp_path) -> None:
     np.testing.assert_array_equal(rec.half_ims, halves.astype(np.float32))
     assert rec.trial_images().half_ims is rec.half_ims
     assert read_localization(f, half_ims=False).half_ims is None
-    g = write_localization(
-        tmp_path / "b.h5", mean, mean[..., 0], mean[..., 0], [0, 1], None, {}
-    )
+    g = write_localization(tmp_path / "b.h5", mean, mean[..., 0], mean[..., 0], [0, 1], None, {})
     assert read_localization(g).half_ims is None
     assert read_localization(g).attrs["half_ims"] == 0
 
@@ -252,12 +242,8 @@ def test_rois_through_a_full_map() -> None:
         fn="E1T2DMD1",
         rois=[UserRoi("SOMA a", "circle", mask, center=center)],
     )
-    rois = rois_to_consensus(
-        ann, ["E1T1DMD1.tif", "E1T2DMD1.tif"], warp, (40, 50)
-    )
-    np.testing.assert_array_equal(
-        rois[0].mask, mask_to_consensus(mask, warp, 1, (40, 50))
-    )
+    rois = rois_to_consensus(ann, ["E1T1DMD1.tif", "E1T2DMD1.tif"], warp, (40, 50))
+    np.testing.assert_array_equal(rois[0].mask, mask_to_consensus(mask, warp, 1, (40, 50)))
     r, c = warp.coords(1, rois[0].center[1:] - 1, rois[0].center[:1] - 1)
     np.testing.assert_allclose([c[0] + 1, r[0] + 1], center, atol=1e-6)
 
@@ -276,9 +262,7 @@ def test_per_trial_peaks_into_the_consensus_frame() -> None:
     warp = _bent_warp()
     out = _peaks_to_consensus(Plan(warp, np.zeros((2, 2))), 1, peaks)
     r, c = warp.coords(1, out[:, 0], out[:, 1])
-    np.testing.assert_allclose(
-        np.column_stack([r, c]), peaks[:, 1:3], atol=1e-6
-    )
+    np.testing.assert_allclose(np.column_stack([r, c]), peaks[:, 1:3], atol=1e-6)
     rigid = TrialWarp.from_shifts([[0.5, -1.0], [1.0, 2.0]])
     shifts = np.array([[0.5, -1], [1, 2]])
     out = _peaks_to_consensus(Plan(rigid, shifts), 1, peaks)

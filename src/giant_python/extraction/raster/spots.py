@@ -162,11 +162,7 @@ def event_train_corr(events: np.ndarray) -> float:
     with np.errstate(invalid="ignore", divide="ignore"):
         cc = np.corrcoef(sm)
     iu = np.triu_indices(ev.shape[0], 1)
-    return (
-        float(np.nanmean(cc[iu]))
-        if np.isfinite(cc[iu]).any()
-        else float("nan")
-    )
+    return float(np.nanmean(cc[iu])) if np.isfinite(cc[iu]).any() else float("nan")
 
 
 def robust_sd(x, axis=None):
@@ -195,9 +191,7 @@ def _fit_event(img, rr, cc, sd, r0, c0, sigma, radius):
     lo = [0.0, r0 - radius, c0 - radius, -np.inf]
     hi = [np.inf, r0 + radius, c0 + radius, np.inf]
     try:
-        f = least_squares(
-            res, [a0, r0, c0, float(np.nanmedian(y))], bounds=(lo, hi)
-        )
+        f = least_squares(res, [a0, r0, c0, float(np.nanmedian(y))], bounds=(lo, hi))
     except ValueError:
         return None
     dof = max(int(ok.sum()) - 4, 1)
@@ -245,9 +239,7 @@ def localize_events(
     with warnings.catch_warnings():
         # all-NaN pixels and frames (discards, pixels outside the image)
         warnings.simplefilter("ignore", RuntimeWarning)
-        return _localize(
-            x, rr, cc, center, radius, settings, weight_sd, n_frames
-        )
+        return _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames)
 
 
 def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
@@ -259,9 +251,7 @@ def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
     d2 = (rr - center[0]) ** 2 + (cc - center[1]) ** 2
     w = np.exp(-d2 / (2 * weight_sd**2))
     good = np.isfinite(x)
-    trace = (
-        np.where(good, x, 0.0) @ w / np.maximum(good.astype(float) @ w, 1e-12)
-    )
+    trace = np.where(good, x, 0.0) @ w / np.maximum(good.astype(float) @ w, 1e-12)
     trace[good.sum(1) < 0.5 * x.shape[1]] = np.nan
     n = len(trace) - n_frames + 1
     y = sum(trace[k : k + n] for k in range(n_frames))
@@ -270,12 +260,7 @@ def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
         return {k: np.asarray(v) for k, v in out.items()}
     z = np.nan_to_num(y / sd, nan=-np.inf)
     peak = (
-        np.flatnonzero(
-            (z[1:-1] > z[:-2])
-            & (z[1:-1] >= z[2:])
-            & (z[1:-1] > settings.min_snr)
-        )
-        + 1
+        np.flatnonzero((z[1:-1] > z[:-2]) & (z[1:-1] >= z[2:]) & (z[1:-1] > settings.min_snr)) + 1
     )
     taken: list = []
     for i in peak[np.argsort(-z[peak], kind="stable")]:
@@ -286,9 +271,7 @@ def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
     for i in sorted(taken):
         with np.errstate(invalid="ignore"):
             img = np.nanmean(x[i : i + n_frames], 0)
-        fit = _fit_event(
-            img, rr, cc, px_sd, center[0], center[1], settings.sigma_px, radius
-        )
+        fit = _fit_event(img, rr, cc, px_sd, center[0], center[1], settings.sigma_px, radius)
         if fit is None:
             continue
         r, c, se_r, se_c, _ = fit
@@ -355,9 +338,7 @@ def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
     Plus the fixed outlier component at ``center``.
     """
     n = x.shape[0]
-    lo_out, _ = _logn(
-        x, np.asarray(center, float), OUTLIER_VAR * np.eye(2)[None] + S
-    )
+    lo_out, _ = _logn(x, np.asarray(center, float), OUTLIER_VAR * np.eye(2)[None] + S)
     best = None
     for _ in range(n_init):
         mu = x[rng.choice(n, K, replace=False)].copy()
@@ -390,8 +371,7 @@ def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
                 mu[k] = (qk[:, None] * b).sum(0) / sq
                 db = b - mu[k]
                 V[k] = (
-                    np.einsum("n,ni,nj->ij", qk, db, db)
-                    + np.einsum("n,nij->ij", qk, B)
+                    np.einsum("n,ni,nj->ij", qk, db, db) + np.einsum("n,nij->ij", qk, B)
                 ) / sq + w * np.eye(2)
             if ll - ll_old < 1e-6 * abs(ll):
                 break
@@ -401,9 +381,7 @@ def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
     return best
 
 
-def mixture_fit(
-    x, S, center, kmax=3, n_init=6, iters=200, seed=0, bic_margin=0.0
-):
+def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0, bic_margin=0.0):
     """Fits with K = 1..kmax (at most one per 8 events).
 
     Returns the chosen fit and all fits: the one-component fit unless a fit
@@ -425,13 +403,9 @@ def mixture_fit(
     n = x.shape[0]
     fits = []
     for K in range(1, min(kmax, max(n // 8, 1)) + 1):
-        ll, al, mu, V, a_out = _xd(
-            x, S, K, center, rng, 1 if K == 1 else n_init, iters
-        )
+        ll, al, mu, V, a_out = _xd(x, S, K, center, rng, 1 if K == 1 else n_init, iters)
         p = 6 * K  # means, covariances, weights and the outlier weight
-        fits.append(
-            MixtureFit(K, ll, -2 * ll + p * np.log(n), al, mu, V, a_out)
-        )
+        fits.append(MixtureFit(K, ll, -2 * ll + p * np.log(n), al, mu, V, a_out))
     more = [f for f in fits[1:] if f.bic <= fits[0].bic - bic_margin]
     return (min(more, key=lambda f: f.bic) if more else fits[0]), fits
 
@@ -446,9 +420,7 @@ def bic_gain(fits) -> float:
     return float(fits[0].bic - min(f.bic for f in fits[1:]))
 
 
-def separation_power(
-    points, S, outlier, center, n_sim=20, seed=0, bic_margin=0.0
-):
+def separation_power(points, S, outlier, center, n_sim=20, seed=0, bic_margin=0.0):
     """P(K >= 2, by BIC with ``bic_margin``) for events drawn from point sources.
 
     Events are drawn equally from point sources at ``points`` with the events'
@@ -465,9 +437,9 @@ def separation_power(
         lab = rng.integers(0, pts.shape[0], n)
         x = pts[lab] + np.einsum("nij,nj->ni", L, rng.standard_normal((n, 2)))
         out = rng.random(n) < outlier
-        x[out] = np.asarray(center) + rng.standard_normal(
-            (int(out.sum()), 2)
-        ) * np.sqrt(OUTLIER_VAR)
+        x[out] = np.asarray(center) + rng.standard_normal((int(out.sum()), 2)) * np.sqrt(
+            OUTLIER_VAR
+        )
         best, _ = mixture_fit(
             x,
             S,
@@ -518,9 +490,7 @@ class SpotResult:
     center: np.ndarray = field(default_factory=lambda: np.full(2, np.nan))
 
 
-def event_test(
-    events: dict, source_rc: np.ndarray, settings: SpotSettings, seed: int = 0
-) -> dict:
+def event_test(events: dict, source_rc: np.ndarray, settings: SpotSettings, seed: int = 0) -> dict:
     """Run the event test of one spot from its events' canvas positions.
 
     ``events`` holds ``r, c, se_r, se_c`` (all trials); the events used are
@@ -535,20 +505,14 @@ def event_test(
     rad = float(np.max(np.hypot(*(src - center).T))) + settings.trim_px
     x = np.c_[np.asarray(events["r"], float), np.asarray(events["c"], float)]
     keep = (
-        np.isfinite(x).all(1) & (np.hypot(*(x - center).T) <= rad)
-        if x.size
-        else np.zeros(0, bool)
+        np.isfinite(x).all(1) & (np.hypot(*(x - center).T) <= rad) if x.size else np.zeros(0, bool)
     )
     out = dict(n_events=int(keep.sum()))
     if keep.sum() < max(settings.min_events, MIN_FIT_EVENTS):
         return out
     x = x[keep]
-    S = error_cov(
-        np.asarray(events["se_r"])[keep], np.asarray(events["se_c"])[keep]
-    )
-    best, fits = mixture_fit(
-        x, S, center, seed=seed, bic_margin=settings.bic_margin
-    )
+    S = error_cov(np.asarray(events["se_r"])[keep], np.asarray(events["se_c"])[keep])
+    best, fits = mixture_fit(x, S, center, seed=seed, bic_margin=settings.bic_margin)
     w, v = np.linalg.eigh(fits[0].covs[0])
     out.update(
         K=int(best.K),
@@ -569,9 +533,7 @@ def event_test(
     return out
 
 
-def spot_label(
-    n_sources: int, event_corr: float, test: dict, settings: SpotSettings
-) -> str:
+def spot_label(n_sources: int, event_corr: float, test: dict, settings: SpotSettings) -> str:
     """Assign a spot's label (:data:`LABELS`) from its tests."""
     if n_sources < 2:
         return "single"

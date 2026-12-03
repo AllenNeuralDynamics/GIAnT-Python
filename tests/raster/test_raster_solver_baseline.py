@@ -52,10 +52,7 @@ def _conv_same(x, k):
 
 def _read_tree(g):
     """Read an HDF5 group as nested dicts of arrays."""
-    return {
-        k: _read_tree(v) if isinstance(v, h5py.Group) else v[()]
-        for k, v in g.items()
-    }
+    return {k: _read_tree(v) if isinstance(v, h5py.Group) else v[()] for k, v in g.items()}
 
 
 @pytest.fixture(scope="module")
@@ -172,9 +169,7 @@ def test_bspline_basis_matches_matlab(helpers) -> None:
     np.testing.assert_allclose(b.sum(1), 1.0, atol=1e-14)
     dense = b.toarray()
     prod = sb._bspline_products(101, 17.3).toarray().reshape(101, 9, 9)
-    np.testing.assert_allclose(
-        prod, dense[:, :, None] * dense[:, None, :], atol=1e-15
-    )
+    np.testing.assert_allclose(prod, dense[:, :, None] * dense[:, None, :], atol=1e-15)
 
 
 def test_curvature_penalty() -> None:
@@ -209,9 +204,7 @@ def test_fit_baseline_matches_matlab(helpers) -> None:
     f = helpers["fitB"]
     y = f["Finv"] * f["counts"]
     b0 = np.full(y.shape, 1.4)
-    b, info = sb.fit_baseline(
-        b0, y, f["X"], f["H"], f["Finv"], sel, SMALL, return_info=True
-    )
+    b, info = sb.fit_baseline(b0, y, f["X"], f["H"], f["Finv"], sel, SMALL, return_info=True)
     _close(b, f["B"], 1e-7)
     assert info["converged"].all() and info["kkt"].max() < 1e-9
     assert info["coef"].shape == (y.shape[0], 2 + 3 + 13)
@@ -244,9 +237,7 @@ def test_box_qp_matches_scipy() -> None:
         # min x'Gx/2 - c'x  ==  min |R x - R^-T c|^2 with G = R'R
         r = np.linalg.cholesky(g[i]).T
         rhs = np.linalg.solve(r.T, c[i])
-        ref = optimize.lsq_linear(
-            r, rhs, bounds=(lb[i], ub[i]), method="bvls", tol=1e-13
-        ).x
+        ref = optimize.lsq_linear(r, rhs, bounds=(lb[i], ub[i]), method="bvls", tol=1e-13).x
         np.testing.assert_allclose(x[i], ref, atol=1e-8)
 
 
@@ -260,9 +251,7 @@ def test_box_qp_zero_curvature_follows_the_linear_term() -> None:
     assert info["converged"].all()
     # beside variables with curvature, which do not depend on it
     g = np.array([[[2.0, 0.0], [0.0, 0.0]]])
-    x, _ = sb.solve_box_qp(
-        g, np.array([[1.0, 5.0]]), np.full((1, 2), -4.0), np.full((1, 2), 3.0)
-    )
+    x, _ = sb.solve_box_qp(g, np.array([[1.0, 5.0]]), np.full((1, 2), -4.0), np.full((1, 2), 3.0))
     assert x.ravel().tolist() == [0.5, 3.0]
 
 
@@ -289,9 +278,7 @@ def test_box_qp_fixed_variables() -> None:
     # its linear term
     keep = [0, 2, 3]
     shift = g[:, keep][:, :, [1, 4]] @ np.array([0.3, -0.2])
-    ref, _ = sb.solve_box_qp(
-        g[:, keep][:, :, keep], c[:, keep] - shift, lb[:, keep], ub[:, keep]
-    )
+    ref, _ = sb.solve_box_qp(g[:, keep][:, :, keep], c[:, keep] - shift, lb[:, keep], ub[:, keep])
     np.testing.assert_allclose(x[:, keep], ref, atol=1e-9)
 
 
@@ -314,9 +301,7 @@ def test_box_qp_fallback_keeps_the_objective() -> None:
     # no linear term at all: the quadratic alone, pushed to the bounds
     ones = np.ones((1, 4, 4))
     zero = np.zeros((1, 4))
-    x, info = sb.solve_box_qp(
-        ones, zero, np.full((1, 4), 1.0), np.full((1, 4), 2.0), max_iter=0
-    )
+    x, info = sb.solve_box_qp(ones, zero, np.full((1, 4), 1.0), np.full((1, 4), 2.0), max_iter=0)
     assert x.tolist() == [[1.0] * 4] and np.isfinite(info["kkt"]).all()
     # a positive semidefinite program with its minimum inside the bounds
     c = np.array([[1.0, 1.0]])
@@ -370,9 +355,7 @@ def test_subproblem_noise_and_floor_match_matlab(sub) -> None:
     y, it1 = sub["y"][0], sub["it1"]
     b = sb.initial_baseline(y, PARAMS)
     x = _conv_same(it1["S_out"], PARAMS.k)
-    var, noise, snr = sb.activity_noise(
-        y, sub["finv"], b, sub["init"]["H"], x, PARAMS.tau_frames
-    )
+    var, noise, snr = sb.activity_noise(y, sub["finv"], b, sub["init"]["H"], x, PARAMS.tau_frames)
     _close(var, it1["residVar"])
     _close(noise, it1["Xnoise"])
     _close(snr, it1["Xsnr"])
@@ -429,9 +412,7 @@ def test_subproblem_outputs_match_matlab(sub) -> None:
         PARAMS,
     )
     x = _conv_same(out["S"][0], PARAMS.k)
-    _, _, snr = sb.activity_noise(
-        y[0], sub["finv"], b1, h, x, PARAMS.tau_frames
-    )
+    _, _, snr = sb.activity_noise(y[0], sub["finv"], b1, h, x, PARAMS.tau_frames)
     _close(snr, out["SNR"], 1e-5)
     _close(np.linalg.lstsq(h, y[0] - b1, rcond=None)[0], out["LS"][0], 1e-5)
     _close(sb.source_f0(h, b1), out["F0"][0], 1e-5)

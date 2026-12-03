@@ -205,9 +205,7 @@ def write_results(
                 g["snr"] = np.asarray(r.snr)
                 if r.f0_image is not None:
                     g["f0_image"] = np.asarray(r.f0_image, np.float64)
-                g.attrs["info"] = json.dumps(
-                    r.info, sort_keys=True, default=_json_default
-                )
+                g.attrs["info"] = json.dumps(r.info, sort_keys=True, default=_json_default)
         os.replace(tmp, path)
     except BaseException:
         if tmp.exists():
@@ -285,9 +283,7 @@ def read_results(path, data: bool = True) -> ResultsFile:
         return ResultsFile(record=record, results=results, attrs=attrs)
 
 
-def trial_outcome(
-    files: Sequence[ResultsFile], params: SolverParams
-) -> TrialOutcome:
+def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOutcome:
     """Assemble one trial-path from the results files that cover it.
 
     Each of the container's subproblems must be in exactly one file (or in
@@ -354,8 +350,7 @@ def _merge(files: Sequence[ResultsFile]) -> dict:
                 )
         if _solve_settings(f.attrs) != _solve_settings(first):
             raise ValueError(
-                f"results of {first.get('container')} were solved with "
-                "different settings"
+                f"results of {first.get('container')} were solved with different settings"
             )
     merged: dict = {}
     for f in files:
@@ -436,7 +431,4 @@ def subproblem_results(
         indices = range(len(subs))
     if not len(subs) == len(results) == len(indices):
         raise ValueError("one result and one index are needed per subproblem")
-    return {
-        int(k): (s.pixels, s.sources, r)
-        for k, s, r in zip(indices, subs, results)
-    }
+    return {int(k): (s.pixels, s.sources, r) for k, s, r in zip(indices, subs, results)}

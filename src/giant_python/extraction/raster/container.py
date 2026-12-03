@@ -254,10 +254,7 @@ _NO_BASELINE = (
 
 def _uses_baseline(solver_params) -> bool:
     """Whether a solver's baseline mode reads ``Subproblem.baseline``."""
-    return (
-        solver_params is not None
-        and getattr(solver_params, "baseline_mode", "fit") != "fit"
-    )
+    return solver_params is not None and getattr(solver_params, "baseline_mode", "fit") != "fit"
 
 
 def _check_index(k: int, n: int) -> None:
@@ -274,9 +271,7 @@ def crop_of(pixel_rc: np.ndarray) -> np.ndarray:
     return np.array([lo[0], lo[1], hi[0] - lo[0] + 1, hi[1] - lo[1] + 1])
 
 
-def _subproblem(
-    y, finv, pixel_rc, sources_rc, pixels, sources, crop, baseline=None
-):
+def _subproblem(y, finv, pixel_rc, sources_rc, pixels, sources, crop, baseline=None):
     """Assemble a :class:`Subproblem` from its rows and index lists."""
     row0, col0, rows, cols = (int(v) for v in crop)
     sel = np.zeros((rows, cols), dtype=bool)
@@ -324,11 +319,7 @@ def _data_kwargs(shape, chunk_pixels, compression, compression_opts):
     """Chunking and filter of a ``(..., pixels, frames)`` dataset."""
     if shape[-2] == 0 or shape[-1] == 0:
         return {}
-    chunks = (
-        (1,) * (len(shape) - 2)
-        + (min(chunk_pixels, shape[-2]),)
-        + (shape[-1],)
-    )
+    chunks = (1,) * (len(shape) - 2) + (min(chunk_pixels, shape[-2]),) + (shape[-1],)
     kwargs = {"chunks": chunks}
     if compression:
         kwargs.update(
@@ -412,18 +403,12 @@ def write_container(
         raise ValueError("one source list is needed per subproblem")
     if baseline is not None and baseline.values.shape[0] != n_px:
         raise ValueError(
-            f"the baseline has {baseline.values.shape[0]} pixels; the trial "
-            f"has {n_px}"
+            f"the baseline has {baseline.values.shape[0]} pixels; the trial has {n_px}"
         )
     pix_flat, pix_off = _ragged(subproblem_pixels, n_px, "pixels")
-    src_flat, src_off = _ragged(
-        subproblem_sources, sources_rc.shape[0], "sources"
-    )
+    src_flat, src_off = _ragged(subproblem_sources, sources_rc.shape[0], "sources")
     crops = np.array(
-        [
-            crop_of(trial.pixel_rc[pix_flat[a:b]])
-            for a, b in zip(pix_off[:-1], pix_off[1:])
-        ],
+        [crop_of(trial.pixel_rc[pix_flat[a:b]]) for a, b in zip(pix_off[:-1], pix_off[1:])],
         dtype=np.int32,
     ).reshape(-1, 4)
     params = _jsonable(params or {})
@@ -435,18 +420,14 @@ def write_container(
             f.attrs["code_version"] = __version__
             f.attrs["settings_hash"] = settings_hash(params)
             f.attrs["params"] = json.dumps(params, sort_keys=True)
-            f.attrs["source"] = json.dumps(
-                _jsonable(source or {}), sort_keys=True
-            )
+            f.attrs["source"] = json.dumps(_jsonable(source or {}), sort_keys=True)
             f.attrs["photon_scale"] = float(trial.photon_scale)
             f.attrs["consensus_shape"] = np.asarray(consensus_shape, np.int64)
             for name, a in (("y", trial.y), ("finv", trial.finv)):
                 f.create_dataset(
                     f"data/{name}",
                     data=np.asarray(a, dtype=np.float32),
-                    **_data_kwargs(
-                        a.shape, chunk_pixels, compression, compression_opts
-                    ),
+                    **_data_kwargs(a.shape, chunk_pixels, compression, compression_opts),
                 )
             f["frames/lines"] = np.asarray(trial.frame_lines, np.int64)
             f["frames/discard"] = np.asarray(trial.discard, np.uint8)
@@ -463,9 +444,7 @@ def write_container(
             f["traces/global_f"] = trial.global_f
             f["traces/roi_f"] = trial.roi_f
             f["traces/roi_fsvd"] = trial.roi_fsvd
-            _reserve_baseline(
-                f, n_px, chunk_pixels, compression, compression_opts
-            )
+            _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts)
             if baseline is not None:
                 _write_baseline(f["baseline"], baseline)
         os.replace(tmp, path)
@@ -497,9 +476,7 @@ def _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts) -> N
         fillvalue=np.nan,
         **kwargs,
     )
-    g.create_dataset(
-        "frame_lines", shape=(0,), maxshape=(None,), dtype=np.float64
-    )
+    g.create_dataset("frame_lines", shape=(0,), maxshape=(None,), dtype=np.float64)
     g.attrs["filled"] = 0
     g.attrs["units"] = "counts / photon_scale"
 
@@ -509,18 +486,13 @@ def _write_baseline(g, baseline: TrialBaseline) -> None:
     values = np.asarray(baseline.values, dtype=np.float32)
     lines = np.asarray(baseline.lines, dtype=np.float64).ravel()
     if values.shape[1] != lines.size:
-        raise ValueError(
-            f"the baseline has {values.shape[1]} frames and {lines.size} "
-            "lines"
-        )
+        raise ValueError(f"the baseline has {values.shape[1]} frames and {lines.size} lines")
     g["values"].resize(values.shape)
     g["values"][...] = values
     g["frame_lines"].resize(lines.shape)
     g["frame_lines"][...] = lines
     g.attrs["filled"] = 1
-    g.attrs["identity"] = json.dumps(
-        _jsonable(baseline.identity), sort_keys=True
-    )
+    g.attrs["identity"] = json.dumps(_jsonable(baseline.identity), sort_keys=True)
 
 
 def _check_format(f) -> None:
@@ -530,16 +502,13 @@ def _check_format(f) -> None:
     version = int(f.attrs["format_version"])
     if version > FORMAT_VERSION:
         raise ValueError(
-            f"{f.filename} has container format {version}; this code reads "
-            f"up to {FORMAT_VERSION}"
+            f"{f.filename} has container format {version}; this code reads up to {FORMAT_VERSION}"
         )
 
 
 def _split(flat: np.ndarray, offsets: np.ndarray) -> list:
     """Split concatenated lists into index lists by their offsets."""
-    return [
-        flat[a:b].astype(np.int64) for a, b in zip(offsets[:-1], offsets[1:])
-    ]
+    return [flat[a:b].astype(np.int64) for a, b in zip(offsets[:-1], offsets[1:])]
 
 
 def read_container(path, data: bool = True) -> Container:
@@ -573,12 +542,8 @@ def read_container(path, data: bool = True) -> Container:
             pixel_rc=f["pixels/consensus_rc"][()].astype(np.int64),
             trial_rc=f["pixels/trial_rc"][()],
             sources_rc=f["sources/rc"][()],
-            subproblem_pixels=_split(
-                sub["pixel_index"][()], sub["pixel_offset"][()]
-            ),
-            subproblem_sources=_split(
-                sub["source_index"][()], sub["source_offset"][()]
-            ),
+            subproblem_pixels=_split(sub["pixel_index"][()], sub["pixel_offset"][()]),
+            subproblem_sources=_split(sub["source_index"][()], sub["source_offset"][()]),
             crops=sub["crop"][()].astype(np.int64),
             consensus_shape=tuple(int(v) for v in f.attrs["consensus_shape"]),
             global_f=f["traces/global_f"][()],
@@ -593,9 +558,7 @@ def read_container(path, data: bool = True) -> Container:
             baseline_values=g["values"][()] if filled and data else None,
             baseline_lines=g["frame_lines"][()] if filled else None,
             baseline_identity=(
-                json.loads(g.attrs["identity"])
-                if filled and "identity" in g.attrs
-                else {}
+                json.loads(g.attrs["identity"]) if filled and "identity" in g.attrs else {}
             ),
         )
 

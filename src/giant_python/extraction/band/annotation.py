@@ -75,9 +75,7 @@ def _empty_user_rois(n_dmds: int) -> dict:
     }
 
 
-def load_annotations_h5(
-    annotations_path: str, n_dmds: int, user_roi_geo: dict
-) -> tuple:
+def load_annotations_h5(annotations_path: str, n_dmds: int, user_roi_geo: dict) -> tuple:
     """Read and resolve band annotations; return the historical five-tuple.
 
     Missing/unreadable files and selections with no usable ROIs return
@@ -103,9 +101,7 @@ def resolve_user_rois(
 ) -> dict:
     """Load usable annotations, or draw interactively or fail promptly."""
     path = os.path.join(str(annotation_dir), "annotations.h5")
-    skip, masks, superpixels, labels, records = load_annotations_h5(
-        path, n_dmds, user_roi_geo
-    )
+    skip, masks, superpixels, labels, records = load_annotations_h5(path, n_dmds, user_roi_geo)
     if skip:
         return {
             "user_roi_masks": masks,
@@ -121,9 +117,7 @@ def resolve_user_rois(
             "`giant annotate <trial_table.h5>` first, or run in an "
             "interactive session (or pass interactive=True) to draw now."
         )
-    return _draw_and_save_user_rois(
-        annotation_dir, n_dmds, user_roi_geo, ref_files
-    )
+    return _draw_and_save_user_rois(annotation_dir, n_dmds, user_roi_geo, ref_files)
 
 
 def _draw_and_save_user_rois(

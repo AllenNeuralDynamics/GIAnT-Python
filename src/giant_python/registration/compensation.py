@@ -92,9 +92,7 @@ def dmd_y(x, y, switch_lines, lead=Y_LEAD) -> np.ndarray:
     return y_eff
 
 
-def line_offsets(
-    layout: RasterLayout, lines: Tuple[int, int], lead=Y_LEAD
-) -> LineOffsets:
+def line_offsets(layout: RasterLayout, lines: Tuple[int, int], lead=Y_LEAD) -> LineOffsets:
     """Read the headers covering ``lines`` (``getLineOnlineOffsets``).
 
     Parameters
@@ -138,9 +136,7 @@ def line_offsets(
     )
 
 
-def frame_offsets(
-    offsets: LineOffsets, times, dt: int, lines_per_cycle: int
-) -> np.ndarray:
+def frame_offsets(offsets: LineOffsets, times, dt: int, lines_per_cycle: int) -> np.ndarray:
     """Compute the offset each frame mostly saw (``frameOnlineOffsets``).
 
     Parameters
@@ -167,9 +163,7 @@ def frame_offsets(
     for f, t in enumerate(times):
         ln = np.arange(max(1, t - dt_read), min(n, t + dt_read) + 1)
         w = np.exp(-np.abs(t - ln) / dt)
-        out[f] = _mround(
-            [w @ offsets.x[ln - 1], w @ offsets.y_eff[ln - 1]] / w.sum()
-        )
+        out[f] = _mround([w @ offsets.x[ln - 1], w @ offsets.y_eff[ln - 1]] / w.sum())
     return out
 
 

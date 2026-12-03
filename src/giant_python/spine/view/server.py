@@ -193,9 +193,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json({"error": "marks take application/json"}, 415)
                 return
             if self._cross_origin():
-                self._json(
-                    {"error": "marks only from this server's page"}, 403
-                )
+                self._json({"error": "marks only from this server's page"}, 403)
                 return
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or b"{}")
@@ -203,11 +201,7 @@ class _Handler(BaseHTTPRequestHandler):
                 int(body.get("prod", 0)),
                 int(body["path"]),
                 int(body["id"]),
-                (
-                    None
-                    if body.get("label", "") is None
-                    else str(body.get("label", ""))
-                ),
+                (None if body.get("label", "") is None else str(body.get("label", ""))),
                 str(body.get("note", "")),
                 row=body.get("row"),
                 col=body.get("col"),
@@ -302,16 +296,12 @@ def add_arguments(p) -> None:
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
-    p.add_argument(
-        "--no-browser", action="store_true", help="do not open a browser tab"
-    )
+    p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
 
 
 def serve(args) -> int:
     """Run ``giant spine view`` until interrupted."""
-    store = SpineStore(
-        product_args(args.products), args.marks, crop_half=args.crop_half
-    )
+    store = SpineStore(product_args(args.products), args.marks, crop_half=args.crop_half)
     server = make_server(store, args.host, args.port)
     url = f"http://{_bracket(args.host)}:{server.server_address[1]}/"
     names = ", ".join(p.name for p in store.products)

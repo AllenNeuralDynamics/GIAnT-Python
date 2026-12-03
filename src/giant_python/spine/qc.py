@@ -64,9 +64,7 @@ def structural_image(names, activity_channel: int) -> str | None:
     return f"mean_ch{min(chans)}" if chans else None
 
 
-def window_motion(
-    tmap, rois: RoiSet, valid: np.ndarray, trials, shape
-) -> np.ndarray:
+def window_motion(tmap, rois: RoiSet, valid: np.ndarray, trials, shape) -> np.ndarray:
     """Each window's movement beyond its trial's overall shift.
 
     Given as a spread across ``trials`` (pixels; see the module's notes).
@@ -105,9 +103,7 @@ def window_motion(
         idx, w = rois.pixels(k)
         keep = vflat[idx] & (w > 0)
         idx, w = idx[keep], w[keep]
-        weights.append(
-            (idx, w / w.sum()) if idx.size and w.sum() > 0 else None
-        )
+        weights.append((idx, w / w.sum()) if idx.size and w.sum() > 0 else None)
     rr = np.arange(shape[0], dtype=np.float64)[:, None]
     cc = np.arange(shape[1], dtype=np.float64)[None, :]
     rr, cc = np.broadcast_arrays(rr, cc)

@@ -132,9 +132,7 @@ def trial_halves(n_frames: int, block_len: int) -> np.ndarray:
     return half
 
 
-def half_mean_images(
-    stack: np.ndarray, half: np.ndarray, nan_thresh: float
-) -> np.ndarray:
+def half_mean_images(stack: np.ndarray, half: np.ndarray, nan_thresh: float) -> np.ndarray:
     """Mean images of the two halves of a trial (MATLAB's ``halfIMs``).
 
     Parameters
@@ -216,9 +214,7 @@ def _check_channels(num_channels, activity_channel) -> None:
         if isinstance(v, bool) or not isinstance(v, (int, np.integer)):
             raise ValueError(f"{name} must be an integer, not {v!r}")
     if num_channels < 1:
-        raise ValueError(
-            f"num_channels must be at least 1, not {num_channels}"
-        )
+        raise ValueError(f"num_channels must be at least 1, not {num_channels}")
     if not 1 <= activity_channel <= num_channels:
         raise ValueError(
             f"activity_channel {activity_channel} is not one of the "
@@ -299,9 +295,7 @@ def load_registered_trial(
     if path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             name = next(iter(f.keys()))
-            raw = f[name][
-                ()
-            ]  # (pages, cols, rows): MATLAB's rows x cols x pages
+            raw = f[name][()]  # (pages, cols, rows): MATLAB's rows x cols x pages
     else:
         raw = _read_tiff_pages(path)  # (pages, MATLAB col, MATLAB row)
     raw = np.asarray(raw, dtype=np.float32).transpose(0, 2, 1)
@@ -338,9 +332,7 @@ def load_registered_trial(
             # HDF5 holds MATLAB's rows x cols x frames as (frames, cols, rows)
             vf = np.asarray(f["slap2/varFacDS"][()], np.float32)
             vf = np.ascontiguousarray(vf.transpose(0, 2, 1))
-    discard = discard_frames(
-        rne[:n_frames], align_hz, motion_thresh, discard_initial_s
-    )
+    discard = discard_frames(rne[:n_frames], align_hz, motion_thresh, discard_initial_s)
     movie[discard] = np.nan
     return RegisteredTrial(movie, vf, mean_im, discard, align_hz, halves)
 
@@ -399,14 +391,10 @@ def localize_trial(
             )
     check_inputs(trial.movie.shape, p, baseline, trial.var_factor)
     try:
-        loc = localize_sources(
-            trial.movie, trial.var_factor, p, baseline, find_peaks=find_peaks
-        )
+        loc = localize_sources(trial.movie, trial.var_factor, p, baseline, find_peaks=find_peaks)
     except Exception:  # MATLAB's catch: retry without the outer pixels
         movie = trial.movie.copy()
         movie[:, [0, -1], :] = np.nan
         movie[:, :, [0, -1]] = np.nan
-        loc = localize_sources(
-            movie, trial.var_factor, p, baseline, find_peaks=find_peaks
-        )
+        loc = localize_sources(movie, trial.var_factor, p, baseline, find_peaks=find_peaks)
     return loc, trial

@@ -10,10 +10,7 @@ def user_roi_superpixel_lists_from_masks(
     sp_cols: np.ndarray,
 ) -> list:
     """Return indices of superpixels in each ROI, preserving overlap/order."""
-    return [
-        np.flatnonzero(np.asarray(mask)[sp_fastz, sp_rows, sp_cols])
-        for mask in roi_masks
-    ]
+    return [np.flatnonzero(np.asarray(mask)[sp_fastz, sp_rows, sp_cols]) for mask in roi_masks]
 
 
 def compute_user_roi_geometry(
@@ -99,9 +96,7 @@ def _read_roi_records(grp: dict, expected: tuple) -> tuple:
     return roi_masks, labels, recs, False
 
 
-def _load_one_path(
-    raw: dict, dmd_ix: int, user_roi_geo: dict, out: dict
-) -> bool:
+def _load_one_path(raw: dict, dmd_ix: int, user_roi_geo: dict, out: dict) -> bool:
     """Resolve one decoded path against current geometry, without disk IO."""
     key = f"DMD{dmd_ix + 1}"
     path_key = f"Path{dmd_ix + 1}"
@@ -126,16 +121,12 @@ def _load_one_path(
     out["user_roi_labels"][key] = labels
     out["roi_records"][key] = records
     if len(records) > 0:
-        print(
-            f"Loaded {len(records)} ROI(s) for {path_key} from annotations.h5"
-        )
+        print(f"Loaded {len(records)} ROI(s) for {path_key} from annotations.h5")
         return True
     return False
 
 
-def resolve_annotation_records(
-    raw: dict, n_dmds: int, user_roi_geo: dict
-) -> tuple:
+def resolve_annotation_records(raw: dict, n_dmds: int, user_roi_geo: dict) -> tuple:
     """Return selection status, masks, superpixels, labels, and ROI records."""
     out = {
         "user_roi_masks": {},

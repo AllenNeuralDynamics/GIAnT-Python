@@ -37,9 +37,7 @@ def test_cubic_reproduces_quadratics_and_grid_values() -> None:
 
     def f(r, c):
         """Evaluate a quadratic surface."""
-        return (
-            1 + 0.3 * r - 0.2 * c + 0.05 * r * r - 0.04 * r * c + 0.02 * c**2
-        )
+        return 1 + 0.3 * r - 0.2 * c + 0.05 * r * r - 0.04 * r * c + 0.02 * c**2
 
     im = f(rr, cc)
     r = rng.uniform(0, 8, 500)
@@ -83,9 +81,7 @@ def test_field_reproduces_affine_map() -> None:
     Also far outside the centres.
     """
     rng = np.random.default_rng(1)
-    nodes = np.column_stack(
-        [rng.random(12) * 200 + 50, rng.random(12) * 400 + 50]
-    )
+    nodes = np.column_stack([rng.random(12) * 200 + 50, rng.random(12) * 400 + 50])
     a = np.array([[1.004, 0.002, 0.7], [-0.003, 0.997, -1.2]])
     d = (a[:, :2] @ nodes.T + a[:, 2:3] - nodes.T).T
     cc, rr = np.meshgrid(np.linspace(-50, 550, 61), np.linspace(-50, 350, 41))
@@ -107,9 +103,7 @@ def test_field_apply_matches_field_matrix() -> None:
     Also with fewer than 3 centres (their mean).
     """
     rng = np.random.default_rng(2)
-    nodes = np.column_stack(
-        [rng.random(40) * 200 + 50, rng.random(40) * 400 + 50]
-    )
+    nodes = np.column_stack([rng.random(40) * 200 + 50, rng.random(40) * 400 + 50])
     a = np.array([[1.004, 0.002, 0.7], [-0.003, 0.997, -1.2]])
     d = (a[:, :2] @ nodes.T + a[:, 2:3] - nodes.T).T
     d = d + 0.4 * rng.standard_normal(d.shape)
@@ -129,9 +123,7 @@ def test_field_apply_matches_field_matrix() -> None:
 def test_inverse_undoes_bent_field() -> None:
     """trialWarpInverse: back to the consensus points to 1e-5 px."""
     rng = np.random.default_rng(3)
-    nodes = np.column_stack(
-        [rng.random(12) * 200 + 50, rng.random(12) * 400 + 50]
-    )
+    nodes = np.column_stack([rng.random(12) * 200 + 50, rng.random(12) * 400 + 50])
     a = np.array([[1.004, 0.002, 0.7], [-0.003, 0.997, -1.2]])
     d = (a[:, :2] @ nodes.T + a[:, 2:3] - nodes.T).T
     d = d + 0.4 * rng.standard_normal(d.shape)
@@ -151,9 +143,7 @@ def test_matlab_conversion_of_a_field() -> None:
     Displacements stay; the map of a point moves with the base.
     """
     rng = np.random.default_rng(4)
-    nodes1 = np.column_stack(
-        [rng.random(8) * 50 + 10, rng.random(8) * 80 + 10]
-    )
+    nodes1 = np.column_stack([rng.random(8) * 50 + 10, rng.random(8) * 80 + 10])
     a1 = np.array([[[1.002, 0.001, 0.4], [0.0, 0.999, -0.3]]])
     d = 0.3 * rng.standard_normal((1, 8, 2))
     warp = TrialWarp.from_matlab(a1, nodes1, 12.0, d)
@@ -185,9 +175,7 @@ def test_kmeans_finds_separated_clusters() -> None:
     assert np.bincount(labels, minlength=3).min() > 0
     # the farthest point of a singleton is not moved (that would empty it)
     pts = np.array([[0.0, 0], [10, 0], [11, 0]])
-    labels, cen = kmeans(
-        pts, 3, start=np.array([[5.0, 0], [10.5, 0], [1e3, 0]])
-    )
+    labels, cen = kmeans(pts, 3, start=np.array([[5.0, 0], [10.5, 0], [1e3, 0]]))
     assert np.isfinite(cen).all()
     assert sorted(np.bincount(labels, minlength=3)) == [1, 1, 1]
 
@@ -217,9 +205,7 @@ def test_patches_have_their_size() -> None:
     rows, cols = np.nonzero(valid)
     for k in range(nodes.shape[0]):
         sel = patch[rows, cols] == k + 1
-        np.testing.assert_allclose(
-            nodes[k], [rows[sel].mean(), cols[sel].mean()], atol=1e-9
-        )
+        np.testing.assert_allclose(nodes[k], [rows[sel].mean(), cols[sel].mean()], atol=1e-9)
 
 
 @pytest.fixture(scope="module")
@@ -262,9 +248,7 @@ def test_patchwise_recovers_bends(synthetic_neuron) -> None:
     assert err < 0.7 * err_a
     # the plane is the field's affine part: equal at the plane's points
     plane = TrialWarp(fit.affine)
-    np.testing.assert_allclose(
-        np.mean(fit.affine[:, :, :2], axis=0), np.eye(2), atol=1e-3
-    )
+    np.testing.assert_allclose(np.mean(fit.affine[:, :, :2], axis=0), np.eye(2), atol=1e-3)
     assert np.isfinite(plane.coords(0, 1.0, 1.0)[0])
 
 
@@ -288,9 +272,7 @@ def test_patchwise_given_patches_and_without_halves() -> None:
     truth, scan = neuron(rng, (70, 90))
     m, mh, _, a0 = trials(truth, scan, True, rng, n_trials=3)
     fit, info = align_trials_patchwise(m, a0, mh, 600, n_rounds=1)
-    again, _ = align_trials_patchwise(
-        m, a0, mh, 600, n_rounds=1, patches=(fit.patch, fit.nodes)
-    )
+    again, _ = align_trials_patchwise(m, a0, mh, 600, n_rounds=1, patches=(fit.patch, fit.nodes))
     np.testing.assert_array_equal(again.disp, fit.disp)
     assert np.all((info.weight >= 0) & (info.weight <= 1))
     plain, plain_info = align_trials_patchwise(m, a0, None, 600, n_rounds=1)

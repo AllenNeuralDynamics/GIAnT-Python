@@ -332,9 +332,7 @@ def ring_event_ratios(
     sums = np.zeros((2, 2))
     out = RingEventRatios()
     for r0, c0 in zip(np.asarray(pr, int), np.asarray(pc, int)):
-        if not (
-            RING_RAD <= r0 < R - RING_RAD and RING_RAD <= c0 < C - RING_RAD
-        ):
+        if not (RING_RAD <= r0 < R - RING_RAD and RING_RAD <= c0 < C - RING_RAD):
             continue
         if not valid[r0, c0]:
             continue
@@ -342,9 +340,7 @@ def ring_event_ratios(
         if bad[rows, cols][dist <= 4].any():
             out.n_artifact_sources += 1
             continue
-        n = _ring_source(
-            movie, act_at, valid, (rows, cols, dist), discard, sums
-        )
+        n = _ring_source(movie, act_at, valid, (rows, cols, dist), discard, sums)
         if n:
             out.n_sources += 1
             out.n_events += n

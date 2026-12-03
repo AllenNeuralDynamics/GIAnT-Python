@@ -77,9 +77,7 @@ pixels; bounds memory)."""
 CORNERS = ((0, 0), (0, 1), (1, 0), (1, 1))
 """Bilinear neighbours ``(a, b)`` in ``interp_frame``'s order."""
 
-NEIGHBOURS = tuple(
-    (dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0)
-)
+NEIGHBOURS = tuple((dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0))
 """Directions from a sample's pixel to the next sample's pixel that two
 corners of one output pixel can have."""
 
@@ -113,17 +111,15 @@ def bilinear_corners(motion_r: float, motion_c: float, margin: int):
     first_c = 1 - margin + float(motion_c)
     fr = first_r - math.floor(first_r)
     fc = first_c - math.floor(first_c)
-    coef = np.array(
-        [
-            float(np.float32(v))
-            for v in (
-                (1 - fc) * (1 - fr),
-                fc * (1 - fr),
-                (1 - fc) * fr,
-                fc * fr,
-            )
-        ]
-    )
+    coef = np.array([
+        float(np.float32(v))
+        for v in (
+            (1 - fc) * (1 - fr),
+            fc * (1 - fr),
+            (1 - fc) * fr,
+            fc * fr,
+        )
+    ])
     return math.floor(first_r) - 1, math.floor(first_c) - 1, coef, (fr, fc)
 
 
@@ -162,9 +158,7 @@ def pair_bin_factor(frac, shares: dict) -> float:
     a = [(1 - f) ** 2 + 1 + f**2 for f in frac]
     total = 0.0
     for (dr, dc), share in shares.items():
-        total += (
-            share * (a[0] if dr == 0 else 1.0) * (a[1] if dc == 0 else 1.0)
-        )
+        total += share * (a[0] if dr == 0 else 1.0) * (a[1] if dc == 0 else 1.0)
     return total / (4 * q[0] * q[1])
 
 
@@ -241,9 +235,7 @@ class FrameGeometry:
         self.reach = max(3 * self.dt, lay.lines_per_cycle)
         spacing = int(np.diff(self.ds).min()) if self.ds.size > 1 else 1
         # no partners beyond the trial (a one-frame trial has none)
-        self.n_lags = min(
-            int((2 * self.reach) // max(1, spacing)), max(0, self.ds.size - 1)
-        )
+        self.n_lags = min(int((2 * self.reach) // max(1, spacing)), max(0, self.ds.size - 1))
         if self.n_lags > MAX_LAGS:
             raise ValueError(
                 f"frames share samples over {self.n_lags} frames; the "
@@ -254,9 +246,7 @@ class FrameGeometry:
         h, w = self.window.shape
         self.out_shape = (h + 2 * self.margin, w + 2 * self.margin)
         self.n_win = int(self.window.rows.numel())
-        self.lookup = torch.full(
-            (h * w,), self.n_win, dtype=torch.long, device=self.device
-        )
+        self.lookup = torch.full((h * w,), self.n_win, dtype=torch.long, device=self.device)
         flat = self.window.rows * w + self.window.cols
         self.lookup[flat] = torch.arange(self.n_win, device=self.device)
         pix = self.former._pix_flat
@@ -272,9 +262,7 @@ class FrameGeometry:
         self._adjacent = {}
         self.slot_dirs = self._slot_directions()
         self.pair_share = self._pair_shares()
-        self.directions = sorted(
-            {tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()}
-        )
+        self.directions = sorted({tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()})
         self.tables = self._precompute()
 
     # ------------------------------------------------------------ raw sums
@@ -303,9 +291,7 @@ class FrameGeometry:
         on_plane = lay.line_fast_z[lay.slot_line - 1] == 1
         s = np.flatnonzero((nxt >= 0) & on_plane)
         n = nxt[s]
-        pr, pc = (lay.slot_pixel - 1) // lay.n_cols, (
-            lay.slot_pixel - 1
-        ) % lay.n_cols
+        pr, pc = (lay.slot_pixel - 1) // lay.n_cols, (lay.slot_pixel - 1) % lay.n_cols
         d = np.stack([pr[n] - pr[s], pc[n] - pc[s]], 1)
         near = (np.abs(d) <= 1).all(1) & (d != 0).any(1)
         return s[near], d[near]
@@ -322,9 +308,7 @@ class FrameGeometry:
         if n == 0 or dirs.size == 0:
             return {}
         keys, counts = np.unique(dirs, axis=0, return_counts=True)
-        return {
-            (int(r), int(c)): float(k) / n for (r, c), k in zip(keys, counts)
-        }
+        return {(int(r), int(c)): float(k) / n for (r, c), k in zip(keys, counts)}
 
     def adjacency(self, dr: int, dc: int, delta) -> torch.Tensor:
         """``(P, n_win + 1)`` float32: slots on line ``l`` of the window pixel.
@@ -336,9 +320,7 @@ class FrameGeometry:
         if key not in self._adjacent:
             lay = self.former.layout
             p = lay.lines_per_cycle
-            m = torch.zeros(
-                (p, self.n_win + 1), dtype=torch.float32, device=self.device
-            )
+            m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
             slots, dirs = self.slot_dirs
             sel = slots[(dirs == np.asarray(delta)).all(1)]
             keep, dest = self._destinations(dr, dc)
@@ -367,9 +349,7 @@ class FrameGeometry:
         key = (int(dr), int(dc))
         if key not in self._incidence:
             p = self.former.layout.lines_per_cycle
-            m = torch.zeros(
-                (p, self.n_win + 1), dtype=torch.float32, device=self.device
-            )
+            m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
             keep, dest = self._destinations(*key)
             lines = self.pixel_lines[keep]
             for j in range(lines.shape[1]):
@@ -386,13 +366,9 @@ class FrameGeometry:
         """``[((dr, dc), mask)]``: samples of each displacement."""
         if self.refs is None:
             return [((0, 0), ok)]
-        dr, dc = line_shifts(
-            self.source.compensation, lines, self.refs[f0:f_ext]
-        )
+        dr, dc = line_shifts(self.source.compensation, lines, self.refs[f0:f_ext])
         pairs = np.unique(np.stack([dr[ok], dc[ok]], 1), axis=0)
-        return [
-            ((int(r), int(c)), ok & (dr == r) & (dc == c)) for r, c in pairs
-        ]
+        return [((int(r), int(c)), ok & (dr == r) & (dc == c)) for r, c in pairs]
 
     def line_tables(self, f0: int, f1: int, f_ext: int) -> list:
         """Kernel sums per line, by displacement group.
@@ -417,9 +393,9 @@ class FrameGeometry:
         out = []
         for key, mask in self._groups(f0, f_ext, lines, ok):
             wg = np.where(mask, w, 0.0)
-            single = np.stack(
-                [mask.sum(2), wg.sum(2), (wg**2).sum(2), (wg**3).sum(2)]
-            ).astype(np.float64)
+            single = np.stack([mask.sum(2), wg.sum(2), (wg**2).sum(2), (wg**3).sum(2)]).astype(
+                np.float64
+            )
             pair = np.zeros((3 * self.n_lags, n_first, w.shape[1]))
             for lag in range(1, self.n_lags + 1):
                 # a shared sample is placed by the earlier frame's group
@@ -447,20 +423,16 @@ class FrameGeometry:
             for key, single, pair in self.line_tables(a, b, e):
                 has = single[0, : b - a].sum(1) > 0
                 frames = a + np.flatnonzero(has)
-                parts.setdefault(key, []).append(
-                    (frames, single[:, : b - a][:, has], pair[:, has])
-                )
+                parts.setdefault(key, []).append((frames, single[:, : b - a][:, has], pair[:, has]))
         out = {}
         for key, chunks in parts.items():
             frames = np.concatenate([c[0] for c in chunks])
             rows = np.full(n, -1, dtype=np.int64)
             rows[frames] = np.arange(frames.size)
             tabs = [
-                torch.from_numpy(
-                    np.concatenate([c[i] for c in chunks], 1).astype(
-                        np.float32
-                    )
-                ).to(self.device)
+                torch.from_numpy(np.concatenate([c[i] for c in chunks], 1).astype(np.float32)).to(
+                    self.device
+                )
                 for i in (1, 2)
             ]
             out[key] = (rows, tabs[0], tabs[1])
@@ -509,9 +481,7 @@ class FrameGeometry:
             sub = t[[2, 3, 0]].reshape(-1, t.shape[-1])
             for delta in self.directions:
                 ma = self.adjacency(key[0], key[1], delta)
-                imgs.append(
-                    (sub @ ma).reshape((3,) + t.shape[1:2] + (m.shape[1],))
-                )
+                imgs.append((sub @ ma).reshape((3,) + t.shape[1:2] + (m.shape[1],)))
         return torch.cat(imgs) if len(imgs) > 1 else imgs[0]
 
     # ----------------------------------------------------- registered sums
@@ -535,15 +505,11 @@ class FrameGeometry:
         frac : ndarray of float64 ``(n, 2)``
         """
         present = np.asarray(present, dtype=bool)
-        first = (1 - self.margin) + np.where(
-            present[:, None], np.asarray(motion, np.float64), 0.0
-        )
+        first = (1 - self.margin) + np.where(present[:, None], np.asarray(motion, np.float64), 0.0)
         whole = np.floor(first)
         frac = first - whole
         fr, fc = frac[:, 0], frac[:, 1]
-        coef = np.stack(
-            [(1 - fc) * (1 - fr), fc * (1 - fr), (1 - fc) * fr, fc * fr], 1
-        )
+        coef = np.stack([(1 - fc) * (1 - fr), fc * (1 - fr), (1 - fc) * fr, fc * fr], 1)
         coef = coef.astype(np.float32).astype(np.float64)
         off = (whole - 1).astype(np.int64)
         coef[~present] = 0.0
@@ -616,9 +582,7 @@ class FrameGeometry:
         for k in range(4):
             pairs, rows = self._corner_rows(k)
             sub = single.index_select(0, rows)
-            g = torch.gather(
-                sub, 2, cidx[:, k][None].expand(len(rows), -1, -1)
-            )
+            g = torch.gather(sub, 2, cidx[:, k][None].expand(len(rows), -1, -1))
             ck = c[:, k : k + 1]
             pw = ((ck > 0).float(), ck, ck * ck, ck * ck * ck)
             for j in range(4):
@@ -752,8 +716,6 @@ class FrameGeometry:
         both = ok[a:b][None] & ok[uc] & (u < m)[:, :, None]
         n2a, n3a = n2[a:b][None], n3[a:b][None]
         n2u, n3u = n2[uc], n3[uc]
-        den = torch.stack(
-            [n2a * n2u, n3a * n3a * n3u, n3a * n3u * n3u], 1
-        ).reshape(acc.shape)
+        den = torch.stack([n2a * n2u, n3a * n3a * n3u, n3a * n3u * n3u], 1).reshape(acc.shape)
         mask = both.repeat_interleave(3, 0)
         return torch.where(mask, acc / den, torch.zeros_like(acc))

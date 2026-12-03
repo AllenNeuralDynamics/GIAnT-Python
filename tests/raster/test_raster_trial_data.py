@@ -137,9 +137,7 @@ def test_medfilt3_and_labeled_pixels(ref) -> None:
     """medfilt2 is NaN wherever its window holds a NaN; zero padding."""
     got = medfilt3(ref["med_in"])
     np.testing.assert_array_equal(got, ref["med_out"])
-    np.testing.assert_array_equal(
-        labeled_pixels(ref["med_in"]), ref["labeled"].astype(bool)
-    )
+    np.testing.assert_array_equal(labeled_pixels(ref["med_in"]), ref["labeled"].astype(bool))
     assert not labeled_pixels(np.full((4, 4), np.nan)).any()
 
 
@@ -171,9 +169,7 @@ def test_upsample_discard_and_block_edges(ref) -> None:
     np.testing.assert_array_equal(upsample_discard(d, want.size), want)
     assert upsample_discard(np.array([True]), 4).all()
     assert not upsample_discard(np.array([False]), 4).any()
-    np.testing.assert_array_equal(
-        block_edges(5633, 600), ref["blocks"].ravel() - 1
-    )
+    np.testing.assert_array_equal(block_edges(5633, 600), ref["blocks"].ravel() - 1)
     np.testing.assert_array_equal(block_edges(10, 600), [0, 10])
 
 
@@ -191,16 +187,10 @@ def test_roi_svd_trace_matches_matlab(ref) -> None:
     u, s, v, bg = nansvd(d, 3, 10, 0.33)
     np.testing.assert_allclose(s, ref["svd_s"].ravel(), rtol=1e-8)
     np.testing.assert_allclose(bg, ref["svd_bg"], rtol=1e-12)
-    np.testing.assert_allclose(
-        (u * s) @ v.T, ref["svd_recon"], rtol=1e-6, atol=1e-8
-    )
-    np.testing.assert_allclose(
-        roi_svd_trace(d, 0.33), ref["svd_trace"].ravel(), rtol=1e-8
-    )
+    np.testing.assert_allclose((u * s) @ v.T, ref["svd_recon"], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(roi_svd_trace(d, 0.33), ref["svd_trace"].ravel(), rtol=1e-8)
     # a one-pixel ROI has one component; the others are padded
-    np.testing.assert_allclose(
-        roi_svd_trace(d[4:5], 0.33), ref["svd1_trace"].ravel(), rtol=1e-8
-    )
+    np.testing.assert_allclose(roi_svd_trace(d[4:5], 0.33), ref["svd1_trace"].ravel(), rtol=1e-8)
     u1, s1, _, _ = nansvd(d[4:5], 3, 10, 0.33)
     assert np.isnan(u1[:, 1:]).all() and np.all(s1[1:] == 0)
     # nothing usable: every pixel misses too many frames, or no data
@@ -231,9 +221,7 @@ def test_nansvd_selects_until_the_choice_is_stable() -> None:
     assert np.isfinite(s).all() and np.isnan(bg[:, :6]).all()
 
 
-@pytest.mark.parametrize(
-    "dtype, rtol", [(np.float64, 1e-12), (np.float32, 2e-6)]
-)
+@pytest.mark.parametrize("dtype, rtol", [(np.float64, 1e-12), (np.float32, 2e-6)])
 @pytest.mark.parametrize("rows", [2, 512])
 def test_finish_pixels_matches_matlab(ref, dtype, rtol, rows) -> None:
     """Discards, outliers and gap filling as at the end of loadTrial.
@@ -247,9 +235,7 @@ def test_finish_pixels_matches_matlab(ref, dtype, rtol, rows) -> None:
     np.testing.assert_array_equal(discard, ref["fin_discard"].ravel() > 0)
     assert int(ref["fin_passes"].ravel()[0]) == 15
     finish_pixels(y, finv, discard, float(ref["fin_window"].ravel()[0]), rows)
-    np.testing.assert_allclose(
-        y, ref["fin_y"].transpose(1, 0, 2), rtol=rtol, atol=rtol
-    )
+    np.testing.assert_allclose(y, ref["fin_y"].transpose(1, 0, 2), rtol=rtol, atol=rtol)
     np.testing.assert_allclose(finv, ref["fin_finv"], rtol=rtol)
     assert not np.isnan(y).any() and not np.isnan(finv).any()
 
@@ -312,9 +298,7 @@ def raw_reference(layout, samples, times, dt, channels, shift=None):
             sel = np.flatnonzero(layout.slot_line == (ln - 1) % p + 1)
             dr, dc = shift(ln) if shift else (0, 0)
             r, c = pr[sel] + dr, pc[sel] + dc
-            ok = (
-                (r >= 0) & (r < layout.n_rows) & (c >= 0) & (c < layout.n_cols)
-            )
+            ok = (r >= 0) & (r < layout.n_rows) & (c >= 0) & (c < layout.n_cols)
             for k, ch in enumerate(channels):
                 x = samples[ch, sel, (ln - 1) // p].astype(float)
                 use = ok & (x != -32768)
@@ -401,12 +385,8 @@ def test_exclusive_boundary_and_pixel_sums(recording) -> None:
         pixel = PixelFormer(layout, samples, 0, exclusive=True, band=band)
         ((shift, frames, p_num, p_den),) = pixel.pixel_sums(times, dt, [1, 0])
         assert shift == (0, 0) and list(frames) == [0, 1, 2, 3]
-        np.testing.assert_allclose(
-            p_num.numpy(), s_num.numpy().transpose(0, 2, 1), rtol=1e-12
-        )
-        np.testing.assert_allclose(
-            p_den.numpy(), s_den.numpy().transpose(0, 2, 1), rtol=1e-12
-        )
+        np.testing.assert_allclose(p_num.numpy(), s_num.numpy().transpose(0, 2, 1), rtol=1e-12)
+        np.testing.assert_allclose(p_den.numpy(), s_den.numpy().transpose(0, 2, 1), rtol=1e-12)
     assert (samples == -32768).any()  # some sums leave samples out
 
 
@@ -417,9 +397,7 @@ def test_pixel_sums_with_shifts_match_shifted_sums(online_recording) -> None:
     comp = OnlineCompensation(offsets, offsets.median_xy, MAPPING)
     times, dt = np.arange(900, 1500, 97), 8
     args = (times, dt, comp.displacement)
-    want = list(
-        FrameFormer(layout, samples, 0, exclusive=True).shifted_sums(*args)
-    )
+    want = list(FrameFormer(layout, samples, 0, exclusive=True).shifted_sums(*args))
     got = list(
         PixelFormer(layout, samples, 0, exclusive=True).pixel_sums(
             times, dt, None, comp.displacement
@@ -429,12 +407,8 @@ def test_pixel_sums_with_shifts_match_shifted_sums(online_recording) -> None:
     for (s0, f0, n0, d0), (s1, f1, n1, d1) in zip(want, got):
         assert s0 == s1
         np.testing.assert_array_equal(f0, f1)
-        np.testing.assert_allclose(
-            n1.numpy(), n0.numpy().transpose(0, 2, 1), rtol=1e-12
-        )
-        np.testing.assert_allclose(
-            d1.numpy(), d0.numpy().transpose(0, 2, 1), rtol=1e-12
-        )
+        np.testing.assert_allclose(n1.numpy(), n0.numpy().transpose(0, 2, 1), rtol=1e-12)
+        np.testing.assert_allclose(d1.numpy(), d0.numpy().transpose(0, 2, 1), rtol=1e-12)
 
 
 def view_points(layout, step=1):
@@ -470,13 +444,9 @@ def test_frames_at_matches_definition(recording) -> None:
     args = (layout, [0, 1], times, dt, trim_rows, trim_cols)
     for dr, dc in ((0.0, 0.0), (0.37, -0.21)):
         rq, cq = r_d + dr, c_d + dc
-        want = frames_reference(
-            num, den, trim_rows, trim_cols, rq, cq, m_r, m_c
-        )
+        want = frames_reference(num, den, trim_rows, trim_cols, rq, cq, m_r, m_c)
         for whole in (True, False):
-            got = collect(
-                frames_at(*args, rq, cq, m_r, m_c, chunk=7, whole_pixels=whole)
-            )
+            got = collect(frames_at(*args, rq, cq, m_r, m_c, chunk=7, whole_pixels=whole))
             for g, w in zip(got, want):
                 np.testing.assert_array_equal(np.isnan(g), np.isnan(w))
                 np.testing.assert_allclose(g, w, rtol=1e-10, atol=1e-12)
@@ -558,9 +528,7 @@ def test_frames_at_compensated_matches_definition(online_recording) -> None:
     num, den = raw_reference(layout, samples, times, dt, [0, 1], shift)
     rows = np.arange(trim_rows[0] - pad, trim_rows[-1] + pad + 1)
     cols = np.arange(trim_cols[0] - pad, trim_cols[-1] + pad + 1)
-    want = frames_reference(
-        num, den, rows, cols, r_d + pad, c_d + pad, m_r - d_b[0], m_c - d_b[1]
-    )
+    want = frames_reference(num, den, rows, cols, r_d + pad, c_d + pad, m_r - d_b[0], m_c - d_b[1])
     got = collect(
         frames_at(
             layout,
@@ -631,9 +599,7 @@ def test_compensation_helpers(online_recording) -> None:
             "yLead": np.array([2.0, 6.0]),
         },
     )
-    comp, mot_r, mot_c = online_compensation(
-        alignment, layout, (100, 9000), 20
-    )
+    comp, mot_r, mot_c = online_compensation(alignment, layout, (100, 9000), 20)
     np.testing.assert_allclose(mot_r, alignment.motion_r + fy - ref[1])
     np.testing.assert_allclose(mot_c, alignment.motion_c + fx - ref[0])
     np.testing.assert_array_equal(comp.offsets.y_eff[99:9000], y_dmd[99:9000])
@@ -699,9 +665,7 @@ def loader_inputs(layout, truth, shift=(0.0, 0.0), ds_step=20):
         & (cc <= trim_cols[-1] - 1)
     )
     image = np.full(canvas, np.nan)
-    image[inside] = map_coordinates(
-        scene(layout), [rr[inside], cc[inside]], order=1
-    )
+    image[inside] = map_coordinates(scene(layout), [rr[inside], cc[inside]], order=1)
     mean = np.stack([image**2 / 20, image**2 / 40], 2)
     roi_a = np.zeros(canvas, dtype=bool)
     roi_a[10:14, 12:17] = True
@@ -723,9 +687,7 @@ def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
     layout, _, truth = recording
     monkeypatch.setattr(trial_data, "raster_layout", lambda path: layout)
     shift = (0.3, -0.4)
-    alignment, sel, mean, rois, discard, image = loader_inputs(
-        layout, truth, shift
-    )
+    alignment, sel, mean, rois, discard, image = loader_inputs(layout, truth, shift)
     params = TrialLoadParams(block_frames=37, baseline_window_s=0.2)
     first, last = 10.0, layout.total_lines - 30.5
     td = load_trial(
@@ -743,17 +705,13 @@ def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
     n_f = td.frame_lines.size
     assert td.y.shape == (2, sel.sum(), n_f) and td.y.dtype == np.float32
     assert td.finv.shape == (sel.sum(), n_f) and td.photon_scale == 25.0
-    np.testing.assert_array_equal(
-        td.frame_lines, frame_lines(first, last, 8.0)
-    )
+    np.testing.assert_array_equal(td.frame_lines, frame_lines(first, last, 8.0))
     np.testing.assert_array_equal(td.discard, upsample_discard(discard, n_f))
     assert 0 < td.discard.sum() < 20
     # pixels in MATLAB's column-major order of the map
     np.testing.assert_array_equal(td.pixel_rc, np.argwhere(sel.T)[:, ::-1])
     np.testing.assert_allclose(td.trial_rc, td.pixel_rc + np.array(shift))
-    want_r = upsample_motion(
-        alignment.ds_frames, alignment.motion_r, td.frame_lines
-    )
+    want_r = upsample_motion(alignment.ds_frames, alignment.motion_r, td.frame_lines)
     np.testing.assert_allclose(td.motion_r, want_r + shift[0])
     assert np.isfinite(td.y).all() and np.isfinite(td.finv).all()
 
@@ -765,9 +723,7 @@ def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
     assert not filled[~never][:, ~td.discard].any()
     # 1000 times the mean over all samples, those of discarded frames too
     assert np.ptp(td.finv[filled]) == 0
-    np.testing.assert_allclose(
-        td.finv[filled][0], 1000 * td.finv[~filled].mean(), rtol=5e-3
-    )
+    np.testing.assert_allclose(td.finv[filled][0], 1000 * td.finv[~filled].mean(), rtol=5e-3)
 
     keep = ~td.discard
     got = td.y[:, ~never][:, :, keep].astype(np.float64) * 25.0
@@ -794,18 +750,9 @@ def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
     for k, gain in enumerate((1.0, 0.5)):
         m = mean_v[..., k]
         want_g = gain * view[lab].sum() / m[lab].sum() * np.nansum(m)
-        np.testing.assert_allclose(
-            td.global_f[k, keep].mean(), want_g, rtol=0.05
-        )
-        want_r = (
-            gain
-            * view[: shape[0], : shape[1]][
-                rois[0][: shape[0], : shape[1]]
-            ].sum()
-        )
-        np.testing.assert_allclose(
-            td.roi_f[0, k, keep].mean(), want_r, rtol=0.03
-        )
+        np.testing.assert_allclose(td.global_f[k, keep].mean(), want_g, rtol=0.05)
+        want_r = gain * view[: shape[0], : shape[1]][rois[0][: shape[0], : shape[1]]].sum()
+        np.testing.assert_allclose(td.roi_f[0, k, keep].mean(), want_r, rtol=0.03)
         np.testing.assert_allclose(
             td.roi_fsvd[0, k, keep].mean(), want_r / rois[0].sum(), rtol=0.03
         )
@@ -827,12 +774,8 @@ def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
     )
     np.testing.assert_allclose(td.y, one.y, rtol=2e-6, atol=1e-6)
     np.testing.assert_allclose(td.finv, one.finv, rtol=2e-6)
-    np.testing.assert_allclose(
-        td.global_f, one.global_f, rtol=1e-9, equal_nan=True
-    )
-    np.testing.assert_allclose(
-        td.roi_fsvd, one.roi_fsvd, rtol=1e-7, equal_nan=True
-    )
+    np.testing.assert_allclose(td.global_f, one.global_f, rtol=1e-9, equal_nan=True)
+    np.testing.assert_allclose(td.roi_fsvd, one.roi_fsvd, rtol=1e-7, equal_nan=True)
 
 
 def test_load_trial_with_a_general_warp(recording, monkeypatch) -> None:
@@ -883,9 +826,7 @@ def test_load_trial_with_a_general_warp(recording, monkeypatch) -> None:
     assert err < 0.5 * np.abs(got[used] - ignored[used]).mean()
 
 
-def test_load_trial_reads_selected_pixels_beyond_the_frame(
-    recording, monkeypatch
-) -> None:
+def test_load_trial_reads_selected_pixels_beyond_the_frame(recording, monkeypatch) -> None:
     """The consensus frame may be larger than a trial's registered frame.
 
     A selected pixel beyond the frame is read where the warp puts it: with a
@@ -895,9 +836,7 @@ def test_load_trial_reads_selected_pixels_beyond_the_frame(
     layout, _, truth = recording
     monkeypatch.setattr(trial_data, "raster_layout", lambda path: layout)
     shift = (-9.3, 0.2)
-    alignment, sel, mean, rois, discard, image = loader_inputs(
-        layout, truth, shift
-    )
+    alignment, sel, mean, rois, discard, image = loader_inputs(layout, truth, shift)
     beyond = (alignment.view_shape[0] + 1, 5)
     assert sel[beyond] and np.isfinite(image[beyond])
     args = (layout.files[0], 10.0, 3000.0, alignment, sel)
@@ -907,9 +846,7 @@ def test_load_trial_reads_selected_pixels_beyond_the_frame(
     np.testing.assert_allclose(td.trial_rc[k], np.add(beyond, shift))
     keep = ~td.discard
     assert (td.finv[k, keep] < 100 * np.median(td.finv[k])).all()
-    np.testing.assert_allclose(
-        td.y[0, k, keep].mean() * 25.0, image[beyond], rtol=0.1
-    )
+    np.testing.assert_allclose(td.y[0, k, keep].mean() * 25.0, image[beyond], rtol=0.1)
 
     def as_function(r, c):
         """Apply the shift as a general coordinate map."""
@@ -920,9 +857,7 @@ def test_load_trial_reads_selected_pixels_beyond_the_frame(
     np.testing.assert_allclose(general.finv, td.finv, rtol=1e-8)
 
 
-def test_recording_layout_is_read_once_per_file(
-    recording, monkeypatch, tmp_path
-) -> None:
+def test_recording_layout_is_read_once_per_file(recording, monkeypatch, tmp_path) -> None:
     """Trials of one recording file read its layout once, also when loaded at the same time.
 
     The trials are a continuous recording's line ranges. A changed file,
@@ -997,9 +932,7 @@ def test_recording_layout_is_read_once_per_file(
         np.testing.assert_array_equal(got.finv, ref.finv)
 
 
-def test_recording_layout_follows_segments_and_metadata(
-    recording, monkeypatch, tmp_path
-) -> None:
+def test_recording_layout_follows_segments_and_metadata(recording, monkeypatch, tmp_path) -> None:
     """A CYCLE-split recording's layout is read again when its segments change.
 
     That is, when a segment is added or removed or its metadata changes. The
@@ -1010,9 +943,7 @@ def test_recording_layout_follows_segments_and_metadata(
 
     layout = recording[0]
     calls = []
-    monkeypatch.setattr(
-        trial_data, "raster_layout", lambda path: calls.append(path) or layout
-    )
+    monkeypatch.setattr(trial_data, "raster_layout", lambda path: calls.append(path) or layout)
     folder = tmp_path / "split"
     folder.mkdir()
     first = folder / "rec_DMD1-TRIAL000001-CYCLE-000000.dat"
@@ -1096,17 +1027,13 @@ def test_load_trial_rejects_bad_inputs(recording, monkeypatch) -> None:
     alignment, sel, mean, rois, discard, _ = loader_inputs(layout, truth)
     args = (layout.files[0], 10.0, 3000.0, alignment, sel, RigidShift())
     with pytest.raises(ValueError, match="activity_channel"):
-        load_trial(
-            *args, discard, mean, rois, TrialLoadParams(activity_channel=3)
-        )
+        load_trial(*args, discard, mean, rois, TrialLoadParams(activity_channel=3))
     with pytest.raises(ValueError, match="2 channels"):
         load_trial(*args, discard, mean[..., :1], rois)
     for bad in (2.9, 1.0, True, "1"):  # not cut to a channel below
         with pytest.raises(ValueError, match="must be an integer"):
             TrialLoadParams(activity_channel=bad).ordered_channels(2)
-    assert TrialLoadParams(activity_channel=np.int64(2)).ordered_channels(
-        2
-    ) == [1, 0]
+    assert TrialLoadParams(activity_channel=np.int64(2)).ordered_channels(2) == [1, 0]
 
 
 def test_load_trial_second_activity_channel(recording, monkeypatch) -> None:
@@ -1128,9 +1055,7 @@ def test_load_trial_second_activity_channel(recording, monkeypatch) -> None:
         dtype=np.float64,
     )
     keep = ~one.discard
-    np.testing.assert_allclose(
-        two.global_f[:, keep], one.global_f[:, keep], rtol=0.02
-    )
+    np.testing.assert_allclose(two.global_f[:, keep], one.global_f[:, keep], rtol=0.02)
     # (the channels' invalid samples differ, and with them the shares of
     # the neighbours: equal on average, not sample by sample)
     np.testing.assert_allclose(
@@ -1157,13 +1082,9 @@ def test_load_trial_after_compensated_registration(
     monkeypatch.setattr(trial_data, "raster_layout", lambda path: layout)
     spread, loaded = {}, {}
     for comp in (False, True):
-        params = multiroi.MultiRoiRegistrationParams(
-            maxshift=6, compensate_online=comp
-        )
+        params = multiroi.MultiRoiRegistrationParams(maxshift=6, compensate_online=comp)
         adata = tmp_path / f"{comp}_ALIGNMENTDATA.h5"
-        multiroi.register_trial(
-            layout.files[0], 1, 6000, tmp_path / f"{comp}.tif", adata, params
-        )
+        multiroi.register_trial(layout.files[0], 1, 6000, tmp_path / f"{comp}.tif", adata, params)
         alignment = read_alignment(adata)
         assert (alignment.compensation is not None) == comp
         assert alignment.view_shape == (20 + 12, 30 + 12)
@@ -1172,9 +1093,7 @@ def test_load_trial_after_compensated_registration(
         mean = np.ones(alignment.view_shape + (2,))
         discard = np.zeros(alignment.ds_frames.size, dtype=bool)
         args = (layout.files[0], 1, 6000, alignment, sel, RigidShift())
-        td = load_trial(
-            *args, discard, mean, (), TrialLoadParams(block_frames=60)
-        )
+        td = load_trial(*args, discard, mean, (), TrialLoadParams(block_frames=60))
         y = td.y[0].astype(np.float64)
         spread[comp] = np.median(y.std(1)) / y.mean(1).std()
         loaded[comp] = (td, args, discard, mean)
@@ -1186,9 +1105,7 @@ def test_load_trial_after_compensated_registration(
     assert spread[True] < 0.8 * spread[False]
     assert spread[True] < 0.06
     td, args, discard, mean = loaded[True]
-    other = load_trial(
-        *args, discard, mean, (), TrialLoadParams(block_frames=100000)
-    )
+    other = load_trial(*args, discard, mean, (), TrialLoadParams(block_frames=100000))
     np.testing.assert_allclose(td.y, other.y, rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(td.finv, other.finv, rtol=1e-5)
 

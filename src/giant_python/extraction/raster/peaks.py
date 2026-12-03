@@ -39,9 +39,7 @@ from scipy.special import erf
 
 _AMP_SCALE = 1.0 / 0.75
 _SIGMA0 = 0.35  # starting width of every fitted peak
-_MAD_SCALE = (
-    0.6741891400433162  # MATLAB's getActImPeaks divides mad(x, 1) by this
-)
+_MAD_SCALE = 0.6741891400433162  # MATLAB's getActImPeaks divides mad(x, 1) by this
 _MAX_FUN_EVALS = 5000
 _SQRT_PI_2 = np.sqrt(np.pi / 2)
 _SQRT2 = np.sqrt(2.0)
@@ -85,9 +83,7 @@ def _edges(u: np.ndarray) -> np.ndarray:
     selection are wider, as in MATLAB).
     """
     d = float(np.median(np.diff(u))) if u.size > 1 else 1.0
-    return np.concatenate(
-        [[u[0] - d / 2], (u[:-1] + u[1:]) / 2, [u[-1] + d / 2]]
-    )
+    return np.concatenate([[u[0] - d / 2], (u[:-1] + u[1:]) / 2, [u[-1] + d / 2]])
 
 
 class _IntegratedGaussians:
@@ -141,9 +137,7 @@ class _IntegratedGaussians:
     def jacobian(self, theta: np.ndarray) -> np.ndarray:
         """Jacobian (pixels x parameters), parameters column-major."""
         a, (vy, dmy, dsy), (vx, dmx, dsx) = self.parts(theta)
-        return np.hstack(
-            [vy * vx, a * dmy * vx, a * vy * dmx, a * (dsy * vx + vy * dsx)]
-        )
+        return np.hstack([vy * vx, a * dmy * vx, a * vy * dmx, a * (dsy * vx + vy * dsx)])
 
 
 def _eval_budget(n_par: int) -> int:
@@ -179,31 +173,25 @@ def _fit(theta0, y, x, data, lb, ub):
         # LAPACK's SVD now and then fails to converge on a fit that succeeds
         # when rerun (once in a run of 24 simulated trials under full load);
         # the lsmr trust-region solver needs no SVD
-        res = least_squares(
-            lambda t: model.value(t) - data, x0, tr_solver="lsmr", **kw
-        )
+        res = least_squares(lambda t: model.value(t) - data, x0, tr_solver="lsmr", **kw)
     return res.x.reshape(theta0.shape, order="F")
 
 
 def _bounds(locs: np.ndarray, shape) -> tuple[np.ndarray, np.ndarray]:
     """GetActImPeaks' bounds: positions within 1.5 px of the start."""
     n = locs.shape[0]
-    ub = np.column_stack(
-        [
-            np.full(n, np.inf),
-            np.minimum(shape[0] + 0.5, locs[:, 0] + 1.5),
-            np.minimum(shape[1] + 0.5, locs[:, 1] + 1.5),
-            np.full(n, 5.0),
-        ]
-    )
-    lb = np.column_stack(
-        [
-            np.zeros(n),
-            np.maximum(0.5, locs[:, 0] - 1.5),
-            np.maximum(0.5, locs[:, 1] - 1.5),
-            np.zeros(n),
-        ]
-    )
+    ub = np.column_stack([
+        np.full(n, np.inf),
+        np.minimum(shape[0] + 0.5, locs[:, 0] + 1.5),
+        np.minimum(shape[1] + 0.5, locs[:, 1] + 1.5),
+        np.full(n, 5.0),
+    ])
+    lb = np.column_stack([
+        np.zeros(n),
+        np.maximum(0.5, locs[:, 0] - 1.5),
+        np.maximum(0.5, locs[:, 1] - 1.5),
+        np.zeros(n),
+    ])
     return lb, ub
 
 
@@ -296,19 +284,12 @@ def get_act_im_peaks(  # noqa: C901
     if fit not in SEED_FITS:
         raise ValueError(f"fit must be one of {SEED_FITS}, not {fit!r}")
     if amplitude_rule not in AMPLITUDE_RULES:
-        raise ValueError(
-            f"amplitude_rule must be one of {AMPLITUDE_RULES}, "
-            f"not {amplitude_rule!r}"
-        )
+        raise ValueError(f"amplitude_rule must be one of {AMPLITUDE_RULES}, not {amplitude_rule!r}")
     if not merge_px >= 0:
         raise ValueError("merge_px must be nonnegative")
     act = np.asarray(act_im, dtype=float)
     shape = act.shape
-    excl = (
-        np.zeros(shape, bool)
-        if exclusion_mask is None
-        else np.asarray(exclusion_mask, bool)
-    )
+    excl = np.zeros(shape, bool) if exclusion_mask is None else np.asarray(exclusion_mask, bool)
     min_peak_distance = max(1, int(min_peak_distance))
     buffer_se = np.ones((2 * min_peak_distance - 1,) * 2, bool)
     finite = ~np.isnan(act)
@@ -319,16 +300,12 @@ def get_act_im_peaks(  # noqa: C901
     else:
         mu_bg, sigma_bg = (float(v) for v in background)
         if not (np.isfinite(mu_bg) and sigma_bg > 0):
-            raise ValueError(
-                "background must be a finite centre and scale > 0"
-            )
+            raise ValueError("background must be a finite centre and scale > 0")
     peak_thresh = mu_bg + peak_th * sigma_bg
 
     explored = act * ~excl
     with np.errstate(invalid="ignore"):
-        p_tmp = (ordfilt3x3(explored, 8) > peak_thresh) & (
-            explored == ordfilt3x3(explored, 9)
-        )
+        p_tmp = (ordfilt3x3(explored, 8) > peak_thresh) & (explored == ordfilt3x3(explored, 9))
     if not p_tmp.any():
         return np.zeros((0, 4))
     if fit == "local":
@@ -356,8 +333,8 @@ def get_act_im_peaks(  # noqa: C901
 
     def fit_image(theta_now, ys, xs, fit_im):
         """Write the model of all peaks at the given pixels into fit_im."""
-        fit_im[(ys - 1).astype(int), (xs - 1).astype(int)] = (
-            _IntegratedGaussians(ys, xs).value(theta_now.ravel(order="F"))
+        fit_im[(ys - 1).astype(int), (xs - 1).astype(int)] = _IntegratedGaussians(ys, xs).value(
+            theta_now.ravel(order="F")
         )
         return fit_im
 
@@ -375,20 +352,16 @@ def get_act_im_peaks(  # noqa: C901
     fit_support = fit_im > 1e-3
     reject = np.zeros(shape, bool)
     with np.errstate(invalid="ignore"):
-        p_tmp = _explore(
-            res_im, buffer_mask, excl, reject, fit_support, sel, peak_th
-        )
+        p_tmp = _explore(res_im, buffer_mask, excl, reject, fit_support, sel, peak_th)
 
     struct8 = np.ones((3, 3), bool)
     while p_tmp.any():
         c_new, r_new = np.nonzero(p_tmp.T)
         r_new, c_new = int(r_new[0]), int(c_new[0])
-        theta = np.vstack(
-            [
-                theta,
-                [act[r_new, c_new] * _AMP_SCALE, r_new + 1, c_new + 1, 0.35],
-            ]
-        )
+        theta = np.vstack([
+            theta,
+            [act[r_new, c_new] * _AMP_SCALE, r_new + 1, c_new + 1, 0.35],
+        ])
         locs = np.vstack([locs, [r_new + 1, c_new + 1]])
         new_idx = theta.shape[0] - 1
 
@@ -409,8 +382,7 @@ def get_act_im_peaks(  # noqa: C901
 
         my_new, mx_new = theta[new_idx, 1], theta[new_idx, 2]
         if (
-            abs(my_new - _round(my_new)) < 1e-3
-            and abs(mx_new - _round(mx_new)) < 1e-3
+            abs(my_new - _round(my_new)) < 1e-3 and abs(mx_new - _round(mx_new)) < 1e-3
         ) or _next_to_another(theta, new_idx, merge_px):
             # the new peak did not move (or ends next to another peak):
             # refit the others without it, reject
@@ -430,9 +402,7 @@ def get_act_im_peaks(  # noqa: C901
         sel = ndimage.binary_dilation(p_im, np.ones((9, 9), bool)) & finite
         fit_support = fit_im > 1e-3
         with np.errstate(invalid="ignore"):
-            p_tmp = _explore(
-                res_im, buffer_mask, excl, reject, fit_support, sel, peak_th
-            )
+            p_tmp = _explore(res_im, buffer_mask, excl, reject, fit_support, sel, peak_th)
 
     return _finish(
         theta,
@@ -475,9 +445,7 @@ def _pixel_bounds(finite: np.ndarray):
     return out
 
 
-def _finish(
-    theta, peak_thresh, excl, masked, rule="matlab", mu_bg=0.0, bounds=None
-):
+def _finish(theta, peak_thresh, excl, masked, rule="matlab", mu_bg=0.0, bounds=None):
     """Drop peaks too small for the threshold and (if ``masked``) masked peaks.
 
     Masked peaks are those whose centre ended in the exclusion mask; 0-based
@@ -493,9 +461,7 @@ def _finish(
     if rule == "pixel":
         iy, ix = _rounded_index(theta, excl.shape)
         if bounds is None:
-            (ylo, yhi), (xlo, xhi) = (
-                (np.arange(n) + 0.5, np.arange(n) + 1.5) for n in excl.shape
-            )
+            (ylo, yhi), (xlo, xhi) = ((np.arange(n) + 0.5, np.arange(n) + 1.5) for n in excl.shape)
         else:
             (ylo, yhi), (xlo, xhi) = bounds
         own = theta[:, 0] * (
@@ -504,9 +470,7 @@ def _finish(
         )
         theta = theta[~(own + mu_bg < peak_thresh)]
     else:
-        adj_thresh = peak_thresh / (
-            np.pi / 2 * s**2 * erf(1.0 / (_SQRT2 * s)) ** 2
-        )
+        adj_thresh = peak_thresh / (np.pi / 2 * s**2 * erf(1.0 / (_SQRT2 * s)) ** 2)
         theta = theta[~(theta[:, 0] < adj_thresh)]
     if masked and theta.shape[0]:
         # a fit may move a centre up to 1.5 px into the mask (not in MATLAB)
@@ -620,27 +584,23 @@ class _WindowedGaussians:
 
 def _to_offsets(theta, starts):
     """``N x 4`` [A, mu_y, mu_x, sigma] (1-based) as the local fit's x."""
-    return np.concatenate(
-        [
-            theta[:, 0],
-            theta[:, 1] - (starts[:, 0] + 1),
-            theta[:, 2] - (starts[:, 1] + 1),
-            theta[:, 3],
-        ]
-    )
+    return np.concatenate([
+        theta[:, 0],
+        theta[:, 1] - (starts[:, 0] + 1),
+        theta[:, 2] - (starts[:, 1] + 1),
+        theta[:, 3],
+    ])
 
 
 def _from_offsets(x, starts):
     """Convert the local fit's x to ``N x 4`` [A, mu_y, mu_x, sigma] (1-based)."""
     n = starts.shape[0]
-    return np.column_stack(
-        [
-            x[:n],
-            x[n : 2 * n] + starts[:, 0] + 1,
-            x[2 * n : 3 * n] + starts[:, 1] + 1,
-            x[3 * n :],
-        ]
-    )
+    return np.column_stack([
+        x[:n],
+        x[n : 2 * n] + starts[:, 0] + 1,
+        x[2 * n : 3 * n] + starts[:, 1] + 1,
+        x[3 * n :],
+    ])
 
 
 def _offset_bounds(starts, shape):
@@ -650,22 +610,18 @@ def _offset_bounds(starts, shape):
     """
     n = starts.shape[0]
     y0, x0 = starts[:, 0] + 1.0, starts[:, 1] + 1.0
-    lb = np.concatenate(
-        [
-            np.zeros(n),
-            np.maximum(0.5 - y0, -1.5),
-            np.maximum(0.5 - x0, -1.5),
-            np.zeros(n),
-        ]
-    )
-    ub = np.concatenate(
-        [
-            np.full(n, np.inf),
-            np.minimum(shape[0] + 0.5 - y0, 1.5),
-            np.minimum(shape[1] + 0.5 - x0, 1.5),
-            np.full(n, 5.0),
-        ]
-    )
+    lb = np.concatenate([
+        np.zeros(n),
+        np.maximum(0.5 - y0, -1.5),
+        np.maximum(0.5 - x0, -1.5),
+        np.zeros(n),
+    ])
+    ub = np.concatenate([
+        np.full(n, np.inf),
+        np.minimum(shape[0] + 0.5 - y0, 1.5),
+        np.minimum(shape[1] + 0.5 - x0, 1.5),
+        np.full(n, 5.0),
+    ])
     return lb, ub
 
 
@@ -708,9 +664,7 @@ class _LocalFit:
 
     def solve(self, theta, starts, rows, fixed=None):
         """Fit peaks to the data at ``rows`` (minus ``fixed``)."""
-        model = _WindowedGaussians(
-            self.idx_im, self.edges, starts, _LOCAL_WINDOW, rows
-        )
+        model = _WindowedGaussians(self.idx_im, self.edges, starts, _LOCAL_WINDOW, rows)
         target = self.data[rows]
         if fixed is not None:
             target = target - fixed
@@ -755,9 +709,7 @@ class _LocalFit:
         )
         if not near.any():
             return np.zeros(rows.size)
-        model = _WindowedGaussians(
-            self.idx_im, self.edges, starts[near], w, rows
-        )
+        model = _WindowedGaussians(self.idx_im, self.edges, starts[near], w, rows)
         return model.value(_to_offsets(theta[near], starts[near]))
 
     def explore(self, fit_im, pix, cover, reject):
@@ -787,25 +739,19 @@ class _LocalFit:
         """Fit the candidates, then add residual peaks; ``N x 4`` theta."""
         c, r = np.nonzero(cand.T)
         starts = np.column_stack([r, c]).astype(int)
-        theta = np.column_stack(
-            [
-                self.act[r, c] * _AMP_SCALE,
-                starts + 1.0,
-                np.full(len(starts), _SIGMA0),
-            ]
-        )
+        theta = np.column_stack([
+            self.act[r, c] * _AMP_SCALE,
+            starts + 1.0,
+            np.full(len(starts), _SIGMA0),
+        ])
         sel0 = ndimage.binary_dilation(cand, np.ones((9, 9), bool))
         rows = self.rows_of(sel0 & self.finite)
         theta = self.solve(theta, starts, rows)
         # the model everywhere the peaks' windows reach
         side = 2 * _LOCAL_WINDOW + 1
-        reach = self.rows_of(
-            ndimage.binary_dilation(cand, np.ones((side, side), bool))
-        )
+        reach = self.rows_of(ndimage.binary_dilation(cand, np.ones((side, side), bool)))
         fit_im = np.zeros(self.shape)
-        fit_im[self.ry[reach], self.rx[reach]] = self.model_at(
-            theta, starts, reach
-        )
+        fit_im[self.ry[reach], self.rx[reach]] = self.model_at(theta, starts, reach)
         pix = np.column_stack(_rounded_index(theta, self.shape))
         # how many peaks' 9 x 9 squares cover each pixel (padded by 4)
         cover = np.zeros((self.shape[0] + 8, self.shape[1] + 8), np.int32)
@@ -840,12 +786,10 @@ class _LocalFit:
         dist = np.hypot(theta[:, 1] - (r_n + 1), theta[:, 2] - (c_n + 1))
         free = in_comp & (dist <= _LOCAL_REFIT_RADIUS)
         f_starts = np.vstack([starts[free], [[r_n, c_n]]])
-        f_theta = np.vstack(
-            [
-                theta[free],
-                [[self.act[r_n, c_n] * _AMP_SCALE, r_n + 1, c_n + 1, _SIGMA0]],
-            ]
-        )
+        f_theta = np.vstack([
+            theta[free],
+            [[self.act[r_n, c_n] * _AMP_SCALE, r_n + 1, c_n + 1, _SIGMA0]],
+        ])
         region = np.zeros(self.shape, bool)
         w = _LOCAL_WINDOW
         for r, c in f_starts:
@@ -875,7 +819,5 @@ class _LocalFit:
         # refresh the model wherever the refitted peaks' windows reach,
         # beyond their region too
         reach = self.rows_of(region)
-        fit_im[self.ry[reach], self.rx[reach]] = self.model_at(
-            theta, starts, reach
-        )
+        fit_im[self.ry[reach], self.rx[reach]] = self.model_at(theta, starts, reach)
         return theta, starts, changed, old

@@ -63,9 +63,7 @@ def _normalised(m: dict) -> dict:
     return out
 
 
-def _resample(
-    img: np.ndarray, warp, trial: int, shape, coords=None
-) -> np.ndarray:
+def _resample(img: np.ndarray, warp, trial: int, shape, coords=None) -> np.ndarray:
     """Resample a trial's ``(channels, rows, cols)`` map in the consensus frame.
 
     The map is placed at the top left of the ``shape`` canvas first (NaN
@@ -79,9 +77,7 @@ def _resample(
     canvas = np.full((img.shape[0],) + tuple(shape), np.nan)
     canvas[:, : img.shape[1], : img.shape[2]] = img
     return np.moveaxis(
-        warp_trial_image(
-            np.moveaxis(canvas, 0, -1), warp, trial, coords=coords
-        ),
+        warp_trial_image(np.moveaxis(canvas, 0, -1), warp, trial, coords=coords),
         -1,
         0,
     )
@@ -122,15 +118,10 @@ def combine_trials(stats: list, warp=None, shifts=None) -> dict:
 
     if warp is None:
         warp = TrialWarp.from_shifts(shifts)
-    used = [
-        t for t, st in enumerate(stats) if st is not None and warp.aligned[t]
-    ]
+    used = [t for t, st in enumerate(stats) if st is not None and warp.aligned[t]]
     shape = (0, 0)
     if used:
-        shape = tuple(
-            max(stats[t]["maps"]["mean"].shape[d] for t in used)
-            for d in (1, 2)
-        )
+        shape = tuple(max(stats[t]["maps"]["mean"].shape[d] for t in used) for d in (1, 2))
         if len({stats[t]["maps"]["mean"].shape[0] for t in used}) > 1:
             raise ValueError("the trials' statistics differ in channels")
     sums, wsum, out = {}, {}, {}
@@ -157,9 +148,7 @@ def combine_trials(stats: list, warp=None, shifts=None) -> dict:
         out["n_trials"] = out.get("n_trials", 0) + full
     with np.errstate(invalid="ignore", divide="ignore"):
         for name in sums:
-            out[name] = np.where(
-                wsum[name] > 0, sums[name] / wsum[name], np.nan
-            )
+            out[name] = np.where(wsum[name] > 0, sums[name] / wsum[name], np.nan)
     if sums:
         out.update(_normalised(out))
     return out

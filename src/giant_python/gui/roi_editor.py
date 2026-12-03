@@ -25,8 +25,7 @@ def _ask_roi_label(
         root.attributes("-topmost", True)
         text = simpledialog.askstring(
             "ROI label",
-            f"Label for ROI {roi_num} "
-            f"(Path {path_num}, fast-Z plane {plane_num}):",
+            f"Label for ROI {roi_num} (Path {path_num}, fast-Z plane {plane_num}):",
             parent=root,
         )
         root.destroy()
@@ -52,14 +51,10 @@ def run_user_roi_selection(user_roi_geo: dict, n_dmds: int) -> dict:
         geo = user_roi_geo[key]
         roi_masks, roi_records = _select_rois_for_dmd(cv2, dmd_ix, geo)
         out["user_roi_masks"][key] = roi_masks
-        out["user_roi_superpixels"][key] = (
-            user_roi_superpixel_lists_from_masks(
-                roi_masks, geo["sp_fastz"], geo["sp_rows"], geo["sp_cols"]
-            )
+        out["user_roi_superpixels"][key] = user_roi_superpixel_lists_from_masks(
+            roi_masks, geo["sp_fastz"], geo["sp_rows"], geo["sp_cols"]
         )
-        out["user_roi_labels"][key] = [
-            record["label"] for record in roi_records
-        ]
+        out["user_roi_labels"][key] = [record["label"] for record in roi_records]
         out["roi_records"][key] = roi_records
     return out
 
@@ -102,11 +97,7 @@ def _select_rois_for_dmd(cv2, dmd_ix: int, g: dict):
     curr_fz = 0
     while True:
         if has_z_trackbar:
-            curr_fz = int(
-                np.clip(
-                    cv2.getTrackbarPos("z", window_name), 0, num_fast_z - 1
-                )
-            )
+            curr_fz = int(np.clip(cv2.getTrackbarPos("z", window_name), 0, num_fast_z - 1))
         refz = int(np.clip(z_map[curr_fz], 0, max(0, num_ref_z - 1)))
         im8 = _normalize_plane(ref[best_ch, refz])
         disp = _compose_display(cv2, im8, sp_mask[curr_fz], roi_union[curr_fz])
@@ -167,12 +158,8 @@ def _edit_rois(
 ) -> None:
     """Append selected rectangles as polygon records and overlapping masks."""
     edit_name = f"Edit ROIs z={curr_fz + 1}"
-    edit_disp = _compose_display(
-        cv2, im8, sp_plane, np.zeros(yx_shape, dtype=bool)
-    )
-    rois = cv2.selectROIs(
-        edit_name, edit_disp, showCrosshair=True, fromCenter=False
-    )
+    edit_disp = _compose_display(cv2, im8, sp_plane, np.zeros(yx_shape, dtype=bool))
+    rois = cv2.selectROIs(edit_name, edit_disp, showCrosshair=True, fromCenter=False)
     cv2.resizeWindow(edit_name, 800, 500)
     if rois is not None and len(rois) > 0:
         for x, y, w, h in rois:
@@ -187,8 +174,6 @@ def _edit_rois(
                 [[y, x], [y, x + w], [y + h, x + w], [y + h, x]],
                 dtype=np.float64,
             )
-            roi_records.append(
-                {"type": "polygon", "label": label, "position": position}
-            )
+            roi_records.append({"type": "polygon", "label": label, "position": position})
         print(f"Added {len(rois)} ROI(s) at fast-Z {curr_fz + 1}")
     cv2.destroyWindow(edit_name)

@@ -70,9 +70,7 @@ def new_accumulator(source, ds, margin: int, n_channels: int):
 
     lay = source.former.layout
     samples = source.former._samples
-    gains = measure_gain_curves(
-        samples, next_slots(lay.slot_line, lay.slot_pos)
-    )
+    gains = measure_gain_curves(samples, next_slots(lay.slot_line, lay.slot_pos))
     differ = validity_mismatch(samples)
     for ch, n in enumerate(differ):
         if n:

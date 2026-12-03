@@ -187,9 +187,7 @@ def build_a_patches(
         ],
         dim=1,
     )
-    a_patches[sel_pix_idxs, :] = sel_pix_patch_profile(
-        patch_params, pixel_coords_tensor
-    )
+    a_patches[sel_pix_idxs, :] = sel_pix_patch_profile(patch_params, pixel_coords_tensor)
     return a_patches
 
 
@@ -218,8 +216,7 @@ def build_x_support_mots(
         One ``(n_superpixels, N)`` support mask per motion bin.
     """
     return [
-        torch.sparse.mm(h_mots[i], a_patches[sel_pix_idxs, :].float()) > 0
-        for i in range(n_motions)
+        torch.sparse.mm(h_mots[i], a_patches[sel_pix_idxs, :].float()) > 0 for i in range(n_motions)
     ]
 
 
@@ -255,9 +252,7 @@ def project_spatial_profiles(
     """
     n_sources = source_params.shape[0]
     a = torch.zeros((n_pixels, n_sources), dtype=torch.float32)
-    a[sel_pix_idxs, :] = sel_pix_gaussian_profile(
-        source_params, pixel_coords_tensor
-    )
+    a[sel_pix_idxs, :] = sel_pix_gaussian_profile(source_params, pixel_coords_tensor)
     a[~a_patches] = 0
     mass = torch.sum(a, dim=0, keepdim=True)
     mass[mass <= 0] = 1
@@ -270,9 +265,7 @@ def _motion_frames(mot_inds_yx: np.ndarray, i: int) -> np.ndarray:
     return np.flatnonzero(mot_inds_yx == i)
 
 
-def solve_phi_motion(
-    x: torch.Tensor, data_motion: torch.Tensor
-) -> torch.Tensor:
+def solve_phi_motion(x: torch.Tensor, data_motion: torch.Tensor) -> torch.Tensor:
     """Least-squares temporal weights for one motion's superpixel profiles.
 
     Uses column-pivoted QR, ``X[:, piv] = Q R``, to return a basic solution
@@ -311,9 +304,7 @@ def solve_phi_motion(
     rank = int(np.count_nonzero(np.cumprod(diagonal > tolerance)))
     if rank and np.any(valid_frames):
         # Avoid copying the observation matrix in the usual all-finite case.
-        finite_data = (
-            data_array if np.all(valid_frames) else data_array[:, valid_frames]
-        )
+        finite_data = data_array if np.all(valid_frames) else data_array[:, valid_frames]
         phi[np.ix_(piv[:rank], valid_frames)] = solve_triangular(
             r[:rank, :rank], q[:, :rank].T @ finite_data
         )
@@ -507,13 +498,11 @@ def fit_gaussian_profiles(
     optim_loc = source_params[:, 1:3].clone().requires_grad_(True)
     optim_scale = source_params[:, 3:5].clone().requires_grad_(True)
     optim_tilt = source_params[:, 5].unsqueeze(1).clone().requires_grad_(True)
-    optimizer = torch.optim.Adam(
-        [
-            {"params": optim_loc, "lr": 10 * learning_rate},
-            {"params": optim_scale, "lr": 0.1 * learning_rate},
-            {"params": optim_tilt, "lr": 0.1 * learning_rate},
-        ]
-    )
+    optimizer = torch.optim.Adam([
+        {"params": optim_loc, "lr": 10 * learning_rate},
+        {"params": optim_scale, "lr": 0.1 * learning_rate},
+        {"params": optim_tilt, "lr": 0.1 * learning_rate},
+    ])
 
     z_col = source_params[:, 0].unsqueeze(1)
     loc_min = torch.from_numpy(source_seeds[:, 1:3] - 1.5).float()
@@ -563,10 +552,7 @@ def fit_gaussian_profiles(
                 total_loss += torch.sum((x_step - x_mots[i]) ** 2)
             # This branch completes a nonempty motion round: loss is Tensor.
             losses.append(cast(torch.Tensor, total_loss).item())
-            if (
-                epoch // n_motions > 0
-                and abs(losses[-1] - losses[-2]) < gd_tol
-            ):
+            if epoch // n_motions > 0 and abs(losses[-1] - losses[-2]) < gd_tol:
                 break
 
     return torch.cat(
@@ -575,9 +561,7 @@ def fit_gaussian_profiles(
     )
 
 
-def variance_sortorder(
-    phi_low_res: torch.Tensor, n_sources: int
-) -> np.ndarray:
+def variance_sortorder(phi_low_res: torch.Tensor, n_sources: int) -> np.ndarray:
     """Return the descending-explained-variance source ordering."""
     phi = phi_low_res[:, :n_sources].numpy()
     variance = np.nansum((phi - np.nanmean(phi, axis=0)) ** 2, axis=0)
@@ -669,9 +653,7 @@ def compute_source_snr(
     for i in range(n_motions):
         frames = _motion_frames(mot_inds_yx, i)
         x = torch.sparse.mm(h_mots[i], a[sel_pix_idxs, :])
-        residual_recon[:, frames] = (
-            data_for_nmf[:, frames] - x @ phi_low_res[frames, :].T
-        )
+        residual_recon[:, frames] = data_for_nmf[:, frames] - x @ phi_low_res[frames, :].T
 
     var_exp = torch.zeros(n_sources, dtype=torch.float32)
     var_residual = torch.zeros(n_sources, dtype=torch.float32)
@@ -781,23 +763,17 @@ def fit_sources(
         # even if the caller supplied finite values for them.
         nmf_residual = nmf_residual.copy()
         nmf_residual[:, mot_inds_yx < 0] = np.nan
-        nmf_residual = smooth_rho(
-            nmf_residual, temporal_kernel, verbose=verbose
-        )
+        nmf_residual = smooth_rho(nmf_residual, temporal_kernel, verbose=verbose)
         # The shared filter retains NaNs at low-coverage samples. The dense
         # NMF solves cannot accept these, so omit affected frames rather
         # than interpreting missing observations as zero residuals.
         valid_frames = np.all(np.isfinite(nmf_residual), axis=0)
         retained = (mot_inds_yx >= 0) & valid_frames
         if not np.any(retained):
-            raise ValueError(
-                "No usable frames remain after NaN-aware temporal filtering"
-            )
+            raise ValueError("No usable frames remain after NaN-aware temporal filtering")
         kept_motions = np.unique(mot_inds_yx[retained])
         filtered_motion_inds = np.full_like(mot_inds_yx, -1)
-        filtered_motion_inds[retained] = np.searchsorted(
-            kept_motions, mot_inds_yx[retained]
-        )
+        filtered_motion_inds[retained] = np.searchsorted(kept_motions, mot_inds_yx[retained])
         mot_inds_yx = filtered_motion_inds
         h_mots = [h_mots[i] for i in kept_motions]
         n_motions = len(h_mots)
@@ -805,18 +781,12 @@ def fit_sources(
     num_epochs = n_motions * 5
 
     source_params = init_source_params(source_seeds)
-    a_patches = build_a_patches(
-        source_seeds, pixel_coords_tensor, sel_pix_idxs, n_pixels, d_xy
-    )
-    x_support_mots = build_x_support_mots(
-        h_mots, a_patches, sel_pix_idxs, n_motions
-    )
+    a_patches = build_a_patches(source_seeds, pixel_coords_tensor, sel_pix_idxs, n_pixels, d_xy)
+    x_support_mots = build_x_support_mots(h_mots, a_patches, sel_pix_idxs, n_motions)
     a = project_spatial_profiles(
         source_params, pixel_coords_tensor, sel_pix_idxs, n_pixels, a_patches
     )
-    phi_low_res = torch.full(
-        (n_frames, n_sources), float("nan"), dtype=torch.float32
-    )
+    phi_low_res = torch.full((n_frames, n_sources), float("nan"), dtype=torch.float32)
 
     for outer_loop_iter in progress(
         range(outer_loop_iters),
@@ -825,9 +795,7 @@ def fit_sources(
     ):
         generator = None
         if seed is not None:
-            iter_seed = np.random.SeedSequence(
-                [seed, outer_loop_iter]
-            ).generate_state(1)[0]
+            iter_seed = np.random.SeedSequence([seed, outer_loop_iter]).generate_state(1)[0]
             generator = torch.Generator().manual_seed(int(iter_seed))
         x_mots = multiplicative_nmf(
             a,

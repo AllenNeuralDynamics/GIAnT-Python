@@ -172,8 +172,7 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--polish",
         action="store_true",
-        help="With --schedule grow: rematch every frame to the final "
-        "template.",
+        help="With --schedule grow: rematch every frame to the final template.",
     )
     parser.add_argument(
         "--device",
@@ -204,15 +203,13 @@ def _add_reg_stats_command(subparsers) -> None:
     """``giant reg-stats``: statistics of registered trials."""
     stats = subparsers.add_parser(
         "reg-stats",
-        help="Summary statistics of registered trials (registration "
-        "computes them for new ones).",
+        help="Summary statistics of registered trials (registration computes them for new ones).",
     )
     stats.add_argument("trial_table", help="Path to trial_table.h5.")
     stats.add_argument(
         "--out",
         default=None,
-        help="Folder for the statistics files (default: next to each "
-        "registered movie).",
+        help="Folder for the statistics files (default: next to each registered movie).",
     )
     stats.add_argument(
         "--datadr",
@@ -222,8 +219,7 @@ def _add_reg_stats_command(subparsers) -> None:
     stats.add_argument(
         "--moco",
         default=None,
-        help="Motion-correction folder (default: <savedr>/"
-        "motion_correction).",
+        help="Motion-correction folder (default: <savedr>/motion_correction).",
     )
     stats.add_argument(
         "--device",
@@ -248,9 +244,7 @@ def _add_reg_stats_command(subparsers) -> None:
             default=None,
             help=f"One-based {name}, comma-separated (default: all).",
         )
-    stats.add_argument(
-        "--verbose", action="store_true", help="Print progress messages."
-    )
+    stats.add_argument("--verbose", action="store_true", help="Print progress messages.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -269,12 +263,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="giant")
     subparsers = parser.add_subparsers(dest="command")
 
-    table = subparsers.add_parser(
-        "trial-table", help="Build a SLAP2 session's trial_table.h5."
-    )
-    table.add_argument(
-        "dat_dir", help="Folder with the session's .dat and .meta files."
-    )
+    table = subparsers.add_parser("trial-table", help="Build a SLAP2 session's trial_table.h5.")
+    table.add_argument("dat_dir", help="Folder with the session's .dat and .meta files.")
     table.add_argument(
         "--save-dir",
         default=None,
@@ -287,16 +277,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Keep only the first seconds of the session.",
     )
 
-    register = subparsers.add_parser(
-        "register", help="Register SLAP2 raster recordings."
-    )
+    register = subparsers.add_parser("register", help="Register SLAP2 raster recordings.")
     register.add_argument("trial_table", help="Path to trial_table.h5.")
     _add_register_options(register)
     _add_reg_stats_command(subparsers)
 
-    annotate = subparsers.add_parser(
-        "annotate", help="Draw / save user ROIs (standalone step)."
-    )
+    annotate = subparsers.add_parser("annotate", help="Draw / save user ROIs (standalone step).")
     annotate.add_argument("trial_table", help="Path to trial_table.h5.")
     _add_silo_options(annotate)
 
@@ -442,9 +428,7 @@ def _cmd_trial_table(args: argparse.Namespace) -> int:
     """Handle ``giant trial-table`` (buildTrialTableSLAP2)."""
     from .pipeline.trial_table import build_trial_table_slap2
 
-    build_trial_table_slap2(
-        args.dat_dir, args.save_dir, max_duration_s=args.max_duration_s
-    )
+    build_trial_table_slap2(args.dat_dir, args.save_dir, max_duration_s=args.max_duration_s)
     return 0
 
 
@@ -500,10 +484,7 @@ def _cmd_reg_stats(args: argparse.Namespace) -> int:
         trials=args.trials,
     )
     failed = [r for r in results if r["error"] is not None]
-    print(
-        f"giant reg-stats: {len(results) - len(failed)} of {len(results)} "
-        "trials written."
-    )
+    print(f"giant reg-stats: {len(results) - len(failed)} of {len(results)} trials written.")
     for r in failed:
         print(f"  failed: {r['out']}: {r['error']}")
     return 1 if failed else 0
@@ -539,22 +520,16 @@ def _report_registration(fields: dict, present) -> int:
 
     def trials(mask):
         """``trial t (path d)`` for each selected trial."""
-        return ", ".join(
-            f"trial {t + 1} (path {d + 1})" for d, t in zip(*np.nonzero(mask))
-        )
+        return ", ".join(f"trial {t + 1} (path {d + 1})" for d, t in zip(*np.nonzero(mask)))
 
-    print(
-        f"giant register: {(~unnamed).sum()} of {present.sum()} "
-        "trials registered."
-    )
+    print(f"giant register: {(~unnamed).sum()} of {present.sum()} trials registered.")
     if not present.all():
         print(f"No recording (skipped): {trials(~present)}")
     if flagged.any():
         print(f"registrationFailed (excluded by SILo): {trials(flagged)}")
     if raised.any():
         print(
-            f"Registration raised, no outputs (see the log): "
-            f"{trials(raised)}",
+            f"Registration raised, no outputs (see the log): {trials(raised)}",
             file=sys.stderr,
         )
         return 1

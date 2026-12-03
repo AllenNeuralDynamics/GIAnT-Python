@@ -73,9 +73,7 @@ def blur_nan(img: np.ndarray, sigma: float = BLUR_SIGMA) -> np.ndarray:
     a = np.where(m, img, 0.0).astype(np.float64)
     trunc = math.ceil(2 * sigma) / sigma
     num = gaussian_filter(a, sigma, mode="nearest", truncate=trunc)
-    den = gaussian_filter(
-        m.astype(np.float64), sigma, mode="nearest", truncate=trunc
-    )
+    den = gaussian_filter(m.astype(np.float64), sigma, mode="nearest", truncate=trunc)
     with np.errstate(invalid="ignore", divide="ignore"):
         out = num / den
     out[~m] = np.nan
@@ -167,9 +165,7 @@ class _Lru:
                     self.d[key] = val
                     self.sizes[key] = _nbytes(val)
                     self.d.move_to_end(key)
-                    while len(self.d) > 1 and (
-                        sum(self.sizes.values()) > self.max_bytes
-                    ):
+                    while len(self.d) > 1 and (sum(self.sizes.values()) > self.max_bytes):
                         old, _ = self.d.popitem(last=False)
                         self.sizes.pop(old, None)
                 return val
@@ -193,9 +189,7 @@ class SpineProduct:
     activity) are read at once; the per-trial images per request.
     """
 
-    def __init__(
-        self, path, name: str | None = None, cache_bytes: int = 2 * 1024**3
-    ) -> None:
+    def __init__(self, path, name: str | None = None, cache_bytes: int = 2 * 1024**3) -> None:
         """Open ``path`` (checked for the format)."""
         self.file = Path(path)
         self.name = name or self.file.stem
@@ -267,10 +261,7 @@ class SpineProduct:
         rois = g.get("rois", {})
         p["rois"] = {k: read_roiset(rois[k], shape) for k in rois}
         for grp in ("readout", "normalized", "activity"):
-            p[grp] = {
-                s: {k: g[grp][s][k][()] for k in g[grp][s]}
-                for s in g.get(grp, {})
-            }
+            p[grp] = {s: {k: g[grp][s][k][()] for k in g[grp][s]} for s in g.get(grp, {})}
         p["trends"] = {
             s: {
                 name: dict({k: t[k][()] for k in t}, attrs=dict(t.attrs))
@@ -278,9 +269,7 @@ class SpineProduct:
             }
             for s in g.get("trends", {})
         }
-        p["reference"] = {
-            k: g["reference"][k][()] for k in g.get("reference", {})
-        }
+        p["reference"] = {k: g["reference"][k][()] for k in g.get("reference", {})}
         return p
 
     def path(self, n: int) -> dict:
@@ -313,9 +302,7 @@ class SpineProduct:
             has = np.isfinite(st.reshape(st.shape[0], -1)).any(axis=1)
             trials = np.flatnonzero(has)
             common = (
-                np.isfinite(st[trials]).all(axis=0)
-                if trials.size
-                else np.zeros(st.shape[1:], bool)
+                np.isfinite(st[trials]).all(axis=0) if trials.size else np.zeros(st.shape[1:], bool)
             )
             med = np.full(st.shape[0], np.nan, np.float32)
             for t in trials:
@@ -482,9 +469,7 @@ class SpineStore:
                 paths[n] = {
                     "shape": list(p["shape"]),
                     "acquisition": tr["acquisition"].tolist(),
-                    "used": tr.get("used", np.ones(len(tr["acquisition"])))
-                    .astype(bool)
-                    .tolist(),
+                    "used": tr.get("used", np.ones(len(tr["acquisition"]))).astype(bool).tolist(),
                     "blocks": pr.blocks(n).tolist(),
                     "images": [
                         {
@@ -495,9 +480,7 @@ class SpineStore:
                         for k, a in p["images"].items()
                     ],
                     "normalized": sorted(
-                        k
-                        for k in p["normalized"].get("sources", {})
-                        if k != "ok"
+                        k for k in p["normalized"].get("sources", {}) if k != "ok"
                     ),
                     "trends": sorted(p["trends"].get("sources", {})),
                     "n_sources": len(p["rois"].get("sources", [])),
@@ -506,18 +489,16 @@ class SpineStore:
                     "primary_image": p.get("primary_image"),
                     "has_activity_image": "act_im" in p["reference"],
                 }
-            out.append(
-                {
-                    "index": i,
-                    "name": pr.name,
-                    "file": str(pr.file),
-                    "run_dir": sm["attrs"]["run_dir"],
-                    "created": sm["attrs"]["created"],
-                    "settings": sm["attrs"]["settings"],
-                    "notes": sm["attrs"]["report"].get("notes", []),
-                    "paths": paths,
-                }
-            )
+            out.append({
+                "index": i,
+                "name": pr.name,
+                "file": str(pr.file),
+                "run_dir": sm["attrs"]["run_dir"],
+                "created": sm["attrs"]["created"],
+                "settings": sm["attrs"]["settings"],
+                "notes": sm["attrs"]["report"].get("notes", []),
+                "paths": paths,
+            })
         return {
             "products": out,
             "marks_file": str(self.marks_path) if self.marks_path else None,
@@ -557,32 +538,23 @@ class SpineStore:
                 if k != "attrs"
             }
             trends[name]["attrs"] = {
-                k: (v.item() if hasattr(v, "item") else v)
-                for k, v in t["attrs"].items()
+                k: (v.item() if hasattr(v, "item") else v) for k, v in t["attrs"].items()
             }
         return {
             "n": len(rs),
             "ids": rs.ids.tolist(),
             "rows": rs.rows.tolist(),
             "cols": rs.cols.tolist(),
-            "n_pixels": p["readout"]
-            .get("sources", {})
-            .get("n_pixels", np.zeros(len(rs)))
-            .tolist(),
+            "n_pixels": p["readout"].get("sources", {}).get("n_pixels", np.zeros(len(rs))).tolist(),
             # summaries before format 4 have no window-motion column
             "align_px": p["readout"]
             .get("sources", {})
             .get("align_px", np.full(len(rs), np.nan))
             .tolist(),
             "ok": norm.get("ok", np.zeros(len(rs), bool)).tolist(),
-            "normalized": {
-                k: v.tolist() for k, v in norm.items() if k != "ok"
-            },
+            "normalized": {k: v.tolist() for k, v in norm.items() if k != "ok"},
             "trends": trends,
-            "activity": {
-                k: v.tolist()
-                for k, v in p["activity"].get("sources", {}).items()
-            },
+            "activity": {k: v.tolist() for k, v in p["activity"].get("sources", {}).items()},
             "marks": self.marks_for(i, n),
         }
 
@@ -678,9 +650,7 @@ class SpineStore:
                 }
         return {"by_source": by, "unattached": off}
 
-    def set_mark(
-        self, i: int, n: int, k: int, label, note: str, row=None, col=None
-    ):
+    def set_mark(self, i: int, n: int, k: int, label, note: str, row=None, col=None):
         """Mark source ``k``, keyed by its position; returns the path's marks.
 
         ``label`` '' clears its marks; None keeps the label the source has,
@@ -715,17 +685,15 @@ class SpineStore:
             drop = {id(m) for m in mine}
             marks = [m for m in marks if id(m) not in drop]
             if label:
-                marks.append(
-                    {
-                        "Path": n,
-                        "Source": int(rs.ids[k]) + 1,
-                        "Label": label,
-                        "Note": note or "",
-                        "Row0": float(rs.rows[k]),
-                        "Col0": float(rs.cols[k]),
-                        "Updated": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                )
+                marks.append({
+                    "Path": n,
+                    "Source": int(rs.ids[k]) + 1,
+                    "Label": label,
+                    "Note": note or "",
+                    "Row0": float(rs.rows[k]),
+                    "Col0": float(rs.cols[k]),
+                    "Updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                })
             # by path, in the order written within it (stable), so that of
             # two marks with the same time the later one still wins
             marks.sort(key=lambda m: m["Path"])
@@ -741,9 +709,7 @@ def _check_position(rs, k: int, row, col) -> None:
     """
     if row is None or col is None:
         return
-    moved = np.hypot(
-        float(rs.rows[k]) - float(row), float(rs.cols[k]) - float(col)
-    )
+    moved = np.hypot(float(rs.rows[k]) - float(row), float(rs.cols[k]) - float(col))
     if not moved <= 1e-3:
         raise ValueError(
             "the summary has changed since the page read its sources "
@@ -780,9 +746,7 @@ def _crop(img: np.ndarray, r0: int, c0: int, hw: int, fill) -> np.ndarray:
     r1, r2 = max(0, r0 - hw), min(h, r0 + hw + 1)
     c1, c2 = max(0, c0 - hw), min(w, c0 + hw + 1)
     if r1 < r2 and c1 < c2:
-        out[
-            r1 - (r0 - hw) : r2 - (r0 - hw), c1 - (c0 - hw) : c2 - (c0 - hw)
-        ] = img[r1:r2, c1:c2]
+        out[r1 - (r0 - hw) : r2 - (r0 - hw), c1 - (c0 - hw) : c2 - (c0 - hw)] = img[r1:r2, c1:c2]
     return out
 
 
@@ -792,9 +756,7 @@ def _write_marks_atomic(path: Path, marks: list) -> None:
     import tempfile
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(
-        prefix=f"{path.name}.", suffix=".tmp", dir=path.parent
-    )
+    fd, tmp = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
     os.close(fd)
     try:
         write_marks(tmp, marks)

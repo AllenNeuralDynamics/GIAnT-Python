@@ -22,9 +22,7 @@ def test_ordfilt_matches_matlab() -> None:
     np.testing.assert_array_equal(
         ordfilt3x3(a, 8), [[nan, nan, 1], [nan, nan, nan], [nan, nan, nan]]
     )
-    np.testing.assert_array_equal(
-        ordfilt3x3(np.array([[-1.0, -2], [-3, -4]]), 9), np.zeros((2, 2))
-    )
+    np.testing.assert_array_equal(ordfilt3x3(np.array([[-1.0, -2], [-3, -4]]), 9), np.zeros((2, 2)))
 
 
 def test_jacobian_matches_finite_differences() -> None:
@@ -34,13 +32,10 @@ def test_jacobian_matches_finite_differences() -> None:
     theta = np.array([3.0, 1.5, 5.2, 7.7, 4.1, 9.3, 1.1, 0.8])
     jac = model.jacobian(theta)
     eps = 1e-6
-    num = np.column_stack(
-        [
-            (model.value(theta + eps * e) - model.value(theta - eps * e))
-            / (2 * eps)
-            for e in np.eye(theta.size)
-        ]
-    )
+    num = np.column_stack([
+        (model.value(theta + eps * e) - model.value(theta - eps * e)) / (2 * eps)
+        for e in np.eye(theta.size)
+    ])
     np.testing.assert_allclose(jac, num, rtol=1e-5, atol=1e-8)
     # the value-only path (no derivatives) is the Jacobian path's value
     a, (vy, _, _), (vx, _, _) = model.parts(theta)
@@ -58,9 +53,7 @@ def test_finds_separated_gaussians() -> None:
     pk = get_act_im_peaks(img, 8)
     assert pk.shape[0] == 2
     order = np.argsort(pk[:, 1])
-    np.testing.assert_allclose(
-        pk[order, 1:3], [[10.3, 12.6], [28.0, 35.4]], atol=0.15
-    )
+    np.testing.assert_allclose(pk[order, 1:3], [[10.3, 12.6], [28.0, 35.4]], atol=0.15)
 
 
 def test_fit_falls_back_when_svd_fails(monkeypatch) -> None:
@@ -170,27 +163,20 @@ def test_windowed_model_is_the_integrated_model_within_its_window() -> None:
     starts = np.array([[4, 6], [9, 3]])  # 0-based start pixels
     theta = np.array([[3.0, 5.4, 7.2, 0.7], [1.5, 9.8, 4.1, 1.1]])
     model, ys, xs = _windowed((12, 14), starts, 20)
-    x = np.concatenate(
-        [
-            theta[:, 0],
-            theta[:, 1] - starts[:, 0] - 1,
-            theta[:, 2] - starts[:, 1] - 1,
-            theta[:, 3],
-        ]
-    )
+    x = np.concatenate([
+        theta[:, 0],
+        theta[:, 1] - starts[:, 0] - 1,
+        theta[:, 2] - starts[:, 1] - 1,
+        theta[:, 3],
+    ])
     dense = _IntegratedGaussians(ys, xs).value(theta.ravel(order="F"))
     np.testing.assert_allclose(model.value(x), dense, rtol=1e-12)
     eps = 1e-6
-    num = np.column_stack(
-        [
-            (model.value(x + eps * e) - model.value(x - eps * e)) / (2 * eps)
-            for e in np.eye(x.size)
-        ]
-    )
+    num = np.column_stack([
+        (model.value(x + eps * e) - model.value(x - eps * e)) / (2 * eps) for e in np.eye(x.size)
+    ])
     np.testing.assert_allclose(model.jacobian(x, True), num, atol=1e-7)
-    np.testing.assert_allclose(
-        model.jacobian(x, False).toarray(), num, atol=1e-7
-    )
+    np.testing.assert_allclose(model.jacobian(x, False).toarray(), num, atol=1e-7)
     # a narrow window leaves the peak out of pixels beyond it
     narrow, ys, xs = _windowed((12, 14), starts[:1], 2)
     far = (np.abs(ys - 5) > 2) | (np.abs(xs - 7) > 2)
@@ -217,9 +203,7 @@ def test_local_fit_finds_separated_gaussians(merge_px, dense_max, monkeypatch) -
     pk = get_act_im_peaks(img, 8, fit="local", merge_px=merge_px)
     assert pk.shape[0] == 2
     order = np.argsort(pk[:, 1])
-    np.testing.assert_allclose(
-        pk[order, 1:3], [[10.3, 12.6], [28.0, 35.4]], atol=0.15
-    )
+    np.testing.assert_allclose(pk[order, 1:3], [[10.3, 12.6], [28.0, 35.4]], atol=0.15)
 
 
 def _split_prone_image():
@@ -270,9 +254,7 @@ def test_merge_keeps_one_seed_per_split_peak(fit) -> None:
     pk = get_act_im_peaks(img, 3, fit=fit, merge_px=1.5)
     assert pk.shape[0] == 2
     order = np.argsort(pk[:, 1])
-    np.testing.assert_allclose(
-        pk[order, 1:3], [[10.5, 12.0], [20.2, 8.4]], atol=0.5
-    )
+    np.testing.assert_allclose(pk[order, 1:3], [[10.5, 12.0], [20.2, 8.4]], atol=0.5)
 
 
 def test_seed_fit_options_are_checked() -> None:

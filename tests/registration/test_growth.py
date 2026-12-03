@@ -32,9 +32,7 @@ def test_wide_correlation_equals_matrix_form() -> None:
     h, w, m = 14, 19, 4
     tmpl = rng.random((h + 2 * m, w + 2 * m)) * 10
     tmpl[rng.random(tmpl.shape) < 0.15] = np.nan
-    frame = tmpl[m + 1 : m + 1 + h, m - 2 : m - 2 + w] + rng.normal(
-        0, 0.3, (h, w)
-    )
+    frame = tmpl[m + 1 : m + 1 + h, m - 2 : m - 2 + w] + rng.normal(0, 0.3, (h, w))
     frame[rng.random(frame.shape) < 0.3] = np.nan
     fresh = np.where(np.isnan(frame), 0, rng.random((h, w)) + 0.5)
     wide = wide_correlation(
@@ -92,9 +90,7 @@ def test_seeds_from_consensus() -> None:
     ds = np.arange(1, 800, 20)
     mot = np.zeros((2, 4, 4))
     mot[:, 0, 2] = [1.4, -2.6]
-    cons = ConsensusResult(
-        np.eye(4), mot, reference=2, members=np.array([0, 2])
-    )
+    cons = ConsensusResult(np.eye(4), mot, reference=2, members=np.array([0, 2]))
     seeds, cands, indep = seeds_from_consensus(cons, init, ds, reach=30)
     assert seeds == [(5, -1, 3), (25, 0, 0)]
     assert cands == [15, 35]
@@ -149,15 +145,11 @@ def test_junction_regrows_a_wrong_island(plain_recording, monkeypatch) -> None:
     layout, _ = plain_recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     params = multiroi.MultiRoiRegistrationParams(maxshift=6, schedule="grow")
-    lay, former, init, ds, dt = open_trial(
-        layout.files[0], 1, 9000, params, torch.device("cpu")
-    )
+    lay, former, init, ds, dt = open_trial(layout.files[0], 1, 9000, params, torch.device("cpu"))
     source = make_source(lay, former, 1, 9000, init, ds, dt, False)
     state, cons = build_template(source, init, params, torch.float32)
     seeds, cands, indep = seeds_from_consensus(cons, init, ds)
-    grower = Grower(
-        FrameCache(source, ds), state, params, seeds, cands, independent=indep
-    )
+    grower = Grower(FrameCache(source, ds), state, params, seeds, cands, independent=indep)
     motion, _ = grower.run()
     good = motion.copy()
     bad = np.arange(200, 240)
@@ -207,9 +199,7 @@ def test_sub_round_ends_when_seeds_align_the_last_frame(monkeypatch) -> None:
     assert grower.aligned.all()
 
 
-def test_growth_handles_a_frame_without_valid_samples(
-    plain_recording, monkeypatch
-) -> None:
+def test_growth_handles_a_frame_without_valid_samples(plain_recording, monkeypatch) -> None:
     """Inside the grower, a frame whose correlation is undefined keeps its anchor's motion.
 
     It does not stop a realignment chain.
@@ -224,9 +214,7 @@ def test_growth_handles_a_frame_without_valid_samples(
     layout, _ = plain_recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     params = multiroi.MultiRoiRegistrationParams(maxshift=6, schedule="grow")
-    lay, former, init, ds, dt = open_trial(
-        layout.files[0], 1, 9000, params, torch.device("cpu")
-    )
+    lay, former, init, ds, dt = open_trial(layout.files[0], 1, 9000, params, torch.device("cpu"))
     source = make_source(lay, former, 1, 9000, init, ds, dt, False)
     state, cons = build_template(source, init, params, torch.float32)
     seeds, cands, indep = seeds_from_consensus(cons, init, ds)
@@ -256,12 +244,8 @@ def test_consensus_seeds_stay_within_maxshift(plain_recording, monkeypatch) -> N
 
     layout, _ = plain_recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
-    params = multiroi.MultiRoiRegistrationParams(
-        maxshift=2, init_search=3, schedule="grow"
-    )
-    lay, former, init, ds, dt = open_trial(
-        layout.files[0], 1, 3000, params, torch.device("cpu")
-    )
+    params = multiroi.MultiRoiRegistrationParams(maxshift=2, init_search=3, schedule="grow")
+    lay, former, init, ds, dt = open_trial(layout.files[0], 1, 3000, params, torch.device("cpu"))
     source = make_source(lay, former, 1, 3000, init, ds, dt, False)
     state, cons = build_template(source, init, params, torch.float32)
     grower = Grower(FrameCache(source, ds), state, params, [(10, 3, -3)], [])
@@ -274,9 +258,7 @@ def test_seed_candidates_are_listed_once() -> None:
     """Initial frames nearest the same DS frame give one candidate."""
     init = np.array([2, 4, 6, 105])
     ds = np.arange(1, 200, 20)
-    cons = ConsensusResult(
-        np.eye(4), np.zeros((2, 4, 4)), reference=3, members=np.array([3])
-    )
+    cons = ConsensusResult(np.eye(4), np.zeros((2, 4, 4)), reference=3, members=np.array([3]))
     seeds, cands, _ = seeds_from_consensus(cons, init, ds)
     assert seeds == [(5, 0, 0)] and cands == [0]
 
@@ -290,20 +272,14 @@ def test_a_seed_tried_twice_is_added_once(plain_recording, monkeypatch) -> None:
     layout, _ = plain_recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     params = multiroi.MultiRoiRegistrationParams(maxshift=6, schedule="grow")
-    lay, former, init, ds, dt = open_trial(
-        layout.files[0], 1, 9000, params, torch.device("cpu")
-    )
+    lay, former, init, ds, dt = open_trial(layout.files[0], 1, 9000, params, torch.device("cpu"))
     source = make_source(lay, former, 1, 9000, init, ds, dt, False)
     state, cons = build_template(source, init, params, torch.float32)
     seeds, cands, indep = seeds_from_consensus(cons, init, ds)
-    grower = Grower(
-        FrameCache(source, ds), state, params, seeds, cands, independent=indep
-    )
+    grower = Grower(FrameCache(source, ds), state, params, seeds, cands, independent=indep)
     grower.run()
     peak = np.where(
-        (grower.qc.kind == GROWN)
-        & indep
-        & ~np.isin(np.arange(ds.size), list(grower.tried)),
+        (grower.qc.kind == GROWN) & indep & ~np.isin(np.arange(ds.size), list(grower.tried)),
         grower.qc.peak,
         -np.inf,
     )

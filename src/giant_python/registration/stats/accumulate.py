@@ -127,9 +127,7 @@ class _Ring:
         """Store ``values`` ``(..., len(frames), n)`` as frames ``frames``."""
         if name not in self.fields:
             shape = values.shape[:-2] + (self.frames, self.cap)
-            buf = torch.full(
-                shape, fill, dtype=values.dtype, device=values.device
-            )
+            buf = torch.full(shape, fill, dtype=values.dtype, device=values.device)
             self.fields[name] = (buf, fill)
         buf = self.fields[name][0][..., : self.n]
         if len(frames) == 1:
@@ -149,8 +147,7 @@ class _Ring:
         if cap != self.cap:
             self.cap = cap
             self.fields = {
-                k: (_widen(buf, cap, fill), fill)
-                for k, (buf, fill) in self.fields.items()
+                k: (_widen(buf, cap, fill), fill) for k, (buf, fill) in self.fields.items()
             }
 
 
@@ -187,9 +184,7 @@ def _timed(fn):
             if self.device.type == "cuda":
                 torch.cuda.synchronize(self.device)
             key = fn.__name__.strip("_")
-            self.timing[key] = self.timing.get(key, 0.0) + (
-                time.perf_counter() - t0
-            )
+            self.timing[key] = self.timing.get(key, 0.0) + (time.perf_counter() - t0)
             self.timing["n_" + key] = self.timing.get("n_" + key, 0) + 1
 
     return wrapper
@@ -228,9 +223,7 @@ class TrialStatsAccumulator:
         self.geo_chunk = GEO_CHUNK.get(kind, GEO_CHUNK["cpu"])
         # frames from a pending block's first window frame to the newest
         # (geometry lags by up to geo_chunk + n_lags frames), with margin
-        self.ring = _Ring(
-            BLOCK + 2 * FAST_HALF + self.geo_chunk + self.n_lags + 8
-        )
+        self.ring = _Ring(BLOCK + 2 * FAST_HALF + self.geo_chunk + self.n_lags + 8)
         self.hist = None
         self.lagbuf = None
         self.motion = np.full((self.n_frames, 2), np.nan)
@@ -307,9 +300,7 @@ class TrialStatsAccumulator:
         self.acc.extend(n_new)
         self.ring.extend(n_new)
         if self.hist is not None and self.hist.shape[1] < self.acc.cap:
-            pad = self.hist.new_zeros(
-                (self.c, self.acc.cap - self.hist.shape[1], ZERO_NU.size)
-            )
+            pad = self.hist.new_zeros((self.c, self.acc.cap - self.hist.shape[1], ZERO_NU.size))
             self.hist = torch.cat([self.hist, pad], 1)
         if self.lagbuf is not None:
             self.lagbuf = {
@@ -322,18 +313,14 @@ class TrialStatsAccumulator:
     def _advance(self, final: bool) -> None:
         """Form the frame sums and blocks whose inputs have all arrived."""
         end = self.n_added if final else self.n_added - self.n_lags
-        while self.geo_done < end and (
-            final or end - self.geo_done >= self.geo_chunk
-        ):
+        while self.geo_done < end and (final or end - self.geo_done >= self.geo_chunk):
             g1 = min(end, self.geo_done + self.geo_chunk)
             self._geometry(self.geo_done, g1)
             self.geo_done = g1
         n_blocks = -(-self.n_frames // BLOCK)
         while self.block_done < n_blocks:
             b1 = min(self.n_frames, (self.block_done + 1) * BLOCK)
-            if not (
-                final or self.geo_done >= min(self.n_frames, b1 + FAST_HALF)
-            ):
+            if not (final or self.geo_done >= min(self.n_frames, b1 + FAST_HALF)):
                 break
             self._block(self.block_done)
             self.block_done += 1
@@ -438,10 +425,7 @@ class TrialStatsAccumulator:
         s0 = max(0, b0 - FAST_HALF)
         s1 = min(self.n_frames, b1 + FAST_HALF)
         span = range(s0, s1)
-        rows = {
-            name: self.ring.rows(name, span)
-            for name in ("x", "v") + SHARED + PER_CHANNEL
-        }
+        rows = {name: self.ring.rows(name, span) for name in ("x", "v") + SHARED + PER_CHANNEL}
         bins = []
         for ch in range(self.c):
             blk = _BlockChannel(self, ch, rows, (s0, b0, b1))
@@ -457,9 +441,7 @@ class TrialStatsAccumulator:
         See :func:`.maps.finish_maps`.
         """
         if self.n_added != self.n_frames:
-            raise ValueError(
-                f"{self.n_added} of {self.n_frames} frames were added"
-            )
+            raise ValueError(f"{self.n_added} of {self.n_frames} frames were added")
         self._advance(final=True)
         return self._maps()
 

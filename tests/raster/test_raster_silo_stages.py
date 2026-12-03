@@ -39,10 +39,7 @@ def _blobs(amplitude, sigma=1.3, shift=(0, 0)):
     r, c = np.mgrid[:H, :W]
     img = np.zeros((H, W))
     for (sr, sc), a in zip(SOURCES, amplitude):
-        img += a * np.exp(
-            -((r - sr - shift[0]) ** 2 + (c - sc - shift[1]) ** 2)
-            / (2 * sigma**2)
-        )
+        img += a * np.exp(-((r - sr - shift[0]) ** 2 + (c - sc - shift[1]) ** 2) / (2 * sigma**2))
     return img
 
 
@@ -52,9 +49,7 @@ def fake_localize(moco_dir, fn, num_channels, params=None, **kw):
     rng = np.random.default_rng(t)
     shift = SHIFTS[t]
     act = _blobs([30, 25, 40, 20], shift=shift) + rng.random((H, W))
-    mean = np.stack(
-        [_blobs([5, 5, 5, 5], 3, shift) + 10, np.full((H, W), 4.0)], 2
-    )
+    mean = np.stack([_blobs([5, 5, 5, 5], 3, shift) + 10, np.full((H, W), 4.0)], 2)
     loc = RasterLocalization(
         act_im=act,
         summary=act,
@@ -192,9 +187,11 @@ def seeds_file(root: Path) -> Path:
     """
     from giant_python.extraction.raster.stage_files import write_seeds
 
-    seeds = np.column_stack(
-        [np.full(len(SOURCES), 10.0), SOURCES, np.full(len(SOURCES), 1.3)]
-    ).astype(float)
+    seeds = np.column_stack([
+        np.full(len(SOURCES), 10.0),
+        SOURCES,
+        np.full(len(SOURCES), 1.3),
+    ]).astype(float)
     path = root / "seeds.h5"
     write_seeds(path, {1: seeds, 2: seeds}, index_base=0)
     return path
@@ -211,10 +208,7 @@ def _data(path):
     """Read the solved arrays of a results file, by subproblem."""
     r = read_results(path)
     return {
-        k: {
-            n: getattr(v[2], n)
-            for n in ("footprints", "events", "ls", "f0", "snr", "f0_image")
-        }
+        k: {n: getattr(v[2], n) for n in ("footprints", "events", "ls", "f0", "snr", "f0_image")}
         for k, v in r.results.items()
     }
 
@@ -263,9 +257,7 @@ def test_streamed_and_staged_runs_agree(tmp_path, fake) -> None:
     assert len(report["localize_trials"]) == N_PATHS * N_TRIALS
     assert all(r["seconds"] > 0 for r in report["localize_trials"])
     loaded = [r for r in report["trials"] if "load" in r]
-    assert loaded and all(
-        0 <= r["submitted"] <= r["solved"] <= report["total"] for r in loaded
-    )
+    assert loaded and all(0 <= r["submitted"] <= r["solved"] <= report["total"] for r in loaded)
     streamed = _all_results(s1)
     # every subproblem has its F0 image, and the summaries the trials' F0
     # images on the selected pixels of the extracted trials (not trial 3)
@@ -273,9 +265,7 @@ def test_streamed_and_staged_runs_agree(tmp_path, fake) -> None:
     per = load_struct_h5(s1.out_dir / "per_trial_summary.h5")
     plan = read_plan(s1.plan_file(0))
     f0 = np.asarray(per["Path1"]["visualizations"]["per_trial_F0_im"])
-    assert f0.shape == np.shape(
-        per["Path1"]["visualizations"]["per_trial_mean_im"]
-    )
+    assert f0.shape == np.shape(per["Path1"]["visualizations"]["per_trial_mean_im"])
     act = f0[:, 0, 0]  # trials, rows, cols (activity channel 1)
     for t in range(N_TRIALS):
         if t == 2:
@@ -321,11 +311,7 @@ def test_streamed_and_staged_runs_agree(tmp_path, fake) -> None:
             _summary(s2.out_dir / "per_trial_summary.h5"),
             _summary(s1.out_dir / "per_trial_summary.h5"),
         )
-    many = list(
-        (tmp_path / "staged3" / "source_extraction" / "silo" / "results").glob(
-            "*_s*.h5"
-        )
-    )
+    many = list((tmp_path / "staged3" / "source_extraction" / "silo" / "results").glob("*_s*.h5"))
     assert many, "three jobs split a container into ranges"
 
 
@@ -385,10 +371,7 @@ def test_valid_kernel_through_the_run(tmp_path, fake) -> None:
     silo_solve.solve_containers(s, p3, EX)
     three = _all_results(s)
     assert three.keys() == staged.keys()
-    assert any(
-        not np.array_equal(three[k]["footprints"], staged[k]["footprints"])
-        for k in staged
-    )
+    assert any(not np.array_equal(three[k]["footprints"], staged[k]["footprints"]) for k in staged)
 
 
 def test_settings_change_redoes_units(tmp_path, fake) -> None:
@@ -450,9 +433,7 @@ def test_inputs_and_stale_results(tmp_path, fake, monkeypatch) -> None:
         return fake_load(dat_path, *args, **kw)
 
     monkeypatch.setattr(trial_data_mod, "load_trial", no_data)
-    ex = SiloExecution(
-        workers=1, solver_workers=1, solver_threads=1, overwrite=True
-    )
+    ex = SiloExecution(workers=1, solver_workers=1, solver_threads=1, overwrite=True)
     silo.prepare(s, other, ex, units=[(0, 0)])
     assert s.skip_file(0, 0).exists()
     assert not s.container_file(0, 0).exists()
@@ -491,11 +472,7 @@ def test_collect_and_dispatch_without_raw_data(tmp_path, fake) -> None:
         SiloSession.open(table)
     c = SiloSession.open(table, inputs="collect")
     jobs = silo_solve.dispatch(c, PARAMS, 3, EX)
-    items = [
-        it
-        for j in jobs
-        for it in json.loads(j.read_text(encoding="utf-8"))["items"]
-    ]
+    items = [it for j in jobs for it in json.loads(j.read_text(encoding="utf-8"))["items"]]
     short = [it for it in items if it["container"] == "path1_trial0003.h5"]
     assert len(short) == 1 and short[0]["work"] == 0
     for job in jobs:
@@ -625,21 +602,19 @@ def test_cli(tmp_path, fake, capsys) -> None:
     with pytest.raises(ValueError):
         parse_numbers("0")
     (tmp_path / "p.json").write_text('{"lam": 0.5}')
-    args = build_parser().parse_args(
-        [
-            "silo",
-            "t.h5",
-            "--params",
-            str(tmp_path / "p.json"),
-            "--set",
-            "nmf_iter=3",
-            "--set",
-            "footprint_variance=fixed",
-            "--peak-th",
-            "4",
-            "--no-trial-peaks",
-        ]
-    )
+    args = build_parser().parse_args([
+        "silo",
+        "t.h5",
+        "--params",
+        str(tmp_path / "p.json"),
+        "--set",
+        "nmf_iter=3",
+        "--set",
+        "footprint_variance=fixed",
+        "--peak-th",
+        "4",
+        "--no-trial-peaks",
+    ])
     p = params_from_args(args)
     assert p.valid_kernel == 5  # the default
     for cmd in ("silo", "silo-plan", "silo-prepare", "silo-collect"):
@@ -657,9 +632,7 @@ def test_cli(tmp_path, fake, capsys) -> None:
     )
     assert p.trial_peaks is False
     with pytest.raises(ValueError):
-        params_from_args(
-            build_parser().parse_args(["silo", "t", "--set", "x=1"])
-        )
+        params_from_args(build_parser().parse_args(["silo", "t", "--set", "x=1"]))
     table = make_session(tmp_path / "s")
     opts = ["--workers", "1", "--set", "min_kinetic_score=0"]
     assert main(["silo-localize", str(table), "--paths", "1", *opts]) == 0
@@ -668,28 +641,22 @@ def test_cli(tmp_path, fake, capsys) -> None:
     assert main(["silo-plan", str(table), "--seeds", seeds, *opts]) == 0
     assert main(["silo-prepare", str(table), "--trials", "1-3", *opts]) == 0
     assert (
-        main(
-            [
-                "silo-dispatch",
-                str(table),
-                "--machines",
-                "2",
-                "--solver-workers",
-                "1",
-                *opts,
-            ]
-        )
+        main([
+            "silo-dispatch",
+            str(table),
+            "--machines",
+            "2",
+            "--solver-workers",
+            "1",
+            *opts,
+        ])
         == 0
     )
-    jobs = sorted(
-        (tmp_path / "s" / "source_extraction" / "silo" / "jobs").glob("*.json")
-    )
+    jobs = sorted((tmp_path / "s" / "source_extraction" / "silo" / "jobs").glob("*.json"))
     for job in jobs:
         assert main(["silo-solve", str(job), "--solver-workers", "1"]) == 0
     assert main(["silo-collect", str(table), *opts]) == 0
-    assert (
-        tmp_path / "s" / "source_extraction" / "experiment_summary.h5"
-    ).exists()
+    assert (tmp_path / "s" / "source_extraction" / "experiment_summary.h5").exists()
     capsys.readouterr()
 
 
@@ -727,16 +694,12 @@ def test_solve_span_is_the_last_subproblem_solved(monkeypatch) -> None:
     from giant_python.extraction.raster import solver as solver_mod
 
     now = [0.0]
-    monkeypatch.setattr(
-        silo, "time", types.SimpleNamespace(perf_counter=lambda: now[0])
-    )
+    monkeypatch.setattr(silo, "time", types.SimpleNamespace(perf_counter=lambda: now[0]))
     sub = types.SimpleNamespace(n_pixels=1, n_frames=1, n_sources=1)
     # the first task is done before the second is submitted
     pool = _FakePool(now, [None, 0.2])
     done = silo._Done()
-    futures, _ = silo._submit(
-        [sub, sub], None, EX.solver_options(), pool, done
-    )
+    futures, _ = silo._submit([sub, sub], None, EX.solver_options(), pool, done)
     assert done.times == [0.01]
     now[0] = 0.2
     pool.futures[1].set_result(None)  # the last subproblem

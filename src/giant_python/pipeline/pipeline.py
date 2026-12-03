@@ -106,9 +106,7 @@ class Pipeline:
             raise TypeError("Expected a trial-table path or TrialTable")
         pipeline = cls(microscope=microscope, **kwargs)
         pipeline.tt = table
-        pipeline.trial_table_path = (
-            Path(source_path) if source_path is not None else None
-        )
+        pipeline.trial_table_path = Path(source_path) if source_path is not None else None
         return pipeline
 
     def _require_trial_table(self) -> TrialTable:
@@ -141,9 +139,7 @@ class Pipeline:
             execution=self.execution,
             annotations=self.annotations,
         )
-        _, _, policy = resolve_band_options(
-            self.params, self.execution, self.annotations
-        )
+        _, _, policy = resolve_band_options(self.params, self.execution, self.annotations)
         self.annotations = replace(policy, enabled=True)
         return self
 

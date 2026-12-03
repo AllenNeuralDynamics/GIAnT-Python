@@ -44,9 +44,7 @@ def _small_problem(seed=0, n_px=14, n_src=2, n_t=60, batch=1, tau=3.0):
     k = temporal_kernel(tau)
     h = rng.random((batch, n_px, n_src)) ** 3
     h /= h.sum(1, keepdims=True)
-    s = (rng.random((batch, n_src, n_t)) < 0.1) * rng.uniform(
-        20, 80, (batch, n_src, n_t)
-    )
+    s = (rng.random((batch, n_src, n_t)) < 0.1) * rng.uniform(20, 80, (batch, n_src, n_t))
     b = 1.0 + rng.random((batch, n_px, 1)) + 0.2 * rng.random((1, 1, n_t))
     finv = 0.5 + rng.random((batch, n_px, n_t))
     mean = b + h @ _conv_same(s, k)
@@ -250,12 +248,8 @@ def test_batched_fit_equals_separate_fits() -> None:
     s, info = sf.fit_activity(z, h, b, k, w, 0.9, start, free=free)
     assert bool(info.converged.all())
     assert torch.all(s[1, 1] == 0)
-    one, i0 = sf.fit_activity(
-        z[:1], h[:1], b[:1], k, w[:1], 0.9, start[:1], free=free[:1]
-    )
-    two, i1 = sf.fit_activity(
-        z[1:, :9], h[1:, :9, :1], b[1:, :9], k, w[1:, :9], 0.9, start[1:, :1]
-    )
+    one, i0 = sf.fit_activity(z[:1], h[:1], b[:1], k, w[:1], 0.9, start[:1], free=free[:1])
+    two, i1 = sf.fit_activity(z[1:, :9], h[1:, :9, :1], b[1:, :9], k, w[1:, :9], 0.9, start[1:, :1])
     assert torch.allclose(s[0], one[0], atol=1e-5)
     assert torch.allclose(s[1, :1], two[0], atol=1e-5)
     assert float(info.loss[0]) == pytest.approx(float(i0.loss[0]), rel=1e-10)
@@ -291,9 +285,7 @@ def test_fixed_variance_fit_is_weighted_least_squares() -> None:
     s0 = h @ kern.conv(s_true) + b + 1
     free = torch.zeros_like(s_true, dtype=torch.bool)
     free[..., ::4] = True
-    s, info = sf.fit_activity(
-        z, h, b, k, w, 0.0, s_true, s0=s0, free=free, ftol=1e-15
-    )
+    s, info = sf.fit_activity(z, h, b, k, w, 0.0, s_true, s0=s0, free=free, ftol=1e-15)
     assert bool(info.converged[0])
     idx = np.nonzero(free.numpy().ravel())[0]
     cols = []
@@ -340,9 +332,7 @@ def matlab():
     finv = d["in"]["finv"].astype(np.float64)
     sel = d["in"]["sel"].astype(bool)
     b0 = sb.initial_baseline(y[0], PARAMS)
-    b1 = sb.fit_baseline(
-        b0, y[0], d["it1"]["X_thr"], d["init"]["H"], finv, sel, PARAMS
-    )
+    b1 = sb.fit_baseline(b0, y[0], d["it1"]["X_thr"], d["init"]["H"], finv, sel, PARAMS)
     d.update(
         z=_t(y[0]),
         z2=_t(y[1]),
@@ -361,32 +351,16 @@ def test_loss_is_matlabs(matlab) -> None:
     """MATLAB's reported losses are this loss at MATLAB's solutions."""
     m = matlab
     lam = PARAMS.lam
-    p1 = sf.ActivityProblem(
-        m["z"], _t(m["init"]["H"]), m["b0"], m["k"], m["w"], lam
-    )
-    assert float(p1.value(_t(m["it1"]["S_out"]))[0]) == pytest.approx(
-        m["it1"]["loss_S"], rel=1e-10
-    )
+    p1 = sf.ActivityProblem(m["z"], _t(m["init"]["H"]), m["b0"], m["k"], m["w"], lam)
+    assert float(p1.value(_t(m["it1"]["S_out"]))[0]) == pytest.approx(m["it1"]["loss_S"], rel=1e-10)
     valid = torch.as_tensor(m["init"]["Hvalid"].astype(bool))[None]
-    ph = sf.FootprintProblem(
-        m["z"], _t(m["it1"]["X_thr"]), m["b1"], m["g"], m["w"], valid
-    )
+    ph = sf.FootprintProblem(m["z"], _t(m["it1"]["X_thr"]), m["b1"], m["g"], m["w"], valid)
     # the baseline differs from MATLAB's by quadprog's tolerance
-    assert float(ph.value(_t(m["it1"]["Hs_out"]))[0]) == pytest.approx(
-        m["it1"]["loss_H"], rel=1e-6
-    )
-    p2 = sf.ActivityProblem(
-        m["z"], _t(m["it1"]["H"]), m["b1"], m["k"], m["w"], lam
-    )
-    assert float(p2.value(_t(m["it2"]["S_out"]))[0]) == pytest.approx(
-        m["it2"]["loss_S"], rel=1e-6
-    )
-    pc = sf.ActivityProblem(
-        m["z2"], _t(m["out"]["H"]), m["b2"], m["k2"], m["w"], lam
-    )
-    assert float(pc.value(_t(m["ch2"]["S_l1"]))[0]) == pytest.approx(
-        m["ch2"]["loss"], rel=1e-10
-    )
+    assert float(ph.value(_t(m["it1"]["Hs_out"]))[0]) == pytest.approx(m["it1"]["loss_H"], rel=1e-6)
+    p2 = sf.ActivityProblem(m["z"], _t(m["it1"]["H"]), m["b1"], m["k"], m["w"], lam)
+    assert float(p2.value(_t(m["it2"]["S_out"]))[0]) == pytest.approx(m["it2"]["loss_S"], rel=1e-6)
+    pc = sf.ActivityProblem(m["z2"], _t(m["out"]["H"]), m["b2"], m["k2"], m["w"], lam)
+    assert float(pc.value(_t(m["ch2"]["S_l1"]))[0]) == pytest.approx(m["ch2"]["loss"], rel=1e-10)
 
 
 def test_fits_reach_matlabs_loss_or_lower(matlab) -> None:
@@ -410,16 +384,12 @@ def test_fits_reach_matlabs_loss_or_lower(matlab) -> None:
 
     valid = torch.as_tensor(m["init"]["Hvalid"].astype(bool))[None]
     x_thr = _t(m["it1"]["X_thr"])
-    hs, info = sf.fit_footprints(
-        m["z"], x_thr, m["b1"], m["g"], m["w"], _t(m["init"]["Hs"]), valid
-    )
+    hs, info = sf.fit_footprints(m["z"], x_thr, m["b1"], m["g"], m["w"], _t(m["init"]["Hs"]), valid)
     assert bool(info.converged[0])
     assert float(info.loss[0]) < m["it1"]["loss_H"] * (1 - 1e-5)
 
     h1 = _t(m["it1"]["H"])
-    s, info = sf.fit_activity(
-        m["z"], h1, m["b1"], m["k"], m["w"], lam, _t(m["it1"]["S"])
-    )
+    s, info = sf.fit_activity(m["z"], h1, m["b1"], m["k"], m["w"], lam, _t(m["it1"]["S"]))
     assert bool(info.converged[0])
     assert float(info.loss[0]) < m["it2"]["loss_S"] * (1 + 1e-6)
 
@@ -429,9 +399,7 @@ def test_fits_reach_matlabs_loss_or_lower(matlab) -> None:
     s0 = h1 @ sf.TimeKernel(m["k"]).conv(start) + m["b1"] + 1
     problem = sf.ActivityProblem(m["z"], h1, m["b1"], m["k"], m["w"], 0.0, s0)
     f_matlab = float(problem.value(_t(m["debias"]["S_out"]))[0])
-    s, info = sf.fit_activity(
-        m["z"], h1, m["b1"], m["k"], m["w"], 0.0, start, s0=s0, free=free
-    )
+    s, info = sf.fit_activity(m["z"], h1, m["b1"], m["k"], m["w"], 0.0, start, s0=s0, free=free)
     assert bool(info.converged[0])
     assert float(info.loss[0]) <= f_matlab * (1 + 1e-9)
     # MATLAB's refit stops near this optimum: the activity agrees

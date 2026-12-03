@@ -79,9 +79,7 @@ class RoiSet:
         return out
 
 
-def _from_images(
-    kind: str, weights: np.ndarray, ids, labels, min_rel: float
-) -> RoiSet:
+def _from_images(kind: str, weights: np.ndarray, ids, labels, min_rel: float) -> RoiSet:
     """Build an :class:`RoiSet` from dense weight images ``(R, rows, cols)``.
 
     Keeps pixels above ``min_rel`` of each image's maximum.
@@ -101,12 +99,8 @@ def _from_images(
         weight.append(vals)
         ptr.append(ptr[-1] + flat.size)
         total = vals.sum()
-        rows.append(
-            (rr.ravel()[flat] * vals).sum() / total if total else np.nan
-        )
-        cols.append(
-            (cc.ravel()[flat] * vals).sum() / total if total else np.nan
-        )
+        rows.append((rr.ravel()[flat] * vals).sum() / total if total else np.nan)
+        cols.append((cc.ravel()[flat] * vals).sum() / total if total else np.nan)
     return RoiSet(
         kind=kind,
         shape=(h, w),
@@ -115,9 +109,7 @@ def _from_images(
         rows=np.asarray(rows, dtype=np.float64),
         cols=np.asarray(cols, dtype=np.float64),
         ptr=np.asarray(ptr, dtype=np.int64),
-        index=(
-            np.concatenate(index) if index else np.zeros(0, np.int64)
-        ).astype(np.int64),
+        index=(np.concatenate(index) if index else np.zeros(0, np.int64)).astype(np.int64),
         weight=np.concatenate(weight) if weight else np.zeros(0),
     )
 
@@ -143,14 +135,10 @@ def masks_roiset(masks: np.ndarray, labels: list) -> RoiSet:
     masks = np.asarray(masks, dtype=bool)
     if len(labels) != masks.shape[0]:
         raise ValueError(f"{masks.shape[0]} masks but {len(labels)} labels")
-    return _from_images(
-        "user", masks.astype(np.float64), np.arange(masks.shape[0]), labels, 0
-    )
+    return _from_images("user", masks.astype(np.float64), np.arange(masks.shape[0]), labels, 0)
 
 
-def disks_roiset(
-    rows, cols, radius: float, shape: tuple, labels: list | None = None
-) -> RoiSet:
+def disks_roiset(rows, cols, radius: float, shape: tuple, labels: list | None = None) -> RoiSet:
     """Disks of ``radius`` pixels around points (weight 1)."""
     rows = np.asarray(rows, dtype=np.float64).ravel()
     cols = np.asarray(cols, dtype=np.float64).ravel()

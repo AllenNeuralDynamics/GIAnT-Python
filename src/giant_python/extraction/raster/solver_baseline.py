@@ -62,9 +62,7 @@ def smooth_lowess(a: np.ndarray, window: int) -> np.ndarray:
     return out
 
 
-def ordfilt_rows(
-    a: np.ndarray, order: int, n: int, pad: str = "zeros"
-) -> np.ndarray:
+def ordfilt_rows(a: np.ndarray, order: int, n: int, pad: str = "zeros") -> np.ndarray:
     """MATLAB ``ordfilt2(a, order, ones(1, n), pad)`` along the rows.
 
     The ``order``-th smallest (1-based) of each window of ``n`` samples;
@@ -76,9 +74,7 @@ def ordfilt_rows(
     origin = -1 if n % 2 == 0 else 0
     out = np.empty_like(a)
     for i, row in enumerate(a):
-        out[i] = ndimage.rank_filter(
-            row, order - 1, size=n, mode=mode, cval=0.0, origin=origin
-        )
+        out[i] = ndimage.rank_filter(row, order - 1, size=n, mode=mode, cval=0.0, origin=origin)
     return out
 
 
@@ -112,9 +108,7 @@ def split_freq_pages(ma: np.ndarray, lp_factor: int) -> np.ndarray:
     return sma
 
 
-def split_freq(
-    a: np.ndarray, denoise_window: int, lp_factor: int
-) -> tuple[np.ndarray, np.ndarray]:
+def split_freq(a: np.ndarray, denoise_window: int, lp_factor: int) -> tuple[np.ndarray, np.ndarray]:
     """MATLAB's ``splitFreq``: a slow lower envelope of ``a`` and the rest.
 
     ``a`` (pixels x frames) is averaged in pages of ``denoise_window``
@@ -134,9 +128,7 @@ def split_freq(
         with np.errstate(invalid="ignore"):
             lp = np.repeat(np.nanmean(a, axis=1)[:, None], n_t, axis=1)
         return lp, a - lp
-    pages = a[:, : n_pages * denoise_window].reshape(
-        n_px, n_pages, denoise_window
-    )
+    pages = a[:, : n_pages * denoise_window].reshape(n_px, n_pages, denoise_window)
     with np.errstate(invalid="ignore"):
         ma = np.nanmean(pages, axis=2)
     sma = split_freq_pages(ma, lp_factor)
@@ -156,9 +148,7 @@ def initial_baseline(y: np.ndarray, params: SolverParams) -> np.ndarray:
     return np.fmax(params.min_baseline, lp)
 
 
-def compute_floor(
-    x: np.ndarray, denoise_window: float, baseline_window: float
-) -> np.ndarray:
+def compute_floor(x: np.ndarray, denoise_window: float, baseline_window: float) -> np.ndarray:
     """MATLAB's ``computeFloor`` of the activity (sources x frames).
 
     A running median over ``2 ceil(denoise_window) + 1`` frames, then the
@@ -249,9 +239,7 @@ def bspline_basis(n_t: int, delta: float) -> sparse.csr_matrix:
     vals, first, n_coef = _bspline_parts(n_t, delta)
     cols = first[:, None] + np.arange(4)[None, :]
     rows = np.broadcast_to(np.arange(n_t)[:, None], cols.shape)
-    return sparse.csr_matrix(
-        (vals.ravel(), (rows.ravel(), cols.ravel())), shape=(n_t, n_coef)
-    )
+    return sparse.csr_matrix((vals.ravel(), (rows.ravel(), cols.ravel())), shape=(n_t, n_coef))
 
 
 def _bspline_products(n_t: int, delta: float) -> sparse.csr_matrix:
@@ -430,15 +418,11 @@ def solve_box_qp(
         todo = ~done
         gk, xt, gt = gs[todo], x[todo], grad[todo]
         target = newton_point(gk, xt, gt, active[todo])
-        x[todo] = _qp_backtrack(
-            gk, cs[todo], xt, target, gt, lo[todo], hi[todo]
-        )
+        x[todo] = _qp_backtrack(gk, cs[todo], xt, target, gt, lo[todo], hi[todo])
     for i in np.nonzero(~done)[0]:
         keep = ~dead[i]
         xi = np.zeros(n)
-        xi[keep] = _bvls_fallback(
-            gs[i][np.ix_(keep, keep)], cs[i][keep], lo[i][keep], hi[i][keep]
-        )
+        xi[keep] = _bvls_fallback(gs[i][np.ix_(keep, keep)], cs[i][keep], lo[i][keep], hi[i][keep])
         x[i] = xi
     kkt = kkt_residual(x)[2] / grad_scale
     if np.any(kkt[~done] > 1e-6):
@@ -461,10 +445,7 @@ def surround_operators(sel: np.ndarray, params: SolverParams) -> list:
     subproblem), sparse otherwise.
     """
     ops = [conv_operator(sel, f) for f in params.bfilter]
-    return [
-        op.toarray() if op.nnz > 0.05 * op.shape[0] * op.shape[1] else op
-        for op in ops
-    ]
+    return [op.toarray() if op.nnz > 0.05 * op.shape[0] * op.shape[1] else op for op in ops]
 
 
 def get_surround(hp: np.ndarray, operators: list) -> np.ndarray:
@@ -505,9 +486,7 @@ def baseline_programs(
     n_src = h.shape[1]
     hx = h @ x
     target = y if offset is None else y - offset
-    _, hp = split_freq(
-        target - hx, 2 * params.denoise_window, params.lp_factor
-    )
+    _, hp = split_freq(target - hx, 2 * params.denoise_window, params.lp_factor)
     hp[np.isnan(hp)] = 0
     if operators is None:
         operators = surround_operators(sel, params)
@@ -563,9 +542,7 @@ def baseline_programs(
     wide = 10 * scale[:, None] * np.ones((1, n))
     lb = -wide
     lb[:, :n_src] = 0
-    return dict(
-        g=g, c=c, lb=lb, ub=wide, surround=sur, spline=bs, n_sources=n_src
-    )
+    return dict(g=g, c=c, lb=lb, ub=wide, surround=sur, spline=bs, n_sources=n_src)
 
 
 def baseline_from_coef(
@@ -636,12 +613,8 @@ def fit_baseline(
         ``coef`` (pixels x (sources + 3 + spline coefficients)), and
         ``converged`` and ``kkt`` of :func:`solve_box_qp`.
     """
-    programs = baseline_programs(
-        b0, y, x, h, finv, sel, params, operators, offset
-    )
-    coef, info = solve_box_qp(
-        programs["g"], programs["c"], programs["lb"], programs["ub"]
-    )
+    programs = baseline_programs(b0, y, x, h, finv, sel, params, operators, offset)
+    coef, info = solve_box_qp(programs["g"], programs["c"], programs["lb"], programs["ub"])
     b = baseline_from_coef(coef, programs, params.min_baseline, offset)
     if return_info:
         return b, dict(coef=coef, **info)
@@ -735,9 +708,7 @@ def fit_gain(
         The sources' coefficients and the gain (last).
     """
     programs = gain_programs(b0, y, x, h, finv, predictor)
-    coef, _ = solve_box_qp(
-        programs["g"], programs["c"], programs["lb"], programs["ub"]
-    )
+    coef, _ = solve_box_qp(programs["g"], programs["c"], programs["lb"], programs["ub"])
     b = np.fmax(min_baseline, coef[:, -1:] * predictor)
     return b, coef
 
@@ -976,12 +947,8 @@ def fit_network_gain(
     src = (coef[:, :n_src] * h) @ x
     q = coef[:, -1:] * b_ext
     halves = None if sel is None else outside_halves(sel, outside)
-    c, record = shared_time_course(
-        y[outside], q[outside], src[outside], finv[outside], halves
-    )
-    b, coef = fit_gain(
-        b0, y, x, h, finv, b_ext * c[None, :], params.min_baseline
-    )
+    c, record = shared_time_course(y[outside], q[outside], src[outside], finv[outside], halves)
+    b, coef = fit_gain(b0, y, x, h, finv, b_ext * c[None, :], params.min_baseline)
     info.update(gain=coef[:, -1].copy(), shared=c, **record)
     return b, info
 

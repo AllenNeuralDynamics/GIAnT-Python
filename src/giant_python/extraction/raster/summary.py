@@ -186,9 +186,7 @@ def kinetics_test(
     n = result.plan.n_sources
     kin = reject_fast_sources(traces, n, tau_s, analyze_hz, min_score)
     if min_snr > 0 or min_event_rate > 0:
-        counted = any(np.size(t) for t in traces) and (
-            int(np.floor(tau_s * analyze_hz + 0.5)) >= 3
-        )
+        counted = any(np.size(t) for t in traces) and (int(np.floor(tau_s * analyze_hz + 0.5)) >= 3)
         kin.snr = mean_snr(snrs, n)
         kin.event_rate = np.full(n, np.nan)
         if counted:
@@ -203,9 +201,7 @@ def kinetics_test(
         )
         if judge_below is not None:
             plan = result.plan
-            kin.seed_height = seed_heights(
-                plan.act_im, plan.source_rows, plan.source_cols
-            )
+            kin.seed_height = seed_heights(plan.act_im, plan.source_rows, plan.source_cols)
             kin.weak &= ~(kin.seed_height >= judge_below)
         kin.keep = kin.keep & ~kin.weak
     result.kinetics = kin
@@ -342,13 +338,11 @@ def _write_path(  # noqa: C901
         rej = np.flatnonzero(~keep)
         ew.put(
             f"{name}/sources/rejected/seed_coords",
-            np.column_stack(
-                [
-                    np.zeros(rej.size),
-                    plan.source_rows[rej].astype(np.float64),
-                    plan.source_cols[rej].astype(np.float64),
-                ]
-            ),
+            np.column_stack([
+                np.zeros(rej.size),
+                plan.source_rows[rej].astype(np.float64),
+                plan.source_cols[rej].astype(np.float64),
+            ]),
         )
         ew.put(
             f"{name}/sources/rejected/kinetic_score",
@@ -375,9 +369,7 @@ def _write_path(  # noqa: C901
             )
 
     # frame_info, global and user-ROI traces, and the sources' traces
-    fi = {
-        k: np.full(total, np.nan) for k in ("oX", "oY", "oZ", "nX", "nY", "nZ")
-    }
+    fi = {k: np.full(total, np.nan) for k in ("oX", "oY", "oZ", "nX", "nY", "nZ")}
     lines = np.zeros(total)
     discard = np.zeros(total, bool)
     n_rois = len(result.roi_masks)
@@ -501,9 +493,7 @@ def _write_path(  # noqa: C901
         f"{name}/visualizations/mean_im",
         mean_im.transpose(2, 0, 1)[:, None],
     )
-    f0_vals = _f0_values(
-        f0_trials, n_trials, sel_rows.size, num_channels, ordered
-    )
+    f0_vals = _f0_values(f0_trials, n_trials, sel_rows.size, num_channels, ordered)
     if f0_vals is not None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -518,13 +508,11 @@ def _write_path(  # noqa: C901
     if n_kept:
         ew.put(
             f"{name}/visualizations/act_im_peaks",
-            np.column_stack(
-                [
-                    np.zeros(n_kept),
-                    plan.source_rows[kept].astype(np.float64),
-                    plan.source_cols[kept].astype(np.float64),
-                ]
-            ),
+            np.column_stack([
+                np.zeros(n_kept),
+                plan.source_rows[kept].astype(np.float64),
+                plan.source_cols[kept].astype(np.float64),
+            ]),
         )
     if gf is not None and total:
         ew.put(f"{name}/global/F", gf)
@@ -543,14 +531,10 @@ def _write_path(  # noqa: C901
 
     if write_sources:
         mean_fp = (profile_sum / n_profile).astype(np.float32)
-        ds = ew.create(
-            f"{name}/sources/spatial/profiles", (n_kept, 1, h, w), np.float32
-        )
+        ds = ew.create(f"{name}/sources/spatial/profiles", (n_kept, 1, h, w), np.float32)
         _profile_blocks(
             ds,
-            lambda c0, c1: _footprint_images(
-                mean_fp, sel_rows, sel_cols, (h, w), c0, c1
-            )[:, None],
+            lambda c0, c1: _footprint_images(mean_fp, sel_rows, sel_cols, (h, w), c0, c1)[:, None],
         )
         ew.put(
             f"{name}/sources/spatial/coords",
@@ -560,9 +544,7 @@ def _write_path(  # noqa: C901
             ok = ~np.isnan(snr)
             mean_snr = np.full(n_kept, np.nan)
             some = ok.any(axis=1)
-            mean_snr[some] = (
-                np.where(ok, snr, 0).sum(1)[some] / ok.sum(1)[some]
-            )
+            mean_snr[some] = np.where(ok, snr, 0).sum(1)[some] / ok.sum(1)[some]
             ew.put(f"{name}/sources/temporal/SNR", mean_snr.reshape(-1, 1))
         if kin is not None and kin.score.size == n_src_all:
             ew.put(
@@ -637,8 +619,7 @@ def _f0_values(f0_trials, n_trials, n_pixels, num_channels, ordered):
         img = np.asarray(img, dtype=np.float64)
         if img.shape[1] != n_pixels:
             raise ValueError(
-                f"trial {t}: an F0 image of {img.shape[1]} pixels; the plan "
-                f"selects {n_pixels}"
+                f"trial {t}: an F0 image of {img.shape[1]} pixels; the plan selects {n_pixels}"
             )
         for c in range(img.shape[0]):
             vals[t, int(ordered[c])] = img[c]
@@ -669,9 +650,7 @@ def _user_roi_f0(masks, f0_vals, pixels, shape, activity_index):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
             mean[r] = np.nanmean(vals, axis=2).T
-        coverage[r] = (
-            np.isfinite(vals[:, activity_index, :]).sum(axis=1) / m.sum()
-        )
+        coverage[r] = np.isfinite(vals[:, activity_index, :]).sum(axis=1) / m.sum()
     return mean, coverage
 
 
@@ -700,9 +679,7 @@ def _write_f0(pw: _Writer, name, masks, f0_vals, pixels, shape, activity) -> Non
 
     _profile_blocks(ds, block)
     if masks:
-        roi_f0, coverage = _user_roi_f0(
-            masks, f0_vals, pixels, shape, activity
-        )
+        roi_f0, coverage = _user_roi_f0(masks, f0_vals, pixels, shape, activity)
         pw.put(f"{name}/user_rois/per_trial_F0", roi_f0)
         pw.put(f"{name}/user_rois/per_trial_F0_coverage", coverage)
 
@@ -728,9 +705,7 @@ def _write_per_trial(
     plan = result.plan
     h, w = plan.shape
     act_aligned = np.full((n_trials, h, w), np.nan)
-    mean_aligned = np.full(
-        (n_trials, h, w, plan.mean_aligned.shape[3]), np.nan
-    )
+    mean_aligned = np.full((n_trials, h, w, plan.mean_aligned.shape[3]), np.nan)
     m = min(n_trials, plan.act_aligned.shape[0])
     act_aligned[:m] = plan.act_aligned[:m]
     mean_aligned[:m] = plan.mean_aligned[:m]
@@ -750,9 +725,7 @@ def _write_per_trial(
         (h, w),
         activity_index,
     )
-    peaks = (
-        plan.trial_peaks if result.trial_peaks is None else result.trial_peaks
-    )
+    peaks = plan.trial_peaks if result.trial_peaks is None else result.trial_peaks
     if any(p is not None for p in peaks):
         n_peaks = np.zeros(n_trials, dtype=np.int32)
         for t in range(min(n_trials, len(peaks))):

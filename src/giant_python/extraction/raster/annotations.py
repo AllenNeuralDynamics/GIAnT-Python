@@ -168,18 +168,12 @@ def read_annotations(path) -> list:
                     UserRoi(
                         label=_text(f, f"{r}/label"),
                         type=_type(_text(f, f"{r}/type")),
-                        mask=(
-                            np.zeros((0, 0), bool)
-                            if mask is None
-                            else mask.astype(bool)
-                        ),
+                        mask=(np.zeros((0, 0), bool) if mask is None else mask.astype(bool)),
                         center=_coords(_array(f, f"{r}/center"), zero),
                         position=_coords(_array(f, f"{r}/position"), zero),
                         radius=_scalar(_array(f, f"{r}/radius")),
                         semi_axes=_array(f, f"{r}/semi_axes"),
-                        rotation_angle=_scalar(
-                            _array(f, f"{r}/rotation_angle")
-                        ),
+                        rotation_angle=_scalar(_array(f, f"{r}/rotation_angle")),
                     )
                 )
             out.append(
@@ -214,10 +208,7 @@ def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
     name = PurePath(str(fn).replace("\\", "/")).name
     if not name:
         return None
-    stems = [
-        PurePath(str(f).replace("\\", "/")).stem if f else ""
-        for f in fn_reg_ds
-    ]
+    stems = [PurePath(str(f).replace("\\", "/")).stem if f else "" for f in fn_reg_ds]
     for candidate in (name, PurePath(name).stem):
         if candidate in stems:
             return stems.index(candidate)
@@ -317,9 +308,7 @@ def soma_mask(rois: Sequence[UserRoi], shape: tuple) -> np.ndarray:
     return out
 
 
-def session_annotations(
-    path: Optional[Path], n_paths: int
-) -> list[Optional[PathAnnotations]]:
+def session_annotations(path: Optional[Path], n_paths: int) -> list[Optional[PathAnnotations]]:
     """Each path's annotations from a session's file, if there is one.
 
     Parameters

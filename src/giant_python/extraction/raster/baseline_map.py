@@ -101,10 +101,7 @@ def read_network_baseline(path) -> tuple[np.ndarray, dict]:
         values = np.asarray(f["baseline"][()], dtype=np.float32)
         attrs = {k: f.attrs[k] for k in f.attrs}
     if values.ndim != 3:
-        raise ValueError(
-            f"{path}: /baseline must be (frame, col, row), not "
-            f"{values.shape}"
-        )
+        raise ValueError(f"{path}: /baseline must be (frame, col, row), not {values.shape}")
     return np.ascontiguousarray(values.transpose(0, 2, 1)), attrs
 
 
@@ -232,10 +229,7 @@ def interp_frames(
     src = np.asarray(src_lines, dtype=np.float64).ravel()
     dst = np.asarray(dst_lines, dtype=np.float64).ravel()
     if values.ndim != 2 or values.shape[1] != src.size:
-        raise ValueError(
-            f"values are {values.shape}; {src.size} source lines need "
-            "(n, sources)"
-        )
+        raise ValueError(f"values are {values.shape}; {src.size} source lines need (n, sources)")
     if src.size == 0 or np.any(np.diff(src) <= 0):
         raise ValueError("source lines must be increasing and not empty")
     out = np.full((values.shape[0], dst.size), np.nan)
@@ -308,8 +302,7 @@ def map_baseline(
     ds_lines = np.asarray(ds_lines, dtype=np.float64).ravel()
     if baseline.ndim != 3 or baseline.shape[0] != ds_lines.size:
         raise ValueError(
-            f"the baseline is {baseline.shape}; the registration has "
-            f"{ds_lines.size} frames"
+            f"the baseline is {baseline.shape}; the registration has {ds_lines.size} frames"
         )
     if not (photon_scale > 0 and np.isfinite(photon_scale)):
         raise ValueError("photon_scale must be positive and finite")
@@ -320,8 +313,7 @@ def map_baseline(
         drop = np.asarray(drop_frames, dtype=bool).ravel()
         if drop.size != ds_lines.size:
             raise ValueError(
-                f"drop_frames has {drop.size} frames; the registration has "
-                f"{ds_lines.size}"
+                f"drop_frames has {drop.size} frames; the registration has {ds_lines.size}"
             )
         keep = ~drop
     if not keep.any():
@@ -336,10 +328,7 @@ def map_baseline(
     if fallback_data is not None and missing.any():
         data = np.asarray(fallback_data, dtype=np.float64)
         if data.shape != values.shape:
-            raise ValueError(
-                f"fallback_data is {data.shape}; the baseline is "
-                f"{values.shape}"
-            )
+            raise ValueError(f"fallback_data is {data.shape}; the baseline is {values.shape}")
         params = solver_params or SolverParams()
         values[missing] = initial_baseline(data[missing], params)
     return MappedBaseline(values=values, missing=missing, weight=weight)
@@ -441,12 +430,9 @@ def read_trial_baseline(
         ds = f["baseline"]  # (frame, col, row), see read_network_baseline
         if ds.ndim != 3 or ds.shape[0] != ds_lines.size:
             raise ValueError(
-                f"{path}: the baseline is {ds.shape}; the registration has "
-                f"{ds_lines.size} frames"
+                f"{path}: the baseline is {ds.shape}; the registration has {ds_lines.size} frames"
             )
-        attrs = {
-            k: _attr_value(f.attrs[k]) for k in _IDENTITY_ATTRS if k in f.attrs
-        }
+        attrs = {k: _attr_value(f.attrs[k]) for k in _IDENTITY_ATTRS if k in f.attrs}
         n_t, n_c, n_r = ds.shape
         if trial_rc.shape[0] == 0:
             values = np.zeros((0, n_t), dtype=np.float32)
@@ -461,9 +447,7 @@ def read_trial_baseline(
             # every neighbour inside the frame is inside the box; those
             # outside the frame are outside the box too
             stack = ds[:, c0 : c1 + 1, r0 : r1 + 1].transpose(0, 2, 1)
-            sampled, weight = sample_bilinear(
-                stack, trial_rc - np.array([r0, c0]), min_weight
-            )
+            sampled, weight = sample_bilinear(stack, trial_rc - np.array([r0, c0]), min_weight)
             del stack
             values = (sampled / photon_scale).astype(np.float32)
     identity = {
@@ -513,10 +497,6 @@ def subproblem_baseline(
     if missing.any():
         data = np.asarray(data, dtype=np.float64)
         if data.shape != out.shape:
-            raise ValueError(
-                f"the data are {data.shape}; the baseline is {out.shape}"
-            )
-        out[missing] = initial_baseline(
-            data[missing], solver_params or SolverParams()
-        )
+            raise ValueError(f"the data are {data.shape}; the baseline is {out.shape}")
+        out[missing] = initial_baseline(data[missing], solver_params or SolverParams())
     return out.astype(np.float32)

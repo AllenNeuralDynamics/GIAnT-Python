@@ -132,9 +132,7 @@ def extract_band_sources(
             )
         )
 
-    params_serializable = to_serializable(
-        _params_dict(params, acquisition, roi)
-    )
+    params_serializable = to_serializable(_params_dict(params, acquisition, roi))
     log(f"Writing {output_path}", run.verbose)
     summary = ExperimentSummary(paths=paths, params=params_serializable)
     write_summary(summary, output_path)
@@ -194,9 +192,7 @@ def _process_dmd(
     align_hz = acquisition.align_hz[key]
     keep_trials = trial_table["keep_trials"]
 
-    ref_stack, _, _ = inputs.load_reference_stack(
-        datadr, trial_table["ref_stack"], dmd_ix
-    )
+    ref_stack, _, _ = inputs.load_reference_stack(datadr, trial_table["ref_stack"], dmd_ix)
     dmd_pixels_per_column = ref_stack.shape[2]
     dmd_pixels_per_row = ref_stack.shape[3]
     yx_shape = (dmd_pixels_per_column, dmd_pixels_per_row)
@@ -206,16 +202,12 @@ def _process_dmd(
     num_super_pixels = all_sp_ids.shape[0]
     n_pixels = num_fast_zs * dmd_pixels_per_column * dmd_pixels_per_row
 
-    smi = geo.build_subsample_matrix_inds(
-        all_sp_ids, lookup["sparseMaskInds"][key]
-    )
+    smi = geo.build_subsample_matrix_inds(all_sp_ids, lookup["sparseMaskInds"][key])
     psf2d = psf[key]
     sparse_h_inds, sparse_h_vals = operators.build_sparse_h(
         smi, psf2d, dmd_pixels_per_column, dmd_pixels_per_row
     )
-    ref_d, ref_c, ref_r = geo.ref_pixs_to_drc(
-        smi[:, 0], dmd_pixels_per_column, dmd_pixels_per_row
-    )
+    ref_d, ref_c, ref_r = geo.ref_pixs_to_drc(smi[:, 0], dmd_pixels_per_column, dmd_pixels_per_row)
 
     def _read(trial_ix):
         """Read one low-resolution trial in acquisition order."""
@@ -241,11 +233,7 @@ def _process_dmd(
     )
     low_res_data_norm = low["lowResData"] / low["lowResDataCt"]
     v_im = 1.0 / low["lowResDataCt"]
-    low2 = (
-        low["lowResData2"] / low["lowResDataCt2"]
-        if num_channels >= 2
-        else None
-    )
+    low2 = low["lowResData2"] / low["lowResDataCt2"] if num_channels >= 2 else None
     unique_motion, mot_inds = motion_binning.bin_motion(
         low["lowResMotionR"], low["lowResMotionC"], low["lowResMotionZ"]
     )
@@ -298,9 +286,7 @@ def _process_dmd(
         params,
         execution=execution,
     )
-    data_std, _, _ = bg.fit_noise_variance_model(
-        low_res_data_norm, background, v_im, params.vif
-    )
+    data_std, _, _ = bg.fit_noise_variance_model(low_res_data_norm, background, v_im, params.vif)
     residual = bg.compute_residual(low_res_data_norm, background, data_std)
     act_im, act_im_peaks, a, source_params, source_snr = _localize(
         residual,
@@ -392,12 +378,8 @@ def _process_dmd(
         dmd_pixels_per_column=dmd_pixels_per_column,
         dmd_pixels_per_row=dmd_pixels_per_row,
         num_channels=num_channels,
-        denoise_window=int(
-            np.ceil(params.denoise_window_s * params.analyze_hz)
-        ),
-        baseline_window=int(
-            np.ceil(params.baseline_window_s * params.analyze_hz)
-        ),
+        denoise_window=int(np.ceil(params.denoise_window_s * params.analyze_hz)),
+        baseline_window=int(np.ceil(params.baseline_window_s * params.analyze_hz)),
         draw_user_rois=annotations.enabled,
         soma_masks=soma_masks,
         soma_labels=soma_labels,
@@ -449,12 +431,8 @@ def _estimate_background(
             mot_inds_yx,
             method="cubic",
         )
-    baseline_window = bg.baseline_window_frames(
-        align_hz, params.baseline_window_s
-    )
-    interp_background = bg.compute_rolling_baseline(
-        interp_data, baseline_window
-    )
+    baseline_window = bg.baseline_window_frames(align_hz, params.baseline_window_s)
+    interp_background = bg.compute_rolling_baseline(interp_data, baseline_window)
     return bg.assemble_background(
         interp_background,
         umyx,
@@ -508,12 +486,8 @@ def _localize(
     # determines its valid-column dilation/erosion mask, not the DoG widths.
     dog_center_sd = 0.9
     dog_surround_sd = 4.5
-    center_kernel, center_kernel_ctr = operators.gaussian_kernel_2d(
-        dog_center_sd
-    )
-    surround_kernel, surround_kernel_ctr = operators.gaussian_kernel_2d(
-        dog_surround_sd
-    )
+    center_kernel, center_kernel_ctr = operators.gaussian_kernel_2d(dog_center_sd)
+    surround_kernel, surround_kernel_ctr = operators.gaussian_kernel_2d(dog_surround_sd)
     d_mats, d_mats_exp = [], []
     for z in progress(
         range(num_fast_zs),
@@ -523,15 +497,9 @@ def _localize(
         _, sel_2d = geo.selected_pixels_2d_for_plane(
             sel_pix_idxs, z, dmd_pixels_per_column, dmd_pixels_per_row
         )
-        d_mats.append(
-            operators.build_convolution_matrix(
-                sel_2d, center_kernel, center_kernel_ctr
-            )
-        )
+        d_mats.append(operators.build_convolution_matrix(sel_2d, center_kernel, center_kernel_ctr))
         d_mats_exp.append(
-            operators.build_convolution_matrix(
-                sel_2d, surround_kernel, surround_kernel_ctr
-            )
+            operators.build_convolution_matrix(sel_2d, surround_kernel, surround_kernel_ctr)
         )
     rho = activity.compute_rho(
         residual,

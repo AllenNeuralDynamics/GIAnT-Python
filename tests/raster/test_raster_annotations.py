@@ -23,9 +23,7 @@ SHAPE = (12, 16)  # MATLAB rows x cols of the annotation image
 
 def _text(f, path, value) -> None:
     """Write a string as MATLAB's saveAnnotationsH5 writes it (uint16 codes)."""
-    f.create_dataset(
-        path, data=np.array([[ord(c)] for c in value], dtype=np.uint16)
-    )
+    f.create_dataset(path, data=np.array([[ord(c)] for c in value], dtype=np.uint16))
 
 
 def _matlab(f, path, value) -> None:
@@ -41,9 +39,10 @@ def write_annotations(path, zero_indexed=True):
         if zero_indexed is not None:
             _matlab(f, "coords_zero_indexed", np.uint8([[int(zero_indexed)]]))
             _matlab(f, "schema_version", np.uint32([[2]]))
-        for d, (label, fn) in enumerate(
-            [("Soma 1", "E1T2DMD1_REGISTERED_DOWNSAMPLED-80Hz"), ("spine", "")]
-        ):
+        for d, (label, fn) in enumerate([
+            ("Soma 1", "E1T2DMD1_REGISTERED_DOWNSAMPLED-80Hz"),
+            ("spine", ""),
+        ]):
             root = f"Path{d + 1}"
             _text(f, f"{root}/dr", "C:\\data\\moco")
             if fn:

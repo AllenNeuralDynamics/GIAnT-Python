@@ -30,12 +30,8 @@ class Slap2Info:
     ref_stack: dict = field(default_factory=dict)
     first_line: Union[np.ndarray, list] = field(default_factory=list)
     last_line: Union[np.ndarray, list] = field(default_factory=list)
-    trial_start_time_inferred: Union[np.ndarray, list] = field(
-        default_factory=list
-    )
-    trial_end_time_from_pc: Union[np.ndarray, list] = field(
-        default_factory=list
-    )
+    trial_start_time_inferred: Union[np.ndarray, list] = field(default_factory=list)
+    trial_end_time_from_pc: Union[np.ndarray, list] = field(default_factory=list)
 
 
 @dataclass
@@ -78,9 +74,7 @@ pipeline.pipeline.Pipeline`.
     motion_correction: Optional[dict] = None
     source_extraction: Optional[dict] = None
     # Provenance only; never a trial-table HDF5 field.
-    source_path: Optional[Path] = field(
-        default=None, repr=False, compare=False
-    )
+    source_path: Optional[Path] = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_h5(cls, path: Union[str, Path]) -> "TrialTable":

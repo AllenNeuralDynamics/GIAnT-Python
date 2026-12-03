@@ -126,9 +126,7 @@ def test_nearest_and_disks() -> None:
     """Points find the nearest ROI within a distance."""
     rs = disks_roiset([5.0, 10.0], [5.0, 20.0], 2.0, (20, 30))
     assert rs.meta["radius"] == 2.0
-    np.testing.assert_array_equal(
-        nearest(rs, [5.5, 10.0, 0.0], [5.0, 21.0, 0.0], 2.5), [0, 1, -1]
-    )
+    np.testing.assert_array_equal(nearest(rs, [5.5, 10.0, 0.0], [5.0, 21.0, 0.0], 2.5), [0, 1, -1])
 
 
 def test_marks_round_trip(tmp_path) -> None:

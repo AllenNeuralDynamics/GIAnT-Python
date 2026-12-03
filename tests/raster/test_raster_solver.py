@@ -142,13 +142,9 @@ def test_batch_matches_single_solves(fixture, solved) -> None:
     keep = np.hypot(rows - r0, cols - c0) <= 4.2
     sel = np.zeros_like(sub.sel)
     sel[rows[keep], cols[keep]] = True
-    small = Subproblem(
-        y=sub.y[:, keep], finv=sub.finv[keep], sel=sel, sources_rc=[[r0, c0]]
-    )
+    small = Subproblem(y=sub.y[:, keep], finv=sub.finv[keep], sel=sel, sources_rc=[[r0, c0]])
     alone = solve_subproblem(small, PARAMS)
-    both = solve_subproblems(
-        [small, sub], PARAMS, SolverOptions(batch_bytes=1e9)
-    )
+    both = solve_subproblems([small, sub], PARAMS, SolverOptions(batch_bytes=1e9))
     assert both[0].footprints.shape == (int(keep.sum()), 1)
     for got, ref in ((both[0], alone), (both[1], solved)):
         np.testing.assert_allclose(got.footprints, ref.footprints, atol=1e-6)
@@ -179,9 +175,7 @@ def test_batches_count_the_footprint_filter(fixture, monkeypatch) -> None:
     assert sizes == [2, 2, 1]
     sizes.clear()
     # the data alone would let three through
-    solve_subproblems(
-        [sub] * 3, PARAMS, SolverOptions(batch_bytes=3 * n_px * n_t * 8)
-    )
+    solve_subproblems([sub] * 3, PARAMS, SolverOptions(batch_bytes=3 * n_px * n_t * 8))
     assert sizes == [2, 1]
     sizes.clear()
     solve_subproblems([sub] * 3, PARAMS)  # the CPU's default: one at a time
@@ -194,9 +188,7 @@ def test_trials_of_different_length_are_grouped(fixture, solved) -> None:
     They are returned in the order given.
     """
     sub, _ = fixture
-    short = replace(
-        sub, y=sub.y[:1, :, :600].copy(), finv=sub.finv[:, :600].copy()
-    )
+    short = replace(sub, y=sub.y[:1, :, :600].copy(), finv=sub.finv[:, :600].copy())
     out = solve_subproblems([short, sub], PARAMS, SolverOptions(batch_bytes=1))
     assert out[0].events.shape == (1, 2, 600)
     assert out[1].events.shape == (2, 2, 1000)
@@ -289,12 +281,8 @@ def test_single_fits_can_be_capped(fixture, solved) -> None:
     r = solve_subproblem(one, PARAMS, opt)
     assert r.info["footprints1"]["iterations"] == 0
     assert not r.info["footprints1"]["converged"]
-    assert (
-        r.info["activity1"]["converged"] and r.info["activity2"]["converged"]
-    )
-    assert r.info["activity1"]["loss"] == pytest.approx(
-        solved.info["activity1"]["loss"], rel=1e-9
-    )
+    assert r.info["activity1"]["converged"] and r.info["activity2"]["converged"]
+    assert r.info["activity1"]["loss"] == pytest.approx(solved.info["activity1"]["loss"], rel=1e-9)
     # the starting Hs through the footprint filter, normalized
     start = initial_footprints(sub.sel, sub.sources_rc, PARAMS.sigma_px)[0]
     h = conv_operator(sub.sel, PARAMS.hfilter) @ start
@@ -410,9 +398,7 @@ def test_assemble_results() -> None:
     assert np.array_equal(t.snr[[0, 2, 3]], [20.0, 10.0, 20.0])
     assert np.isnan(t.snr[[1, 4]]).all()
     with pytest.raises(ValueError, match="pixels and sources"):
-        assemble_results(
-            [replace(subs[0], pixels=None)], results[:1], 6, 5, 25.0
-        )
+        assemble_results([replace(subs[0], pixels=None)], results[:1], 6, 5, 25.0)
     # indices that would put results in the wrong place are refused
     for bad, message in (
         (dict(pixels=np.array([0, 1, 6])), "pixels indices must lie"),
@@ -421,9 +407,7 @@ def test_assemble_results() -> None:
         (dict(pixels=np.array([0, 1, 1])), "pixels indices repeat"),
     ):
         with pytest.raises(ValueError, match=message):
-            assemble_results(
-                [replace(subs[0], **bad)], results[:1], 6, 5, 25.0
-            )
+            assemble_results([replace(subs[0], **bad)], results[:1], 6, 5, 25.0)
     with pytest.raises(ValueError, match="negative index"):
         replace(subs[0], pixels=np.array([0, -1, 4]))
     # one result per subproblem, each of the trial's channels and frames

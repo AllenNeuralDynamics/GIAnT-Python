@@ -62,9 +62,7 @@ def test_robust_z_and_late_trials() -> None:
     """
     z = robust_z(np.array([[0.0, 1.0, 2.0, np.nan]]))
     assert z[0, 1] == 0 and np.isnan(z[0, 3])
-    np.testing.assert_array_equal(
-        late_trials([0, 0, 1, 1, 1]), [0, 0, 1, 1, 1]
-    )
+    np.testing.assert_array_equal(late_trials([0, 0, 1, 1, 1]), [0, 0, 1, 1, 1])
     np.testing.assert_array_equal(late_trials([0, 0, 0, 0]), [0, 0, 1, 1])
 
 
@@ -127,16 +125,12 @@ def test_store_sources_roi_and_crops(product) -> None:
     assert roi["size"] == 9 and np.array(roi["weights"]).shape == (9, 9)
     r0, c0 = roi["origin"]
     w = prod["rois"]["sources"].image(0)
-    np.testing.assert_allclose(
-        np.array(roi["weights"]), w[r0 : r0 + 9, c0 : c0 + 9], atol=1e-6
-    )
+    np.testing.assert_allclose(np.array(roi["weights"]), w[r0 : r0 + 9, c0 : c0 + 9], atol=1e-6)
     crops = store.crops(0, 1, 0, "mean_ch1", "image", "average")
     n_t = len(prod["trials"]["acquisition"])
     assert crops.shape == (1, n_t + 1, 9, 9)
     full = store.products[0].normalized(1, "mean_ch1")["stack"]
-    np.testing.assert_allclose(
-        crops[0, 1:], full[:, r0 : r0 + 9, c0 : c0 + 9], rtol=1e-6
-    )
+    np.testing.assert_allclose(crops[0, 1:], full[:, r0 : r0 + 9, c0 : c0 + 9], rtol=1e-6)
     ch = store.crops(0, 1, 0, "mean_ch1", "change", "average")
     assert ch.shape == (2, n_t + 1, 9, 9)
 
@@ -159,9 +153,7 @@ def test_marks_attach_by_position(product, tmp_path) -> None:
     assert len(read_marks(marks)) == 1
     assert store.marks_for(0, 1)["by_source"][1]["label"] == "Shrinking"
     # a mark far from every source does not attach
-    rows = read_marks(marks) + [
-        dict(rows[0], Row0=0.0, Col0=0.0, Label="Unsure")
-    ]
+    rows = read_marks(marks) + [dict(rows[0], Row0=0.0, Col0=0.0, Label="Unsure")]
     from giant_python.spine.rois import write_marks
 
     write_marks(marks, rows)
@@ -220,17 +212,13 @@ def test_server_answers_the_api(product, tmp_path) -> None:
         assert src["n"] == 3
         f = _get(base + "/api/field?prod=0&path=1&image=f0_net&trial=1")
         assert f.shape == (1, syn.H, syn.W)
-        c = _get(
-            base + "/api/crops?prod=0&path=1&id=0&image=f0_net&view=change"
-        )
+        c = _get(base + "/api/crops?prod=0&path=1&id=0&image=f0_net&view=change")
         assert c.shape[0] == 2
         roi = _get(base + "/api/roi?prod=0&path=1&id=2")
         assert roi["id"] == 2
         req = urllib.request.Request(
             base + "/api/mark",
-            data=json.dumps(
-                {"prod": 0, "path": 1, "id": 0, "label": "Unsure"}
-            ).encode(),
+            data=json.dumps({"prod": 0, "path": 1, "id": 0, "label": "Unsure"}).encode(),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req) as r:
@@ -315,12 +303,7 @@ def test_export_html_embeds_the_viewer_data(product, tmp_path) -> None:
 def test_cli_export(product, tmp_path, capsys) -> None:
     """Giant spine export-html writes the page and reports it."""
     out = tmp_path / "e.html"
-    assert (
-        main(
-            ["spine", "export-html", product, "--out", str(out), "--top", "1"]
-        )
-        == 0
-    )
+    assert main(["spine", "export-html", product, "--out", str(out), "--top", "1"]) == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["output"] == str(out) and out.is_file()
 
@@ -370,9 +353,7 @@ def test_marks_need_json_from_this_server(product, tmp_path) -> None:
                 403,
             ),
         ):
-            req = urllib.request.Request(
-                base + "/api/mark", data=body, headers=headers
-            )
+            req = urllib.request.Request(base + "/api/mark", data=body, headers=headers)
             with pytest.raises(urllib.error.HTTPError) as e:
                 urllib.request.urlopen(req)
             assert e.value.code == code
@@ -436,15 +417,11 @@ def test_server_refuses_untrusted_hosts(product, tmp_path) -> None:
     port = srv.server_address[1]
     base = f"http://127.0.0.1:{port}"
     try:
-        req = urllib.request.Request(
-            base + "/api/meta", headers={"Host": f"evil.example:{port}"}
-        )
+        req = urllib.request.Request(base + "/api/meta", headers={"Host": f"evil.example:{port}"})
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(req)
         assert e.value.code == 403
-        req = urllib.request.Request(
-            base + "/api/meta", headers={"Host": f"localhost:{port}"}
-        )
+        req = urllib.request.Request(base + "/api/meta", headers={"Host": f"localhost:{port}"})
         with urllib.request.urlopen(req) as r:
             assert r.status == 200
         body = json.dumps({"path": 1, "id": 0, "label": "Unsure"}).encode()
@@ -538,11 +515,7 @@ def test_pick_sources_keeps_infinite_statistics_first() -> None:
     from giant_python.spine.view.export import pick_sources
 
     inf = float("inf")
-    tr = {
-        f"{t}_{f}": [None, None]
-        for t in ("brief", "resid")
-        for f in ("q", "t")
-    }
+    tr = {f"{t}_{f}": [None, None] for t in ("brief", "resid") for f in ("q", "t")}
     tr.update({"step_q": [1e-4, 1e-4], "step_t": [6.0, inf]})
     src = {"n": 2, "trends": {"f0": tr}, "marks": {}}
     assert pick_sources(src, "f0", 1) == [1]
@@ -664,10 +637,7 @@ def test_cache_makes_a_value_once_for_concurrent_requests() -> None:
         return "v"
 
     out = []
-    ths = [
-        threading.Thread(target=lambda: out.append(cache.get("k", make)))
-        for _ in range(5)
-    ]
+    ths = [threading.Thread(target=lambda: out.append(cache.get("k", make))) for _ in range(5)]
     for th in ths:
         th.start()
     for th in ths:
@@ -737,9 +707,7 @@ def test_mark_refused_when_the_source_moved(product, tmp_path) -> None:
     with pytest.raises(ValueError, match="changed"):
         store.set_mark(0, 1, 1, "Growing", "", row=0.0, col=0.0)
     assert not (tmp_path / "marks.csv").exists()
-    got = store.set_mark(
-        0, 1, 1, "Growing", "", row=float(rs.rows[1]), col=float(rs.cols[1])
-    )
+    got = store.set_mark(0, 1, 1, "Growing", "", row=float(rs.rows[1]), col=float(rs.cols[1]))
     assert got["by_source"][1]["label"] == "Growing"
 
 
@@ -776,11 +744,7 @@ def test_default_image_calls_and_window_motion_reach_the_page(product) -> None:
     assert len(src["trends"]["f0_net"]["structural_d"]) == src["n"]
     from importlib.resources import files
 
-    page = (
-        files("giant_python.spine.view")
-        .joinpath("page.html")
-        .read_text(encoding="utf-8")
-    )
+    page = files("giant_python.spine.view").joinpath("page.html").read_text(encoding="utf-8")
     for key in ('["call", "call"]', '"structural_d"', '"align_px"'):
         assert key in page
 

@@ -133,9 +133,7 @@ def test_params_baseline_source() -> None:
     o = SiloParams(baseline_source="network", peak_th=8, baseline_mode="fixed")
     assert o.peak_th == 8 and o.baseline_mode == "fixed"
     # the network's defaults before 2026-11-28 (GIAnT-Python#51)
-    old = SiloParams(
-        baseline_source="network", peak_th=8, min_source_event_rate=0
-    )
+    old = SiloParams(baseline_source="network", peak_th=8, min_source_event_rate=0)
     assert old.min_source_event_rate == 0
     assert "min_source_event_rate" not in old.stage_settings("collect")
     assert n.stage_settings("collect")["min_source_event_rate"] == 2.0
@@ -175,16 +173,12 @@ def test_trial_baseline_is_map_baseline(tmp_path) -> None:
         f["baseline"] = stack.transpose(0, 2, 1).astype(np.float16)
         f.attrs["checkpoint"] = "x.pt"
     full, _ = read_network_baseline(path)
-    rc = np.column_stack(
-        [rng.uniform(-0.8, n_r - 0.2, 60), rng.uniform(2, 9, 60)]
-    )
+    rc = np.column_stack([rng.uniform(-0.8, n_r - 0.2, 60), rng.uniform(2, 9, 60)])
     rc[:5, 0] = rng.uniform(0, 2, 5)  # no network value: fallback
     ds_lines = np.linspace(1, 400, n_t)
     frame_lines = np.arange(1, 401, 3)
     data = 1.5 + rng.random((rc.shape[0], frame_lines.size))
-    ref = map_baseline(
-        full, rc, ds_lines, frame_lines, 25.0, fallback_data=data
-    )
+    ref = map_baseline(full, rc, ds_lines, frame_lines, 25.0, fallback_data=data)
     tb = read_trial_baseline(path, rc, ds_lines, 25.0)
     assert tb.values.dtype == np.float32
     assert tb.identity["missing_pixels"] == int(ref.missing.sum()) > 0
@@ -195,9 +189,7 @@ def test_trial_baseline_is_map_baseline(tmp_path) -> None:
     # any subset of pixels: the same rows (the fallback is per pixel)
     rows = np.array([1, 4, 7, 30, 59])
     np.testing.assert_array_equal(
-        subproblem_baseline(
-            tb.values[rows], tb.lines, frame_lines, data[rows]
-        ),
+        subproblem_baseline(tb.values[rows], tb.lines, frame_lines, data[rows]),
         got[rows],
     )
 
@@ -332,9 +324,7 @@ def test_baseline_file_change_redoes_its_containers(tmp_path, fake) -> None:
     """
     root = tmp_path / "s"
     s = SiloSession.open(make_session(root))
-    bdir = write_baselines(
-        root, root / "source_extraction" / "silo" / "baselines"
-    )
+    bdir = write_baselines(root, root / "source_extraction" / "silo" / "baselines")
     # localized with the moving median, extracted with the network: a new
     # baseline file redoes its container only (with network localization it
     # redoes the localization, hence the plan, first)
@@ -355,20 +345,18 @@ def test_baseline_file_change_redoes_its_containers(tmp_path, fake) -> None:
     assert [r["unit"] for r in redone] == [(0, 1)]
     # MATLAB's algorithm: the hash of the stage files before this change
     ph = "abc"
-    old = stage_hash(
-        {
-            "stage": "prepare",
-            "settings": MEDIAN.stage_settings("prepare"),
-            "plan": ph,
-            "unit": [0, 0],
-            "raw": recording_ids(s.raw(0, 0)),
-            "lines": [
-                float(s.first_line[0, 0]),
-                float(s.last_line[0, 0]),
-            ],
-            "alignment": file_id(s.alignment(0, 0)),
-        }
-    )
+    old = stage_hash({
+        "stage": "prepare",
+        "settings": MEDIAN.stage_settings("prepare"),
+        "plan": ph,
+        "unit": [0, 0],
+        "raw": recording_ids(s.raw(0, 0)),
+        "lines": [
+            float(s.first_line[0, 0]),
+            float(s.last_line[0, 0]),
+        ],
+        "alignment": file_id(s.alignment(0, 0)),
+    })
     assert silo._prepare_hash(s, MEDIAN, ph, 0, 0) == old
     assert silo._prepare_hash(s, NET, ph, 0, 0, f) != old
 
@@ -387,9 +375,7 @@ def test_stages_refuse_another_baseline(tmp_path, fake) -> None:
     # network localization and plan, MATLAB's baseline fit: no baseline
     fit = replace(NET, baseline_mode="fit")
     silo.prepare(s, fit, EX, baseline_dir=bdir)
-    assert not read_container(
-        s.container_file(0, 0), data=False
-    ).baseline_filled
+    assert not read_container(s.container_file(0, 0), data=False).baseline_filled
     with pytest.raises(ValueError, match="has no network baseline"):
         silo_solve.dispatch(s, NET, 2, EX)
     with pytest.raises(ValueError, match="baseline_source='network'"):
@@ -432,15 +418,11 @@ def test_cli_baseline_default() -> None:
     assert (p.peak_th, p.min_source_event_rate) == (8.0, 0.0)
     p = params_from_args(_args("silo", "t.h5", "--f0-ckpt", "x.pt"))
     assert p.baseline_source == "network"
-    p = params_from_args(
-        _args("silo", "t.h5", "--baseline-dir", "b", "--baseline", "median")
-    )
+    p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b", "--baseline", "median"))
     assert p.baseline_source == "median"
     p = params_from_args(_args("silo-plan", "t.h5", "--baseline", "network"))
     assert p.baseline_source == "network" and p.baseline_mode == "gain"
-    p = params_from_args(
-        _args("silo-prepare", "t.h5", "--baseline-dir", "b", "--peak-th", "6")
-    )
+    p = params_from_args(_args("silo-prepare", "t.h5", "--baseline-dir", "b", "--peak-th", "6"))
     assert p.baseline_source == "network" and p.peak_th == 6.0
     p = params_from_args(
         _args(
@@ -499,9 +481,7 @@ def test_predict_baselines(tmp_path, monkeypatch) -> None:
     ckpt = tmp_path / "s6_test.pt"
     ckpt.write_bytes(b"weights")
     calls = []
-    monkeypatch.setattr(
-        silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}"
-    )
+    monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     def fake_run(args, **kw):
         """slap2-f0 stood in for: write the files asked for."""
@@ -526,18 +506,13 @@ def test_predict_baselines(tmp_path, monkeypatch) -> None:
     assert args[:2] == ["/bin/slap2-f0", "predict-registered"]
     assert args[args.index("--ckpt") + 1] == str(ckpt)
     assert args[args.index("--out") + 1] == str(bdir)
-    assert args[args.index("--files") + 1] == (
-        "E1T2DMD2_REGISTERED,E1T3DMD2_REGISTERED"
-    )
+    assert args[args.index("--files") + 1] == ("E1T2DMD2_REGISTERED,E1T3DMD2_REGISTERED")
     assert args[args.index("--motion_thresh") + 1] == "1.5"
     assert args[args.index("--channel") + 1] == "1"
     assert args[args.index("--device") + 1] == "cpu"
     # nothing missing: nothing run
     calls.clear()
-    assert (
-        silo_baseline.predict_baselines(s, params, bdir, ckpt)["predicted"]
-        == []
-    )
+    assert silo_baseline.predict_baselines(s, params, bdir, ckpt)["predicted"] == []
     assert not calls
 
     # the predicted files have records: the prediction's settings, the
@@ -811,9 +786,7 @@ def test_collect_checks_baselines_without_movies(tmp_path, fake) -> None:
     root = tmp_path / "s"
     table = make_session(root)
     bdir = write_baselines(root, tmp_path / "b")
-    silo.run_silo(
-        table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir
-    )
+    silo.run_silo(table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir)
     for movie in (root / "motion_correction").glob("*_REGISTERED_*"):
         movie.unlink()
     s = SiloSession.open(table, inputs="collect")
@@ -874,9 +847,7 @@ def test_predict_units_may_be_a_generator(tmp_path, monkeypatch) -> None:
     (bdir / "E1T2DMD2_BASELINE-80Hz.h5").unlink()
     ckpt = tmp_path / "s6_test.pt"
     ckpt.write_bytes(b"weights")
-    monkeypatch.setattr(
-        silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}"
-    )
+    monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     rec_args = []
 
@@ -892,9 +863,7 @@ def test_predict_units_may_be_a_generator(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(silo_baseline.subprocess, "run", fake_run)
     units = (u for u in [(0, 0), (1, 1)])
-    rec = silo_baseline.predict_baselines(
-        s, NET, bdir, ckpt, units, out_frames=512
-    )
+    rec = silo_baseline.predict_baselines(s, NET, bdir, ckpt, units, out_frames=512)
     assert rec["predicted"] == [[2, 2]]
     args = rec_args[-1]
     assert args[args.index("--out_frames") + 1] == "512"
@@ -911,9 +880,7 @@ def test_summary_records_the_localization_baseline(tmp_path, fake) -> None:
     table = make_session(root)
     bdir = write_baselines(root, tmp_path / "b")
     loc_only = replace(NET, baseline_mode="fit")
-    silo.run_silo(
-        table, loc_only, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir
-    )
+    silo.run_silo(table, loc_only, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir)
     s = SiloSession.open(table)
     with h5py.File(s.out_dir / "experiment_summary.h5", "r") as f:
         assert f.attrs["baseline_mode"] == "fit"
@@ -982,9 +949,7 @@ def test_one_baseline_mode_per_run(tmp_path, fake) -> None:
     with h5py.File(s.results_file(0, 0), "r") as h:
         assert "network_baseline" in h.attrs
     c = read_container(s.container_file(0, 0), data=False)
-    attrs = silo_solve.results_attrs(
-        c, "c.h5", "h", (0, 1), 1, True, "r", fit, EX.solver_options()
-    )
+    attrs = silo_solve.results_attrs(c, "c.h5", "h", (0, 1), 1, True, "r", fit, EX.solver_options())
     assert "network_baseline" not in attrs
 
 
@@ -997,9 +962,7 @@ def test_collect_checks_the_localization_baseline(tmp_path, fake) -> None:
     root = tmp_path / "s"
     table = make_session(root)
     bdir = write_baselines(root, tmp_path / "b")
-    silo.run_silo(
-        table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir
-    )
+    silo.run_silo(table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir)
     s = SiloSession.open(table)
     median_loc = replace(
         NET,
@@ -1024,9 +987,7 @@ def test_one_checkpoint_per_run(tmp_path, monkeypatch) -> None:
     (bdir / "E1T2DMD2_BASELINE-80Hz.h5").unlink()
     ckpt = tmp_path / "s6_test.pt"
     ckpt.write_bytes(b"weights")
-    monkeypatch.setattr(
-        silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}"
-    )
+    monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     def fake_run(args, **kw):
         """Write the one file asked for."""
@@ -1039,9 +1000,7 @@ def test_one_checkpoint_per_run(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(silo_baseline.subprocess, "run", fake_run)
     silo_baseline.predict_baselines(s, NET, bdir, ckpt)
-    assert (
-        silo_baseline.predict_baselines(s, NET, bdir, ckpt)["predicted"] == []
-    )
+    assert silo_baseline.predict_baselines(s, NET, bdir, ckpt)["predicted"] == []
     ckpt.write_bytes(b"retrained weights")  # same name, other model
     with pytest.raises(ValueError, match="another checkpoint"):
         silo_baseline.predict_baselines(s, NET, bdir, ckpt)
@@ -1081,9 +1040,7 @@ def test_records_with_digests_identify_copied_files(tmp_path, monkeypatch) -> No
     (bdir / f"{stem}_BASELINE-80Hz.h5").unlink()
     ckpt = tmp_path / "s6_test.pt"
     ckpt.write_bytes(b"weights")
-    monkeypatch.setattr(
-        silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}"
-    )
+    monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: f"/bin/{Path(c).name}")
 
     def fake_run(args, **kw):
         """Write the file asked for."""
@@ -1137,7 +1094,5 @@ def test_records_with_digests_identify_copied_files(tmp_path, monkeypatch) -> No
         old[k].pop("sha256")
     rec3.write_text(json.dumps(old))
     with pytest.raises(ValueError, match="does not describe"):
-        silo_baseline.check_baseline_record(
-            bdir3 / base.name, None, s.alignment(1, 1), NET
-        )
+        silo_baseline.check_baseline_record(bdir3 / base.name, None, s.alignment(1, 1), NET)
     assert not silo_baseline.same_file(None, base)

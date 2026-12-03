@@ -194,8 +194,7 @@ def _settings(run: SiloRun) -> dict:
         "motion_thresh": float(run.param("motionThresh", 2.0)),
         "discard_initial_s": float(run.param("discardInitial_s", 0.0)),
         "nan_thresh": float(run.param("nanThresh", 0.33)),
-        "ratio": float(run.param("analyzeHz", 200.0))
-        / float(run.param("alignHz", 80.0)),
+        "ratio": float(run.param("analyzeHz", 200.0)) / float(run.param("alignHz", 80.0)),
         "align_hz": float(run.param("alignHz", 80.0)),
         "photon_scale": float(run.param("photonScale", np.nan)),
     }
@@ -214,9 +213,7 @@ def read_stack(path: Path, num_channels: int) -> np.ndarray:
         raw = _read_tiff_pages(path)  # (pages, MATLAB col, MATLAB row)
     raw = np.asarray(raw, np.float32).transpose(0, 2, 1)
     n = raw.shape[0] // num_channels
-    return raw[: n * num_channels].reshape(
-        n, num_channels, raw.shape[1], raw.shape[2]
-    )
+    return raw[: n * num_channels].reshape(n, num_channels, raw.shape[1], raw.shape[2])
 
 
 def _vec(f, name: str, n: Optional[int] = None):
@@ -359,10 +356,7 @@ def _render(job: TrialJob, ds_lines, shape):
             job.lines_per_cycle,
         )
     x200 = np.nan_to_num(np.asarray(job.x200, np.float64))
-    x80 = [
-        np.asarray((w.T @ x200[:, c, :]).T, np.float64)
-        for c in range(x200.shape[1])
-    ]
+    x80 = [np.asarray((w.T @ x200[:, c, :]).T, np.float64) for c in range(x200.shape[1])]
     H = place_footprints(
         job.footprints,
         job.n_sources,
@@ -436,9 +430,7 @@ def _ring_qc(H, Xa, Y, valid, crop, pk, discard):
     far = -(10**6)
     pr = np.where(pk >= 0, pk // C - r0, far)
     pc = np.where(pk >= 0, pk % C - c0, far)
-    return f0_qc.ring_event_ratios(
-        movie, act_at, mean_act, valid[r0:r1, c0:c1], pr, pc, discard
-    )
+    return f0_qc.ring_event_ratios(movie, act_at, mean_act, valid[r0:r1, c0:c1], pr, pc, discard)
 
 
 NO_QC = {
@@ -541,13 +533,9 @@ def _write(job: TrialJob, arrays: dict, attrs: dict) -> None:
             if name in ("movie", "activity"):
                 chunks = _movie_chunks(a.shape)
             elif name == "mask/activity":
-                chunks = (min(256, a.shape[0]),) + tuple(
-                    min(64, n) for n in a.shape[1:]
-                )
+                chunks = (min(256, a.shape[0]),) + tuple(min(64, n) for n in a.shape[1:])
             elif name == "varfac" and np.ndim(a) == 3:
-                chunks = (min(256, a.shape[0]),) + tuple(
-                    min(64, n) for n in a.shape[1:]
-                )
+                chunks = (min(256, a.shape[0]),) + tuple(min(64, n) for n in a.shape[1:])
             _create(f, name, a, dfl, chunks)
         for k, v in attrs.items():
             f.attrs[k] = v
@@ -672,26 +660,18 @@ def _arrays(job, stack, Y, H, x80, valid, crop, disc, pk) -> dict:
     out = {
         "movie": movie,
         "activity": _activity(H, x80, chans, crop, (R, C), T),
-        "mean_image": mean_all[[ch - 1 for ch in chans], r0:r1, c0:c1].astype(
-            np.float32
-        ),
+        "mean_image": mean_all[[ch - 1 for ch in chans], r0:r1, c0:c1].astype(np.float32),
         "mask/valid": valid[r0:r1, c0:c1].astype(np.uint8),
         "mask/labeled": lab[r0:r1, c0:c1].astype(np.uint8),
-        "mask/footprint_support": _support(H, (R, C))[r0:r1, c0:c1].astype(
-            np.uint8
-        ),
+        "mask/footprint_support": _support(H, (R, C))[r0:r1, c0:c1].astype(np.uint8),
     }
     vf = read_varfac(job.alignment_file, crop, o.var_fac)
     if vf is None:
         vf = np.ones((r1 - r0, c1 - c0), np.float32)
     out["varfac"] = vf
     if H is not None:
-        out["sources/peak_row"] = np.where(pk >= 0, pk // C - r0, -1).astype(
-            np.int32
-        )
-        out["sources/peak_col"] = np.where(pk >= 0, pk % C - c0, -1).astype(
-            np.int32
-        )
+        out["sources/peak_row"] = np.where(pk >= 0, pk // C - r0, -1).astype(np.int32)
+        out["sources/peak_col"] = np.where(pk >= 0, pk % C - c0, -1).astype(np.int32)
     return out
 
 
@@ -776,10 +756,7 @@ def _export_trial(job: TrialJob) -> dict:
     arrays.update(_frame_arrays(al, disc, Y, valid))
     q = _record(job, T, crop, valid, H, kern, qc, disc)
     q["labeledPixels"] = int(
-        (
-            arrays["mask/labeled"].astype(bool)
-            & arrays["mask/valid"].astype(bool)
-        ).sum()
+        (arrays["mask/labeled"].astype(bool) & arrays["mask/valid"].astype(bool)).sum()
     )
     q.update(_baseline_qc(job, arrays, crop))
     if o.activity_mask is not None:
@@ -902,18 +879,14 @@ def _selection(options, run, session) -> tuple:
     paths = sorted({int(d) for d in options.paths or run.paths})
     bad = [d for d in paths if d not in run.paths]
     if bad:
-        raise ValueError(
-            f"paths {bad} are not among the run's paths {run.paths}"
-        )
+        raise ValueError(f"paths {bad} are not among the run's paths {run.paths}")
     if not options.trials:
         return paths, None
     n = session.fn_reg_ds.shape[1]
     trials = sorted({int(t) for t in options.trials})
     bad = [t for t in trials if not 1 <= t <= n]
     if bad:
-        raise ValueError(
-            f"trials {bad} are not among the trial table's trials 1..{n}"
-        )
+        raise ValueError(f"trials {bad} are not among the trial table's trials 1..{n}")
     return paths, trials
 
 
@@ -954,11 +927,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
     elif (p.n_frames > 0).any():  # the trials SILo analysed
         trials = [t for t in range(p.n_frames.size) if p.n_frames[t] > 0]
     else:  # no frame counts (a path without sources): registered movies
-        trials = [
-            t
-            for t in range(session.fn_reg_ds.shape[1])
-            if session.has_movie(d - 1, t)
-        ]
+        trials = [t for t in range(session.fn_reg_ds.shape[1]) if session.has_movie(d - 1, t)]
     recs = _network_records(run)
     mask = _mask_inputs(run, p, st, x) if options.activity_mask else {}
     jobs = []
@@ -1014,9 +983,7 @@ def _mask_inputs(run, p, st, x) -> dict:
     out = {"sigma": None, "spots": np.zeros((0, 2))}
     hz = float(run.param("analyzeHz", 200.0) or 200.0)
     tau = run.param("tau_full", None)
-    out["tau200"] = (
-        float(tau) if tau else float(run.param("tau_s", 0.024)) * hz
-    )
+    out["tau200"] = float(tau) if tau else float(run.param("tau_s", 0.024)) * hz
     out["tau_seconds"] = out["tau200"] / hz
     if x is not None and p.sources.n:
         ach = st["activity_channel"]
@@ -1106,9 +1073,7 @@ def export_run(
     _check_options(options)
     run = SiloRun(run_dir)
     _check_channels(options.channels, _settings(run)["num_channels"])
-    session = Session(
-        table or find_table(Path(run_dir)), moco_dir, baseline_dir, data_dir
-    )
+    session = Session(table or find_table(Path(run_dir)), moco_dir, baseline_dir, data_dir)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     label = options.label or Path(run_dir).name
@@ -1162,11 +1127,7 @@ def write_event_statistics(out_dir, run, paths, label, options) -> dict:
         "label": label,
         "giantRef": options.giant_ref,
         "exporterVersion": __version__,
-        "paths": [
-            f0_events.path_statistics(run, d)
-            for d in paths
-            if not options.ignore_sources
-        ],
+        "paths": [f0_events.path_statistics(run, d) for d in paths if not options.ignore_sources],
     }
     out = Path(out_dir) / "event_statistics.json"
     tmp = out.with_name(out.name + ".tmp")
@@ -1207,10 +1168,7 @@ def _check_channels(channels, num_channels: int) -> None:
     """Refuse channels outside the movie's one-based ``1..numChannels``."""
     bad = [c for c in channels or () if not 1 <= int(c) <= num_channels]
     if bad:
-        raise ValueError(
-            f"channels {bad} are not among the movie's channels "
-            f"1..{num_channels}"
-        )
+        raise ValueError(f"channels {bad} are not among the movie's channels 1..{num_channels}")
 
 
 def _run_jobs(jobs: list, workers: int):
@@ -1242,9 +1200,7 @@ def find_table(run_dir: Path) -> Path:
     for d in (run_dir, *run_dir.parents):
         if (d / "trial_table.h5").exists():
             return d / "trial_table.h5"
-    raise FileNotFoundError(
-        f"no trial_table.h5 in or above {run_dir}: give --table"
-    )
+    raise FileNotFoundError(f"no trial_table.h5 in or above {run_dir}: give --table")
 
 
 # ------------------------------------------------------------------ CLI
@@ -1296,16 +1252,14 @@ def add_arguments(p) -> None:
         "--interp",
         choices=tuple(INTERP_ORDER),
         default="linear",
-        help="how footprints move into the trial: linear "
-        "(default) or cubic",
+        help="how footprints move into the trial: linear (default) or cubic",
     )
     p.add_argument(
         "--channels",
         type=int,
         nargs="+",
         default=None,
-        help="one-based channels to write (default: SILo's "
-        "activity channel)",
+        help="one-based channels to write (default: SILo's activity channel)",
     )
     p.add_argument(
         "--var-fac",
@@ -1313,9 +1267,7 @@ def add_arguments(p) -> None:
         default="mean",
         help="varFacDS: per-pixel mean (default) or every frame",
     )
-    p.add_argument(
-        "--deflate", type=int, default=1, help="HDF5 gzip level (default 1)"
-    )
+    p.add_argument("--deflate", type=int, default=1, help="HDF5 gzip level (default 1)")
     p.add_argument(
         "--label",
         default="",
@@ -1376,8 +1328,7 @@ def add_arguments(p) -> None:
         "--mask-widen",
         type=float,
         default=d.widen_tau,
-        help="mask widening after each crossing, in decay constants "
-        f"(default {d.widen_tau:g})",
+        help=f"mask widening after each crossing, in decay constants (default {d.widen_tau:g})",
     )
     p.add_argument(
         "--mask-share",
@@ -1390,8 +1341,7 @@ def add_arguments(p) -> None:
         "--mask-spots",
         choices=("none", "seeds"),
         default=d.spots,
-        help="also mask seeds without a source in every frame "
-        f"(default {d.spots})",
+        help=f"also mask seeds without a source in every frame (default {d.spots})",
     )
     p.add_argument(
         "--event-stats",

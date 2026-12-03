@@ -147,18 +147,12 @@ def test_footprint_default_is_the_solvers(monkeypatch) -> None:
 
     assert SiloParams().footprint_variance == SolverParams.footprint_variance
     default = next(
-        f.default
-        for f in fields(solver_setup.SolverParams)
-        if f.name == "footprint_variance"
+        f.default for f in fields(solver_setup.SolverParams) if f.name == "footprint_variance"
     )
     assert SiloParams().solver_params().footprint_variance == default
-    monkeypatch.setattr(
-        solver_setup.SolverParams, "footprint_variance", "model"
-    )
+    monkeypatch.setattr(solver_setup.SolverParams, "footprint_variance", "model")
     assert SiloParams().footprint_variance == "model"
-    assert SiloParams(footprint_variance="fixed").footprint_variance == (
-        "fixed"
-    )
+    assert SiloParams(footprint_variance="fixed").footprint_variance == ("fixed")
 
 
 def test_one_setting_reaches_every_stage() -> None:
@@ -171,14 +165,9 @@ def test_one_setting_reaches_every_stage() -> None:
     assert p.load_params().nan_thresh == 0.2
     assert p.localization_params(80).nan_thresh == 0.2
     assert p.localization_params(80).peak_th == 4.0
-    assert (
-        SiloParams(localization_peak_th=8.0).localization_params(80).peak_th
-        == 8.0
-    )
+    assert SiloParams(localization_peak_th=8.0).localization_params(80).peak_th == 8.0
     assert p.localization_params(123.0).align_hz == 123.0
-    net = SiloParams(
-        localization_baseline="network", localization_variance_floor=False
-    )
+    net = SiloParams(localization_baseline="network", localization_variance_floor=False)
     assert net.localization_params(80).variance_floor is False
 
 
@@ -216,9 +205,7 @@ def test_python_only_settings_are_recorded_when_not_matlabs() -> None:
     Other settings add one each, the defaults (fixed-variance footprint fit,
     local seed fit with merging, F0 images) too.
     """
-    assert set(SiloParams(**MATLAB_ALGORITHM).to_matlab(2, 80.0)) == set(
-        MATLAB_FIELDS
-    )
+    assert set(SiloParams(**MATLAB_ALGORITHM).to_matlab(2, 80.0)) == set(MATLAB_FIELDS)
     assert set(SiloParams().to_matlab(2, 80.0)) - set(MATLAB_FIELDS) == {
         "footprintVariance",
         "seedFit",
@@ -302,12 +289,7 @@ def test_alignment_modes() -> None:
     with pytest.raises(ValueError, match="inter_trial_alignment"):
         SiloParams(inter_trial_alignment="elastic")
     assert "align_patch_px" not in SiloParams().stage_settings("plan")
-    assert (
-        SiloParams(align_patch_px=1000).stage_settings("plan")[
-            "align_patch_px"
-        ]
-        == 1000
-    )
+    assert SiloParams(align_patch_px=1000).stage_settings("plan")["align_patch_px"] == 1000
     assert SiloParams().stage_settings("localize") == SiloParams(
         inter_trial_alignment="patchwise"
     ).stage_settings("localize")
@@ -319,9 +301,7 @@ def test_stage_settings_change_only_with_their_fields() -> None:
     for stage in ("localize", "plan", "prepare", "collect"):
         assert a.stage_settings(stage) == b.stage_settings(stage)
     assert a.stage_settings("solve") != b.stage_settings("solve")
-    assert a.stage_settings("plan") != SiloParams(peak_th=4.0).stage_settings(
-        "plan"
-    )
+    assert a.stage_settings("plan") != SiloParams(peak_th=4.0).stage_settings("plan")
     with pytest.raises(ValueError):
         a.stage_settings("other")
 
@@ -394,9 +374,7 @@ def test_valid_kernel_is_one_setting_for_plan_and_solver() -> None:
 def test_execution_options() -> None:
     """Execution options validate and give the solver's options."""
     e = SiloExecution(device="cuda", dtype="float32", batch_bytes=1e8)
-    assert e.solver_options() == SolverOptions(
-        device="cuda", dtype="float32", batch_bytes=1e8
-    )
+    assert e.solver_options() == SolverOptions(device="cuda", dtype="float32", batch_bytes=1e8)
     for bad in (
         {"solver_threads": 0},
         {"device": "gpu"},
@@ -464,9 +442,7 @@ def test_plan_groups_container_and_solver_share_one_type(tmp_path) -> None:
         for got in (container.subproblem(k), read_subproblem(path, k)):
             assert isinstance(got, Subproblem)
             for name in ("y", "finv", "sel", "sources_rc", "pixels"):
-                np.testing.assert_array_equal(
-                    getattr(got, name), getattr(sub, name)
-                )
+                np.testing.assert_array_equal(getattr(got, name), getattr(sub, name))
             np.testing.assert_array_equal(got.sources, sub.sources)
             assert (got.row0, got.col0) == (sub.row0, sub.col0)
 

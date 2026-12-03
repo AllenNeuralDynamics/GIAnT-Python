@@ -199,7 +199,9 @@ def test_default_export_reconciles_and_selection_keeps(copy: Path, tmp_path: Pat
     ]
 
 
-def test_ragged_copy_and_bounded_reads(copy: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ragged_copy_and_bounded_reads(
+    copy: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A column without a recording on the path is skipped (no error).
 
     A trial reads only the cycles its frames' kernels reach.

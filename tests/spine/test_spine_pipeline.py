@@ -178,9 +178,7 @@ def test_activity_uses_the_activity_channel(tmp_path) -> None:
     run = RunSummary(s["run"])
     assert run.activity_channel() == 2
     act = run.activity(1)
-    np.testing.assert_allclose(
-        act["mean_dF"][[0, 2, 3], 0], 1000 + 10 * np.array([0, 2, 3]) + 4.5
-    )
+    np.testing.assert_allclose(act["mean_dF"][[0, 2, 3], 0], 1000 + 10 * np.array([0, 2, 3]) + 4.5)
     np.testing.assert_allclose(act["event_frames"][[0, 2, 3], 0], 10)
     assert np.isnan(act["mean_dF"][1]).all()
     assert np.isnan(act["event_frames"][1]).all()
@@ -190,9 +188,9 @@ def test_summary_key_follows_the_paths(tmp_path) -> None:
     """Different path selections give different summaries."""
     s = syn.make_session(tmp_path)
     keys = {
-        tuple(sel or ()): make_spine_summary(
-            s["run"], s["table"], tmp_path / "out", paths=sel
-        )["key"]
+        tuple(sel or ()): make_spine_summary(s["run"], s["table"], tmp_path / "out", paths=sel)[
+            "key"
+        ]
         for sel in (None, [1], [2])
     }
     assert len(set(keys.values())) == 3
@@ -208,9 +206,7 @@ def test_network_images_take_a_trial_warp(session, tmp_path) -> None:
     stems, _ = table_trials(session["table"], 1)
     args = (session["baselines"], session["moco"], stems)
     a = network_f0_stack(*args, tmap, run.shape(1), trim_s=0.1)
-    b = network_f0_stack(
-        *args, TrialWarp(tmap.affine), run.shape(1), trim_s=0.1
-    )
+    b = network_f0_stack(*args, TrialWarp(tmap.affine), run.shape(1), trim_s=0.1)
     np.testing.assert_allclose(a.images, b.images, equal_nan=True)
     assert np.isfinite(a.images).any()
 
@@ -267,9 +263,7 @@ def test_network_images_follow_the_runs_discards(tmp_path) -> None:
     n_run = prod["paths"][1]["image_attrs"]["f0_net"]["n_frames"]
     # 40 discarded frames at the start, 8 trimmed at the end
     assert (n_run == syn.N_FRAMES - 48).all()
-    rep0 = make_spine_summary(
-        s["run"], s["table"], tmp_path / "b", discard_initial_s=0.0, **kw
-    )
+    rep0 = make_spine_summary(s["run"], s["table"], tmp_path / "b", discard_initial_s=0.0, **kw)
     n0 = read_product(rep0["output"])["paths"][1]["image_attrs"]["f0_net"]
     assert (n0["n_frames"] == syn.N_FRAMES - 16).all()
 
@@ -336,9 +330,7 @@ def test_displacement_maps_end_to_end(tmp_path) -> None:
         p["images"]["f0_silo_ch1"][:, ok],
         rtol=1e-3,
     )
-    np.testing.assert_allclose(
-        p["normalized"]["sources"]["f0_net"], 0, atol=2e-3
-    )
+    np.testing.assert_allclose(p["normalized"]["sources"]["f0_net"], 0, atol=2e-3)
     # the same maps as affine identity alone leave the trials displaced
     a = np.zeros((syn.N_TRIALS, 2, 3))
     a[:, :, :2] = np.eye(2)
@@ -367,9 +359,7 @@ def test_fitted_images_do_not_shrink_the_windows(tmp_path) -> None:
     """
     kw = dict(trim_s=0.1)
     full = syn.make_session(tmp_path / "full")
-    box = syn.make_session(
-        tmp_path / "box", f0_silo_box=(slice(4, 20), slice(5, 25))
-    )
+    box = syn.make_session(tmp_path / "box", f0_silo_box=(slice(4, 20), slice(5, 25)))
     reps, prods = {}, {}
     for name, s in (("full", full), ("box", box)):
         reps[name] = make_spine_summary(
@@ -384,23 +374,15 @@ def test_fitted_images_do_not_shrink_the_windows(tmp_path) -> None:
     a, b = prods["full"], prods["box"]
     np.testing.assert_array_equal(a["valid"], b["valid"])
     for k in a["readout"]["sources"]:
-        np.testing.assert_allclose(
-            a["readout"]["sources"][k], b["readout"]["sources"][k]
-        )
+        np.testing.assert_allclose(a["readout"]["sources"][k], b["readout"]["sources"][k])
     for k in a["normalized"]["sources"]:
-        np.testing.assert_allclose(
-            a["normalized"]["sources"][k], b["normalized"]["sources"][k]
-        )
+        np.testing.assert_allclose(a["normalized"]["sources"][k], b["normalized"]["sources"][k])
     ua, ub = a["readout"]["user"], b["readout"]["user"]
     np.testing.assert_array_equal(ua["n_pixels"], ub["n_pixels"])
     np.testing.assert_allclose(ua["f0_net"], ub["f0_net"])
     assert np.isnan(ub["f0_silo_ch1"][:, 0]).all()  # roi A: partly outside
-    np.testing.assert_allclose(
-        ub["f0_silo_ch1"][:, 1], ua["f0_silo_ch1"][:, 1]
-    )
-    assert reps["box"]["paths"][1]["not_covered"] == {
-        "user": {"f0_silo_ch1": 1, "f0_silo_ch2": 1}
-    }
+    np.testing.assert_allclose(ub["f0_silo_ch1"][:, 1], ua["f0_silo_ch1"][:, 1])
+    assert reps["box"]["paths"][1]["not_covered"] == {"user": {"f0_silo_ch1": 1, "f0_silo_ch2": 1}}
     assert "not_covered" not in reps["full"]["paths"][1]
     assert b["image_attrs"]["f0_silo_ch1"]["covers"] == "fitted"
     assert b["image_attrs"]["f0_net"]["covers"] == "field"
@@ -512,9 +494,7 @@ def test_untrimmed_trials_are_reported(session, tmp_path) -> None:
     assert (attrs["n_frames"] == syn.N_FRAMES).all()
     assert rep["paths"][1]["f0_untrimmed"] == [1, 2, 3, 4]
     assert sum("too short for the trim" in m for m in notes) == 2
-    rep = make_spine_summary(
-        session["run"], session["table"], tmp_path / "short", trim_s=0.1, **kw
-    )
+    rep = make_spine_summary(session["run"], session["table"], tmp_path / "short", trim_s=0.1, **kw)
     p = read_product(rep["output"])["paths"][1]
     assert not p["image_attrs"]["f0_net"]["untrimmed"].any()
     assert "f0_untrimmed" not in rep["paths"][1]
@@ -528,12 +508,8 @@ def test_readout_runs_the_trend_tests(session, tmp_path) -> None:
     """
     from giant_python.spine.trends import trend_tests
 
-    kw = dict(
-        baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1
-    )
-    rep = make_spine_summary(
-        session["run"], session["table"], tmp_path / "o", n_perm=200, **kw
-    )
+    kw = dict(baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1)
+    rep = make_spine_summary(session["run"], session["table"], tmp_path / "o", n_perm=200, **kw)
     p = read_product(rep["output"])["paths"][1]
     norm = p["normalized"]["sources"]
     tr = p["trends"]["sources"]
@@ -556,14 +532,10 @@ def test_readout_runs_the_trend_tests(session, tmp_path) -> None:
     # -1 elsewhere
     step = tested & (direct["step_k"] > 0)
     assert step.any()
-    np.testing.assert_array_equal(
-        rec["step_after"][step], rows[direct["step_k"][step] - 1]
-    )
+    np.testing.assert_array_equal(rec["step_after"][step], rows[direct["step_k"][step] - 1])
     assert (rec["step_after"][~step] == -1).all()
     run = tested & (direct["brief_start"] >= 0)
-    np.testing.assert_array_equal(
-        rec["brief_first"][run], rows[direct["brief_start"][run]]
-    )
+    np.testing.assert_array_equal(rec["brief_first"][run], rows[direct["brief_start"][run]])
     assert (rec["brief_first"][~run] == -1).all()
     np.testing.assert_array_equal(rec["brief_len"][tested & ~run], 0)
     assert rec["attrs"]["n_perm"] == 200
@@ -571,9 +543,7 @@ def test_readout_runs_the_trend_tests(session, tmp_path) -> None:
     summ = rep["paths"][1]["trends"]["f0_net"]
     assert summ["tested"] == int(tested.sum())
     assert summ["counts"] == direct["counts"]
-    rep2 = make_spine_summary(
-        session["run"], session["table"], tmp_path / "o", n_perm=0, **kw
-    )
+    rep2 = make_spine_summary(session["run"], session["table"], tmp_path / "o", n_perm=0, **kw)
     assert rep2["output"] != rep["output"] and not rep2["reused"]
     assert rep2["paths"][1]["f0_reused"]
     p2 = read_product(rep2["output"])["paths"][1]
@@ -583,13 +553,9 @@ def test_readout_runs_the_trend_tests(session, tmp_path) -> None:
 def test_readout_refuses_bad_trend_settings(session, tmp_path) -> None:
     """Invalid trend settings are refused before anything is read or reused."""
     with pytest.raises(ValueError, match="fdr_q"):
-        make_spine_summary(
-            session["run"], session["table"], tmp_path / "o", fdr_q=2.0
-        )
+        make_spine_summary(session["run"], session["table"], tmp_path / "o", fdr_q=2.0)
     with pytest.raises(ValueError, match="min_change"):
-        make_spine_summary(
-            session["run"], session["table"], tmp_path / "o", min_change=1.5
-        )
+        make_spine_summary(session["run"], session["table"], tmp_path / "o", min_change=1.5)
     assert not (tmp_path / "o").exists()
 
 
@@ -638,16 +604,10 @@ def test_unnumbered_trials_follow_the_path_not_the_image() -> None:
     opts = dict(n_perm=0, fdr_q=0.1, max_brief=3, seed=1, min_change=0.1)
     acq = np.array([3, 4, -1, -1, -1, -1])
     tr, _ = _trends(1, norm, acq, opts, 1, lambda m: None, lambda m: None)
-    np.testing.assert_array_equal(
-        tr["img"]["arrays"]["blocks"], [-1, -1, 0, 1, 2, 3]
-    )
+    np.testing.assert_array_equal(tr["img"]["arrays"]["blocks"], [-1, -1, 0, 1, 2, 3])
     norm["img"][3] = np.nan  # a gap in table order
-    tr, _ = _trends(
-        1, norm, np.full(6, -1), opts, 1, lambda m: None, lambda m: None
-    )
-    np.testing.assert_array_equal(
-        tr["img"]["arrays"]["blocks"], [-1, -1, 0, -1, 1, 1]
-    )
+    tr, _ = _trends(1, norm, np.full(6, -1), opts, 1, lambda m: None, lambda m: None)
+    np.testing.assert_array_equal(tr["img"]["arrays"]["blocks"], [-1, -1, 0, -1, 1, 1])
 
 
 def test_readout_calls_and_quality_columns(session, tmp_path, capsys) -> None:
@@ -659,17 +619,11 @@ def test_readout_calls_and_quality_columns(session, tmp_path, capsys) -> None:
     """
     from giant_python.spine.qc import structural_change
 
-    kw = dict(
-        baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1
-    )
-    rep = make_spine_summary(
-        session["run"], session["table"], tmp_path / "o", n_perm=200, **kw
-    )
+    kw = dict(baseline_dir=session["baselines"], moco_dir=session["moco"], trim_s=0.1)
+    rep = make_spine_summary(session["run"], session["table"], tmp_path / "o", n_perm=200, **kw)
     p = read_product(rep["output"])["paths"][1]
     assert p["primary_image"] == "f0_net"
-    np.testing.assert_allclose(
-        p["readout"]["sources"]["align_px"], 0, atol=1e-9
-    )
+    np.testing.assert_allclose(p["readout"]["sources"]["align_px"], 0, atol=1e-9)
     norm = p["normalized"]["sources"]
     tr = p["trends"]["sources"]
     assert "structural_d" not in tr["mean_ch2"]
@@ -733,9 +687,7 @@ def test_window_motion_needs_no_affine_base(tmp_path) -> None:
         a[t] = [[c, -s_, syn.SHIFTS[t][0]], [s_, c, syn.SHIFTS[t][1]]]
     s = syn.make_session(tmp_path / "a", affine=a)
     rep = make_spine_summary(s["run"], s["table"], tmp_path / "a" / "o")
-    m = read_product(rep["output"])["paths"][1]["readout"]["sources"][
-        "align_px"
-    ]
+    m = read_product(rep["output"])["paths"][1]["readout"]["sources"]["align_px"]
     assert np.isfinite(m).all() and (m > 0).all()
 
 

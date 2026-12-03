@@ -40,15 +40,11 @@ def _results_files(session: SiloSession, d: int, t: int) -> list:
     if not folder.exists():
         return []
     return sorted(
-        p
-        for p in folder.glob(f"{stem}*.h5")
-        if p.stem == stem or p.stem.startswith(stem + "_s")
+        p for p in folder.glob(f"{stem}*.h5") if p.stem == stem or p.stem.startswith(stem + "_s")
     )
 
 
-def _container_hash(
-    session, params, plan_hash, d, t, baseline_dir=None
-) -> Optional[str]:
+def _container_hash(session, params, plan_hash, d, t, baseline_dir=None) -> Optional[str]:
     """Compute the prepare hash of trial-path ``(d, t)`` from its current inputs.
 
     None if its raw recording or its network baseline is not here (a collect
@@ -95,10 +91,7 @@ def _current(
         ok = (
             attr(f, "plan_hash") == plan_hash
             and attr(f, "solve_science") == science
-            and (
-                container_hash is None
-                or attr(f, "container_hash") == container_hash
-            )
+            and (container_hash is None or attr(f, "container_hash") == container_hash)
         )
         (keep if ok else stale).append(f)
     if stale:
@@ -281,10 +274,7 @@ def collect(
     start_time = start_time or now()
     t0 = time.perf_counter()
     used: dict = {}
-    results = [
-        path_result(session, params, d, baseline_dir, used)
-        for d in range(session.n_paths)
-    ]
+    results = [path_result(session, params, d, baseline_dir, used) for d in range(session.n_paths)]
     kept = {}
     for d, r in enumerate(results):
         if r is None:
@@ -329,9 +319,7 @@ def collect(
             if used:
                 f.attrs["network_baseline"] = json.dumps(used, sort_keys=True)
             if localized:
-                f.attrs["localization_network_baseline"] = json.dumps(
-                    localized, sort_keys=True
-                )
+                f.attrs["localization_network_baseline"] = json.dumps(localized, sort_keys=True)
     spots = {}
     if any(r is not None for r in results):
         from .silo_spots import annotate_spots

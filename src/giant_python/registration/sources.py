@@ -104,10 +104,7 @@ class PlainFrames:
         r0, r1 = former.rows[valid].min(), former.rows[valid].max()
         c0, c1 = former.cols[valid].min(), former.cols[valid].max()
         inside = np.flatnonzero(
-            (former.rows >= r0)
-            & (former.rows <= r1)
-            & (former.cols >= c0)
-            & (former.cols <= c1)
+            (former.rows >= r0) & (former.rows <= r1) & (former.cols >= c0) & (former.cols <= c1)
         )
         self.former = former
         self.dt = int(dt)
@@ -147,9 +144,7 @@ class CompensatedFrames:
         Every frame time the trial will request (sets the pixel list).
     """
 
-    def __init__(
-        self, former: FrameFormer, offsets: LineOffsets, dt: int, times
-    ) -> None:
+    def __init__(self, former: FrameFormer, offsets: LineOffsets, dt: int, times) -> None:
         """Trim to the raster's extent and list every reachable pixel."""
         self.former = former
         self.compensation = offsets
@@ -160,9 +155,7 @@ class CompensatedFrames:
         trim_rows = np.arange(self._r0, r1 + 1) + 1
         trim_cols = np.arange(self._c0, c1 + 1) + 1
         self._shape = (trim_rows.size, trim_cols.size)
-        reach = [
-            self._landing(dr, dc) for dr, dc in self._displacements(times)
-        ]
+        reach = [self._landing(dr, dc) for dr, dc in self._displacements(times)]
         cand = np.unique(np.concatenate([f[f >= 0] for f in reach]))
         self._lookup = np.full(self._shape[0] * self._shape[1], -1)
         self._lookup[cand] = np.arange(cand.size)
@@ -232,18 +225,14 @@ class CompensatedFrames:
         n_ch = self.former.layout.num_channels
         n = self.window.rows.numel()
         dev = self.former.device
-        num = torch.zeros(
-            n_ch, times.size * n, dtype=torch.float64, device=dev
-        )
+        num = torch.zeros(n_ch, times.size * n, dtype=torch.float64, device=dev)
         den = torch.zeros_like(num)
 
         def shifts(lines):
             """Displacement of each sample's line for its frame."""
             return line_shifts(self.compensation, lines, refs)
 
-        for (dr, dc), sel, num_g, den_g in self.former.shifted_sums(
-            times, self.dt, shifts
-        ):
+        for (dr, dc), sel, num_g, den_g in self.former.shifted_sums(times, self.dt, shifts):
             keep, dest = self._destination(dr, dc)
             frames = torch.from_numpy(sel).to(dev)
             flat = (frames[:, None] * n + dest[None, :]).reshape(-1)
@@ -308,9 +297,7 @@ def _sampled(former: FrameFormer, times, dt: int) -> np.ndarray:
     return out
 
 
-def make_source(
-    layout, former, first_line, last_line, init, ds, dt, compensate: bool
-):
+def make_source(layout, former, first_line, last_line, init, ds, dt, compensate: bool):
     """Make the trial's frame source.
 
     Parameters

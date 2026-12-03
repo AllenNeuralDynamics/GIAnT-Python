@@ -75,9 +75,7 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
     Parts the file lacks are None: per-source traces, ``SNR`` (raster SILo
     writes none when no trial gave one), the raster-only fields.
     """
-    n_sources = (
-        assembled["profiles"].shape[0] if "profiles" in assembled else 0
-    )
+    n_sources = assembled["profiles"].shape[0] if "profiles" in assembled else 0
     sources = [
         Source(
             profile=assembled["profiles"][j],
@@ -116,20 +114,12 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
             act_im_peaks=assembled.get("act_im_peaks"),
             f0_im=assembled.get("F0_im"),
         ),
-        frame_info=FrameInfo(
-            **{key: assembled.get(key) for key in FRAME_INFO_KEYS}
-        ),
+        frame_info=FrameInfo(**{key: assembled.get(key) for key in FRAME_INFO_KEYS}),
         global_f=assembled.get("global_f"),
         z_depths=assembled.get("Z_depths"),
-        annotation_enabled=assembled.get(
-            "annotation_enabled", rois is not None
-        ),
+        annotation_enabled=assembled.get("annotation_enabled", rois is not None),
         _empty_source_arrays=(
-            {}
-            if sources
-            else {
-                key: assembled[key] for key in _SOURCE_KEYS if key in assembled
-            }
+            {} if sources else {key: assembled[key] for key in _SOURCE_KEYS if key in assembled}
         ),
         _empty_roi_arrays=(
             {key: rois[key] for key in ("mask", "F", "Fsvd") if key in rois}
@@ -142,9 +132,7 @@ def _decode_path(assembled: dict, path_index: int) -> PathSummary:
     )
 
 
-def _stack_required_arrays(
-    arrays: Iterable[np.ndarray | None], field: str
-) -> np.ndarray:
+def _stack_required_arrays(arrays: Iterable[np.ndarray | None], field: str) -> np.ndarray:
     """Stack arrays; identify missing fields by their 0-based index."""
     required: list[np.ndarray] = []
     for index, array in enumerate(arrays):
@@ -157,17 +145,11 @@ def _stack_required_arrays(
 def _optional_array(array, reference: np.ndarray, field: str) -> np.ndarray:
     """Validate a supplied trace, or mark unavailable samples with NaNs."""
     if array is None:
-        dtype = (
-            reference.dtype
-            if np.issubdtype(reference.dtype, np.inexact)
-            else np.dtype(float)
-        )
+        dtype = reference.dtype if np.issubdtype(reference.dtype, np.inexact) else np.dtype(float)
         return np.full(reference.shape, np.nan, dtype=dtype)
     array = np.asarray(array)
     if array.shape != reference.shape:
-        raise ValueError(
-            f"{field} must have shape {reference.shape}; got {array.shape}"
-        )
+        raise ValueError(f"{field} must have shape {reference.shape}; got {array.shape}")
     return array
 
 
@@ -175,17 +157,13 @@ def _stack_optional_arrays(
     arrays: Iterable[np.ndarray | None], reference: np.ndarray, field: str
 ) -> np.ndarray:
     """Check each optional entry against its corresponding required trace."""
-    return np.stack(
-        [
-            _optional_array(array, reference[index], f"{field}[{index}]")
-            for index, array in enumerate(arrays)
-        ]
-    )
+    return np.stack([
+        _optional_array(array, reference[index], f"{field}[{index}]")
+        for index, array in enumerate(arrays)
+    ])
 
 
-def _empty_geometry(
-    path: PathSummary, field: str
-) -> tuple[tuple[int, ...], np.ndarray]:
+def _empty_geometry(path: PathSummary, field: str) -> tuple[tuple[int, ...], np.ndarray]:
     """Infer empty tensor dimensions from the saved images and global trace.
 
     Without a global trace, as for a raster path without frames: channels
@@ -198,10 +176,7 @@ def _empty_geometry(
         return mean.shape[1:], np.empty((mean.shape[0], total))
     global_f = np.asarray(path.global_f)
     if mean.ndim != 4 or global_f.ndim != 2:
-        raise ValueError(
-            f"Empty {field} require shape templates or "
-            "mean_im and global_f geometry"
-        )
+        raise ValueError(f"Empty {field} require shape templates or mean_im and global_f geometry")
     return mean.shape[1:], global_f
 
 
@@ -218,9 +193,7 @@ def _source_scalars(path: PathSummary) -> dict:
         if not any(have):
             continue
         if not all(have):
-            raise ValueError(
-                f"Source.{name} must be set for every source or none"
-            )
+            raise ValueError(f"Source.{name} must be set for every source or none")
         out[key] = np.asarray(values, dtype=dtype).reshape(-1, 1)
     return out
 
@@ -228,25 +201,17 @@ def _source_scalars(path: PathSummary) -> dict:
 def _source_arrays(path: PathSummary) -> dict:
     """Stack the populated sources' arrays (and raster SILo's fields)."""
     out = {
-        "profiles": _stack_required_arrays(
-            (s.profile for s in path.sources), "Source.profile"
-        ),
-        "coords": _stack_required_arrays(
-            (s.coords for s in path.sources), "Source.coords"
-        ),
-        "dF_ls": _stack_required_arrays(
-            (s.df_ls for s in path.sources), "Source.df_ls"
-        ),
-        "F0": _stack_required_arrays(
-            (s.f0 for s in path.sources), "Source.f0"
-        ),
+        "profiles": _stack_required_arrays((s.profile for s in path.sources), "Source.profile"),
+        "coords": _stack_required_arrays((s.coords for s in path.sources), "Source.coords"),
+        "dF_ls": _stack_required_arrays((s.df_ls for s in path.sources), "Source.df_ls"),
+        "F0": _stack_required_arrays((s.f0 for s in path.sources), "Source.f0"),
         **_source_scalars(path),
     }
     if not (path._snr_absent and all(s.snr is None for s in path.sources)):
         # a raster file without SNR stays without it; otherwise NaN
-        out["SNR"] = np.asarray(
-            [np.nan if s.snr is None else s.snr for s in path.sources]
-        ).reshape(-1, 1)
+        out["SNR"] = np.asarray([np.nan if s.snr is None else s.snr for s in path.sources]).reshape(
+            -1, 1
+        )
     for key, field in (
         ("dF_denoised", "df_denoised"),
         ("events", "events"),
@@ -267,17 +232,13 @@ def _roi_arrays(rois: list) -> dict:
     some ROIs is an error.
     """
     out = {
-        "mask": _stack_required_arrays(
-            (roi.mask for roi in rois), "UserRoi.mask"
-        ),
+        "mask": _stack_required_arrays((roi.mask for roi in rois), "UserRoi.mask"),
         "labels": [roi.label for roi in rois],
     }
     if all(roi.f is None and roi.fsvd is None for roi in rois):
         return out
     out["F"] = _stack_required_arrays((roi.f for roi in rois), "UserRoi.f")
-    out["Fsvd"] = _stack_optional_arrays(
-        (roi.fsvd for roi in rois), out["F"], "UserRoi.fsvd"
-    )
+    out["Fsvd"] = _stack_optional_arrays((roi.fsvd for roi in rois), out["F"], "UserRoi.fsvd")
     return out
 
 
@@ -305,15 +266,13 @@ def _encode_path(path: PathSummary) -> dict:
         out.update(path._empty_source_arrays)
     else:
         spatial_shape, global_f = _empty_geometry(path, "sources")
-        out.update(
-            {
-                "profiles": np.empty((0, *spatial_shape), dtype=np.float32),
-                "coords": np.empty((0, 3), dtype=np.int32),
-                "dF_ls": np.empty((0, *global_f.shape), dtype=global_f.dtype),
-                "F0": np.empty((0, *global_f.shape), dtype=global_f.dtype),
-                "SNR": np.empty((0, 1), dtype=np.float32),
-            }
-        )
+        out.update({
+            "profiles": np.empty((0, *spatial_shape), dtype=np.float32),
+            "coords": np.empty((0, 3), dtype=np.int32),
+            "dF_ls": np.empty((0, *global_f.shape), dtype=global_f.dtype),
+            "F0": np.empty((0, *global_f.shape), dtype=global_f.dtype),
+            "SNR": np.empty((0, 1), dtype=np.float32),
+        })
     if not path.sources:
         for key in ("dF_denoised", "events"):
             out[key] = _optional_array(out.get(key), out["dF_ls"], key)
@@ -334,9 +293,7 @@ def _encode_path(path: PathSummary) -> dict:
         out["user_rois"] = {
             **empty,
             "labels": [],
-            "Fsvd": _optional_array(
-                empty.get("Fsvd"), empty["F"], "UserRoi.Fsvd"
-            ),
+            "Fsvd": _optional_array(empty.get("Fsvd"), empty["F"], "UserRoi.Fsvd"),
         }
     if path.z_depths is not None:
         out["Z_depths"] = np.asarray(path.z_depths).reshape(-1, 1)
@@ -352,9 +309,7 @@ def _write_spots(sources: h5py.Group, spots: dict) -> None:
     group = sources.create_group("spots")
     for key, value in spots.items():
         if key in _SPOT_ATTRS:
-            group.attrs[key] = json.dumps(
-                list(value) if key == "labels" else value
-            )
+            group.attrs[key] = json.dumps(list(value) if key == "labels" else value)
         else:
             group.create_dataset(key, data=np.asarray(value))
 
@@ -399,9 +354,7 @@ def _write_path_group(f: h5py.File, path: PathSummary) -> None:
         if assembled[key] is not None:
             frame_group.create_dataset(key, data=assembled[key])
     if assembled["global_f"] is not None:
-        group.create_group("global").create_dataset(
-            "F", data=assembled["global_f"]
-        )
+        group.create_group("global").create_dataset("F", data=assembled["global_f"])
     vis = group.create_group("visualizations")
     for key in ("act_im", "mean_im", "act_im_peaks", "F0_im"):
         if assembled[key] is not None:
@@ -515,20 +468,14 @@ def read_summary(path: Union[str, Path]) -> ExperimentSummary:
     with h5py.File(path, "r") as f:
         annotation_enabled = {
             name: (
-                bool(
-                    f[name]["user_rois"].attrs.get("annotation_enabled", True)
-                )
+                bool(f[name]["user_rois"].attrs.get("annotation_enabled", True))
                 if "user_rois" in f[name]
                 else False
             )
             for name in names
         }
         spot_attrs = {
-            name: (
-                dict(f[f"{name}/sources/spots"].attrs)
-                if f"{name}/sources/spots" in f
-                else None
-            )
+            name: (dict(f[f"{name}/sources/spots"].attrs) if f"{name}/sources/spots" in f else None)
             for name in names
         }
         attrs = {key: _decoded(value) for key, value in f.attrs.items()}
@@ -550,6 +497,4 @@ def read_summary(path: Union[str, Path]) -> ExperimentSummary:
             "spots": _spots(sources.get("spots"), spot_attrs[name]),
         }
         paths.append(_decode_path(assembled, int(name[4:]) - 1))
-    return ExperimentSummary(
-        paths=paths, params=raw.get("params"), attrs=attrs
-    )
+    return ExperimentSummary(paths=paths, params=raw.get("params"), attrs=attrs)

@@ -22,9 +22,7 @@ def main(src: str, dst: str) -> None:
         y = f["Y"][()].T
         m = f["M"][()].transpose(2, 1, 0).astype(np.uint8)
         rows = np.r_[0:60, 100:160]
-        g.attrs["source"] = (
-            "make_matlab_kinetics.m (GIAnT-MATLAB main 5a0673b, MATLAB R2024b)"
-        )
+        g.attrs["source"] = "make_matlab_kinetics.m (GIAnT-MATLAB main 5a0673b, MATLAB R2024b)"
         g["Y"] = y[rows]
         g["M"] = m[:, rows]
         g["seps"] = f["seps"][()].ravel()

@@ -78,9 +78,7 @@ def test_solver_averages_its_final_baseline(fixture) -> None:  # noqa: F811
         SolverOptions(keep_baseline=True),
     )
     assert r.f0_image.shape == (sub.y.shape[0], sub.y.shape[1])
-    np.testing.assert_allclose(
-        r.f0_image, r.baseline[:, :, frames].mean(axis=2), rtol=1e-12
-    )
+    np.testing.assert_allclose(r.f0_image, r.baseline[:, :, frames].mean(axis=2), rtol=1e-12)
     assert solve_subproblem(sub, PARAMS).f0_image is None
     with pytest.raises(ValueError, match="f0_frames has"):
         solve_subproblem(replace(sub, f0_frames=frames[:-1]), PARAMS)
@@ -106,14 +104,10 @@ def test_assembly_averages_shared_pixels() -> None:
     want[:, 2] = [10, 30]
     want[:, 4] = [(3 + 20) / 2, (6 + 40) / 2]
     np.testing.assert_allclose(t.f0_image, 25.0 * want)
-    t2 = assemble_results(
-        subs, [a, _result(2, 2, 6, 2.0)], 6, 5, photon_scale=25.0
-    )
+    t2 = assemble_results(subs, [a, _result(2, 2, 6, 2.0)], 6, 5, photon_scale=25.0)
     assert t2.f0_image is None
     with pytest.raises(ValueError, match="f0_image is"):
-        assemble_results(
-            subs, [a, _with_image(b, [[1, 2, 3]])], 6, 5, photon_scale=25.0
-        )
+        assemble_results(subs, [a, _with_image(b, [[1, 2, 3]])], 6, 5, photon_scale=25.0)
 
 
 def _record(n_t=6):
@@ -158,9 +152,7 @@ def _f0_outcome(t, n_px, scale):
     The analysis channel ``c`` of pixel ``p`` holds ``scale * (100 c + p + 1)``.
     """
     out = summary_outcome(t, n_px)
-    img = scale * (
-        100.0 * np.arange(C)[:, None] + np.arange(n_px)[None, :] + 1
-    )
+    img = scale * (100.0 * np.arange(C)[:, None] + np.arange(n_px)[None, :] + 1)
     out.activity.f0_image = img
     return out
 
@@ -197,9 +189,7 @@ def test_summaries_hold_the_f0_images(tmp_path) -> None:
         raw = g["visualizations/per_trial_F0_im"]
         assert raw.dtype == np.float32
         assert raw.shape == g["visualizations/per_trial_mean_im"].shape
-        np.testing.assert_allclose(
-            raw[()].T[:, :, 0].transpose(0, 2, 3, 1), want
-        )
+        np.testing.assert_allclose(raw[()].T[:, :, 0].transpose(0, 2, 3, 1), want)
         roi = g["user_rois/per_trial_F0"][()].T  # rois, channels, trials
         cov = g["user_rois/per_trial_F0_coverage"][()].T  # rois, trials
     with h5py.File(exp) as f:
@@ -218,9 +208,7 @@ def test_summaries_hold_the_f0_images(tmp_path) -> None:
             assert cov[r, t] == pytest.approx(np.isfinite(vals[:, 1]).mean())
     run = RunSummary(tmp_path)
     for c in range(C):
-        np.testing.assert_allclose(
-            run.per_trial_images(1, "per_trial_F0_im", c), want[..., c]
-        )
+        np.testing.assert_allclose(run.per_trial_images(1, "per_trial_F0_im", c), want[..., c])
 
 
 def test_no_f0_images_without_them(tmp_path) -> None:
@@ -280,9 +268,7 @@ def test_settings_and_options() -> None:
     Results files made without them stay current then; the command line turns
     them off or sets the trim, not both.
     """
-    assert "f0_im_trim_s" not in SiloParams(f0_im_trim_s=None).stage_settings(
-        "solve"
-    )
+    assert "f0_im_trim_s" not in SiloParams(f0_im_trim_s=None).stage_settings("solve")
     assert SiloParams().stage_settings("solve")["f0_im_trim_s"] == 1.0
     assert SiloParams().to_matlab(2, 80.0)["F0imTrim_s"] == 1.0
     with pytest.raises(ValueError, match="f0_im_trim_s"):
@@ -290,9 +276,7 @@ def test_settings_and_options() -> None:
 
     def args(**kw):
         """Build a namespace with the F0-image options."""
-        return argparse.Namespace(
-            **{"f0_im_trim_s": None, "no_f0_images": False, **kw}
-        )
+        return argparse.Namespace(**{"f0_im_trim_s": None, "no_f0_images": False, **kw})
 
     assert params_from_args(args()).f0_im_trim_s == 1.0
     assert params_from_args(args(no_f0_images=True)).f0_im_trim_s is None

@@ -69,9 +69,7 @@ def select_motion_bins(
     """
     median_z = np.median(motion_z)
     bin_counts = np.bincount(mot_inds, minlength=unique_motion.shape[0])
-    keep_mask = (np.abs(unique_motion[:, 2] - median_z) <= z_tol) & (
-        bin_counts > min_frames
-    )
+    keep_mask = (np.abs(unique_motion[:, 2] - median_z) <= z_tol) & (bin_counts > min_frames)
     mot_inds_to_keep = np.nonzero(keep_mask)[0]
     frames_to_keep = np.isin(mot_inds, mot_inds_to_keep)
     return mot_inds_to_keep, frames_to_keep
@@ -100,11 +98,7 @@ def bin_motion_yx(
         frames not kept.
     """
     mot_inds_yx = -1 * np.ones((frames_to_keep.shape[0],), dtype=np.int32)
-    stacked = np.round(
-        np.stack((motion_r, motion_c), axis=1)[frames_to_keep, :]
-    )
-    unique_motion_to_keep_yx, inv = np.unique(
-        stacked, axis=0, return_inverse=True
-    )
+    stacked = np.round(np.stack((motion_r, motion_c), axis=1)[frames_to_keep, :])
+    unique_motion_to_keep_yx, inv = np.unique(stacked, axis=0, return_inverse=True)
     mot_inds_yx[frames_to_keep] = np.reshape(inv, -1)
     return unique_motion_to_keep_yx, mot_inds_yx

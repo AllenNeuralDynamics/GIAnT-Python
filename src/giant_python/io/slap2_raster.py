@@ -169,9 +169,7 @@ def _dmd_curtain(meta, n_rows: int):
     config = {}
     for device in getattr(meta, "machineConfiguration", None) or []:
         if isinstance(device, dict):
-            config[_text(device.get("instanceName"))] = (
-                device.get("configuration") or {}
-            )
+            config[_text(device.get("instanceName"))] = device.get("configuration") or {}
     path = config.get(_text(getattr(meta, "acquisitionPathName", "")))
     if not isinstance(path, dict) or "dmdCurtain" not in path:
         return None, None
@@ -239,9 +237,7 @@ def raster_layout(path: Union[str, Path]) -> RasterLayout:
     return RasterLayout(
         files=tuple(str(df.datFileName) for df in files),
         file_cycles=np.array([int(df.numCycles) for df in files]),
-        file_offset_words=np.array(
-            [int(df.header["firstCycleOffsetBytes"]) // 2 for df in files]
-        ),
+        file_offset_words=np.array([int(df.header["firstCycleOffsetBytes"]) // 2 for df in files]),
         words_per_cycle=words,
         lines_per_cycle=p,
         n_rows=n_rows,
@@ -309,9 +305,7 @@ def read_raster_samples(
         slots = np.arange(layout.slot_line.size)
     lines = layout.slot_line[slots] - 1
     word = [
-        layout.row_base[lines]
-        + ch * layout.n_per_channel[lines]
-        + layout.slot_pos[slots]
+        layout.row_base[lines] + ch * layout.n_per_channel[lines] + layout.slot_pos[slots]
         for ch in range(layout.num_channels)
     ]
     out = np.empty((layout.num_channels, slots.size, c1 - c0), dtype=np.int16)
@@ -335,8 +329,7 @@ def read_raster_samples(
         out[:, s, c] = INVALID_SAMPLE
         if s.size:
             log.debug(
-                "%d samples of %d slots in cycles %d-%d are behind the DMD "
-                "curtain",
+                "%d samples of %d slots in cycles %d-%d are behind the DMD curtain",
                 s.size,
                 np.unique(s).size,
                 c0,
@@ -496,9 +489,7 @@ def unlit_samples(
         hi = int(np.min(layout.n_cols - 1 - np.argmax(grid[:, ::-1], 1)))
     else:  # a row without lit mirrors: test every slot
         lo, hi = layout.n_cols, -1
-    near = np.flatnonzero(
-        (cols + x.min(0)[lines] < lo) | (cols + x.max(0)[lines] > hi)
-    )
+    near = np.flatnonzero((cols + x.min(0)[lines] < lo) | (cols + x.max(0)[lines] > hi))
     out_s, out_c = [], []
     for a in range(0, near.size, block_slots):
         idx = near[a : a + block_slots]

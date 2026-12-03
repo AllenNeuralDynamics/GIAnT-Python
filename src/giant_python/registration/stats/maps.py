@@ -72,12 +72,8 @@ def single_frame_maps(a: dict, mu, g: dict) -> dict:
     r = _pair_ratio(a)
     mean = a["sx"] / nn
     var = np.where(ok, a["sx2"] / nn - mean**2, np.nan)
-    var_q = np.where(
-        ok, a["s0"] / nn - (a["s0"] + 2 * a["s1"]) / nn**2, np.nan
-    )
-    var_qa = np.where(
-        ok, a["sq"] / nn - (a["sq"] + 2 * r * a["s1"]) / nn**2, np.nan
-    )
+    var_q = np.where(ok, a["s0"] / nn - (a["s0"] + 2 * a["s1"]) / nn**2, np.nan)
+    var_qa = np.where(ok, a["sq"] / nn - (a["sq"] + 2 * r * a["s1"]) / nn**2, np.nan)
     var_ph = mu * (g["g2"] * var_q + 2 * g["c2"] * var_qa)
     return {
         "var": var,
@@ -134,14 +130,10 @@ def fast_maps(a: dict, mu, g: dict) -> dict:
     m2 = a["sz2"] / nn
     var = np.where(ok, m2 - m1**2, np.nan)
     m3 = np.where(ok, a["sz3"] / nn - 3 * m1 * m2 + 2 * m1**3, np.nan)
-    q = {
-        k: np.where(ok, a[k] / nn, np.nan) for k in ("q2", "q3", "q3a", "q3b")
-    }
+    q = {k: np.where(ok, a[k] / nn, np.nan) for k in ("q2", "q3", "q3a", "q3b")}
     qa = np.where(ok, (a["qa"] + r * a["q2l"]) / nn, np.nan)
     ph2 = mu * (g["g2"] * q["q2"] + 2 * g["c2"] * qa)
-    ph3 = mu * (
-        g["g3"] * q["q3"] + 3 * (g["c3a"] * q["q3a"] + g["c3b"] * q["q3b"])
-    )
+    ph3 = mu * (g["g3"] * q["q3"] + 3 * (g["c3a"] * q["q3a"] + g["c3b"] * q["q3b"]))
     with np.errstate(invalid="ignore", divide="ignore"):
         skew = np.where(ok & (ph2 > 0), (m3 - ph3) / ph2**1.5, np.nan)
     return {
@@ -226,18 +218,12 @@ def finish_maps(o) -> dict:
     at = [cv.at(mu[ch]) for ch, cv in enumerate(o.gains)]
     g = {k: np.stack([x[k] for x in at]) for k in at[0]}
     compact = {"n_valid": a["n"]}
-    compact.update(
-        {f"gain_{k}": g[k] for k in ("g2", "g3", "c2", "c3a", "c3b")}
-    )
+    compact.update({f"gain_{k}": g[k] for k in ("g2", "g3", "c2", "c3a", "c3b")})
     compact.update(single_frame_maps(a, mu, g))
     compact.update(slow_maps(a, mu, g))
     compact.update(fast_maps(a, mu, g))
     n_idx = idx.size
-    grid = (
-        _np(o.hist[:, :n_idx])
-        if o.hist is not None
-        else np.ones(mu.shape + (ZERO_NU.size,))
-    )
+    grid = _np(o.hist[:, :n_idx]) if o.hist is not None else np.ones(mu.shape + (ZERO_NU.size,))
     compact.update(zero_maps(grid, a["n"], g["nu"], compact["zero_share"]))
     compact["sigma8_ph"] = sigma8_map(a, mu, g)
     kappa = o.kappa[0] / o.kappa[1] if o.kappa[1] else float("nan")
@@ -254,9 +240,7 @@ def finish_maps(o) -> dict:
     maps = {"mean": mean32.cpu().numpy().astype(np.float32)}
     maps.update({k: dense(v) for k, v in compact.items()})
     for key in ("weight", "weight_ph"):
-        svd[key] = np.stack(
-            [dense(svd[key][:, :, j]) for j in range(svd[key].shape[2])], 1
-        )
+        svd[key] = np.stack([dense(svd[key][:, :, j]) for j in range(svd[key].shape[2])], 1)
     attrs = {
         "n_frames": o.n_frames,
         "n_lags": o.n_lags,

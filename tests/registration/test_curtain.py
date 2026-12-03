@@ -38,9 +38,7 @@ STRIP = (np.array([25, 26, 27]), 39)  # zero-based rows and column always unlit
 def curtain_recording(tmp_path_factory):
     """Layout and online offsets of a recording with a DMD curtain."""
     path = tmp_path_factory.mktemp("rec") / "curtain_DMD1-TRIAL000001.dat"
-    layout = make_layout(
-        path, n_cycles=900, seed=5, curtain=CURTAIN, shear=SHEAR
-    )
+    layout = make_layout(path, n_cycles=900, seed=5, curtain=CURTAIN, shear=SHEAR)
     online = online_offsets(layout.total_lines)
     truth = write_recording(layout, seed=6, online=online)
     # the tissue's motion as the pattern sees it: the pattern follows the
@@ -62,14 +60,10 @@ def unlit_by_definition(layout, online, dmd_y=True):
     """
     x, y = online[0], online[2] if dmd_y else online[1]
     p = layout.lines_per_cycle
-    lines = (
-        np.arange(layout.num_cycles)[None, :] * p + layout.slot_line[:, None]
-    )
+    lines = np.arange(layout.num_cycles)[None, :] * p + layout.slot_line[:, None]
     rows = (layout.slot_pixel - 1) // layout.n_cols
     cols = (layout.slot_pixel - 1) % layout.n_cols
-    return ~lit_mirrors(
-        layout, rows[:, None] + y[lines - 1], cols[:, None] + x[lines - 1]
-    )
+    return ~lit_mirrors(layout, rows[:, None] + y[lines - 1], cols[:, None] + x[lines - 1])
 
 
 def test_curtain_from_metadata() -> None:
@@ -115,9 +109,7 @@ def test_lit_mirrors_is_the_softwares_mask(curtain_recording) -> None:
         for m in range(n):
             frac = m / (n - 1) - SHEAR[r] / n
             want[r, m] = CURTAIN[0] + 1 / n <= frac <= CURTAIN[1] - 1 / n
-    got = lit_mirrors(
-        layout, np.arange(layout.n_rows)[:, None], np.arange(n)[None, :]
-    )
+    got = lit_mirrors(layout, np.arange(layout.n_rows)[:, None], np.arange(n)[None, :])
     np.testing.assert_array_equal(got, want)
     last = n - 1 - np.argmax(got[:, ::-1], 1)
     assert last[8] == 41 and last[27] == 39
@@ -147,9 +139,7 @@ def test_unlit_samples_follow_the_offsets(curtain_recording) -> None:
     # a part of the recording and some of the slots
     cols = (layout.slot_pixel - 1) % layout.n_cols
     sl = np.flatnonzero(cols >= 36)
-    part = read_raster_samples(
-        layout, (100, 400), slots=sl, chunk_cycles=64, mask_unlit=True
-    )
+    part = read_raster_samples(layout, (100, 400), slots=sl, chunk_cycles=64, mask_unlit=True)
     np.testing.assert_array_equal(part, masked[:, sl, 100:400])
     # without a curtain in the metadata, the raw values
     np.testing.assert_array_equal(
@@ -218,21 +208,15 @@ def test_extraction_frames_give_unlit_samples_no_weight(curtain_recording) -> No
     ids = np.unique(layout.slot_pixel)
     times, dt = np.arange(40, layout.total_lines - 40, 89), 8
     got = RasterPixelFrames(layout, ids, times, dt, [0, 1]).frames(times)
-    ref = RasterPixelFrames(plain(layout), ids, times, dt, [0, 1]).frames(
-        times
-    )
+    ref = RasterPixelFrames(plain(layout), ids, times, dt, [0, 1]).frames(times)
     values = got[0][:, :-1].numpy()  # (channels, pixels, frames)
     before = ref[0][:, :-1].numpy()
     # exclusive boundary: a kernel reaches max(3 dt, P) - 1 lines
     reach = max(3 * dt, layout.lines_per_cycle) - 1
-    hit = kernel_hits(
-        layout, unlit_by_definition(layout, online), times, reach, ids
-    ).T
+    hit = kernel_hits(layout, unlit_by_definition(layout, online), times, reach, ids).T
     # equal to rounding: PixelFormer sums the weights of a band with an
     # invalid sample in another order than those of a band without one
-    np.testing.assert_allclose(
-        values[:, ~hit], before[:, ~hit], rtol=1e-14, atol=0
-    )
+    np.testing.assert_allclose(values[:, ~hit], before[:, ~hit], rtol=1e-14, atol=0)
     assert not np.isnan(values[:, ~hit]).any()
     strip = np.isin(ids, STRIP[0] * layout.n_cols + STRIP[1] + 1)
     assert np.isnan(values[:, strip]).all()
@@ -259,22 +243,16 @@ def test_registration_window_ignores_the_curtain(curtain_recording) -> None:
         if np.all(x[t - reach - 1 : t + reach] == 3)
     )
     n_c = layout.num_cycles
-    masked = FrameFormer(
-        layout, read_raster_samples(layout, (0, n_c), mask_unlit=True), 0
-    )
+    masked = FrameFormer(layout, read_raster_samples(layout, (0, n_c), mask_unlit=True), 0)
     raw = FrameFormer(plain(layout), read_raster_samples(layout, (0, n_c)), 0)
     values = masked.frames([t], dt)[0].sum(0)[0].numpy()
     assert np.isnan(values[masked.cols == 39]).all()
     init = np.array([t, t + 500])
-    np.testing.assert_array_equal(
-        _window_pixels(masked, init, dt), _window_pixels(raw, init, dt)
-    )
+    np.testing.assert_array_equal(_window_pixels(masked, init, dt), _window_pixels(raw, init, dt))
     assert _window_pixels(masked, init, dt)[masked.cols == 39].any()
 
 
-def test_registration_leaves_out_the_strip(
-    curtain_recording, tmp_path, monkeypatch
-) -> None:
+def test_registration_leaves_out_the_strip(curtain_recording, tmp_path, monkeypatch) -> None:
     """Registration forms its frames without the unlit samples.
 
     The strip is missing from the registered movie, and the motion follows the
@@ -285,9 +263,7 @@ def test_registration_leaves_out_the_strip(
     params = multiroi.MultiRoiRegistrationParams(maxshift=6)
     out = {}
     for name, lay in (("curtain", layout), ("plain", plain(layout))):
-        monkeypatch.setattr(
-            multiroi, "raster_layout", lambda path, lay=lay: lay
-        )
+        monkeypatch.setattr(multiroi, "raster_layout", lambda path, lay=lay: lay)
         res = multiroi.register_trial(
             layout.files[0],
             1,
@@ -321,9 +297,7 @@ def test_registration_leaves_out_the_strip(
     assert gone["curtain"].mean() > gone["plain"].mean() + 0.05
 
 
-def test_reg_stats_follow_the_alignment_file(
-    curtain_recording, tmp_path, monkeypatch
-) -> None:
+def test_reg_stats_follow_the_alignment_file(curtain_recording, tmp_path, monkeypatch) -> None:
     """``giant reg-stats`` forms the frames as the registration did.
 
     Without the samples behind the curtain where the alignment file records

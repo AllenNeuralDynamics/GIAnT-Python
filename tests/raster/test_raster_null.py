@@ -17,9 +17,7 @@ from giant_python.extraction.raster.null import (
 )
 
 
-def _gradient_movie(
-    rng, t=1500, rows=40, cols=90, gain=8.0, margin=0, photons=None
-):
+def _gradient_movie(rng, t=1500, rows=40, cols=90, gain=8.0, margin=0, photons=None):
     """Pure photon noise with brightness 0.03-30 photons across the columns.
 
     Brightness is the given photons per column, if any. The noise is filtered
@@ -38,9 +36,7 @@ def _gradient_movie(
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum()
-        * (noise["kr"] ** 2).sum()
-        * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
     )
     vidx = np.arange(rows * cols)
     nans = np.zeros((t, rows, cols), bool)
@@ -94,11 +90,7 @@ def test_null_mean_is_the_baseline_and_skew_is_poisson() -> None:
     np.testing.assert_allclose(var / (noise["gain"] * base[0, 0]), 1, rtol=0.1)
     skew = (r**3).mean((0, 1)) / var**1.5
     w2 = noise["W2"]
-    w3 = (
-        (noise["kt"] ** 3).sum()
-        * (noise["kr"] ** 3).sum()
-        * (noise["kc"] ** 3).sum()
-    )
+    w3 = (noise["kt"] ** 3).sum() * (noise["kr"] ** 3).sum() * (noise["kc"] ** 3).sum()
     want = w3 / w2**1.5 / np.sqrt(photons * w2)
     np.testing.assert_allclose(skew[:3], want[:3], rtol=0.25)
 
@@ -184,9 +176,7 @@ def test_null_variance_around_discarded_frames() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum()
-        * (noise["kr"] ** 2).sum()
-        * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
     )
     disc = np.arange(t) % 8 == 0
     base = np.full((t, rows * cols), 2.0 * gain, np.float32)
@@ -194,9 +184,7 @@ def test_null_variance_around_discarded_frames() -> None:
     ones = np.ones_like(base)
     nans = np.zeros((t, rows, cols), bool)
     nans[disc] = True
-    z = null_movie(
-        base, ones, ones, nans, np.arange(rows * cols), noise, seed=7
-    )
+    z = null_movie(base, ones, ones, nans, np.arange(rows * cols), noise, seed=7)
     assert np.isnan(z[disc]).all()
     inner = z[:, 2:-2, 2:-2]
     phase = np.arange(t) % 8
@@ -224,24 +212,16 @@ def test_null_variance_next_to_bright_structures() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum()
-        * (noise["kr"] ** 2).sum()
-        * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
     )
     flat = base.reshape(t, -1)
     ones = np.ones_like(flat)
     vidx = np.arange(rows * cols)
-    z = null_movie(
-        flat, ones, ones, np.zeros(base.shape, bool), vidx, noise, seed=5
-    )
+    z = null_movie(flat, ones, ones, np.zeros(base.shape, bool), vidx, noise, seed=5)
     inner = (slice(None), slice(2, -2), slice(2, -2))
     var = z[inner].var(0)
-    np.testing.assert_allclose(
-        (var / (gain * b[2:-2, 2:-2])).mean(0), 1, rtol=0.1
-    )
-    m = noise_model(
-        z.reshape(t, -1), flat, ones, vidx, (rows, cols), np.arange(1000)
-    )
+    np.testing.assert_allclose((var / (gain * b[2:-2, 2:-2])).mean(0), 1, rtol=0.1)
+    m = noise_model(z.reshape(t, -1), flat, ones, vidx, (rows, cols), np.arange(1000))
     np.testing.assert_allclose(m["rho"][:3], [0.6, 0.25, 0.23], atol=0.03)
 
 
@@ -288,9 +268,7 @@ def test_null_variance_follows_a_fast_changing_baseline() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum()
-        * (noise["kr"] ** 2).sum()
-        * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
     )
     bright = (np.arange(t) // 2) % 2 == 0
     b_t = np.where(bright, 30.0, 0.3) * gain
@@ -338,9 +316,7 @@ def test_null_has_no_noise_at_zero_baselines() -> None:
         q=1.0,
     )
     noise["W2"] = float(
-        (noise["kt"] ** 2).sum()
-        * (noise["kr"] ** 2).sum()
-        * (noise["kc"] ** 2).sum()
+        (noise["kt"] ** 2).sum() * (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
     )
     photons = np.where((np.arange(cols) // 2) % 2 == 0, 20.0, 0.0)
     b = np.broadcast_to(photons[None, :] * gain, (rows, cols))
@@ -405,9 +381,7 @@ def test_bins_hold_enough_null_values() -> None:
     """
     rng = np.random.default_rng(11)
     movie, base, _, _ = _gradient_movie(rng, t=1200, rows=12, cols=30)
-    p = RasterLocalizationParams(
-        variance_floor=False, null="bootstrap", null_draws=1
-    )
+    p = RasterLocalizationParams(variance_floor=False, null="bootstrap", null_draws=1)
     loc = localize_sources(movie, None, p, base, find_peaks=False)
     n_ok = 8 * 26  # pixels away from the edges, at most
     assert loc.info["null"]["m0"].size <= max(1, n_ok // 500)
@@ -420,13 +394,11 @@ def test_bins_keep_the_minimum_with_tied_brightness() -> None:
     until each holds 500 null values, and tied pixels are never split.
     """
     rng = np.random.default_rng(12)
-    lp = np.concatenate(
-        [
-            np.full(3, -3.0),  # a few darker pixels
-            np.zeros(2000),  # half the pixels at one brightness
-            rng.uniform(0.1, 3.0, 2000),
-        ]
-    )
+    lp = np.concatenate([
+        np.full(3, -3.0),  # a few darker pixels
+        np.zeros(2000),  # half the pixels at one brightness
+        rng.uniform(0.1, 3.0, 2000),
+    ])
     bins, counts = _brightness_bins(lp, draws=1)
     assert counts.size > 1 and counts.min() >= 500
     np.testing.assert_array_equal(counts, np.bincount(bins))
@@ -445,15 +417,9 @@ def test_tied_brightness_end_to_end() -> None:
     """
     rng = np.random.default_rng(13)
     cols = 60
-    photons = np.r_[
-        [0.05, 0.05], np.full(30, 0.5), np.linspace(1, 30, cols - 32)
-    ]
-    movie, base, _, _ = _gradient_movie(
-        rng, t=1200, rows=40, cols=cols, photons=photons
-    )
-    p = RasterLocalizationParams(
-        variance_floor=False, null="bootstrap", null_draws=1
-    )
+    photons = np.r_[[0.05, 0.05], np.full(30, 0.5), np.linspace(1, 30, cols - 32)]
+    movie, base, _, _ = _gradient_movie(rng, t=1200, rows=40, cols=cols, photons=photons)
+    p = RasterLocalizationParams(variance_floor=False, null="bootstrap", null_draws=1)
     info = localize_sources(movie, None, p, base, find_peaks=False).info
     counts = info["null"]["counts"]
     assert counts.size >= 2 and counts.min() >= 500
@@ -507,9 +473,7 @@ def test_trial_without_calibration_pixels_is_left_out() -> None:
     vidx = np.flatnonzero(np.isfinite(base[0]).ravel())
     flat_m = movie.reshape(t, -1)[:, vidx]
     flat_b = base.reshape(t, -1)[:, vidx]
-    noise_model(
-        flat_m - flat_b, flat_b, np.ones_like(flat_b), vidx, (rows, cols)
-    )
+    noise_model(flat_m - flat_b, flat_b, np.ones_like(flat_b), vidx, (rows, cols))
     p = RasterLocalizationParams(null="bootstrap")
     with pytest.warns(UserWarning, match="null calibration"):
         loc = localize_sources(movie, None, p, base, find_peaks=True)

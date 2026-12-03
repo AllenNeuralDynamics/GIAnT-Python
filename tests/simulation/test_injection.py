@@ -38,9 +38,7 @@ def sha(path) -> str:
 def test_time_course_peaks_at_one() -> None:
     """Instant rise: exp decay from 1; short rise: peak 1 at its delay."""
     t = np.array([-0.01, 0.0, 0.024, 0.048])
-    np.testing.assert_allclose(
-        inj.time_course(t, 0.024), [0, 1, np.exp(-1), np.exp(-2)]
-    )
+    np.testing.assert_allclose(inj.time_course(t, 0.024), [0, 1, np.exp(-1), np.exp(-2)])
     tp = inj.peak_delay_s(0.024, 0.003)
     assert 0 < tp < 0.024
     grid = np.linspace(0, 0.1, 100001)
@@ -74,9 +72,7 @@ def test_draw_events_respect_edges_dead_time_and_classes() -> None:
     """Onsets stay inside the edges, apart by the dead time; classes mix."""
     s = inj.InjectionSettings(rate_hz=4.0, min_interval_s=0.1, edge_s=0.5)
     period = 1e-4
-    ev = inj.draw_events(
-        200, 1.0, 100001.0, period, s, np.random.default_rng(1), trial=3
-    )
+    ev = inj.draw_events(200, 1.0, 100001.0, period, s, np.random.default_rng(1), trial=3)
     assert np.all(ev.trial == 3)
     assert ev.onset_line.min() >= 1 + 0.5 / period
     assert ev.onset_line.max() <= 100001 - 0.5 / period
@@ -88,16 +84,10 @@ def test_draw_events_respect_edges_dead_time_and_classes() -> None:
     assert rate == pytest.approx(1 / (0.1 + 1 / 4.0), rel=0.05)
     counts = np.bincount(ev.size_class, minlength=6)
     assert counts.min() > 0.8 * counts.mean()
-    np.testing.assert_array_equal(
-        ev.size, np.asarray(s.size_classes)[ev.size_class]
-    )
-    again = inj.draw_events(
-        200, 1.0, 100001.0, period, s, np.random.default_rng(1), trial=3
-    )
+    np.testing.assert_array_equal(ev.size, np.asarray(s.size_classes)[ev.size_class])
+    again = inj.draw_events(200, 1.0, 100001.0, period, s, np.random.default_rng(1), trial=3)
     np.testing.assert_array_equal(again.onset_line, ev.onset_line)
-    none = inj.draw_events(
-        5, 1.0, 100001.0, period, replace(s, rate_hz=0.0), None
-    )
+    none = inj.draw_events(5, 1.0, 100001.0, period, replace(s, rate_hz=0.0), None)
     assert len(none) == 0
 
 
@@ -147,9 +137,7 @@ def test_draw_events_with_common_onsets() -> None:
         (replace(s, rate_hz=40.0, min_interval_s=0.0), 7, 11),
         (replace(s, class_weights=(1, 1, 1, 1, 1, 5)), 12, 5),
     ):
-        got = inj.draw_events(
-            n_src, *args[1:], setting, np.random.default_rng(seed)
-        )
+        got = inj.draw_events(n_src, *args[1:], setting, np.random.default_rng(seed))
         src, onset, cls = _draw_events_before_sync(
             n_src, *args[1:], setting, np.random.default_rng(seed)
         )
@@ -166,9 +154,7 @@ def test_draw_events_with_common_onsets() -> None:
 
     assert common_onsets(plain, 60).size == 0
     for share in (0.5, 1.0):
-        ev = inj.draw_events(
-            *args, replace(s, sync_share=share), np.random.default_rng(3)
-        )
+        ev = inj.draw_events(*args, replace(s, sync_share=share), np.random.default_rng(3))
         both = common_onsets(ev, 60)
         assert both.size > 20
         for j in range(60):
@@ -187,9 +173,7 @@ def test_draw_events_with_common_onsets() -> None:
             second = ev.size_class[ev.source == 1]
             assert np.any(first != second)
     # an own onset never falls within the dead time of a common one
-    ev = inj.draw_events(
-        *args, replace(s, sync_share=0.5), np.random.default_rng(3)
-    )
+    ev = inj.draw_events(*args, replace(s, sync_share=0.5), np.random.default_rng(3))
     both = common_onsets(ev, 60)
     own = ev.onset_line[~np.isin(ev.onset_line, both)]
     k = np.searchsorted(both, own)
@@ -315,9 +299,7 @@ def write_static(layout, gain: float, rate: float, seed: int = 0) -> None:
         w = layout.row_base[li] + ch * layout.n_per_channel[li]
         w = w + layout.slot_pos
         lam = rate * bright
-        words[:, w] = (
-            gain * rng.poisson(lam, (layout.num_cycles, lam.size))
-        ).astype(np.int16)
+        words[:, w] = (gain * rng.poisson(lam, (layout.num_cycles, lam.size))).astype(np.int16)
     with open(layout.files[0], "wb") as f:
         f.write(np.zeros(HEADER_WORDS, np.int16).tobytes())
         f.write(words.tobytes())
@@ -352,9 +334,7 @@ def truth_geometry(layout, offs, truth, lines):
     """
     x, _, y_dmd = offs
     ln = np.arange(lines[0], lines[1] + 1)
-    shift = np.stack(
-        [y_dmd[ln - 1] - truth[ln - 1, 0], x[ln - 1] - truth[ln - 1, 1]], 1
-    )
+    shift = np.stack([y_dmd[ln - 1] - truth[ln - 1, 0], x[ln - 1] - truth[ln - 1, 1]], 1)
     return inj.TrialGeometry(lines[0], shift.astype(np.float64), True)
 
 
@@ -377,10 +357,7 @@ def test_sample_model_follows_the_tissue(online) -> None:
     got = model.expected(cycles)
     pix = layout.slot_pixel[model.slots] - 1
     r0, c0 = pix // layout.n_cols, pix % layout.n_cols
-    ln = (
-        cycles[:, None] * layout.lines_per_cycle
-        + layout.slot_line[model.slots]
-    )
+    ln = cycles[:, None] * layout.lines_per_cycle + layout.slot_line[model.slots]
     inside = (ln >= lines[0]) & (ln <= lines[1])
     li = np.clip(ln - lines[0], 0, n_l - 1)
     want = np.zeros(got.shape)
@@ -442,25 +419,19 @@ def registered(online, tmp_path_factory):
         mp.setattr(multiroi, "raster_layout", lambda path: layout)
         for comp in (True, False):
             d = tmp_path_factory.mktemp(f"reg{int(comp)}")
-            out[comp] = registered_table(
-                layout, d, comp, [(1, 4800), (4801, 9700)]
-            )
+            out[comp] = registered_table(layout, d, comp, [(1, 4800), (4801, 9700)])
     return out
 
 
 @pytest.mark.parametrize("compensate", [True, False])
-def test_geometry_from_registration_tracks_true_motion(
-    online, registered, compensate
-) -> None:
+def test_geometry_from_registration_tracks_true_motion(online, registered, compensate) -> None:
     """The registered position of each line's samples follows the tissue.
 
     shift(l) equals the true scene shift up to a constant.
     """
     layout, offs, truth = online
     table = Path(registered[compensate])
-    al = inj.read_alignment(
-        table.parent / "motion_correction" / "E1T1DMD1_ALIGNMENTDATA.h5"
-    )
+    al = inj.read_alignment(table.parent / "motion_correction" / "E1T1DMD1_ALIGNMENTDATA.h5")
     assert (al.compensation is not None) == compensate
     lines = (1, 4800)
     geo = inj.trial_geometry(layout, al, lines)
@@ -470,10 +441,7 @@ def test_geometry_from_registration_tracks_true_motion(
         # here) over their kernel: the motion can only follow that blur
         k = np.exp(-np.abs(np.arange(-60, 61)) / 20.0)
         want = np.stack(
-            [
-                np.convolve(np.pad(w, 60, "edge"), k / k.sum(), "valid")
-                for w in want.T
-            ],
+            [np.convolve(np.pad(w, 60, "edge"), k / k.sum(), "valid") for w in want.T],
             1,
         )
     err = geo.shift - want
@@ -489,18 +457,14 @@ def run_injection(online, table, out, monkeypatch, **kw):
     return inj.inject_session(table, out, paths=(1,), **kw)
 
 
-def test_no_events_leave_the_copy_identical(
-    online, registered, tmp_path, monkeypatch
-) -> None:
+def test_no_events_leave_the_copy_identical(online, registered, tmp_path, monkeypatch) -> None:
     """Without events the copy equals the original byte for byte.
 
     The .meta file is copied.
     """
     layout, _, _ = online
     s = inj.InjectionSettings(rate_hz=0.0, raw_per_photon=1.0)
-    summary = run_injection(
-        online, registered[True], tmp_path / "out", monkeypatch, settings=s
-    )
+    summary = run_injection(online, registered[True], tmp_path / "out", monkeypatch, settings=s)
     src = Path(layout.files[0])
     dst = tmp_path / "out" / "raw" / src.name
     assert sha(dst) == sha(src)
@@ -582,17 +546,13 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path) -> 
     out = tmp_path / "moved"
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(inj, "place_sources", place)
-        run_injection(
-            online, registered[True], out, mp, settings=BRIGHT, n_sources=3
-        )
+        run_injection(online, registered[True], out, mp, settings=BRIGHT, n_sources=3)
     # one move of one source; no external sources to keep away from; apart
     # from the sources that stay and from the place that had no data
     assert len(asked) == 2 and asked[1][0] == 1 and asked[1][1] is None
     assert {tuple(q) for q in asked[1][2]} == {tuple(q) for q in first}
     p = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
-    np.testing.assert_array_equal(
-        p["positions_rc"], [[16.0, 20.0], [18.0, 30.0], [12.0, 27.0]]
-    )
+    np.testing.assert_array_equal(p["positions_rc"], [[16.0, 20.0], [18.0, 30.0], [12.0, 27.0]])
     assert np.all(p["frame_peak"] > 0) and p["frame_peak"].size == 3
     assert set(p["events"]["source"]) == {0, 1, 2}
     # the sources that stayed are calibrated as if the third had been
@@ -607,9 +567,7 @@ def test_placed_sources_without_data_are_moved(online, registered, tmp_path) -> 
             positions={1: np.array(p["positions_rc"])},
         )
     given = inj.read_truth(tmp_path / "given" / inj.TRUTH_NAME)["paths"][1]
-    np.testing.assert_allclose(
-        given["frame_peak"][[0, 2]], p["frame_peak"][[0, 2]], rtol=0.05
-    )
+    np.testing.assert_allclose(given["frame_peak"][[0, 2]], p["frame_peak"][[0, 2]], rtol=0.05)
     # a position that was given and has no data is an error
     with (
         pytest.MonkeyPatch.context() as mp,
@@ -754,9 +712,7 @@ def test_truth_file_describes_the_injection(online, injected) -> None:
     ]
 
 
-def test_injected_signal_is_still_and_as_expected(
-    online, registered, injected
-) -> None:
+def test_injected_signal_is_still_and_as_expected(online, registered, injected) -> None:
     """In frames registered with the original's motion, the copy matches the expected counts.
 
     In registered frames made with the original's motion, the copy minus the
@@ -768,12 +724,8 @@ def test_injected_signal_is_still_and_as_expected(
     out, _, s = injected
     table = Path(registered[True])
     truth = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
-    al = inj.read_alignment(
-        table.parent / "motion_correction" / "E1T1DMD1_ALIGNMENTDATA.h5"
-    )
-    copy = replace(
-        layout, files=(str(out / "raw" / Path(layout.files[0]).name),)
-    )
+    al = inj.read_alignment(table.parent / "motion_correction" / "E1T1DMD1_ALIGNMENTDATA.h5")
+    copy = replace(layout, files=(str(out / "raw" / Path(layout.files[0]).name),))
     orig = read_raster_samples(layout, (0, layout.num_cycles))[0]
     new = read_raster_samples(copy, (0, layout.num_cycles))[0]
     diff = np.where(orig == INVALID_SAMPLE, INVALID_SAMPLE, new - orig)
@@ -804,9 +756,7 @@ def test_injected_signal_is_still_and_as_expected(
     times = times[(times > lines[0] + 60) & (times < lines[1] - 60)]
     acc_d = acc_e = 0.0
     drift = {j: [] for j in range(3)}
-    for idx, frames, _ in iter_registered_frames(
-        layout, samples, 0, al, times, 20, chunk=50
-    ):
+    for idx, frames, _ in iter_registered_frames(layout, samples, 0, al, times, 20, chunk=50):
         f = frames.numpy()
         for j, (r, c) in enumerate(pos):
             ri, ci = int(round(r)), int(round(c))
@@ -830,9 +780,7 @@ def test_injected_signal_is_still_and_as_expected(
     assert abs(acc_d - acc_e) < 5 * se
 
 
-def test_registered_copy_keeps_the_motion(
-    online, registered, tmp_path, monkeypatch
-) -> None:
+def test_registered_copy_keeps_the_motion(online, registered, tmp_path, monkeypatch) -> None:
     """Registering the injected copy gives the original's motion up to the grid's anchoring.
 
     The truth then records both.
@@ -847,9 +795,7 @@ def test_registered_copy_keeps_the_motion(
         settings=replace(BRIGHT, size_classes=(1.0, 2.0)),
         positions=BRIGHT_AT,
     )
-    copy = replace(
-        layout, files=(str(out / "raw" / Path(layout.files[0]).name),)
-    )
+    copy = replace(layout, files=(str(out / "raw" / Path(layout.files[0]).name),))
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: copy)
     register_multiroi(
         out / "trial_table.h5",
@@ -861,9 +807,7 @@ def test_registered_copy_keeps_the_motion(
     for t in (1, 2):
         d = truth["trials_detail"][t]
         assert d["copy_motion_rms_px"] < 0.05
-        np.testing.assert_allclose(
-            d["positions_copy_rc"], d["positions_rc"] + d["copy_shift_rc"]
-        )
+        np.testing.assert_allclose(d["positions_copy_rc"], d["positions_rc"] + d["copy_shift_rc"])
         a = inj.read_alignment(d["alignment"])
         b = inj.read_alignment(d["copy_alignment"])
         off = inj.registration_offset(a, b)
@@ -893,9 +837,7 @@ def test_saturation_invalid_samples_and_chunking(online, tmp_path) -> None:
         dst = tmp_path / f"c{chunk}.dat"
         data.tofile(dst)
         lay = replace(layout, files=(str(dst),))
-        model = inj.SampleModel(
-            lay, geo, np.array([[18.0, 25.0]]), [inj.GaussianFootprint()], tr
-        )
+        model = inj.SampleModel(lay, geo, np.array([[18.0, 25.0]]), [inj.GaussianFootprint()], tr)
         st = inj.inject_samples(lay, model, 3.0, 0, (5, 1, 1), chunk)
         outs.append(np.fromfile(dst, np.int16))
         assert st.saturated > 0 and st.lost_raw > 0
@@ -912,28 +854,26 @@ def test_command_line(online, registered, tmp_path, monkeypatch, capsys) -> None
     pos = tmp_path / "pos.h5"
     with h5py.File(pos, "w") as f:
         f["path1"] = np.array([[16.0, 20.0]])
-    code = inj.main(
-        [
-            "inject",
-            str(registered[False]),
-            str(tmp_path / "cli"),
-            "--paths",
-            "1",
-            "--trials",
-            "2",
-            "--positions",
-            str(pos),
-            "--raw-per-photon",
-            "4",
-            "--sizes",
-            "8",
-            "--seed",
-            "3",
-            "--size-reference",
-            "tissue",
-            "--no-frame-traces",
-        ]
-    )
+    code = inj.main([
+        "inject",
+        str(registered[False]),
+        str(tmp_path / "cli"),
+        "--paths",
+        "1",
+        "--trials",
+        "2",
+        "--positions",
+        str(pos),
+        "--raw-per-photon",
+        "4",
+        "--sizes",
+        "8",
+        "--seed",
+        "3",
+        "--size-reference",
+        "tissue",
+        "--no-frame-traces",
+    ])
     assert code == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["paths"]["1"]["n_sources"] == 1
@@ -951,21 +891,15 @@ def test_cuda_render_matches_cpu(online, registered) -> None:
         pytest.skip("no CUDA device")
     layout, _, _ = online
     table = Path(registered[True])
-    al = inj.read_alignment(
-        table.parent / "motion_correction" / "E1T2DMD1_ALIGNMENTDATA.h5"
-    )
+    al = inj.read_alignment(table.parent / "motion_correction" / "E1T2DMD1_ALIGNMENTDATA.h5")
     s = read_raster_samples(layout, (0, layout.num_cycles))[:1]
     times = al.ds_frames[:40].astype(np.int64)
     cpu = next(iter_registered_frames(layout, s, 0, al, times, 20))[1]
     gpu = next(iter_registered_frames(layout, s, 0, al, times, 20, "cuda"))[1]
-    np.testing.assert_allclose(
-        gpu.cpu().numpy(), cpu.numpy(), rtol=1e-5, atol=1e-4, equal_nan=True
-    )
+    np.testing.assert_allclose(gpu.cpu().numpy(), cpu.numpy(), rtol=1e-5, atol=1e-4, equal_nan=True)
 
 
-def test_ragged_table_keeps_copy_columns(
-    online, registered, tmp_path, monkeypatch
-) -> None:
+def test_ragged_table_keeps_copy_columns(online, registered, tmp_path, monkeypatch) -> None:
     """A trial without a recording is skipped.
 
     The others keep their column of the copy's trial table.
@@ -1012,12 +946,9 @@ def test_sizes_are_peaks_in_frames(online, injected) -> None:
         assert tf.shape == d["trace"].shape
         # the ideal trace is sampled at frame lines: within a frame of each
         # largest peak (overlapping events may add up)
-        top = np.array(
-            [
-                ev["size"][(ev["trial"] == t) & (ev["source"] == j)].max()
-                for j in range(3)
-            ]
-        )
+        top = np.array([
+            ev["size"][(ev["trial"] == t) & (ev["source"] == j)].max() for j in range(3)
+        ])
         assert np.all(d["trace"].max(1) >= top * np.exp(-0.005 / s.tau_s))
         for j in range(3):
             on = ev["onset_line"][(ev["trial"] == t) & (ev["source"] == j)]
@@ -1069,14 +1000,10 @@ def test_registration_offset_includes_the_grid(registered) -> None:
     # continuous motion unchanged in columns; rows: +0.25 recorded, -1 from
     # the reference (mapping swaps x and y)
     np.testing.assert_allclose(off["motion_offset_rc"], [0.25 - 1, -1.0])
-    np.testing.assert_allclose(
-        off["shift_rc"], [3 - 1 - 1 - (0.25 - 1), 3 - 1 + 1]
-    )
+    np.testing.assert_allclose(off["shift_rc"], [3 - 1 - 1 - (0.25 - 1), 3 - 1 + 1])
     assert off["rms_px"] < 1e-9
     plain = inj.read_alignment(
-        Path(registered[False]).parent
-        / "motion_correction"
-        / "E1T1DMD1_ALIGNMENTDATA.h5"
+        Path(registered[False]).parent / "motion_correction" / "E1T1DMD1_ALIGNMENTDATA.h5"
     )
     with pytest.raises(ValueError, match="online motion correction"):
         inj.registration_offset(a, plain)
@@ -1116,9 +1043,7 @@ def test_calibration_keeps_overlapping_sources_apart(online, registered) -> None
     fp = inj.GaussianFootprint(1.33)
     s = inj.InjectionSettings(tau_s=0.012, calibration_s=2.5)
     pair = np.array([[16.0, 20.0], [16.0, 22.0], [10.0, 33.0]])
-    np.testing.assert_array_equal(
-        inj.overlap_classes(pair, [fp] * 3), [0, 1, 0]
-    )
+    np.testing.assert_array_equal(inj.overlap_classes(pair, [fp] * 3), [0, 1, 0])
     both = inj.calibrate_frame_peaks(
         layout,
         al,
@@ -1150,9 +1075,7 @@ def test_inputs_that_would_corrupt_a_dataset_are_refused(
     Repeated trials or paths, and an output folder that already holds a
     dataset, are refused before anything is written.
     """
-    s = inj.InjectionSettings(
-        raw_per_photon=4.0, frame_traces=False, size_reference="tissue"
-    )
+    s = inj.InjectionSettings(raw_per_photon=4.0, frame_traces=False, size_reference="tissue")
     pos = {1: np.array([[16.0, 20.0]])}
     with pytest.raises(ValueError, match="must not repeat"):
         run_injection(
@@ -1200,15 +1123,11 @@ def test_copy_table_paths_and_absolute_folders(tmp_path, monkeypatch) -> None:
     }
     monkeypatch.chdir(tmp_path)
     Path("rel").mkdir()
-    p = inj.write_copy_table(
-        table, np.array([1]), Path("rel/raw"), Path("rel"), paths=[1]
-    )
+    p = inj.write_copy_table(table, np.array([1]), Path("rel/raw"), Path("rel"), paths=[1])
     t = load_struct_h5(p)
     assert Path(t["datadr"]).is_absolute() and Path(t["savedr"]).is_absolute()
     assert Path(t["savedr"]) == tmp_path / "rel"
-    np.testing.assert_array_equal(
-        np.asarray(t["filename"], dtype=object).ravel(), ["b1", ""]
-    )
+    np.testing.assert_array_equal(np.asarray(t["filename"], dtype=object).ravel(), ["b1", ""])
     assert "motion_correction" not in t
 
 
@@ -1242,21 +1161,13 @@ def test_expected_frames_follow_the_trial_grid(online, registered) -> None:
     al = inj.read_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5")
     geo = inj.trial_geometry(layout, al, (1, 4800))
     fp = [inj.GaussianFootprint(1.33)]
-    model = inj.SampleModel(
-        layout, geo, np.array([[16.3, 20.4]]), fp, np.ones((1, 4800))
-    )
+    model = inj.SampleModel(layout, geo, np.array([[16.3, 20.4]]), fp, np.ones((1, 4800)))
     fl = np.arange(200, 1200, 8)
-    here = inj.expected_frames(
-        layout, al, model, fl, [[16, 20]], (0.3, 0.4), 200.0
-    )
-    far = inj.expected_frames(
-        layout, al, model, fl, [[16 - 40, 20 + 60]], (40.3, -59.6), 200.0
-    )
+    here = inj.expected_frames(layout, al, model, fl, [[16, 20]], (0.3, 0.4), 200.0)
+    far = inj.expected_frames(layout, al, model, fl, [[16 - 40, 20 + 60]], (40.3, -59.6), 200.0)
     assert al.shape[1] < 80 and np.isfinite(far).all()
     np.testing.assert_allclose(far, here, rtol=1e-6)
-    ch1 = inj.expected_frames(
-        layout, al, model, fl, [[16, 20]], (0.3, 0.4), 200.0, channel=1
-    )
+    ch1 = inj.expected_frames(layout, al, model, fl, [[16, 20]], (0.3, 0.4), 200.0, channel=1)
     np.testing.assert_allclose(ch1, here, rtol=1e-6)  # no invalid samples
 
 
@@ -1286,9 +1197,7 @@ def test_relative_registration_folder_is_stored_absolute(
 
     reg = Path(registered[False]).parent
     monkeypatch.chdir(reg)
-    s = inj.InjectionSettings(
-        raw_per_photon=4.0, frame_traces=False, size_reference="tissue"
-    )
+    s = inj.InjectionSettings(raw_per_photon=4.0, frame_traces=False, size_reference="tissue")
     run_injection(
         online,
         registered[False],
@@ -1358,9 +1267,7 @@ def test_bad_chunks_and_name_collisions_are_refused(
     from giant_python.io.hdf5 import load_struct_h5
 
     layout, _, _ = online
-    s = inj.InjectionSettings(
-        raw_per_photon=4.0, frame_traces=False, size_reference="tissue"
-    )
+    s = inj.InjectionSettings(raw_per_photon=4.0, frame_traces=False, size_reference="tissue")
     with pytest.raises(ValueError, match="chunk_cycles"):
         run_injection(
             online,
@@ -1377,18 +1284,12 @@ def test_bad_chunks_and_name_collisions_are_refused(
         (data / sub).mkdir(parents=True)
         shutil.copyfile(src, data / sub / src.name)
     table = load_struct_h5(registered[False])
-    table["filename"] = np.array(
-        [[f"a/{src.name}", f"b/{src.name}"]], dtype=object
-    )
+    table["filename"] = np.array([[f"a/{src.name}", f"b/{src.name}"]], dtype=object)
     twins = tmp_path / "twins.h5"
     save_struct_h5(twins, table)
-    monkeypatch.setattr(
-        inj, "raster_layout", lambda path: replace(layout, files=(str(path),))
-    )
+    monkeypatch.setattr(inj, "raster_layout", lambda path: replace(layout, files=(str(path),)))
     with pytest.raises(ValueError, match="would both be copied"):
-        inj.inject_session(
-            twins, tmp_path / "t", paths=(1,), settings=s, data_dir=data
-        )
+        inj.inject_session(twins, tmp_path / "t", paths=(1,), settings=s, data_dir=data)
     assert not (tmp_path / "t").exists()
 
 
@@ -1413,18 +1314,14 @@ def test_neighbours_share_recording_files() -> None:
     assert near(2) == []
 
 
-def test_no_events_need_no_calibration(
-    online, registered, tmp_path, monkeypatch
-) -> None:
+def test_no_events_need_no_calibration(online, registered, tmp_path, monkeypatch) -> None:
     """Without events nothing is calibrated, and the copy stays identical.
 
     This holds even in a trial too short to calibrate.
     """
     layout, _, _ = online
     s = inj.InjectionSettings(rate_hz=0.0, edge_s=1.6, raw_per_photon=1.0)
-    run_injection(
-        online, registered[True], tmp_path / "o", monkeypatch, settings=s
-    )
+    run_injection(online, registered[True], tmp_path / "o", monkeypatch, settings=s)
     src = Path(layout.files[0])
     assert sha(tmp_path / "o" / "raw" / src.name) == sha(src)
     truth = inj.read_truth(tmp_path / "o" / inj.TRUTH_NAME)["paths"][1]

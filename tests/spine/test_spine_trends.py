@@ -55,11 +55,7 @@ def _brief_loop(x, blk, max_w):
             away[a - 1 : e + 1] = False
             sg = np.median(dd[:, away], axis=1) / (0.6745 * math.sqrt(2))
             left = [i for i in range(max(a - 2, 0), a) if blk[i] == blk[a]]
-            right = [
-                i
-                for i in range(e + 1, min(e + 2, T - 1) + 1)
-                if blk[i] == blk[a]
-            ]
+            right = [i for i in range(e + 1, min(e + 2, T - 1) + 1) if blk[i] == blk[a]]
             m = x[:, a : e + 1].mean(1)
             ml, mr = x[:, left].mean(1), x[:, right].mean(1)
             tl = (m - ml) / (sg * math.sqrt(1 / w + 1 / len(left)))
@@ -77,9 +73,7 @@ def test_trial_blocks_split_at_gaps() -> None:
 
     A repeat or a decrease does not start one, as in MATLAB.
     """
-    np.testing.assert_array_equal(
-        trial_blocks([2, 3, 4, 7, 8, 8, 6, 10]), [0, 0, 0, 1, 1, 1, 1, 2]
-    )
+    np.testing.assert_array_equal(trial_blocks([2, 3, 4, 7, 8, 8, 6, 10]), [0, 0, 0, 1, 1, 1, 1, 2])
     assert trial_blocks([]).size == 0
 
 
@@ -88,13 +82,9 @@ def test_trials_without_numbers_are_blocks_of_their_own() -> None:
 
     With no numbers at all, trials are consecutive.
     """
-    np.testing.assert_array_equal(
-        trial_blocks([10, 11, -1, -1, 14, 15]), [0, 0, 1, 2, 3, 3]
-    )
+    np.testing.assert_array_equal(trial_blocks([10, 11, -1, -1, 14, 15]), [0, 0, 1, 2, 3, 3])
     np.testing.assert_array_equal(trial_blocks([-1, -1, -1]), [0, 0, 0])
-    np.testing.assert_array_equal(
-        trial_blocks([-1, -1, -1], unknown_consecutive=False), [0, 1, 2]
-    )
+    np.testing.assert_array_equal(trial_blocks([-1, -1, -1], unknown_consecutive=False), [0, 1, 2])
     x = np.zeros((1, 7))
     x[0, 3] = 1.0  # a transient at the trial without a number
     x += np.random.default_rng(0).normal(size=x.shape) * 1e-3
@@ -119,14 +109,10 @@ def test_image_blocks_keep_the_paths_boundaries() -> None:
     np.testing.assert_array_equal(trial_blocks([1, 2, 3]), [0, 0, 0])
     # a skipped trial splits a block
     pb = trial_blocks(np.arange(6))
-    np.testing.assert_array_equal(
-        image_blocks(pb, [0, 1, 3, 4, 5]), [0, 0, 1, 1, 1]
-    )
+    np.testing.assert_array_equal(image_blocks(pb, [0, 1, 3, 4, 5]), [0, 0, 1, 1, 1])
     # trend_tests takes the blocks as given
     x = np.random.default_rng(2).normal(size=(5, 2))
-    r = trend_tests(
-        x, np.ones(2, bool), [9, 9, 9, 9, 9], n_perm=0, blocks=[0, 0, 1, 1, 1]
-    )
+    r = trend_tests(x, np.ones(2, bool), [9, 9, 9, 9, 9], n_perm=0, blocks=[0, 0, 1, 1, 1])
     np.testing.assert_array_equal(r["blocks"], [0, 0, 1, 1, 1])
     with pytest.raises(ValueError, match="blocks"):
         trend_tests(x, np.ones(2, bool), np.arange(5), n_perm=0, blocks=[0, 1])
@@ -210,9 +196,7 @@ def test_median_without_matches_numpy() -> None:
         order = np.argsort(vals, axis=1, kind="stable")
         srt = np.take_along_axis(vals, order, 1)
         rank = np.empty_like(order)
-        np.put_along_axis(
-            rank, order, np.broadcast_to(np.arange(m_all), order.shape), 1
-        )
+        np.put_along_axis(rank, order, np.broadcast_to(np.arange(m_all), order.shape), 1)
         cols = np.sort(rng.choice(m_all, size=k, replace=False))
         keep = np.setdiff1d(np.arange(m_all), cols)
         got = _median_without(srt, rank[:, cols], m_all - k)
@@ -267,9 +251,7 @@ def test_bh_adjust_is_the_step_up_rule() -> None:
     if below.size:
         expect[fin] = p[fin] <= ps[below[-1]]
     np.testing.assert_array_equal(q <= 0.1, expect)
-    np.testing.assert_allclose(
-        bh_adjust([0.01, 0.04, 0.03]), [0.03, 0.04, 0.04]
-    )
+    np.testing.assert_allclose(bh_adjust([0.01, 0.04, 0.03]), [0.03, 0.04, 0.04])
 
 
 def test_shared_mode_sign_and_share() -> None:
@@ -291,9 +273,7 @@ def _session(rng, n_src=40, T=20, step=0.25):
     one source with a step after trial 9.
     """
     drift = np.linspace(-0.2, 0.2, T)
-    x = rng.normal(size=(T, n_src)) * 0.05 + drift[:, None] * rng.normal(
-        size=n_src
-    )
+    x = rng.normal(size=(T, n_src)) * 0.05 + drift[:, None] * rng.normal(size=n_src)
     x[10:, 0] += step
     return x - x.mean(0)
 
@@ -451,9 +431,7 @@ def test_calls_need_q_and_the_minimum_change() -> None:
     step = (np.arange(T) >= 10) - 0.5
     drift = np.linspace(-0.2, 0.2, T)
     drift -= (drift @ step) / (step @ step) * step
-    x = rng.normal(size=(T, n_src)) * 0.005 + drift[:, None] * rng.normal(
-        size=n_src
-    )
+    x = rng.normal(size=(T, n_src)) * 0.005 + drift[:, None] * rng.normal(size=n_src)
     x[10:, 0] += 0.2  # +22%
     x[10:, 1] += 0.04  # +4%, far above the noise
     x[10:, 2] -= 0.2  # -18%
@@ -467,9 +445,7 @@ def test_calls_need_q_and_the_minimum_change() -> None:
     assert not r["call"][5] and not r["tested"][5]
     # the rule, source by source
     expect = (
-        r["tested"]
-        & (r["resid_q"] <= 0.1)
-        & (np.abs(np.expm1(np.nan_to_num(r["resid_d"]))) >= 0.1)
+        r["tested"] & (r["resid_q"] <= 0.1) & (np.abs(np.expm1(np.nan_to_num(r["resid_d"]))) >= 0.1)
     )
     np.testing.assert_array_equal(r["call"], expect)
     up = int((r["call"] & (r["resid_d"] > 0)).sum())

@@ -63,15 +63,12 @@ def _source(former: FrameFormer, alignment: Alignment, times, dt: int):
         or win.shape != (h, w)
     ):
         raise ValueError(
-            "the samples' raster does not match the registration window of "
-            f"{alignment.path}"
+            f"the samples' raster does not match the registration window of {alignment.path}"
         )
     return src
 
 
-def frame_motion(
-    alignment: Alignment, times: np.ndarray, refs: Optional[np.ndarray]
-) -> np.ndarray:
+def frame_motion(alignment: Alignment, times: np.ndarray, refs: Optional[np.ndarray]) -> np.ndarray:
     """Motion to resample frames at ``times`` with (rows, cols per frame).
 
     Parameters

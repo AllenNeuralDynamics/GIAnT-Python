@@ -53,9 +53,7 @@ def gaussian(shape, centre, sigma=SIGMA, at=None):
     def f(r, c):
         """Evaluate the truncated, unnormalized Gaussian."""
         d2 = (r - centre[0]) ** 2 + (c - centre[1]) ** 2
-        return np.where(
-            d2 > (3 * sigma) ** 2, 0.0, np.exp(-d2 / (2 * sigma**2))
-        )
+        return np.where(d2 > (3 * sigma) ** 2, 0.0, np.exp(-d2 / (2 * sigma**2)))
 
     z = f(rr, cc).sum()
     return (f(rr, cc) if at is None else f(*at)) / z
@@ -68,9 +66,7 @@ def traces(n200: int, n_src: int) -> np.ndarray:
     k = np.exp(-np.arange(40) / 4.8)
     for s in range(n_src):
         spikes = np.zeros(n200)
-        spikes[rng.choice(np.arange(20, n200 - 50), 6, replace=False)] = (
-            rng.uniform(20, 80, 6)
-        )
+        spikes[rng.choice(np.arange(20, n200 - 50), 6, replace=False)] = rng.uniform(20, 80, 6)
         x[:, s] = np.convolve(spikes, k)[:n200]
     return x
 
@@ -113,9 +109,7 @@ def write_session(root: Path, mode: str = "rigid", n80: int = 120):
         true_fp.append(fps)
         movies.append(mov.astype(np.float32))
         stem = f"E1T{t + 1}DMD1"
-        with h5py.File(
-            moco / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5", "w"
-        ) as f:
+        with h5py.File(moco / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5", "w") as f:
             f["mov"] = movies[-1].transpose(0, 2, 1)  # (pages, cols, rows)
         with h5py.File(moco / f"{stem}_ALIGNMENTDATA.h5", "w") as f:
             f["DSframes"] = ds[:, None]
@@ -143,13 +137,9 @@ def _write_table(path: Path, savedr: Path, moco: Path) -> None:
     names = [f"E1T{t + 1}DMD1" for t in range(N_TRIALS)]
     with h5py.File(path, "w") as f:
         f["row_major"] = np.array([[1]], np.uint8)
-        f["filename"] = _strings(
-            [[f"x-TRIAL{t + 1:06d}.dat" for t in range(N_TRIALS)]]
-        )
+        f["filename"] = _strings([[f"x-TRIAL{t + 1:06d}.dat" for t in range(N_TRIALS)]])
         g = f.create_group("motion_correction")
-        g["fn_reg_ds"] = _strings(
-            [[f"{n}_REGISTERED_DOWNSAMPLED-80Hz.h5" for n in names]]
-        )
+        g["fn_reg_ds"] = _strings([[f"{n}_REGISTERED_DOWNSAMPLED-80Hz.h5" for n in names]])
         g["fn_adata"] = _strings([[f"{n}_ALIGNMENTDATA.h5" for n in names]])
         f["savedr"] = _strings([[str(savedr)]])
         f["datadr"] = _strings([[str(savedr / "raw")]])
