@@ -38,6 +38,12 @@ class Source:
         state.
     f0 : ndarray or None
         Per-channel baseline.
+    f0_core : ndarray or None
+        Raster SILo's baseline of the source's core in footprint units
+        (``sources/temporal/F0_core``), shaped ``(channels, frames)``:
+        ``df_ls / f0_core`` is the dF/F of the 3 x 3 pixels around the
+        footprint's peak, which does not depend on the footprint's support.
+        None in files without it.
     snr : float or None
         Signal-to-noise ratio.
     kinetic_score, kinetic_n_events : float, int or None
@@ -55,6 +61,7 @@ class Source:
     df_denoised: Optional[np.ndarray] = None
     events: Optional[np.ndarray] = None
     f0: Optional[np.ndarray] = None
+    f0_core: Optional[np.ndarray] = None
     snr: Optional[Union[float, np.floating]] = None
     kinetic_score: Optional[float] = None
     kinetic_n_events: Optional[int] = None

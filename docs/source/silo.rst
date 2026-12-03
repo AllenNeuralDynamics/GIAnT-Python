@@ -216,6 +216,57 @@ compare with MATLAB, and the saved ``params`` struct records
 outputs made with 3 before the default changed are redone); the stages
 after the plan refuse a plan or container made with another value.
 
+dF/F and the footprint's support
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A source's traces (``dF_ls``, ``dF_denoised``, ``events``) are in
+footprint units: its footprint ``h`` sums to 1, so a trace is the source's
+activity summed over its footprint. ``F0`` is the baseline ``B`` projected
+onto the footprint, ``(h . B) / (h . h)``, so ``dF / F0`` is
+``sum(h dF_px) / sum(h B)``, the pixels' dF/F weighted by the footprint
+and the baseline. Those weights reach as far as the footprint does: on a
+flat baseline ``F0`` is the baseline per pixel times the footprint's
+effective area ``1 / sum(h^2)``. The wider footprints of the 5 x 5 support
+raise ``F0`` by 13-24% on real recordings and the events, which gain the
+footprint's tails, by 7-12%, so ``dF / F0`` reads 5-7% lower than with
+3 x 3 (2-3% on the narrow injected sources of the GFP copy): a change of
+definition, not of the data.
+
+``F0_core`` (``sources/temporal/F0_core``, beside ``F0``; not in
+GIAnT-MATLAB's schema) is the baseline of the source's core, the 3 x 3
+pixels ``C`` around its footprint's peak pixel in each trial, in the same
+footprint units: ``sum_C B / sum_C h``. ``dF / F0_core`` is
+``sum_C (h dF) / sum_C B``: the flux of the source's activity in its core
+over the baseline there, which is the dF/F that a 3 x 3 region of interest
+centred on the source reads of the source's own activity. As long as the
+footprint has the right shape in its core, it does not depend on how far
+the footprint reaches. It divides any of the traces (``dF_ls / F0_core``,
+``dF_denoised / F0_core``) and is about 1.3-1.4 times ``dF / F0`` with
+5 x 5 footprints. On runs that differ only in the support (GIAnT-Python#50;
+the median over sources of the ratio 5 x 5 / 3 x 3 of each source's dF/F):
+
+=====================================  ===========  ================
+runs                                   ``dF / F0``  ``dF / F0_core``
+=====================================  ===========  ================
+GFP copy, 120 injected sources         0.98         1.00
+=====================================  ===========  ================
+
+The candidates compared were the peak pixel alone (1-3% high with 5 x 5),
+the 21 pixels within 2.25 px of the peak (up to 5% high), the pixels where
+the footprint is at least half its peak (1-2% low, and its area follows the
+footprint's width) and the 3 x 3 core, which came closest to 1 with the
+least noise of the small cores. Against injected ground truth (the true
+footprint and the true baseline at each injected event's peak) every
+definition reads its own true value within a few percent for events of
+twice the standard size and more, with either support.
+
+Like any dF/F of a region of interest it depends on the point spread and
+the pixel grid (a source centred between pixels has a lower peak pixel).
+A close neighbour's activity is in its own trace, but its resting
+fluorescence is in the baseline of the core, as in ``F0``. Results files
+written before ``F0_core`` existed have none, and summaries collected from
+them leave it out; solving such a run again (``--overwrite``) adds it.
+
 The F0 network's baseline
 -------------------------
 
