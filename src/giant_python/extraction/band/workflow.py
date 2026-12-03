@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 import numpy as np
+from torch import Tensor
 
 from ...io.experiment_summary import write_summary
 from ...io.hdf5 import to_serializable
@@ -46,7 +47,7 @@ from .result_assembly import (
     assemble_path_summary,
 )
 from .traces import get_high_res_traces
-from .types import ResolvedAcquisition
+from .types import ResolvedAcquisition, TrialTraceResult
 
 
 def _resolve_session_user_rois(
@@ -209,7 +210,7 @@ def _process_dmd(
     )
     ref_d, ref_c, ref_r = geo.ref_pixs_to_drc(smi[:, 0], dmd_pixels_per_column, dmd_pixels_per_row)
 
-    def _read(trial_ix):
+    def _read(trial_ix: int) -> Optional[dict]:
         """Read one low-resolution trial in acquisition order."""
         return td.read_band_trial_data(
             trial_ix,
@@ -327,7 +328,7 @@ def _process_dmd(
         event_threshold=params.trace_event_threshold,
     )
 
-    def _traces(trial_ix):
+    def _traces(trial_ix: int) -> TrialTraceResult:
         """Extract high-res traces using this trial's background slice."""
         return get_high_res_traces(
             (
@@ -388,21 +389,21 @@ def _process_dmd(
 
 
 def _estimate_background(
-    low_res_data_norm,
-    umyx,
-    mot_inds_yx,
-    sel_pix_idxs,
-    ref_d,
-    ref_r,
-    ref_c,
-    num_fast_zs,
-    dmd_pixels_per_column,
-    dmd_pixels_per_row,
-    align_hz,
-    params,
+    low_res_data_norm: np.ndarray,
+    umyx: np.ndarray,
+    mot_inds_yx: np.ndarray,
+    sel_pix_idxs: np.ndarray,
+    ref_d: np.ndarray,
+    ref_r: np.ndarray,
+    ref_c: np.ndarray,
+    num_fast_zs: int,
+    dmd_pixels_per_column: int,
+    dmd_pixels_per_row: int,
+    align_hz: float,
+    params: BandSiloParams,
     *,
-    execution=None,
-):
+    execution: ExecutionOptions | None = None,
+) -> np.ndarray:
     """Compose interpolation and rolling baseline on the original grid."""
     execution = ExecutionOptions() if execution is None else execution
     log("Estimating background", execution.verbose)
@@ -449,28 +450,28 @@ def _estimate_background(
 
 
 def _localize(
-    residual,
-    umyx,
-    mot_inds_yx,
-    sel_pix_idxs,
-    pixel_coords,
-    n_pixels,
-    ref_d,
-    ref_r,
-    ref_c,
-    num_fast_zs,
-    dmd_pixels_per_column,
-    dmd_pixels_per_row,
-    psf2d,
-    num_super_pixels,
-    sparse_h_inds,
-    sparse_h_vals,
-    align_hz,
-    params,
+    residual: np.ndarray,
+    umyx: np.ndarray,
+    mot_inds_yx: np.ndarray,
+    sel_pix_idxs: np.ndarray,
+    pixel_coords: np.ndarray,
+    n_pixels: int,
+    ref_d: np.ndarray,
+    ref_r: np.ndarray,
+    ref_c: np.ndarray,
+    num_fast_zs: int,
+    dmd_pixels_per_column: int,
+    dmd_pixels_per_row: int,
+    psf2d: np.ndarray,
+    num_super_pixels: int,
+    sparse_h_inds: np.ndarray,
+    sparse_h_vals: np.ndarray,
+    align_hz: float,
+    params: BandSiloParams,
     *,
-    execution=None,
-    exclusion_mask=None,
-):
+    execution: ExecutionOptions | None = None,
+    exclusion_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, Tensor, Tensor, np.ndarray]:
     """Compose rho, activity and localization; preserve DoG and RNG order."""
     execution = ExecutionOptions() if execution is None else execution
     log("Computing activity image and localizing sources", execution.verbose)

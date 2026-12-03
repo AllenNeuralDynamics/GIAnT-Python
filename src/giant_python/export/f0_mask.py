@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from scipy import ndimage
+from numpy.typing import ArrayLike
+from scipy import ndimage, sparse
 
 SPOT_MODES = ("none", "seeds")
 
@@ -95,7 +96,7 @@ def robust_sd(x: np.ndarray) -> float:
     return 1.4826 * float(np.median(np.abs(x - np.median(x))))
 
 
-def source_noise(ls: np.ndarray, den: np.ndarray, discard) -> np.ndarray:
+def source_noise(ls: np.ndarray, den: np.ndarray, discard: ArrayLike) -> np.ndarray:
     """Each source's noise.
 
     The robust SD of ``dF_ls - dF_denoised`` over the kept 200 Hz frames of
@@ -106,7 +107,7 @@ def source_noise(ls: np.ndarray, den: np.ndarray, discard) -> np.ndarray:
     return np.array([robust_sd(r[:, j]) for j in range(r.shape[1])])
 
 
-def nearest_frames(ds_lines, lines200) -> np.ndarray:
+def nearest_frames(ds_lines: ArrayLike, lines200: ArrayLike) -> np.ndarray:
     """Find the nearest 80 Hz frame of each 200 Hz frame line."""
     ds = np.asarray(ds_lines, np.float64)
     x = np.asarray(lines200, np.float64)
@@ -117,7 +118,15 @@ def nearest_frames(ds_lines, lines200) -> np.ndarray:
     return np.where(left, i - 1, i).astype(np.int64)
 
 
-def temporal_mask(den, sigma, lines200, discard200, ds_lines, rule: MaskRule, tau200) -> np.ndarray:
+def temporal_mask(
+    den: ArrayLike,
+    sigma: np.ndarray,
+    lines200: ArrayLike,
+    discard200: ArrayLike,
+    ds_lines: ArrayLike,
+    rule: MaskRule,
+    tau200: float,
+) -> np.ndarray:
     """Mask each source's 80 Hz frames, ``(sources, frames80)`` bool.
 
     Parameters
@@ -168,7 +177,7 @@ def _disk(r: float) -> np.ndarray:
 
 
 def activity_mask(
-    H,
+    H: sparse.spmatrix | None,
     tm: Optional[np.ndarray],
     shape: tuple,
     crop: tuple,

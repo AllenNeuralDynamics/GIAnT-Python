@@ -20,10 +20,12 @@ source's label and sets the note).
 
 from __future__ import annotations
 
+import argparse
 import json
 import socket
 import threading
 import webbrowser
+from collections.abc import Callable, Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -36,7 +38,7 @@ PAGE = Path(__file__).with_name("page.html")
 DEFAULT_PORT = 8790
 
 
-def json_safe(o):
+def json_safe(o: object) -> object:
     """``o`` with non-finite floats as None (the browser rejects NaN)."""
     if isinstance(o, float):
         return o if np.isfinite(o) else None
@@ -49,7 +51,9 @@ def json_safe(o):
     return o
 
 
-def route(store: SpineStore, path: str, q: dict):
+def route(
+    store: SpineStore, path: str, q: dict[str, str]
+) -> tuple[str, dict | np.ndarray, dict[str, str]]:
     """Answer one GET request: ``(kind, payload, headers)``."""
     if path == "/api/meta":
         return "json", store.meta(), {}
@@ -93,10 +97,12 @@ class _Handler(BaseHTTPRequestHandler):
     store: SpineStore
     allowed: frozenset = frozenset()
 
-    def log_message(self, *a) -> None:
+    def log_message(self, *a: object) -> None:
         """Quiet."""
 
-    def _send(self, code: int, body: bytes, ctype: str, headers=None) -> None:
+    def _send(
+        self, code: int, body: bytes, ctype: str, headers: dict[str, str] | None = None
+    ) -> None:
         """Send one response."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -107,12 +113,14 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code: int = 200, headers=None) -> None:
+    def _json(
+        self, obj: object, code: int = 200, headers: dict[str, str] | None = None
+    ) -> None:
         """Send JSON (non-finite floats as null)."""
         body = json.dumps(json_safe(obj), allow_nan=False).encode()
         self._send(code, body, "application/json", headers)
 
-    def _guard(self, fn) -> None:
+    def _guard(self, fn: Callable[[], None]) -> None:
         """Run ``fn`` and answer errors as JSON."""
         try:
             fn()
@@ -211,7 +219,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._guard(go)
 
 
-def make_handler(store: SpineStore):
+def make_handler(store: SpineStore) -> type[_Handler]:
     """Build the request handler class serving ``store``."""
     return type("Handler", (_Handler,), {"store": store})
 
@@ -219,7 +227,9 @@ def make_handler(store: SpineStore):
 _LOOPBACK = ("127.0.0.1", "localhost", "[::1]")
 
 
-def make_server(store: SpineStore, host="127.0.0.1", port=DEFAULT_PORT):
+def make_server(
+    store: SpineStore, host: str = "127.0.0.1", port: int = DEFAULT_PORT
+) -> ThreadingHTTPServer:
     """Create an HTTP server for ``store`` (not started).
 
     It answers only requests whose ``Host`` is a loopback name or ``host``
@@ -261,7 +271,7 @@ def _bracket(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
-def product_args(items) -> list:
+def product_args(items: Iterable[str | Path]) -> list[tuple[str | None, str | Path]]:
     """``NAME=FILE`` or ``FILE`` arguments as ``(name, file)``."""
     out = []
     for item in items:
@@ -273,7 +283,7 @@ def product_args(items) -> list:
     return out
 
 
-def add_arguments(p) -> None:
+def add_arguments(p: argparse.ArgumentParser) -> None:
     """``giant spine view``'s options."""
     p.add_argument(
         "products",
@@ -299,7 +309,7 @@ def add_arguments(p) -> None:
     p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
 
 
-def serve(args) -> int:
+def serve(args: argparse.Namespace) -> int:
     """Run ``giant spine view`` until interrupted."""
     store = SpineStore(product_args(args.products), args.marks, crop_half=args.crop_half)
     server = make_server(store, args.host, args.port)

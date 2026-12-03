@@ -5,13 +5,12 @@ from typing import Optional, Union
 
 import numpy as np
 
+from ..models.trial_table import Slap2Info, TrialTable
 from .hdf5 import load_struct_h5
 
 
-def slap2_info_from_raw(slap2: Optional[dict]):
+def slap2_info_from_raw(slap2: Optional[dict]) -> Slap2Info | None:
     """Decode recognized SLAP2 metadata; keep absent metadata absent."""
-    from ..models.trial_table import Slap2Info
-
     if not slap2:
         return None
     names = (
@@ -24,14 +23,12 @@ def slap2_info_from_raw(slap2: Optional[dict]):
     return Slap2Info(**{key: slap2[key] for key in names if key in slap2})
 
 
-def read_trial_table(path: Union[str, Path]):
+def read_trial_table(path: Union[str, Path]) -> TrialTable:
     """Return an eager TrialTable with source provenance, no path resolution.
 
     ``source_path`` records the input filename and is not part of disk data.
     Numeric ranks are retained; the filename string grid is always rank two.
     """
-    from ..models.trial_table import TrialTable
-
     raw = load_struct_h5(path)
     return TrialTable(
         datadr=Path(raw["datadr"]) if raw.get("datadr") else None,

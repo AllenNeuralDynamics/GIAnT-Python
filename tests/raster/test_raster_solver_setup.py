@@ -5,6 +5,7 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 import pytest
 from scipy import signal
 
@@ -36,7 +37,7 @@ PARAMS_A = SolverParams(
 PARAMS_B = SolverParams()
 
 
-def _close(a, b, tol=1e-13) -> None:
+def _close(a: npt.ArrayLike, b: npt.ArrayLike, tol: float = 1e-13) -> None:
     """Largest difference relative to the largest reference value."""
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
     assert a.shape == b.shape
@@ -44,7 +45,7 @@ def _close(a, b, tol=1e-13) -> None:
 
 
 @pytest.mark.parametrize("name, params", [("a", PARAMS_A), ("b", PARAMS_B)])
-def test_filters_match_matlab(name, params) -> None:
+def test_filters_match_matlab(name: str, params: SolverParams) -> None:
     """Footprint filter, surround filters and kernels of setParamsExtractTrial."""
     with h5py.File(HELPERS, "r") as f:
         g = f["params"][name]
@@ -165,7 +166,7 @@ def test_subproblem_checks_its_arrays() -> None:
         Subproblem(y=y, finv=finv, sel=sel, sources_rc=[[1, 1], [1, 1]])
 
 
-def _write_matlab_params(g, params: SolverParams, **extra) -> None:
+def _write_matlab_params(g: h5py.Group, params: SolverParams, **extra: np.ndarray) -> None:
     """Write a MATLAB params struct as a v7.3 file holds it."""
     fields = dict(
         analyzeHz=params.analyze_hz,
@@ -191,7 +192,16 @@ def _write_matlab_params(g, params: SolverParams, **extra) -> None:
         g.create_dataset(name, data=v)
 
 
-def _write_matlab_subproblem(folder, y, finv, sel, rc, params, row0, col0):
+def _write_matlab_subproblem(
+    folder: Path,
+    y: np.ndarray,
+    finv: np.ndarray,
+    sel: np.ndarray,
+    rc: np.ndarray,
+    params: SolverParams,
+    row0: int,
+    col0: int,
+) -> Path:
     """sub_001.mat and trial.mat as extractTrial saves them (v7.3)."""
     full = np.zeros((sel.shape[0] + row0 + 2, sel.shape[1] + col0 + 1), bool)
     full[0, 0] = full[1, 0] = True  # two pixels of another subproblem
@@ -216,7 +226,7 @@ def _write_matlab_subproblem(folder, y, finv, sel, rc, params, row0, col0):
     return folder / "sub_001.mat"
 
 
-def test_load_matlab_subproblem(tmp_path) -> None:
+def test_load_matlab_subproblem(tmp_path: Path) -> None:
     """A saved subproblem is read in the port's convention.
 
     Channels x pixels x frames, zero-based sources, pixel indices in the
@@ -256,7 +266,7 @@ def test_load_matlab_subproblem(tmp_path) -> None:
     assert load_matlab_subproblem(path, np.float32)[0].y.dtype == np.float32
 
 
-def test_trial_file_of_another_trial_is_refused(tmp_path) -> None:
+def test_trial_file_of_another_trial_is_refused(tmp_path: Path) -> None:
     """A trial.mat that does not select every pixel of the subproblem is refused.
 
     It cannot give the subproblem's pixel indices.
@@ -284,7 +294,7 @@ def test_trial_file_of_another_trial_is_refused(tmp_path) -> None:
         load_matlab_subproblem(path)
 
 
-def test_single_channel_subproblem_without_trial_file(tmp_path) -> None:
+def test_single_channel_subproblem_without_trial_file(tmp_path: Path) -> None:
     """One channel is saved as a 2-D array.
 
     Without trial.mat the pixel indices are unknown.
@@ -310,7 +320,7 @@ def test_single_channel_subproblem_without_trial_file(tmp_path) -> None:
     assert sub.pixels is None
 
 
-def test_params_warn_when_saved_filters_differ(tmp_path) -> None:
+def test_params_warn_when_saved_filters_differ(tmp_path: Path) -> None:
     """A saved kernel that the scalar parameters do not give is reported."""
     with h5py.File(tmp_path / "p.mat", "w") as f:
         g = f.create_group("params")
@@ -352,7 +362,7 @@ def test_valid_kernel_widens_the_support_only() -> None:
 
 
 @pytest.mark.parametrize("bad", [0, 2, 4, -3, 3.0, True])
-def test_valid_kernel_must_be_odd_and_positive(bad) -> None:
+def test_valid_kernel_must_be_odd_and_positive(bad: float) -> None:
     """An even, non-positive or non-integer side is rejected."""
     with pytest.raises(ValueError, match="valid_kernel"):
         SolverParams(valid_kernel=bad)

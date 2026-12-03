@@ -7,9 +7,11 @@ branch).
 
 import argparse
 from dataclasses import replace
+from pathlib import Path
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from giant_python.cli_silo import params_from_args
@@ -26,7 +28,7 @@ from giant_python.extraction.raster.solver import (
     assemble_results,
     solve_subproblem,
 )
-from giant_python.extraction.raster.solver_setup import f0_image_frames
+from giant_python.extraction.raster.solver_setup import Subproblem, f0_image_frames
 from giant_python.extraction.raster.summary import PathResult, write_summaries
 from giant_python.models.params import SiloParams
 from giant_python.spine.summary_io import RunSummary
@@ -61,7 +63,9 @@ def test_f0_image_frames_trim_the_kept_frames() -> None:
     assert fr[3:17].all() and not fr[:3].any() and not fr[17:].any()
 
 
-def test_solver_averages_its_final_baseline(fixture) -> None:  # noqa: F811
+def test_solver_averages_its_final_baseline(
+    fixture: tuple[Subproblem, dict[str, np.ndarray]],  # noqa: F811
+) -> None:
     """The F0 image is the final baseline averaged over the given frames.
 
     The final baseline is as kept with keep_baseline; averaged per channel and
@@ -84,7 +88,7 @@ def test_solver_averages_its_final_baseline(fixture) -> None:  # noqa: F811
         solve_subproblem(replace(sub, f0_frames=frames[:-1]), PARAMS)
 
 
-def _with_image(result, image):
+def _with_image(result: SubproblemResult, image: npt.ArrayLike) -> SubproblemResult:
     """Return ``result`` with an F0 image."""
     return replace(result, f0_image=np.asarray(image, float))
 
@@ -110,7 +114,7 @@ def test_assembly_averages_shared_pixels() -> None:
         assemble_results(subs, [a, _with_image(b, [[1, 2, 3]])], 6, 5, photon_scale=25.0)
 
 
-def _record(n_t=6):
+def _record(n_t: int = 6) -> TrialRecord:
     """Build a trial record of ``n_t`` frames."""
     return TrialRecord(
         frame_lines=np.arange(n_t) + 1,
@@ -121,7 +125,7 @@ def _record(n_t=6):
     )
 
 
-def test_results_files_keep_the_image(tmp_path) -> None:
+def test_results_files_keep_the_image(tmp_path: Path) -> None:
     """The image goes into the results file and back.
 
     A result without one reads back without one, and the two do not count as
@@ -146,7 +150,7 @@ def test_results_files_keep_the_image(tmp_path) -> None:
     assert not _same(back[0], (np.array([0, 1, 4]), np.array([2]), b))
 
 
-def _f0_outcome(t, n_px, scale):
+def _f0_outcome(t: int, n_px: int, scale: float) -> TrialOutcome:
     """Build the summary tests' trial outcome with an F0 image.
 
     The analysis channel ``c`` of pixel ``p`` holds ``scale * (100 c + p + 1)``.
@@ -157,7 +161,7 @@ def _f0_outcome(t, n_px, scale):
     return out
 
 
-def test_summaries_hold_the_f0_images(tmp_path) -> None:
+def test_summaries_hold_the_f0_images(tmp_path: Path) -> None:
     """The summaries hold the per-trial F0 images and the user ROIs' F0.
 
     The per-trial F0 images (file channel order, NaN outside the selected
@@ -211,7 +215,7 @@ def test_summaries_hold_the_f0_images(tmp_path) -> None:
         np.testing.assert_allclose(run.per_trial_images(1, "per_trial_F0_im", c), want[..., c])
 
 
-def test_no_f0_images_without_them(tmp_path) -> None:
+def test_no_f0_images_without_them(tmp_path: Path) -> None:
     """Trials without F0 images give no F0 datasets."""
     plan = make_plan()
     n_px = plan.n_pixels
@@ -239,7 +243,7 @@ def test_trial_outcome_carries_the_image() -> None:
     class File:
         """A results file in memory."""
 
-        def __init__(self, results, attrs) -> None:
+        def __init__(self, results: dict, attrs: dict) -> None:
             """Hold the parts :func:`trial_outcome` reads."""
             self.record = _record()
             self.results = results
@@ -274,7 +278,7 @@ def test_settings_and_options() -> None:
     with pytest.raises(ValueError, match="f0_im_trim_s"):
         SiloParams(f0_im_trim_s=-1.0)
 
-    def args(**kw):
+    def args(**kw: object) -> argparse.Namespace:
         """Build a namespace with the F0-image options."""
         return argparse.Namespace(**{"f0_im_trim_s": None, "no_f0_images": False, **kw})
 
@@ -285,7 +289,7 @@ def test_settings_and_options() -> None:
         params_from_args(args(f0_im_trim_s=0.5, no_f0_images=True))
 
 
-def test_results_without_images_assemble_without(tmp_path) -> None:
+def test_results_without_images_assemble_without(tmp_path: Path) -> None:
     """Results of a run without F0 images give a trial without an image.
 
     Also for older files.

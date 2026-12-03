@@ -1,6 +1,7 @@
 """Tests of the per-trial F0 images (:mod:`giant_python.spine.images`)."""
 
 import warnings
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -41,13 +42,13 @@ def test_kept_frames_drops_motion_discards() -> None:
     assert keep[:150].all()
 
 
-def _baseline_file(path, frames) -> None:
+def _baseline_file(path: Path, frames: np.ndarray) -> None:
     """Write ``frames`` ``(frame, rows, cols)`` as a baseline file."""
     with h5py.File(path, "w") as f:
         f["baseline"] = np.transpose(frames, (0, 2, 1)).astype(np.float32)
 
 
-def test_baseline_trial_mean_matches_numpy(tmp_path) -> None:
+def test_baseline_trial_mean_matches_numpy(tmp_path: Path) -> None:
     """The blockwise mean over kept frames equals numpy's, NaN kept out."""
     rng = np.random.default_rng(1)
     frames = rng.random((70, 6, 9))
@@ -65,7 +66,7 @@ def test_baseline_trial_mean_matches_numpy(tmp_path) -> None:
     assert np.isnan(mean[0, 0])
 
 
-def test_baseline_trial_mean_checks_frame_count(tmp_path) -> None:
+def test_baseline_trial_mean_checks_frame_count(tmp_path: Path) -> None:
     """A frame mask of the wrong length is refused."""
     path = tmp_path / "b.h5"
     _baseline_file(path, np.ones((10, 3, 3)))
@@ -94,7 +95,7 @@ def test_to_consensus_places_small_trials_top_left() -> None:
     assert np.isnan(out[3:]).all() and np.isnan(out[:, 4:]).all()
 
 
-def test_network_f0_stack_recovers_the_scene(tmp_path) -> None:
+def test_network_f0_stack_recovers_the_scene(tmp_path: Path) -> None:
     """Per-trial F0 images equal the scaled scene where the trial covers it.
 
     The trimmed frames do not enter.
@@ -115,7 +116,7 @@ def test_network_f0_stack_recovers_the_scene(tmp_path) -> None:
     assert st.inputs[0]["baseline"]["name"] == "E1T1DMD1_BASELINE-80Hz.h5"
 
 
-def test_network_f0_stack_skips_missing_trials(tmp_path) -> None:
+def test_network_f0_stack_skips_missing_trials(tmp_path: Path) -> None:
     """Trials without a stem, a baseline file or a map stay NaN."""
     s = syn.make_session(tmp_path)
     affine = np.zeros((syn.N_TRIALS, 2, 3))
@@ -136,7 +137,7 @@ def test_stack_key_changes_with_inputs() -> None:
     assert a != stack_key("x", {"trim_s": 1.0}, np.ones(3))
 
 
-def test_file_identity_keeps_folders_apart(tmp_path) -> None:
+def test_file_identity_keeps_folders_apart(tmp_path: Path) -> None:
     """Two files with the same name, size and modification time have different identities.
 
     The files are in different folders.
@@ -156,7 +157,7 @@ def test_file_identity_keeps_folders_apart(tmp_path) -> None:
     assert ia != ib
 
 
-def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path) -> None:
+def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path: Path) -> None:
     """The aligned flags are read once, not per trial.
 
     Reading them is a scan of every trial's map.
@@ -168,7 +169,7 @@ def test_network_f0_stack_reads_the_aligned_flags_once(tmp_path) -> None:
         """A trial map that counts reads of its aligned flags."""
 
         @property
-        def aligned(self):
+        def aligned(self) -> np.ndarray:
             """The flags, counting the read."""
             calls.append(1)
             return TrialMap.aligned.fget(self)

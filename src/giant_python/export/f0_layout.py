@@ -45,12 +45,15 @@ import argparse
 import logging
 import time
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import TYPE_CHECKING, Optional, Sequence, Union
 
 import h5py
 import numpy as np
 
-from ..io.slap2_raster import INVALID_SAMPLE
+from ..io.slap2_raster import INVALID_SAMPLE, RasterLayout
+
+if TYPE_CHECKING:
+    import torch
 
 log = logging.getLogger(__name__)
 
@@ -147,7 +150,7 @@ sample moments are measured against the next cycle."""
 _REGISTERED = "_REGISTERED_DOWNSAMPLED-"
 
 
-def sharing_slots(layout) -> tuple:
+def sharing_slots(layout: RasterLayout) -> tuple:
     """Which consecutive samples share photon pulses.
 
     A pulse on the boundary between two consecutive samples of a line is
@@ -203,7 +206,7 @@ def layout_path(movie_path: Union[str, Path]) -> Path:
     return p.with_name(f"{p.stem}_F0LAYOUT.h5")
 
 
-def slot_statistics(samples) -> dict:
+def slot_statistics(samples: torch.Tensor) -> dict:
     """Mean and share of zeros of every slot.
 
     Parameters
@@ -246,7 +249,9 @@ def slot_statistics(samples) -> dict:
     return out
 
 
-def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
+def pulse_statistics(
+    samples: torch.Tensor, nxt: np.ndarray, line_end: np.ndarray | None = None
+) -> dict:
     """Single-photon pulses measured on dim pairs of consecutive samples.
 
     A photon's pulse falls into one sample, or is split between a sample
@@ -338,7 +343,7 @@ def pulse_statistics(samples, nxt: np.ndarray, line_end=None) -> dict:
         return out
     dev = samples.device
 
-    def rows(ch, idx):
+    def rows(ch: int, idx: np.ndarray) -> torch.Tensor:
         """Return the samples of slots ``idx``.
 
         Zeros and valid where ``idx`` is -1: no neighbour on the line.
@@ -442,7 +447,16 @@ def _keep_bursts(out: dict, ch: int, found: list) -> None:
         out["burst_examples"][ch, n - 1] = keep
 
 
-def _count_bursts(out, ch, xs, ok, use, edges, found, sums) -> None:
+def _count_bursts(
+    out: dict,
+    ch: int,
+    xs: list[torch.Tensor],
+    ok: torch.Tensor,
+    use: torch.Tensor,
+    edges: torch.Tensor,
+    found: list[list],
+    sums: list[np.ndarray],
+) -> None:
     """Count the bursts of one chunk of chains in the cycles ``use``.
 
     The chains' levels come from their other cycles.
@@ -462,7 +476,7 @@ def _count_bursts(out, ch, xs, ok, use, edges, found, sums) -> None:
     good = ok & use
     free = good & (xs[0] == 0)
 
-    def per_stratum(values):
+    def per_stratum(values: torch.Tensor) -> np.ndarray:
         """Sum the chains' values by stratum."""
         v = values.to(torch.float64).cpu().numpy()
         return np.bincount(st[inside], weights=v[inside], minlength=n_s)
@@ -490,7 +504,7 @@ def _count_bursts(out, ch, xs, ok, use, edges, found, sums) -> None:
     out["burst_counts"][ch, BURST_MAX] += int(longer.cpu().numpy()[lib].sum())
 
 
-def burst_statistics(samples, nxt: np.ndarray) -> dict:
+def burst_statistics(samples: torch.Tensor, nxt: np.ndarray) -> dict:
     """Collect the events of a recording.
 
     The events are a library of bursts of consecutive non-zero samples, and how
@@ -595,7 +609,9 @@ def burst_statistics(samples, nxt: np.ndarray) -> dict:
     return out
 
 
-def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
+def _second_visits(
+    nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray
+) -> tuple[list[np.ndarray], list[np.ndarray] | None]:
     """Chains of a slot and the :data:`LEVEL_LAGS` slots after it, and of next visits.
 
     The second chains are those of the same pixels' next visits within the cycle.
@@ -642,7 +658,9 @@ def _second_visits(nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray):
     return [c[whole] for c in chain], None
 
 
-def level_statistics(samples, nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray) -> dict:
+def level_statistics(
+    samples: torch.Tensor, nxt: np.ndarray, pixel: np.ndarray, line: np.ndarray
+) -> dict:
     """Variance of a sample and its covariance with the samples after it on the line.
 
     Both are taken by local brightness. With events that add up, both are
@@ -947,7 +965,7 @@ def read_layout(path: Union[str, Path]) -> dict:
             k: (v.item() if isinstance(v, np.generic) else v) for k, v in f.attrs.items()
         }
 
-        def visit(name, obj) -> None:
+        def visit(name: str, obj: h5py.HLObject) -> None:
             """Collect every dataset."""
             if isinstance(obj, h5py.Dataset):
                 out[name] = obj[()]
@@ -960,7 +978,7 @@ def read_layout(path: Union[str, Path]) -> dict:
     return out
 
 
-def _corner_values(image: np.ndarray, rows: np.ndarray, cols: np.ndarray):
+def _corner_values(image: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     """``image`` at ``rows`` x ``cols``, NaN outside it."""
     h, w = image.shape
     out = image[np.clip(rows, 0, h - 1)][:, np.clip(cols, 0, w - 1)].copy()

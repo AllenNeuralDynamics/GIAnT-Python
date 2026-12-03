@@ -19,10 +19,12 @@ Label, Note, Row0, Col0, Updated``, with zero-based consensus coordinates.
 from __future__ import annotations
 
 import csv
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 
 MARK_COLUMNS = ("Path", "Source", "Label", "Note", "Row0", "Col0", "Updated")
 
@@ -79,7 +81,9 @@ class RoiSet:
         return out
 
 
-def _from_images(kind: str, weights: np.ndarray, ids, labels, min_rel: float) -> RoiSet:
+def _from_images(
+    kind: str, weights: np.ndarray, ids: npt.ArrayLike, labels: Iterable[str], min_rel: float
+) -> RoiSet:
     """Build an :class:`RoiSet` from dense weight images ``(R, rows, cols)``.
 
     Keeps pixels above ``min_rel`` of each image's maximum.
@@ -138,7 +142,13 @@ def masks_roiset(masks: np.ndarray, labels: list) -> RoiSet:
     return _from_images("user", masks.astype(np.float64), np.arange(masks.shape[0]), labels, 0)
 
 
-def disks_roiset(rows, cols, radius: float, shape: tuple, labels: list | None = None) -> RoiSet:
+def disks_roiset(
+    rows: npt.ArrayLike,
+    cols: npt.ArrayLike,
+    radius: float,
+    shape: tuple,
+    labels: list | None = None,
+) -> RoiSet:
     """Disks of ``radius`` pixels around points (weight 1)."""
     rows = np.asarray(rows, dtype=np.float64).ravel()
     cols = np.asarray(cols, dtype=np.float64).ravel()
@@ -153,7 +163,9 @@ def disks_roiset(rows, cols, radius: float, shape: tuple, labels: list | None = 
     return out
 
 
-def nearest(roiset: RoiSet, rows, cols, max_dist: float) -> np.ndarray:
+def nearest(
+    roiset: RoiSet, rows: npt.ArrayLike, cols: npt.ArrayLike, max_dist: float
+) -> np.ndarray:
     """For each point, the ROI whose centroid is nearest.
 
     Only ROIs within ``max_dist`` pixels count (-1 where none is).
@@ -172,7 +184,7 @@ def nearest(roiset: RoiSet, rows, cols, max_dist: float) -> np.ndarray:
     return out
 
 
-def read_marks(path) -> list:
+def read_marks(path: str | Path) -> list:
     """Read marks from a ``spine_marks.csv`` file, as dicts.
 
     ``Path`` is read as int, ``Row0``/``Col0`` as float.
@@ -188,7 +200,7 @@ def read_marks(path) -> list:
     return out
 
 
-def write_marks(path, marks: list) -> None:
+def write_marks(path: str | Path, marks: list) -> None:
     """Write marks in ``spine_marks.csv``'s format."""
     path = Path(path)
     with open(path, "w", newline="", encoding="utf-8") as fh:

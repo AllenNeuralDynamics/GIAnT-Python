@@ -21,9 +21,11 @@ sources' 80 Hz traces ``X`` are ``(sources, frames)``.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import sparse
 from scipy.ndimage import median_filter
 
 from ..extraction.raster.localization import matlab_prctile
@@ -81,7 +83,7 @@ def _corr(yh: np.ndarray, ah: np.ndarray, min_frames: int = 100) -> float:
     return float(np.corrcoef(yh[ok], ah[ok])[0, 1])
 
 
-def peak_pixels(H) -> np.ndarray:
+def peak_pixels(H: sparse.spmatrix) -> np.ndarray:
     """Each source's peak pixel.
 
     The flat index of its largest footprint value; -1 for a source without
@@ -96,7 +98,9 @@ def peak_pixels(H) -> np.ndarray:
     return pk
 
 
-def peak_fit(H, X: np.ndarray, Y: np.ndarray, pk: np.ndarray):
+def peak_fit(
+    H: sparse.spmatrix, X: np.ndarray, Y: np.ndarray, pk: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Slope and correlation of the movie on the activity at each source's peak pixel.
 
     High-passed, with every source's activity at that pixel (``peakFit``).
@@ -115,7 +119,9 @@ def peak_fit(H, X: np.ndarray, Y: np.ndarray, pk: np.ndarray):
     return sl, r
 
 
-def _flux_fit(H, X, Y, idx):
+def _flux_fit(
+    H: sparse.spmatrix, X: np.ndarray, Y: np.ndarray, idx: np.ndarray
+) -> tuple[float, float]:
     """Slope and correlation of the movie's flux over pixels ``idx`` on the activity's.
 
     High-passed; the movie's flux is NaN at a frame where any of the pixels
@@ -132,7 +138,14 @@ def _flux_fit(H, X, Y, idx):
     return _slope(yh, ah), _corr(yh, ah)
 
 
-def disk_fit(H, X, Y, pk, shape, radius: float = 4.0):
+def disk_fit(
+    H: sparse.spmatrix,
+    X: np.ndarray,
+    Y: np.ndarray,
+    pk: np.ndarray,
+    shape: tuple[int, int],
+    radius: float = 4.0,
+) -> tuple[np.ndarray, np.ndarray]:
     """Slope and correlation of the movie on the activity for the flux near each peak.
 
     The flux is in the footprint-support pixels within ``radius`` px of each
@@ -149,7 +162,9 @@ def disk_fit(H, X, Y, pk, shape, radius: float = 4.0):
     return sl, r
 
 
-def shape_fit(H, X, Y, valid: np.ndarray, pk: np.ndarray) -> np.ndarray:
+def shape_fit(
+    H: sparse.spmatrix, X: np.ndarray, Y: np.ndarray, valid: np.ndarray, pk: np.ndarray
+) -> np.ndarray:
     """Per source, the core's movie-on-activity flux slope over the outer's.
 
     The movie-on-activity slope of the flux in the core (valid pixels <= 1.5
@@ -191,7 +206,9 @@ def _events(x: np.ndarray) -> np.ndarray:
     return ev[(ev >= 8) & (ev <= x.size - 17)]
 
 
-def event_residual(H, X, Y, pk):
+def event_residual(
+    H: sparse.spmatrix, X: np.ndarray, Y: np.ndarray, pk: np.ndarray
+) -> tuple[float, int]:
     """Compute the event-triggered residual at the sources' peak pixels.
 
     The residual is a fraction of the event-triggered movie, events picked on
@@ -256,7 +273,14 @@ def _ring_events(sel: np.ndarray, discard: np.ndarray) -> list:
     ]
 
 
-def _ring_source(movie, act_at, valid, box, discard, sums):
+def _ring_source(
+    movie: np.ndarray,
+    act_at: Callable[[np.ndarray], np.ndarray],
+    valid: np.ndarray,
+    box: tuple[np.ndarray, np.ndarray, np.ndarray],
+    discard: np.ndarray,
+    sums: np.ndarray,
+) -> int:
     """One source's ring events, added to ``sums``.
 
     ``sums`` holds movie and activity amplitude per distance bin; returns the
@@ -292,7 +316,7 @@ def _ring_source(movie, act_at, valid, box, discard, sums):
 
 def ring_event_ratios(
     movie: np.ndarray,
-    act_at,
+    act_at: Callable[[np.ndarray], np.ndarray],
     mean_act: np.ndarray,
     valid: np.ndarray,
     pr: np.ndarray,

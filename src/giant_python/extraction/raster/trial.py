@@ -205,7 +205,7 @@ def _channel_means(stack: np.ndarray, nan_thresh: float) -> tuple:
     return means, missing
 
 
-def _check_channels(num_channels, activity_channel) -> None:
+def _check_channels(num_channels: int, activity_channel: int) -> None:
     """Reject channel arguments that would deinterleave or select wrongly."""
     for name, v in (
         ("num_channels", num_channels),
@@ -222,7 +222,7 @@ def _check_channels(num_channels, activity_channel) -> None:
         )
 
 
-def _read_tiff_pages(path) -> np.ndarray:
+def _read_tiff_pages(path: str | Path) -> np.ndarray:
     """All pages of a registered TIFF as one ``(pages, rows, cols)`` array.
 
     MATLAB's ``Fast_BigTiff_Write`` gives one series of all pages, but

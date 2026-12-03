@@ -35,13 +35,15 @@ images, as SILo's extraction compares the localization's baseline.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
 
 
-def selected_pixels(plan_path) -> tuple[np.ndarray, np.ndarray, tuple]:
+def selected_pixels(plan_path: str | Path) -> tuple[np.ndarray, np.ndarray, tuple]:
     """Read the rows and columns of a plan's selected-pixel list.
 
     Also returns the frame shape.
@@ -52,7 +54,7 @@ def selected_pixels(plan_path) -> tuple[np.ndarray, np.ndarray, tuple]:
     return rows, cols, sel.shape
 
 
-def _attr(f: h5py.File, name: str):
+def _attr(f: h5py.File, name: str) -> str | None:
     """Read a file's attribute as a string (None if absent)."""
     v = f.attrs.get(name)
     if v is None:
@@ -60,12 +62,12 @@ def _attr(f: h5py.File, name: str):
     return v.decode() if isinstance(v, bytes) else str(v)
 
 
-def plan_file(work_dir, path: int) -> Path:
+def plan_file(work_dir: str | Path, path: int) -> Path:
     """Return the work folder's plan of a path."""
     return Path(work_dir) / "plan" / f"path{path}.h5"
 
 
-def plan_hash(plan_path) -> str:
+def plan_hash(plan_path: str | Path) -> str:
     """Read the plan's settings hash.
 
     Its results files record it as ``plan_hash``.
@@ -77,7 +79,7 @@ def plan_hash(plan_path) -> str:
     return h
 
 
-def current_results(files, plan: str) -> list:
+def current_results(files: Iterable[str | Path], plan: str) -> list[str | Path]:
     """Select the results files of one trial-path that belong to the plan.
 
     The plan is the one with settings hash ``plan``; files are selected as
@@ -114,7 +116,7 @@ def current_results(files, plan: str) -> list:
     return next(iter(groups.values()), [])
 
 
-def _n_subproblems(path, f: h5py.File, n_sub):
+def _n_subproblems(path: str | Path, f: h5py.File, n_sub: int | None) -> int | None:
     """Read the trial's number of subproblems as the file records it.
 
     Or ``n_sub`` if it does not; checked against ``n_sub`` from its other
@@ -132,7 +134,7 @@ def _n_subproblems(path, f: h5py.File, n_sub):
     return ns
 
 
-def _subproblem_gains(path, k: int, g: h5py.Group):
+def _subproblem_gains(path: str | Path, k: int, g: h5py.Group) -> tuple[np.ndarray, np.ndarray]:
     """Read a subproblem's pixels and gains.
 
     The gains are ``baseline_step.gain`` of its ``info`` record, checked as
@@ -155,7 +157,7 @@ def _subproblem_gains(path, k: int, g: h5py.Group):
     return p, v
 
 
-def trial_gains(results_files) -> tuple[np.ndarray, np.ndarray]:
+def trial_gains(results_files: Sequence[str | Path]) -> tuple[np.ndarray, np.ndarray]:
     """Every subproblem pixel's gain in one trial-path's results files.
 
     A subproblem that is in several files (identical copies, which SILo's
@@ -216,7 +218,7 @@ def trial_gains(results_files) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
-def results_files(work_dir, path: int, trial: int) -> list:
+def results_files(work_dir: str | Path, path: int, trial: int) -> list:
     """Find a trial-path's results files of the work folder's current plan.
 
     ``trial`` is zero-based. The files are ``path<d>_trial<tttt>.h5`` and its
@@ -237,7 +239,7 @@ _ID_KEYS = ("name", "size", "mtime_ns")
 """The fields of a file identity that SILo records."""
 
 
-def recorded_baseline(files):
+def recorded_baseline(files: Iterable[str | Path]) -> dict[str, Any] | None:
     """Return the baseline file a trial-path's results files record as fitted against.
 
     That is ``network_baseline``: its name, size and modification time; or
@@ -251,7 +253,9 @@ def recorded_baseline(files):
     return None
 
 
-def check_gain_baselines(work_dir, path: int, baselines) -> None:
+def check_gain_baselines(
+    work_dir: str | Path, path: int, baselines: Sequence[Mapping[str, Any] | None]
+) -> None:
     """Check that every trial's gains were fitted against the right baseline file.
 
     That is, the baseline file that its network F0 image is made from.
@@ -296,7 +300,9 @@ def check_gain_baselines(work_dir, path: int, baselines) -> None:
             )
 
 
-def gain_maps(work_dir, path: int, n_trials: int):
+def gain_maps(
+    work_dir: str | Path, path: int, n_trials: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per-trial gain images of one path, in the plan's consensus frame.
 
     Returns

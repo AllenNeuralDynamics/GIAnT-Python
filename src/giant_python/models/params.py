@@ -13,9 +13,16 @@ import math
 import re
 from dataclasses import asdict, dataclass, fields
 from numbers import Integral, Real
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..extraction.raster.localization import RasterLocalizationParams
+    from ..extraction.raster.plan import PlanParams
+    from ..extraction.raster.solver import SolverOptions
+    from ..extraction.raster.solver_setup import SolverParams
+    from ..extraction.raster.trial_data import TrialLoadParams
 
 
 def _positive(name: str, value: object, *, integer: bool = False) -> None:
@@ -997,7 +1004,7 @@ class SiloParams:
         """Radius of a source's selected pixels (``selRadius``)."""
         return math.ceil(2 * self.d_xy)
 
-    def plan_params(self):
+    def plan_params(self) -> PlanParams:
         """Build the plan stage's parameters.
 
         A :class:`~giant_python.extraction.raster.plan.PlanParams`.
@@ -1021,7 +1028,7 @@ class SiloParams:
             valid_kernel=self.valid_kernel,
         )
 
-    def load_params(self):
+    def load_params(self) -> TrialLoadParams:
         """Build the trial loader's parameters.
 
         A :class:`~giant_python.extraction.raster.trial_data.TrialLoadParams`.
@@ -1036,7 +1043,7 @@ class SiloParams:
             nan_thresh=self.nan_thresh,
         )
 
-    def solver_params(self):
+    def solver_params(self) -> SolverParams:
         """Build the subproblem solver's parameters.
 
         A :class:`~giant_python.extraction.raster.solver_setup.SolverParams`.
@@ -1072,7 +1079,7 @@ class SiloParams:
         """
         return self.localization_baseline == "network" or self.baseline_mode != "fit"
 
-    def localization_params(self, align_hz: float):
+    def localization_params(self, align_hz: float) -> RasterLocalizationParams:
         """Build the per-trial localization's parameters.
 
         A :class:`~giant_python.extraction.raster.localization.RasterLocalizationParams`.
@@ -1487,7 +1494,7 @@ class SiloExecution:
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
 
-    def solver_options(self):
+    def solver_options(self) -> SolverOptions:
         """Build the solver's options.
 
         A :class:`~giant_python.extraction.raster.solver.SolverOptions`.

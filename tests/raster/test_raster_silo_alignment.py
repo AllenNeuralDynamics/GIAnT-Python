@@ -5,6 +5,7 @@ maps in the summaries, ROIs and per-trial peaks.
 """
 
 from dataclasses import replace
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -51,11 +52,11 @@ PATCHWISE = replace(PARAMS, inter_trial_alignment="patchwise", align_patch_px=20
 
 
 @pytest.fixture
-def halves(fake) -> None:  # noqa: F811
+def halves(fake: None) -> None:  # noqa: F811
     """Provide the fake session's localization (half images when asked)."""
 
 
-def test_patchwise_streamed_and_staged_runs_agree(tmp_path, halves) -> None:
+def test_patchwise_streamed_and_staged_runs_agree(tmp_path: Path, halves: None) -> None:
     """Patchwise alignment: the streaming driver and the stages agree.
 
     Under patchwise alignment the streaming driver and the stages give the
@@ -91,7 +92,7 @@ def test_patchwise_streamed_and_staged_runs_agree(tmp_path, halves) -> None:
     )
 
 
-def test_localize_redoes_files_without_halves(tmp_path, halves) -> None:
+def test_localize_redoes_files_without_halves(tmp_path: Path, halves: None) -> None:
     """Files localized for a rigid plan lack the half images.
 
     A patchwise plan refuses them and the patchwise localize stage redoes
@@ -121,7 +122,7 @@ def test_localize_redoes_files_without_halves(tmp_path, halves) -> None:
     assert all(r.half_ims is not None for r in silo._plan_inputs(s, 0, True))
 
 
-def test_later_stages_refuse_another_alignment(tmp_path, halves) -> None:
+def test_later_stages_refuse_another_alignment(tmp_path: Path, halves: None) -> None:
     """Prepare and collect use the plan's maps and record the settings.
 
     Another alignment, or another patch size for patchwise, is refused.
@@ -146,7 +147,7 @@ def test_later_stages_refuse_another_alignment(tmp_path, halves) -> None:
 
 
 @pytest.mark.parametrize("mode", ["affine", "patchwise"])
-def test_plan_with_a_refined_alignment(tmp_path, mode) -> None:
+def test_plan_with_a_refined_alignment(tmp_path: Path, mode: str) -> None:
     """The valid trials get the refined maps (the same valid trials as rigid).
 
     The aligned images are warped through them; the shifts are the
@@ -188,7 +189,7 @@ def test_plan_with_a_refined_alignment(tmp_path, mode) -> None:
     assert back.params.align_patch_px == 600
 
 
-def test_localization_file_keeps_half_images(tmp_path) -> None:
+def test_localization_file_keeps_half_images(tmp_path: Path) -> None:
     """The half images round-trip as float32; files without them read as None."""
     rng = np.random.default_rng(0)
     mean = rng.random((5, 6, 2))
@@ -212,7 +213,7 @@ def test_localization_file_keeps_half_images(tmp_path) -> None:
     assert read_localization(g).attrs["half_ims"] == 0
 
 
-def _bent_warp(n_trials=2, shape=(40, 50)):
+def _bent_warp(n_trials: int = 2, shape: tuple[int, int] = (40, 50)) -> TrialWarp:
     """Build an affine map with a bent field on top, per trial."""
     rng = np.random.default_rng(1)
     nodes = rng.uniform([5, 5], [shape[0] - 5, shape[1] - 5], (6, 2))
@@ -254,7 +255,7 @@ def test_per_trial_peaks_into_the_consensus_frame() -> None:
     class Plan:
         """What _peaks_to_consensus reads of a plan."""
 
-        def __init__(self, warp, shifts) -> None:
+        def __init__(self, warp: TrialWarp, shifts: np.ndarray) -> None:
             """Store a warp and its shifts."""
             self.warp, self.shifts = warp, shifts
 

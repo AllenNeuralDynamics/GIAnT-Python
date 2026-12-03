@@ -28,6 +28,7 @@ from typing import Callable, Optional, Sequence, Union
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike, DTypeLike
 
 from ...io.hdf5 import write_matlab_value
 from .kinetics import (
@@ -76,7 +77,7 @@ class AlignmentRecord:
     z_depth: float = math.nan
 
 
-def read_alignment_record(path) -> AlignmentRecord:
+def read_alignment_record(path: str | Path) -> AlignmentRecord:
     """Read what the summary needs from a ``*_ALIGNMENTDATA.h5``.
 
     Parameters
@@ -89,7 +90,7 @@ def read_alignment_record(path) -> AlignmentRecord:
     AlignmentRecord
     """
 
-    def vec(f, name):
+    def vec(f: h5py.File, name: str) -> np.ndarray | None:
         """Read a dataset as a flat float64 vector, or None."""
         if name not in f:
             return None
@@ -214,7 +215,7 @@ def _ordered(num_channels: int, activity_channel: int) -> np.ndarray:
     return np.r_[np.arange(a, num_channels), np.arange(a)].astype(np.int64)
 
 
-def _nearest(ds: np.ndarray, values: np.ndarray, lines) -> np.ndarray:
+def _nearest(ds: np.ndarray, values: np.ndarray, lines: ArrayLike) -> np.ndarray:
     """MATLAB ``interp1(ds, values, lines, 'nearest', 'extrap')`` (ties to the right).
 
     With one registered frame: its value throughout.
@@ -228,7 +229,7 @@ def _nearest(ds: np.ndarray, values: np.ndarray, lines) -> np.ndarray:
     return values[np.where(take_right, right, left)]
 
 
-def _pchip(ds: np.ndarray, values: np.ndarray, lines) -> np.ndarray:
+def _pchip(ds: np.ndarray, values: np.ndarray, lines: ArrayLike) -> np.ndarray:
     """``interp1(..., 'pchip', 'extrap')`` as the loader upsamples motion."""
     return upsample_motion(ds, values, np.asarray(lines, dtype=np.float64))
 
@@ -240,7 +241,7 @@ class _Writer:
         """Wrap an open file."""
         self.f = f
 
-    def put(self, path: str, value) -> None:
+    def put(self, path: str, value: dict | ArrayLike) -> None:
         """Write a value (MATLAB orientation) at ``/a/b/name``.
 
         Empty values are skipped and groups exist only above datasets, as in MATLAB.
@@ -251,14 +252,16 @@ class _Writer:
         grp = self.f.require_group(parent) if parent else self.f
         write_matlab_value(grp, name, value)
 
-    def create(self, path: str, size: tuple, dtype) -> h5py.Dataset:
+    def create(self, path: str, size: tuple, dtype: DTypeLike) -> h5py.Dataset:
         """Create an empty contiguous dataset of MATLAB size ``size``."""
         parent, name = path.rsplit("/", 1)
         grp = self.f.require_group(parent) if parent else self.f
         return grp.create_dataset(name, shape=tuple(size[::-1]), dtype=dtype)
 
 
-def _profile_blocks(ds, images, cols_per_block: int = 64) -> None:
+def _profile_blocks(
+    ds: h5py.Dataset, images: Callable[[int, int], np.ndarray], cols_per_block: int = 64
+) -> None:
     """Write images ``(..., rows, cols)`` in blocks of columns.
 
     They are written as MATLAB's ``(..., rows, cols)`` array (h5py: reversed).
@@ -589,7 +592,7 @@ def _centroids(
     return out
 
 
-def _peaks_to_consensus(plan, t: int, peaks: np.ndarray) -> np.ndarray:
+def _peaks_to_consensus(plan: ExtractionPlan, t: int, peaks: np.ndarray) -> np.ndarray:
     """Map a trial's own peaks (found in its registered image) to the consensus frame.
 
     Returns ``(n, 2)`` rows and columns: through the inverse of the trial's
@@ -603,7 +606,13 @@ def _peaks_to_consensus(plan, t: int, peaks: np.ndarray) -> np.ndarray:
     return peaks[:, 1:3] - shift
 
 
-def _f0_values(f0_trials, n_trials, n_pixels, num_channels, ordered):
+def _f0_values(
+    f0_trials: dict[int, np.ndarray],
+    n_trials: int,
+    n_pixels: int,
+    num_channels: int,
+    ordered: np.ndarray,
+) -> np.ndarray | None:
     """Gather the trials' F0 values at the selected pixels ``(trials, channels, pixels)``.
 
     The values are float32, in file channel order, from each trial's
@@ -626,7 +635,13 @@ def _f0_values(f0_trials, n_trials, n_pixels, num_channels, ordered):
     return vals
 
 
-def _user_roi_f0(masks, f0_vals, pixels, shape, activity_index):
+def _user_roi_f0(
+    masks: Sequence[np.ndarray],
+    f0_vals: np.ndarray,
+    pixels: tuple[np.ndarray, np.ndarray],
+    shape: tuple[int, int],
+    activity_index: int,
+) -> tuple[np.ndarray, np.ndarray]:
     """Each user ROI's mean F0 and the share of its mask pixels with an F0 value.
 
     The mean is over its mask per channel and trial ``(rois, channels,
@@ -654,7 +669,15 @@ def _user_roi_f0(masks, f0_vals, pixels, shape, activity_index):
     return mean, coverage
 
 
-def _write_f0(pw: _Writer, name, masks, f0_vals, pixels, shape, activity) -> None:
+def _write_f0(
+    pw: _Writer,
+    name: str,
+    masks: Sequence[np.ndarray],
+    f0_vals: np.ndarray | None,
+    pixels: tuple[np.ndarray, np.ndarray],
+    shape: tuple[int, int],
+    activity: int,
+) -> None:
     """Write the per-trial summary's F0 images and the user ROIs' F0.
 
     The images are written in blocks of columns (nothing without F0 images).
@@ -670,7 +693,7 @@ def _write_f0(pw: _Writer, name, masks, f0_vals, pixels, shape, activity) -> Non
         np.float32,
     )
 
-    def block(c0, c1):
+    def block(c0: int, c1: int) -> np.ndarray:
         """Columns ``c0:c1`` of every trial's F0 images."""
         out = np.full((n_trials, n_ch, 1, h, c1 - c0), np.nan, np.float32)
         sel = (cols >= c0) & (cols < c1)
@@ -757,7 +780,7 @@ def _write_per_trial(
         np.float32,
     )
 
-    def block(c0, c1):
+    def block(c0: int, c1: int) -> np.ndarray:
         """Columns ``c0:c1`` of every trial's profiles."""
         out = np.full((n_trials, n_kept, 1, h, c1 - c0), np.nan, np.float32)
         for t, fp in per_trial_fp.items():
@@ -771,8 +794,8 @@ def _write_per_trial(
 
 
 def write_summaries(
-    experiment_path,
-    per_trial_path,
+    experiment_path: str | Path,
+    per_trial_path: str | Path,
     paths: Sequence[Optional[PathResult]],
     params: dict,
     n_trials: int,

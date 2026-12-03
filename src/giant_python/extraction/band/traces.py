@@ -77,7 +77,9 @@ def _empty_trace_result(n_sources: int, num_channels: int, n_soma: int) -> Trial
     )
 
 
-def _interp_trial_alignment(frames: np.ndarray, a_data: dict, background_ds: np.ndarray):
+def _interp_trial_alignment(
+    frames: np.ndarray, a_data: dict, background_ds: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Interpolate alignment motion/background onto the trial's frame grid.
 
     Motion and per-superpixel background are linearly interpolated from the
@@ -218,7 +220,11 @@ def _backproject(x: torch.Tensor, data: torch.Tensor) -> torch.Tensor:
     return (data.T @ x) / norm.masked_fill(norm <= 0, 1.0)
 
 
-def _validate_transient_settings(transient_options, simple_trace_extraction, analyze_hz) -> None:
+def _validate_transient_settings(
+    transient_options: TransientOptions | None,
+    simple_trace_extraction: bool,
+    analyze_hz: float | None,
+) -> None:
     """Validate mutually exclusive trace modes and the transient grid rate."""
     if transient_options is not None:
         if simple_trace_extraction:
@@ -619,7 +625,7 @@ def _load_high_res_trial_data(
     datadr: str,
     trial_table: dict,
     num_channels: int,
-):
+) -> tuple[np.ndarray, np.ndarray | None, dict, np.ndarray]:
     """Read one trial's high-res activity via the SLAP2 reader.
 
     Returns
@@ -659,7 +665,7 @@ def get_high_res_traces(
     subsample_matrix_inds: np.ndarray,
     sparse_h_inds: np.ndarray,
     sparse_h_vals: np.ndarray,
-    a_final,
+    a_final: np.ndarray | torch.Tensor,
     unique_motion_ds: np.ndarray,
     mot_inds_to_keep_ds: np.ndarray,
     median_z: float,

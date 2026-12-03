@@ -112,7 +112,7 @@ def _array(f: h5py.File, path: str) -> Optional[np.ndarray]:
     return a.T if a.ndim >= 2 else a
 
 
-def _coords(a: Optional[np.ndarray], zero_indexed: bool):
+def _coords(a: Optional[np.ndarray], zero_indexed: bool) -> np.ndarray | None:
     """H5 coordinates as ``images.roi`` ``[x, y]`` (one-based)."""
     if a is None:
         return None
@@ -132,7 +132,7 @@ def _type(raw: str) -> str:
     return t[len("images.roi.") :] if t.startswith("images.roi.") else t
 
 
-def read_annotations(path) -> list:
+def read_annotations(path: str | Path) -> list:
     """Read a SILo ``annotations.h5`` (``loadAnnotationsH5.m``).
 
     Parameters
@@ -215,7 +215,7 @@ def annotation_trial(fn: str, fn_reg_ds: Sequence[str]) -> Optional[int]:
     return None
 
 
-def _geometry_to_consensus(xy: np.ndarray, warp: TrialWarp, trial: int):
+def _geometry_to_consensus(xy: np.ndarray, warp: TrialWarp, trial: int) -> np.ndarray:
     """``images.roi`` points of a trial's image in the consensus frame.
 
     The points (``[x, y]``, one-based) are moved through the inverse of the

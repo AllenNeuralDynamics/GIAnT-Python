@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from giant_python import cli
+from giant_python.models.params import MultiRoiRegistrationParams
 
 
 @pytest.mark.parametrize(
@@ -15,7 +16,14 @@ from giant_python import cli
         ([[False, True]], [["a.h5", ""]], [["x", ""]], 0),
     ],
 )
-def test_register_reports_failed_trials(monkeypatch, capsys, failed, names, recorded, code) -> None:
+def test_register_reports_failed_trials(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failed: list[list[bool]],
+    names: list[list[str]],
+    recorded: list[list[str]],
+    code: int,
+) -> None:
     """Flagged trials are listed.
 
     A trial that raised makes the exit code nonzero; a cell without a
@@ -47,7 +55,9 @@ def test_register_reports_failed_trials(monkeypatch, capsys, failed, names, reco
 
 
 @pytest.mark.parametrize("flags,save_tif", [([], False), (["--h5"], False), (["--tif"], True)])
-def test_register_movie_format(monkeypatch, flags, save_tif) -> None:
+def test_register_movie_format(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], save_tif: bool
+) -> None:
     """Registered movies are HDF5 unless ``--tif`` asks for TIFF."""
     from types import SimpleNamespace
 
@@ -56,7 +66,7 @@ def test_register_movie_format(monkeypatch, flags, save_tif) -> None:
 
     seen = {}
 
-    def fake(table, params, **kwargs):
+    def fake(table: str, params: MultiRoiRegistrationParams, **kwargs: object) -> dict[str, object]:
         """Fake a registration that records its parameters and writes nothing."""
         seen["params"] = params
         return {

@@ -5,11 +5,13 @@ fits against GIAnT-MATLAB's from the same inputs.
 """
 
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
 import pytest
 import torch
+from numpy.typing import ArrayLike
 from scipy import optimize
 
 from giant_python.extraction.raster import solver_baseline as sb
@@ -25,12 +27,12 @@ PARAMS = SolverParams()
 DT = torch.float64
 
 
-def _t(a):
+def _t(a: ArrayLike) -> torch.Tensor:
     """Make a float64 tensor with a leading batch dimension of one."""
     return torch.as_tensor(np.ascontiguousarray(a), dtype=DT)[None]
 
 
-def _conv_same(x, k):
+def _conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
     """MATLAB convn(x, k, 'same') along the last axis."""
     c = len(k) // 2
     flat = x.reshape(-1, x.shape[-1])
@@ -38,7 +40,14 @@ def _conv_same(x, k):
     return out.reshape(x.shape)
 
 
-def _small_problem(seed=0, n_px=14, n_src=2, n_t=60, batch=1, tau=3.0):
+def _small_problem(
+    seed: int = 0,
+    n_px: int = 14,
+    n_src: int = 2,
+    n_t: int = 60,
+    batch: int = 1,
+    tau: float = 3.0,
+) -> list[torch.Tensor]:
     """Random data from overlapping footprints and sparse events."""
     rng = np.random.default_rng(seed)
     k = temporal_kernel(tau)
@@ -54,7 +63,7 @@ def _small_problem(seed=0, n_px=14, n_src=2, n_t=60, batch=1, tau=3.0):
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-def test_loss_derivatives(fixed) -> None:
+def test_loss_derivatives(fixed: bool) -> None:
     """First and second derivative of the loss in the model, by autograd."""
     rng = np.random.default_rng(0)
     z = torch.as_tensor(rng.random((2, 3, 5)) * 4)
@@ -75,7 +84,7 @@ def test_loss_derivatives(fixed) -> None:
 
 @pytest.mark.parametrize("tau", [0.7, 4.8, 30.0])
 @pytest.mark.parametrize("n_t", [5, 40, 400])
-def test_time_kernel_matches_convolution(tau, n_t) -> None:
+def test_time_kernel_matches_convolution(tau: float, n_t: int) -> None:
     """The exponential kernels by shifted additions equal a 'same' convolution.
 
     This holds for trials shorter and longer than the kernel.
@@ -110,7 +119,9 @@ def test_time_kernel_general() -> None:
         sf.TimeKernel(torch.ones(4))
 
 
-def _check_derivatives(problem, x) -> None:
+def _check_derivatives(
+    problem: sf.ActivityProblem | sf.FootprintProblem, x: torch.Tensor
+) -> None:
     """Gradient, Hessian products and diagonal against autograd."""
     x = x.clone().requires_grad_()
     f = problem.value(x)
@@ -133,7 +144,7 @@ def _check_derivatives(problem, x) -> None:
 
 
 @pytest.mark.parametrize("fixed", [False, True])
-def test_activity_problem_derivatives(fixed) -> None:
+def test_activity_problem_derivatives(fixed: bool) -> None:
     """The activity fit's gradient and curvature, with either variance."""
     z, h, b, w, s, k = _small_problem(n_px=6, n_t=14)
     s0 = (h @ sf.TimeKernel(k).conv(s) + b + 1) if fixed else None
@@ -201,7 +212,7 @@ def test_activity_fit_reaches_scipy_optimum() -> None:
 
     problem = sf.ActivityProblem(z, h, b, k, w, 0.9)
 
-    def fun(x):
+    def fun(x: np.ndarray) -> tuple[float, np.ndarray]:
         """Loss and gradient for scipy."""
         f, g = problem.value_grad(torch.as_tensor(x).view(s.shape))
         return float(f[0]), g.numpy().ravel()
@@ -321,7 +332,7 @@ def test_footprint_fit_stays_on_its_support() -> None:
 
 
 @pytest.fixture(scope="module")
-def matlab():
+def matlab() -> dict[str, Any]:
     """MATLAB's fits of a real two-source subproblem, and its inputs."""
     with h5py.File(SUBPROBLEM, "r") as f:
         d = {
@@ -347,7 +358,7 @@ def matlab():
     return d
 
 
-def test_loss_is_matlabs(matlab) -> None:
+def test_loss_is_matlabs(matlab: dict[str, Any]) -> None:
     """MATLAB's reported losses are this loss at MATLAB's solutions."""
     m = matlab
     lam = PARAMS.lam
@@ -363,7 +374,7 @@ def test_loss_is_matlabs(matlab) -> None:
     assert float(pc.value(_t(m["ch2"]["S_l1"]))[0]) == pytest.approx(m["ch2"]["loss"], rel=1e-10)
 
 
-def test_fits_reach_matlabs_loss_or_lower(matlab) -> None:
+def test_fits_reach_matlabs_loss_or_lower(matlab: dict[str, Any]) -> None:
     """Each fit, started from MATLAB's inputs, ends at a loss no higher than MATLAB's.
 
     MATLAB's fits stop at iteration caps or tolerances.

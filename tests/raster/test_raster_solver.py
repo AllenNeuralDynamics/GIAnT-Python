@@ -37,14 +37,17 @@ PARAMS = SolverParams(valid_kernel=3)
 # MATLAB's loss for the footprint fit (the default holds its variance)
 MATLAB_LOSS = replace(PARAMS, footprint_variance="model")
 
+# the real subproblem and MATLAB's outputs for it
+SubproblemFixture = tuple[Subproblem, dict[str, np.ndarray]]
 
-def _corr(a, b):
+
+def _corr(a: np.ndarray, b: np.ndarray) -> float:
     """Pearson correlation of two traces."""
     return float(np.corrcoef(np.ravel(a), np.ravel(b))[0, 1])
 
 
 @pytest.fixture(scope="module")
-def fixture():
+def fixture() -> SubproblemFixture:
     """Load a real two-source subproblem and MATLAB's outputs for it."""
     with h5py.File(SUBPROBLEM, "r") as f:
         sub = Subproblem(
@@ -58,21 +61,23 @@ def fixture():
 
 
 @pytest.fixture(scope="module")
-def solved(fixture):
+def solved(fixture: SubproblemFixture) -> SubproblemResult:
     """Return the solver's result on the fixture, with its baseline."""
     sub, _ = fixture
     return solve_subproblem(sub, PARAMS, SolverOptions(keep_baseline=True))
 
 
 @pytest.fixture(scope="module")
-def solved_matlab_loss(fixture):
+def solved_matlab_loss(fixture: SubproblemFixture) -> SubproblemResult:
     """Return the result with MATLAB's loss for the footprint fit."""
     sub, _ = fixture
     opt = SolverOptions(keep_baseline=True)
     return solve_subproblem(sub, MATLAB_LOSS, opt)
 
 
-def test_agrees_with_matlab(fixture, solved_matlab_loss) -> None:
+def test_agrees_with_matlab(
+    fixture: SubproblemFixture, solved_matlab_loss: SubproblemResult
+) -> None:
     """With MATLAB's loss, the converged solver's outputs are close to MATLAB's.
 
     MATLAB's fits stop early: same footprints and least squares, similar
@@ -103,7 +108,7 @@ def test_agrees_with_matlab(fixture, solved_matlab_loss) -> None:
         assert _corr(r.ls[1, j], out["LS"][1, j]) > 0.97
 
 
-def test_fits_converge_and_are_recorded(solved) -> None:
+def test_fits_converge_and_are_recorded(solved: SubproblemResult) -> None:
     """Every fit ends on its tolerance, and its record is kept."""
     fits = {k: v for k, v in solved.info.items() if isinstance(v, dict)}
     assert set(fits) == {
@@ -120,7 +125,7 @@ def test_fits_converge_and_are_recorded(solved) -> None:
     assert solved.info["baseline1_seconds"] > 0
 
 
-def test_events_below_the_floor_are_dropped(solved) -> None:
+def test_events_below_the_floor_are_dropped(solved: SubproblemResult) -> None:
     """The debias refit keeps the events of 0.1 or more only.
 
     It does not move the others' places.
@@ -130,7 +135,7 @@ def test_events_below_the_floor_are_dropped(solved) -> None:
     assert 0.01 < (ev[0] > 0).mean() < 0.5
 
 
-def test_batch_matches_single_solves(fixture, solved) -> None:
+def test_batch_matches_single_solves(fixture: SubproblemFixture, solved: SubproblemResult) -> None:
     """Subproblems of different sizes solved together get the results they get alone.
 
     They agree to the fits' tolerance.
@@ -155,7 +160,9 @@ def test_batch_matches_single_solves(fixture, solved) -> None:
         assert got.baseline is None
 
 
-def test_batches_count_the_footprint_filter(fixture, monkeypatch) -> None:
+def test_batches_count_the_footprint_filter(
+    fixture: SubproblemFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The size of a batch counts each member's data and its filter arrays.
 
     The filter arrays are dense, pixels x pixels.
@@ -182,7 +189,9 @@ def test_batches_count_the_footprint_filter(fixture, monkeypatch) -> None:
     assert sizes == [1, 1, 1]
 
 
-def test_trials_of_different_length_are_grouped(fixture, solved) -> None:
+def test_trials_of_different_length_are_grouped(
+    fixture: SubproblemFixture, solved: SubproblemResult
+) -> None:
     """Subproblems with other numbers of frames or channels are solved in their own batches.
 
     They are returned in the order given.
@@ -195,7 +204,7 @@ def test_trials_of_different_length_are_grouped(fixture, solved) -> None:
     np.testing.assert_allclose(out[1].footprints, solved.footprints, atol=1e-6)
 
 
-def test_more_than_two_channels_are_refused(fixture) -> None:
+def test_more_than_two_channels_are_refused(fixture: SubproblemFixture) -> None:
     """The solver fits the activity channel and one more, as MATLAB's.
 
     A third channel is refused, not dropped.
@@ -206,7 +215,7 @@ def test_more_than_two_channels_are_refused(fixture) -> None:
         solve_subproblem(three, PARAMS)
 
 
-def test_data_the_fits_cannot_weigh_are_refused(fixture) -> None:
+def test_data_the_fits_cannot_weigh_are_refused(fixture: SubproblemFixture) -> None:
     """Samples and variance multipliers the fits cannot weigh are input errors, not NaN results.
 
     That is, NaN samples and variance multipliers that are not positive and
@@ -246,7 +255,7 @@ def test_options_are_checked() -> None:
     assert opt.fit_options("activity1")["max_iter"] == 7
 
 
-def test_float32_fits_are_close(fixture, solved) -> None:
+def test_float32_fits_are_close(fixture: SubproblemFixture, solved: SubproblemResult) -> None:
     """Fits in float32 give nearly the float64 result."""
     sub, _ = fixture
     r = solve_subproblem(sub, PARAMS, SolverOptions(dtype="float32"))
@@ -258,7 +267,7 @@ def test_float32_fits_are_close(fixture, solved) -> None:
     np.testing.assert_allclose(r.f0, solved.f0, rtol=1e-2)
 
 
-def test_iteration_cap_is_reported(fixture, solved) -> None:
+def test_iteration_cap_is_reported(fixture: SubproblemFixture, solved: SubproblemResult) -> None:
     """With one Newton iteration per fit, the fits are marked as not converged.
 
     They also reach higher losses.
@@ -270,7 +279,7 @@ def test_iteration_cap_is_reported(fixture, solved) -> None:
     assert r.info["activity1"]["loss"] > solved.info["activity1"]["loss"]
 
 
-def test_single_fits_can_be_capped(fixture, solved) -> None:
+def test_single_fits_can_be_capped(fixture: SubproblemFixture, solved: SubproblemResult) -> None:
     """A cap on one fit leaves the others to converge.
 
     A cap of 0 on the footprint fit keeps the starting footprints' shape.
@@ -290,7 +299,9 @@ def test_single_fits_can_be_capped(fixture, solved) -> None:
     assert np.abs(r.footprints - solved.footprints).max() > 1e-3
 
 
-def test_default_footprint_fit_holds_its_variance(solved, solved_matlab_loss) -> None:
+def test_default_footprint_fit_holds_its_variance(
+    solved: SubproblemResult, solved_matlab_loss: SubproblemResult
+) -> None:
     """By default the variance of the footprint fit is held at its value at the fit's start.
 
     So the fit does not gain from raising the model: the footprints come out
@@ -315,7 +326,9 @@ def test_default_footprint_fit_holds_its_variance(solved, solved_matlab_loss) ->
         replace(PARAMS, footprint_variance="other")
 
 
-def test_debias_variance_model_gives_larger_events(fixture, solved) -> None:
+def test_debias_variance_model_gives_larger_events(
+    fixture: SubproblemFixture, solved: SubproblemResult
+) -> None:
     """The model-variance debias refit rewards larger activity.
 
     This is MATLAB's behaviour before the fixed variance; the rest is unchanged.
@@ -332,7 +345,7 @@ def test_debias_variance_model_gives_larger_events(fixture, solved) -> None:
     assert same.mean() > 0.99
 
 
-def test_one_outer_iteration(fixture) -> None:
+def test_one_outer_iteration(fixture: SubproblemFixture) -> None:
     """With nmf_iter 1 the footprints stay at their start.
 
     No baseline or footprint fit runs.
@@ -353,7 +366,7 @@ def test_photon_scale_matches_matlab() -> None:
     assert estimate_photon_scale(y, finv) == pytest.approx(ref, rel=1e-12)
 
 
-def _result(n_px, n_src, n_t, value, n_ch=2):
+def _result(n_px: int, n_src: int, n_t: int, value: float, n_ch: int = 2) -> SubproblemResult:
     """Build a subproblem result filled with a constant."""
     return SubproblemResult(
         footprints=np.full((n_px, n_src), value),
@@ -364,7 +377,7 @@ def _result(n_px, n_src, n_t, value, n_ch=2):
     )
 
 
-def _placed(pixels, sources, n_t):
+def _placed(pixels: list[int], sources: list[int], n_t: int) -> Subproblem:
     """Build a subproblem that only says where its results go."""
     n_px = len(pixels)
     return Subproblem(
@@ -472,7 +485,7 @@ def test_conv_same_is_matlabs() -> None:
     assert np.array_equal(conv_same(x[:, :2], k), [[1.0, 0.5]])
 
 
-def _rms_width(h, rows, cols):
+def _rms_width(h: np.ndarray, rows: np.ndarray, cols: np.ndarray) -> float:
     """RMS width per axis of a footprint about its centroid."""
     h = np.clip(h, 0, None) / np.clip(h, 0, None).sum()
     m = np.array([h @ rows, h @ cols])

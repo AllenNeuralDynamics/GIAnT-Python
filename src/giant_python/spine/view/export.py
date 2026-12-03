@@ -15,9 +15,11 @@ are not in the page; the page says so where they would be.
 
 from __future__ import annotations
 
+import argparse
 import base64
 import gzip
 import json
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -43,7 +45,7 @@ def crop_key(n: int, k: int, image: str, view: str, vs: str) -> str:
     return f"{n}|{k}|{image}|{view}|{vs if view == 'change' else ''}"
 
 
-def _pack_layer(a: np.ndarray, lo=None, hi=None) -> dict:
+def _pack_layer(a: np.ndarray, lo: float | None = None, hi: float | None = None) -> dict:
     """One layer as uint8 codes (255 = NaN) with offset and scale."""
     a = np.asarray(a, np.float32)
     fin = np.isfinite(a)
@@ -83,7 +85,7 @@ def pack(arr: np.ndarray, kind: str) -> dict:
     return {"shape": list(arr.shape), "layers": layers}
 
 
-def primary_image(names, recorded: str | None = None) -> str | None:
+def primary_image(names: Collection[str], recorded: str | None = None) -> str | None:
     """Choose the image the table leads with (the viewer's default).
 
     The summary's own default (``recorded``, its ``primary_image``) when it
@@ -108,7 +110,7 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
     tr = src.get("trends", {}).get(image) if image else None
     if tr and top > 0:
 
-        def arr(key, missing):
+        def arr(key: str, missing: float) -> np.ndarray:
             """Return a per-source list as floats, None and NaN as ``missing``.
 
             Infinite statistics stay infinite.
@@ -133,7 +135,7 @@ def pick_sources(src: dict, image: str | None, top: int) -> list:
     return seen
 
 
-def _select_paths(available: dict, paths, product) -> dict:
+def _select_paths(available: dict, paths: Iterable[int], product: str | Path) -> dict:
     """Select the requested paths of a summary (ValueError for one it lacks)."""
     unknown = [n for n in paths if n not in available]
     if unknown:
@@ -145,7 +147,7 @@ def _select_paths(available: dict, paths, product) -> dict:
     return {n: available[n] for n in paths}
 
 
-def _crop_images(names: list, crop_images) -> list:
+def _crop_images(names: list, crop_images: Sequence[str] | None) -> list:
     """Choose the images a path's crops are made in.
 
     Those asked for that the path has (none of them: no crops), else its F0
@@ -156,7 +158,13 @@ def _crop_images(names: list, crop_images) -> list:
     return [x for x in names if x.startswith("f0")] or names
 
 
-def _check_choices(store, paths: dict, sources, crop_images, product) -> None:
+def _check_choices(
+    store: SpineStore,
+    paths: dict,
+    sources: Sequence[int] | None,
+    crop_images: Sequence[str] | None,
+    product: str | Path,
+) -> None:
     """Refuse source numbers and crop images that none of the chosen paths has.
 
     Raises ValueError, rather than writing a page without them.
@@ -181,17 +189,17 @@ def _check_choices(store, paths: dict, sources, crop_images, product) -> None:
 
 
 def export_html(
-    product,
-    out,
-    paths=None,
-    sources=None,
+    product: str | Path,
+    out: str | Path,
+    paths: Sequence[int] | None = None,
+    sources: Sequence[int] | None = None,
     top: int = 30,
-    crop_images=None,
-    marks=None,
+    crop_images: Sequence[str] | None = None,
+    marks: str | Path | None = None,
     title: str | None = None,
     name: str | None = None,
     crop_half: int = 9,
-    progress=None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict:
     """Write one self-contained viewer page of a ``spine_summary`` file.
 
@@ -307,7 +315,7 @@ def _esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def add_arguments(p) -> None:
+def add_arguments(p: argparse.ArgumentParser) -> None:
     """``giant spine export-html``'s options."""
     p.add_argument("product", help="a spine_summary_<key>.h5 file")
     p.add_argument("--out", required=True, help="the page to write (.html)")
@@ -340,11 +348,11 @@ def add_arguments(p) -> None:
     )
 
 
-def export_html_from_args(args) -> int:
+def export_html_from_args(args: argparse.Namespace) -> int:
     """Run ``giant spine export-html``; print a JSON report."""
     import sys
 
-    def ints(s):
+    def ints(s: str | None) -> list[int] | None:
         """Comma-separated integers."""
         return [int(x) for x in s.split(",") if x.strip()] if s else None
 

@@ -29,15 +29,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
+
 import numpy as np
+import numpy.typing as npt
 
 from .rois import RoiSet
 from .trends import shared_mode, step_at
 
+if TYPE_CHECKING:
+    from .summary_io import TrialMap
+
 PRIMARY_ORDER = ("f0_gain", "f0_net", "f0_silo_ch{a}", "mean_ch{a}")
 
 
-def primary_image(names, activity_channel: int) -> str | None:
+def primary_image(names: Iterable[str], activity_channel: int) -> str | None:
     """Pick the default image among ``names`` (see the module's notes).
 
     None when none of them is one of the candidates.
@@ -50,7 +57,7 @@ def primary_image(names, activity_channel: int) -> str | None:
     return None
 
 
-def structural_image(names, activity_channel: int) -> str | None:
+def structural_image(names: Iterable[str], activity_channel: int) -> str | None:
     """Pick the first mean image of a channel other than the activity channel, or None.
 
     The image is ``mean_ch<c>``, lowest ``c``.
@@ -64,7 +71,13 @@ def structural_image(names, activity_channel: int) -> str | None:
     return f"mean_ch{min(chans)}" if chans else None
 
 
-def window_motion(tmap, rois: RoiSet, valid: np.ndarray, trials, shape) -> np.ndarray:
+def window_motion(
+    tmap: TrialMap,
+    rois: RoiSet,
+    valid: np.ndarray,
+    trials: npt.ArrayLike,
+    shape: Sequence[int],
+) -> np.ndarray:
     """Each window's movement beyond its trial's overall shift.
 
     Given as a spread across ``trials`` (pixels; see the module's notes).
@@ -134,7 +147,7 @@ def window_motion(tmap, rois: RoiSet, valid: np.ndarray, trials, shape) -> np.nd
     return out
 
 
-def structural_change(norm, ok, k) -> np.ndarray:
+def structural_change(norm: npt.ArrayLike, ok: npt.ArrayLike, k: npt.ArrayLike) -> np.ndarray:
     """Measure a structural channel's change beyond its shared trend at given splits.
 
     Parameters

@@ -5,6 +5,8 @@ activity noise's normal matrix singular (numpy's inv raised where MATLAB's
 warns); the run must complete.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -21,7 +23,7 @@ from .test_raster_silo_stages import (
 
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
-def test_own_seeding_in_noise_completes(tmp_path, fake) -> None:  # noqa: F811
+def test_own_seeding_in_noise_completes(tmp_path: Path, fake: None) -> None:  # noqa: F811
     """Without a seeds file the session seeds itself.
 
     The run finishes and writes its summaries.

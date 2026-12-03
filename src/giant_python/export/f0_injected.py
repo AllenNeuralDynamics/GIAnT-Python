@@ -33,16 +33,19 @@ f0_training` (slap2-f0's reader reads it unchanged), with:
 
 from __future__ import annotations
 
+import argparse
 import math
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
 from .. import __version__
+from ..io.slap2_raster import RasterLayout
 from ..viewer.trial import Session
 from .f0_training import (
     EXPORTER,
@@ -64,10 +67,13 @@ from .f0_training import (
     write_summary,
 )
 
+if TYPE_CHECKING:
+    from ..simulation.injection import GaussianFootprint, InjectionSettings
+
 KIND = "gfp_injected"
 
 
-def _injection_settings(truth: dict):
+def _injection_settings(truth: dict) -> InjectionSettings:
     """Build the truth's :class:`~giant_python.simulation.injection.InjectionSettings`."""
     from ..simulation import injection as inj
 
@@ -76,7 +82,7 @@ def _injection_settings(truth: dict):
     })
 
 
-def injected_footprints(truth_path: dict, need_model: bool):
+def injected_footprints(truth_path: dict, need_model: bool) -> list[GaussianFootprint | None]:
     """Each injected source's footprint, rebuilt from the truth's recorded parameters (Gaussians).
 
     With ``need_model`` an image footprint, which the truth keeps only as a
@@ -106,7 +112,7 @@ def injected_footprints(truth_path: dict, need_model: bool):
     return out
 
 
-def kernel_lines(layout, align_hz: float) -> int:
+def kernel_lines(layout: RasterLayout, align_hz: float) -> int:
     """Return the registration's frame kernel in lines.
 
     The kernel is ``ceil(line rate / alignHz)``
@@ -117,17 +123,17 @@ def kernel_lines(layout, align_hz: float) -> int:
 
 def injected_frames(
     truth: dict,
-    settings,
-    copy_alignment,
+    settings: InjectionSettings,
+    copy_alignment: str | Path,
     d: int,
     t: int,
     flat: np.ndarray,
-    ds_lines,
+    ds_lines: np.ndarray,
     align_hz: float,
     device: str = "cpu",
     expected: bool = False,
-    copy_raw=None,
-):
+    copy_raw: str | Path | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, tuple[int, int] | None, int]:
     """Return the injected photons of path ``d``, original trial ``t``, as drawn.
 
     The photons as drawn (copy minus original raw samples) and, with
@@ -219,7 +225,7 @@ def injected_frames(
     return out[0], (out[1] if expected else None), grid, dt
 
 
-def _settings(settings, alignment_file) -> dict:
+def _settings(settings: InjectionSettings, alignment_file: str | Path) -> dict:
     """Return the exporter's frame settings for a copy.
 
     SILo's SLAP2 defaults; channels and frame rate from the trial's
@@ -242,7 +248,7 @@ def _settings(settings, alignment_file) -> dict:
     }
 
 
-def peak_positions(truth_path: dict, pos) -> np.ndarray:
+def peak_positions(truth_path: dict, pos: np.ndarray) -> np.ndarray:
     """Each injected footprint's peak on the copy's grid ``(sources, 2)``.
 
     The peak is its position ``pos`` plus the recorded peak pixel's offset
@@ -258,7 +264,9 @@ def peak_positions(truth_path: dict, pos) -> np.ndarray:
     return pos + off
 
 
-def _support(pos, radii, crop: tuple, valid_crop) -> np.ndarray:
+def _support(
+    pos: np.ndarray, radii: Sequence[float], crop: tuple, valid_crop: np.ndarray
+) -> np.ndarray:
     """Crop pixels within each injected source's radius (valid ones)."""
     r0, r1, c0, c1 = crop
     qr, qc = np.mgrid[r0:r1, c0:c1]
@@ -268,7 +276,14 @@ def _support(pos, radii, crop: tuple, valid_crop) -> np.ndarray:
     return sup & valid_crop
 
 
-def _export_trial(job, truth, settings, t_orig, device, expected):
+def _export_trial(
+    job: TrialJob,
+    truth: dict,
+    settings: InjectionSettings,
+    t_orig: int,
+    device: str,
+    expected: bool,
+) -> dict:
     """One trial of the GFP kind (see the module's description)."""
     st = job.settings
     stack, al, disc, valid = _load(job)
@@ -349,7 +364,14 @@ def _export_trial(job, truth, settings, t_orig, device, expected):
     return q
 
 
-def _reconcile(out_dir: Path, d: int, present, summary, label, log) -> None:
+def _reconcile(
+    out_dir: Path,
+    d: int,
+    present: Sequence[int],
+    summary: dict,
+    label: str,
+    log: Callable[[str], None],
+) -> None:
     """Remove the path's earlier trial files a default export does not write.
 
     The reader finds files, not summaries; record them.
@@ -364,7 +386,14 @@ def _reconcile(out_dir: Path, d: int, present, summary, label, log) -> None:
         )
 
 
-def _run_trial(job, truth, settings, t_orig, device, expected) -> dict:
+def _run_trial(
+    job: TrialJob,
+    truth: dict,
+    settings: InjectionSettings,
+    t_orig: int,
+    device: str,
+    expected: bool,
+) -> dict:
     """One trial's record.
 
     The record has ``error`` instead when the trial was not exported; a
@@ -382,7 +411,7 @@ def _run_trial(job, truth, settings, t_orig, device, expected) -> dict:
     return q
 
 
-def _selection(options, truth: dict, originals: list) -> tuple:
+def _selection(options: ExportOptions, truth: dict, originals: list) -> tuple:
     """Return the copy's paths and trial columns to export, each once.
 
     Refuses numbers the copy does not have.
@@ -403,12 +432,12 @@ def _selection(options, truth: dict, originals: list) -> tuple:
 
 
 def export_injected(
-    copy_dir,
-    out_dir,
+    copy_dir: str | Path,
+    out_dir: str | Path,
     options: Optional[ExportOptions] = None,
     device: str = "cpu",
     expected: bool = False,
-    log=print,
+    log: Callable[[str], None] = print,
 ) -> dict:
     """Export a registered injected copy as the GFP kind of F0 training data.
 
@@ -511,7 +540,7 @@ def export_injected(
     return summary
 
 
-def add_arguments(p) -> None:
+def add_arguments(p: argparse.ArgumentParser) -> None:
     """``giant export-f0-injected``'s arguments."""
     p.add_argument(
         "copy",
@@ -555,7 +584,7 @@ def add_arguments(p) -> None:
     )
 
 
-def run_command(args) -> int:
+def run_command(args: argparse.Namespace) -> int:
     """Handle ``giant export-f0-injected``; nonzero if any trial failed."""
     options = ExportOptions(
         channels=tuple(args.channels) if args.channels else None,

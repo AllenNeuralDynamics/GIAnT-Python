@@ -4,6 +4,8 @@ The modules tested are :mod:`giant_python.spine.rois` and
 :mod:`giant_python.spine.readout`.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -129,7 +131,7 @@ def test_nearest_and_disks() -> None:
     np.testing.assert_array_equal(nearest(rs, [5.5, 10.0, 0.0], [5.0, 21.0, 0.0], 2.5), [0, 1, -1])
 
 
-def test_marks_round_trip(tmp_path) -> None:
+def test_marks_round_trip(tmp_path: Path) -> None:
     """Marks keep GIAnT-MATLAB's spine_marks.csv columns."""
     marks = [
         {

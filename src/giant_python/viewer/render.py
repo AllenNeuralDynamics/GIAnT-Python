@@ -40,11 +40,12 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy import sparse
 from scipy.ndimage import gaussian_filter, map_coordinates
 
 
-def kernel_dt(ds_lines: np.ndarray, lines200: np.ndarray, ratio: float):
+def kernel_dt(ds_lines: np.ndarray, lines200: np.ndarray, ratio: float) -> int:
     """Return the kernel's time constant in lines (the exporter's ``dt``).
 
     ``ceil(mean(diff(DSframes)))``; with one registered frame, the 200 Hz
@@ -63,7 +64,7 @@ def frame_weights(
     ds_lines: np.ndarray,
     dt: int,
     reach: float,
-):
+) -> tuple[sparse.csc_matrix, np.ndarray]:
     """Weights that average 200 Hz frames into the movie's 80 Hz frames.
 
     Parameters
@@ -112,7 +113,9 @@ def frame_weights(
     return m, share
 
 
-def interp_weights(lines200: np.ndarray, keep: np.ndarray, ds_lines):
+def interp_weights(
+    lines200: np.ndarray, keep: np.ndarray, ds_lines: np.ndarray
+) -> sparse.csc_matrix:
     """Linear interpolation of the kept 200 Hz frames at the 80 Hz lines.
 
     Each 80 Hz frame takes the two kept 200 Hz frames around its line
@@ -167,7 +170,7 @@ def exact_weights(
     dt80: float,
     dt200: float,
     reach: float,
-):
+) -> tuple[sparse.csc_matrix, np.ndarray, float]:
     """Weights that turn 200 Hz frames into the movie's 80 Hz frames without smoothing twice.
 
     Both frame rates are weighted means of the same samples with
@@ -223,7 +226,7 @@ def kernel_weights(
     ds_lines: np.ndarray,
     dt80: float,
     lines_per_cycle: float = 0,
-):
+) -> tuple[sparse.csc_matrix, np.ndarray, dict[str, float]]:
     """Compute a time kernel's weights from a trial's 200 Hz frames to its 80 Hz frames.
 
     Parameters
@@ -269,7 +272,9 @@ def kernel_weights(
     return w, share, info
 
 
-def _bilinear(img: np.ndarray, r, c, mode: str = "nearest", cval=0.0):
+def _bilinear(
+    img: np.ndarray, r: ArrayLike, c: ArrayLike, mode: str = "nearest", cval: float = 0.0
+) -> np.ndarray:
     """Bilinear samples of ``img`` at zero-based ``(r, c)``."""
     return map_coordinates(img, [np.ravel(r), np.ravel(c)], order=1, mode=mode, cval=cval).reshape(
         np.shape(r)
@@ -305,7 +310,7 @@ class TrialMap:
             return bool(np.isfinite(self.field).all())
         return bool(np.isfinite(self.affine).all())
 
-    def forward(self, r, c):
+    def forward(self, r: ArrayLike, c: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         """Trial-frame position of canvas positions ``(r, c)``."""
         r = np.asarray(r, dtype=np.float64)
         c = np.asarray(c, dtype=np.float64)
@@ -320,7 +325,9 @@ class TrialMap:
             a[1, 0] * r + a[1, 1] * c + a[1, 2],
         )
 
-    def inverse(self, rt, ct, iters: int = 20, tol: float = 1e-6):
+    def inverse(
+        self, rt: ArrayLike, ct: ArrayLike, iters: int = 20, tol: float = 1e-6
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Canvas position of trial-frame positions ``(rt, ct)``.
 
         Exact for an affine map; for a displacement field the fixed point
@@ -350,7 +357,9 @@ class TrialMap:
         return r, c
 
 
-def _patch(rows, cols, vals, margin: int):
+def _patch(
+    rows: np.ndarray, cols: np.ndarray, vals: np.ndarray, margin: int
+) -> tuple[np.ndarray, int, int]:
     """Build a footprint's dense canvas patch with a zero margin.
 
     Returns the patch and its origin ``(row, col)``.
@@ -363,7 +372,15 @@ def _patch(rows, cols, vals, margin: int):
     return patch, r0, c0
 
 
-def _place_one(rows, cols, vals, tmap: TrialMap, shape, sigma: float, interp: int = 1):
+def _place_one(
+    rows: np.ndarray,
+    cols: np.ndarray,
+    vals: np.ndarray,
+    tmap: TrialMap,
+    shape: tuple,
+    sigma: float,
+    interp: int = 1,
+) -> tuple[np.ndarray, np.ndarray]:
     """One footprint in the trial frame: flat pixel indices and values."""
     margin = 2 + int(math.ceil(3 * sigma)) + int(interp > 1)
     patch, r0, c0 = _patch(rows, cols, vals, margin)

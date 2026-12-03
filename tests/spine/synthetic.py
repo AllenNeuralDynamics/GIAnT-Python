@@ -14,6 +14,7 @@ is covered.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import h5py
@@ -77,7 +78,7 @@ def consensus_trial(path: int, t: int) -> np.ndarray:
     return np.where(ok, out, np.nan)
 
 
-def _trial_maps(affine, displacement: bool) -> dict:
+def _trial_maps(affine: np.ndarray | None, displacement: bool) -> dict:
     """Build the ``frame_info`` trial maps.
 
     ``affine`` (default: the shifts ``SHIFTS``), or with ``displacement`` the
@@ -100,7 +101,7 @@ def _trial_maps(affine, displacement: bool) -> dict:
     return {"trial_alignment_affine": affine}
 
 
-def _in_box(images: np.ndarray, box) -> np.ndarray:
+def _in_box(images: np.ndarray, box: tuple[slice, slice] | None) -> np.ndarray:
     """``images`` (``(..., H, W)``) with NaN outside ``box``.
 
     ``box`` is rows, cols slices; None keeps every pixel.
@@ -235,7 +236,7 @@ RESULT_ATTRS = {"plan_hash": PLAN_HASH, "solve_science": "science-a"}
 """Attributes of the synthetic results files (with a container hash)."""
 
 
-def write_results(path: Path, subproblems: dict, **attrs) -> None:
+def write_results(path: Path, subproblems: dict, **attrs: str | int) -> None:
     """Write a results file with ``subproblems`` (index -> (pixels, info))."""
     with h5py.File(path, "w") as f:
         for k, v in {**RESULT_ATTRS, "container_hash": "c", **attrs}.items():
@@ -266,7 +267,11 @@ def baseline_record(path: Path) -> str:
     )
 
 
-def make_gain_work(root: Path, gain_of_trial, baselines=None) -> Path:
+def make_gain_work(
+    root: Path,
+    gain_of_trial: Callable[[int], float],
+    baselines: str | Path | None = None,
+) -> Path:
     """Write a minimal 'gain'-mode work folder.
 
     A plan per path with the selected pixels, and per trial-path one results

@@ -9,6 +9,8 @@ them.
 
 import dataclasses
 import types
+from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
@@ -18,6 +20,7 @@ from giant_python.extraction.raster.trial_data import RasterPixelFrames
 from giant_python.io.hdf5 import load_struct_h5
 from giant_python.io.slap2_raster import (
     INVALID_SAMPLE,
+    RasterLayout,
     _dmd_curtain,
     lit_mirrors,
     read_raster_samples,
@@ -28,6 +31,10 @@ from giant_python.registration.frames import FrameFormer
 
 from .synthetic import make_layout, online_offsets, write_recording
 
+# the layout, its online offsets (x, y_header, y_dmd) and the tissue's motion
+# as the pattern sees it
+CurtainRecording = tuple[RasterLayout, tuple[np.ndarray, np.ndarray, np.ndarray], np.ndarray]
+
 N_ROWS = 36
 CURTAIN = (0.05, 40.5 / 49 + 1 / 50)  # last lit column 40 at zero shear
 SHEAR = np.linspace(1.5, -1.5, N_ROWS)
@@ -35,7 +42,7 @@ STRIP = (np.array([25, 26, 27]), 39)  # zero-based rows and column always unlit
 
 
 @pytest.fixture(scope="module")
-def curtain_recording(tmp_path_factory):
+def curtain_recording(tmp_path_factory: pytest.TempPathFactory) -> CurtainRecording:
     """Layout and online offsets of a recording with a DMD curtain."""
     path = tmp_path_factory.mktemp("rec") / "curtain_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=900, seed=5, curtain=CURTAIN, shear=SHEAR)
@@ -47,12 +54,14 @@ def curtain_recording(tmp_path_factory):
     return layout, online, seen
 
 
-def plain(layout):
+def plain(layout: RasterLayout) -> RasterLayout:
     """Return the same layout without a curtain."""
     return dataclasses.replace(layout, dmd_curtain=None, line_shear=None)
 
 
-def unlit_by_definition(layout, online, dmd_y=True):
+def unlit_by_definition(
+    layout: RasterLayout, online: tuple[np.ndarray, np.ndarray, np.ndarray], dmd_y: bool = True
+) -> np.ndarray:
     """``(slots, cycles)``: True where the slot's mirror is behind the curtain.
 
     The line's offsets (header x, DMD y; the header's y with ``dmd_y=False``)
@@ -97,7 +106,7 @@ def test_curtain_from_metadata() -> None:
     assert _dmd_curtain(types.SimpleNamespace(), 4) == (None, None)
 
 
-def test_lit_mirrors_is_the_softwares_mask(curtain_recording) -> None:
+def test_lit_mirrors_is_the_softwares_mask(curtain_recording: CurtainRecording) -> None:
     """The acquisition software's curtain mask (``makeDmdCurtainMask``).
 
     Written out mirror by mirror.
@@ -115,7 +124,7 @@ def test_lit_mirrors_is_the_softwares_mask(curtain_recording) -> None:
     assert last[8] == 41 and last[27] == 39
 
 
-def test_unlit_samples_follow_the_offsets(curtain_recording) -> None:
+def test_unlit_samples_follow_the_offsets(curtain_recording: CurtainRecording) -> None:
     """Exactly the samples behind the curtain are found.
 
     They hold no light, and only they are marked invalid.
@@ -148,7 +157,9 @@ def test_unlit_samples_follow_the_offsets(curtain_recording) -> None:
     assert unlit_samples(plain(layout), (0, n_c))[0].size == 0
 
 
-def kernel_hits(layout, unlit, times, reach, pixels):
+def kernel_hits(
+    layout: RasterLayout, unlit: np.ndarray, times: np.ndarray, reach: int, pixels: np.ndarray
+) -> np.ndarray:
     """``(frames, pixels)``: True where a frame's kernel holds an unlit sample.
 
     The kernel reaches ``reach`` lines to each side; True where it holds an
@@ -165,7 +176,7 @@ def kernel_hits(layout, unlit, times, reach, pixels):
     return hit
 
 
-def test_frames_give_unlit_samples_no_weight(curtain_recording) -> None:
+def test_frames_give_unlit_samples_no_weight(curtain_recording: CurtainRecording) -> None:
     """Pixels whose samples in a frame are all behind the curtain are NaN.
 
     Pixels with some are the mean of the lit ones, and every other value is
@@ -202,7 +213,9 @@ def test_frames_give_unlit_samples_no_weight(curtain_recording) -> None:
     assert np.mean(v_mask[:, some] > v_raw[:, some]) > 0.5
 
 
-def test_extraction_frames_give_unlit_samples_no_weight(curtain_recording) -> None:
+def test_extraction_frames_give_unlit_samples_no_weight(
+    curtain_recording: CurtainRecording,
+) -> None:
     """SILo's raw frames (``rawFramesAt``) leave out the same samples."""
     layout, online, _ = curtain_recording
     ids = np.unique(layout.slot_pixel)
@@ -223,7 +236,7 @@ def test_extraction_frames_give_unlit_samples_no_weight(curtain_recording) -> No
     assert not np.isnan(before).any()
 
 
-def test_registration_window_ignores_the_curtain(curtain_recording) -> None:
+def test_registration_window_ignores_the_curtain(curtain_recording: CurtainRecording) -> None:
     """The registration window is the bounding box of the first frame's pixels.
 
     Those are the pixels the first frame samples, lit or not: a column behind
@@ -252,7 +265,9 @@ def test_registration_window_ignores_the_curtain(curtain_recording) -> None:
     assert _window_pixels(masked, init, dt)[masked.cols == 39].any()
 
 
-def test_registration_leaves_out_the_strip(curtain_recording, tmp_path, monkeypatch) -> None:
+def test_registration_leaves_out_the_strip(
+    curtain_recording: CurtainRecording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Registration forms its frames without the unlit samples.
 
     The strip is missing from the registered movie, and the motion follows the
@@ -297,7 +312,9 @@ def test_registration_leaves_out_the_strip(curtain_recording, tmp_path, monkeypa
     assert gone["curtain"].mean() > gone["plain"].mean() + 0.05
 
 
-def test_reg_stats_follow_the_alignment_file(curtain_recording, tmp_path, monkeypatch) -> None:
+def test_reg_stats_follow_the_alignment_file(
+    curtain_recording: CurtainRecording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``giant reg-stats`` forms the frames as the registration did.
 
     Without the samples behind the curtain where the alignment file records
@@ -319,7 +336,7 @@ def test_reg_stats_follow_the_alignment_file(curtain_recording, tmp_path, monkey
     masks = []
     opened = multiroi.open_trial
 
-    def spy(*args, **kwargs):
+    def spy(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 (forwards to open_trial unchanged)
         """Record whether each open_trial call masks the unlit samples."""
         masks.append(args[5] if len(args) > 5 else kwargs["mask_unlit"])
         return opened(*args, **kwargs)

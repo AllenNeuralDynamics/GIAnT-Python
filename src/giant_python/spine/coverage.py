@@ -25,6 +25,7 @@ on the pixels it is read out at.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -34,12 +35,12 @@ _EIGHT = np.ones((3, 3), bool)
 
 
 def unimaged_pixels(
-    channels,
+    channels: Sequence[np.ndarray],
     frac: float = 0.5,
     dilate: int = 1,
     max_share: float = 0.25,
     with_skipped: bool = False,
-):
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Pixels each trial did not image, from its mean images.
 
     Parameters
@@ -82,7 +83,7 @@ def unimaged_pixels(
     out = np.zeros(shape, bool)
     skipped: list = []
 
-    def result():
+    def result() -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """Return the mask, and the skipped trials if asked for."""
         if with_skipped:
             return out, np.asarray(skipped, np.int64)
@@ -153,7 +154,7 @@ def _dark(chans: list, missing: np.ndarray, frac: float) -> np.ndarray:
     return dark
 
 
-def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int):
+def _edge_band(dark: np.ndarray, missing: np.ndarray, dilate: int) -> np.ndarray:
     """One trial's dark pixels at the scan's edge, dilated.
 
     The dark pixels connected (8 neighbours) to its missing pixels or to the

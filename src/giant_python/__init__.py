@@ -56,7 +56,7 @@ _PIPELINE_EXPORTS = {
 }
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> object:
     """Load a public model or workflow export on first access."""
     if name in _MODEL_EXPORTS:
         module = import_module(".models", __name__)

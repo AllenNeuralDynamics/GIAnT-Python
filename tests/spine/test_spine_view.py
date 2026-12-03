@@ -10,6 +10,7 @@ import json
 import re
 import threading
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -31,7 +32,7 @@ from . import synthetic as syn
 
 
 @pytest.fixture
-def product(tmp_path):
+def product(tmp_path: Path) -> str:
     """Make a synthetic session's spine summary (with network images)."""
     s = syn.make_session(tmp_path)
     rep = make_spine_summary(
@@ -66,7 +67,7 @@ def test_robust_z_and_late_trials() -> None:
     np.testing.assert_array_equal(late_trials([0, 0, 0, 0]), [0, 0, 1, 1])
 
 
-def test_normalized_field_and_change(product) -> None:
+def test_normalized_field_and_change(product: str) -> None:
     """Each trial is divided by its median over the common pixels.
 
     The change view compares blurred trials, with a brightness in [0, 1].
@@ -104,7 +105,7 @@ def test_normalized_field_and_change(product) -> None:
     assert act.shape == (1,) + stack.shape[1:]
 
 
-def test_store_sources_roi_and_crops(product) -> None:
+def test_store_sources_roi_and_crops(product: str) -> None:
     """Sources carry sizes and trends.
 
     A window and its crops sit on the same grid around the source.
@@ -135,7 +136,7 @@ def test_store_sources_roi_and_crops(product) -> None:
     assert ch.shape == (2, n_t + 1, 9, 9)
 
 
-def test_marks_attach_by_position(product, tmp_path) -> None:
+def test_marks_attach_by_position(product: str, tmp_path: Path) -> None:
     """A mark is stored with its source's position.
 
     It attaches to the nearest source within 2.5 px; clearing removes it.
@@ -164,7 +165,7 @@ def test_marks_attach_by_position(product, tmp_path) -> None:
         store.set_mark(0, 1, 1, "Big", "")
 
 
-def test_product_is_read_again_when_it_changes(product, tmp_path) -> None:
+def test_product_is_read_again_when_it_changes(product: str, tmp_path: Path) -> None:
     """A rewritten product shows on the next request."""
     import os
     import shutil
@@ -185,7 +186,7 @@ def test_product_is_read_again_when_it_changes(product, tmp_path) -> None:
     np.testing.assert_allclose(np.array(again, float), a + 1)
 
 
-def _get(url):
+def _get(url: str) -> dict | np.ndarray:
     """GET and decode JSON or float32."""
     with urllib.request.urlopen(url) as r:
         body = r.read()
@@ -195,7 +196,7 @@ def _get(url):
         return np.frombuffer(body, np.float32).reshape(shape)
 
 
-def test_server_answers_the_api(product, tmp_path) -> None:
+def test_server_answers_the_api(product: str, tmp_path: Path) -> None:
     """The page and every API route answer; a mark is written by POST."""
     marks = tmp_path / "marks.csv"
     store = SpineStore([(None, product)], marks)
@@ -242,7 +243,7 @@ def _static(page: str) -> dict:
     return json.loads(gzip.decompress(base64.b64decode(m.group(1))))
 
 
-def _unpack(e) -> np.ndarray:
+def _unpack(e: dict) -> np.ndarray:
     """Decode an embedded array (as the page's ``unpack``)."""
     parts = []
     for layer in e["layers"]:
@@ -269,7 +270,7 @@ def test_pack_round_trips_within_a_code() -> None:
     np.testing.assert_allclose(back, ch, atol=0.003)
 
 
-def test_export_html_embeds_the_viewer_data(product, tmp_path) -> None:
+def test_export_html_embeds_the_viewer_data(product: str, tmp_path: Path) -> None:
     """The page holds the meta, the sources, the mean fields and some crops.
 
     The crops are those of the chosen sources; the page holds nothing that
@@ -300,7 +301,7 @@ def test_export_html_embeds_the_viewer_data(product, tmp_path) -> None:
     np.testing.assert_allclose(back[inside], mean[inside], atol=step)
 
 
-def test_cli_export(product, tmp_path, capsys) -> None:
+def test_cli_export(product: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Giant spine export-html writes the page and reports it."""
     out = tmp_path / "e.html"
     assert main(["spine", "export-html", product, "--out", str(out), "--top", "1"]) == 0
@@ -329,7 +330,7 @@ def test_pick_sources_marked_first_then_by_q_and_size() -> None:
     assert pick_sources(src, "f0", 0) == [0]
 
 
-def test_marks_need_json_from_this_server(product, tmp_path) -> None:
+def test_marks_need_json_from_this_server(product: str, tmp_path: Path) -> None:
     """The mark endpoint refuses bodies that are not JSON and foreign origins.
 
     Bodies that are not JSON could be sent by a cross-origin page without a
@@ -371,7 +372,7 @@ def test_marks_need_json_from_this_server(product, tmp_path) -> None:
         srv.server_close()
 
 
-def test_sources_without_sources_keep_the_fields(product, tmp_path) -> None:
+def test_sources_without_sources_keep_the_fields(product: str, tmp_path: Path) -> None:
     """A path without sources answers with the same, empty, fields."""
     store = SpineStore([(None, product)])
     pr = store.products[0]
@@ -381,7 +382,7 @@ def test_sources_without_sources_keep_the_fields(product, tmp_path) -> None:
     assert src["marks"] == {"by_source": {}, "unattached": 0}
 
 
-def test_cache_keys_follow_the_file(product, tmp_path) -> None:
+def test_cache_keys_follow_the_file(product: str, tmp_path: Path) -> None:
     """A result made from the old file is not served after the file changes.
 
     Even if it lands in the cache after the reload.
@@ -405,7 +406,7 @@ def test_cache_keys_follow_the_file(product, tmp_path) -> None:
     assert new is not old and not isinstance(new, str)
 
 
-def test_server_refuses_untrusted_hosts(product, tmp_path) -> None:
+def test_server_refuses_untrusted_hosts(product: str, tmp_path: Path) -> None:
     """Requests naming another host (DNS rebinding) get nothing.
 
     Marks from an origin that is not this server's trusted names are refused.
@@ -446,7 +447,7 @@ def test_server_refuses_untrusted_hosts(product, tmp_path) -> None:
         srv.server_close()
 
 
-def test_export_refuses_unknown_paths(product, tmp_path) -> None:
+def test_export_refuses_unknown_paths(product: str, tmp_path: Path) -> None:
     """Asking for a path the summary does not have is an error.
 
     Not an empty page.
@@ -475,7 +476,7 @@ def test_pick_sources_uses_the_strongest_test_at_the_smallest_q() -> None:
     assert pick_sources(src, "f0", 1) == [0]
 
 
-def test_marks_keep_their_order_within_a_path(product, tmp_path) -> None:
+def test_marks_keep_their_order_within_a_path(product: str, tmp_path: Path) -> None:
     """Two marks with the same time that land on one source.
 
     The one written later wins, whatever their rows.
@@ -521,7 +522,7 @@ def test_pick_sources_keeps_infinite_statistics_first() -> None:
     assert pick_sources(src, "f0", 1) == [1]
 
 
-def test_summary_without_rois_loads(product, tmp_path) -> None:
+def test_summary_without_rois_loads(product: str, tmp_path: Path) -> None:
     """A summary with no sources and no user ROIs (no rois group) loads."""
     import shutil
 
@@ -538,7 +539,7 @@ def test_summary_without_rois_loads(product, tmp_path) -> None:
     assert store.meta()["products"][0]["paths"][1]["n_sources"] == 0
 
 
-def test_server_on_ipv6_loopback_and_port_80_names(product) -> None:
+def test_server_on_ipv6_loopback_and_port_80_names(product: str) -> None:
     """The server binds an IPv6 literal, and at port 80 trusts portless names.
 
     Those are the names without a port, as browsers send them.
@@ -571,7 +572,7 @@ def test_server_on_ipv6_loopback_and_port_80_names(product) -> None:
         srv.server_close()
 
 
-def test_a_note_alone_keeps_the_label(product, tmp_path) -> None:
+def test_a_note_alone_keeps_the_label(product: str, tmp_path: Path) -> None:
     """A note saved on its own keeps the label the source has at that moment.
 
     Unsure without one.
@@ -589,7 +590,7 @@ def test_a_note_alone_keeps_the_label(product, tmp_path) -> None:
     assert len(read_marks(tmp_path / "marks.csv")) == 1
 
 
-def test_export_refuses_unknown_sources_and_images(product, tmp_path) -> None:
+def test_export_refuses_unknown_sources_and_images(product: str, tmp_path: Path) -> None:
     """Source numbers and crop images the summary lacks are errors."""
     with pytest.raises(ValueError, match="no source"):
         export_html(product, tmp_path / "p.html", sources=[99])
@@ -598,7 +599,7 @@ def test_export_refuses_unknown_sources_and_images(product, tmp_path) -> None:
     assert not (tmp_path / "p.html").exists()
 
 
-def test_export_crops_only_the_images_asked_for(product, tmp_path) -> None:
+def test_export_crops_only_the_images_asked_for(product: str, tmp_path: Path) -> None:
     """With --crop-images, a path that lacks them gets no crops.
 
     Rather than every image.
@@ -675,7 +676,7 @@ def test_cache_lock_stays_while_requests_wait() -> None:
     running = []
     peak = []
 
-    def make():
+    def make() -> np.ndarray:
         """Make a slow value that records how many are being made at once."""
         running.append(1)
         peak.append(len(running))
@@ -697,7 +698,7 @@ def test_cache_lock_stays_while_requests_wait() -> None:
     assert cache.making == {}
 
 
-def test_mark_refused_when_the_source_moved(product, tmp_path) -> None:
+def test_mark_refused_when_the_source_moved(product: str, tmp_path: Path) -> None:
     """A mark that names a position other than the source's is refused.
 
     The summary changed under an open page; the mark writes nothing.
@@ -711,7 +712,7 @@ def test_mark_refused_when_the_source_moved(product, tmp_path) -> None:
     assert got["by_source"][1]["label"] == "Growing"
 
 
-def test_change_needs_only_its_own_cache_entry(product) -> None:
+def test_change_needs_only_its_own_cache_entry(product: str) -> None:
     """change() reads everything it needs from the change record.
 
     So it does not reload the normalized stack (no thrashing when the two do
@@ -728,7 +729,7 @@ def test_change_needs_only_its_own_cache_entry(product) -> None:
     assert calls == []
 
 
-def test_default_image_calls_and_window_motion_reach_the_page(product) -> None:
+def test_default_image_calls_and_window_motion_reach_the_page(product: str) -> None:
     """The page gets the default image, the calls and the windows' motion.
 
     That is, the summary's default image, the calls and structural change of
@@ -749,7 +750,7 @@ def test_default_image_calls_and_window_motion_reach_the_page(product) -> None:
         assert key in page
 
 
-def test_summaries_before_format_4_still_load(product, tmp_path) -> None:
+def test_summaries_before_format_4_still_load(product: str, tmp_path: Path) -> None:
     """Summaries before format 4 still load.
 
     Without the default image, the calls or the window motion (format 3), the

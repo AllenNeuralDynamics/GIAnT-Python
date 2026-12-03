@@ -13,6 +13,7 @@ MATLAB their undefined correlations make every median NaN, so that no frame
 is averaged and the template is empty).
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -46,7 +47,9 @@ class ConsensusResult:
     members: np.ndarray
 
 
-def window_image(values: torch.Tensor, index: torch.Tensor, shape, fill):
+def window_image(
+    values: torch.Tensor, index: torch.Tensor, shape: Sequence[int], fill: float
+) -> torch.Tensor:
     """Place per-pixel values into ``(..., H, W)`` images."""
     lead = values.shape[:-1]
     out = torch.full(
@@ -66,8 +69,8 @@ def consensus(
     rows: torch.Tensor,
     cols: torch.Tensor,
     search: int,
-    dtype=torch.float32,
-    keep=None,
+    dtype: torch.dtype = torch.float32,
+    keep: np.ndarray | None = None,
 ) -> ConsensusResult:
     """Match every pair of initial frames and choose the consensus set.
 
@@ -145,7 +148,13 @@ class TemplateState:
         Pixels with fewer contributions are NaN in the template.
     """
 
-    def __init__(self, total, count, initial, min_samples: int) -> None:
+    def __init__(
+        self,
+        total: torch.Tensor,
+        count: torch.Tensor,
+        initial: torch.Tensor | None,
+        min_samples: int,
+    ) -> None:
         """Store the sums and compute the template."""
         self.total = total
         self.count = count

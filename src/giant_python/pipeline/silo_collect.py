@@ -23,7 +23,9 @@ import json
 import os
 import time
 import warnings
-from typing import Optional
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional
 
 import h5py
 import numpy as np
@@ -31,6 +33,10 @@ import numpy as np
 from ..models.params import SiloExecution, SiloParams
 from .silo_session import SiloSession, attr, now, skip_hash
 from .silo_solve import solve_science
+
+if TYPE_CHECKING:
+    from ..extraction.raster.results import TrialOutcome
+    from ..extraction.raster.solver_setup import SolverParams
 
 
 def _results_files(session: SiloSession, d: int, t: int) -> list:
@@ -44,7 +50,14 @@ def _results_files(session: SiloSession, d: int, t: int) -> list:
     )
 
 
-def _container_hash(session, params, plan_hash, d, t, baseline_dir=None) -> Optional[str]:
+def _container_hash(
+    session: SiloSession,
+    params: SiloParams,
+    plan_hash: str,
+    d: int,
+    t: int,
+    baseline_dir: str | Path | None = None,
+) -> Optional[str]:
     """Compute the prepare hash of trial-path ``(d, t)`` from its current inputs.
 
     None if its raw recording or its network baseline is not here (a collect
@@ -102,10 +115,10 @@ def _current(
     return keep
 
 
-def _outcome_loader(files: list, solver_params):
+def _outcome_loader(files: list, solver_params: SolverParams) -> Callable[[], TrialOutcome]:
     """Make a function that assembles a trial from its results files."""
 
-    def load():
+    def load() -> TrialOutcome:
         """Read the files and assemble the trial."""
         from ..extraction.raster.results import read_results, trial_outcome
 
@@ -118,7 +131,7 @@ def path_result(
     session: SiloSession,
     params: SiloParams,
     d: int,
-    baseline_dir=None,
+    baseline_dir: str | Path | None = None,
     provenance: Optional[dict] = None,
 ) -> Optional[object]:
     """Everything the summaries need of path ``d``, read from its files.
@@ -241,7 +254,7 @@ def collect(
     update_table: bool = True,
     start_time: Optional[str] = None,
     save_subproblems_dir: str = "",
-    baseline_dir=None,
+    baseline_dir: str | Path | None = None,
 ) -> dict:
     """Stage ``collect``: the summaries and the trial table's fields.
 
@@ -390,7 +403,7 @@ def _baseline_identity(files: list) -> Optional[dict]:
     return None
 
 
-def read_kept(path) -> dict:
+def read_kept(path: str | Path) -> dict:
     """Count sources per path in an experiment summary (debugging aid)."""
     out = {}
     with h5py.File(path, "r") as f:

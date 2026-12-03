@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Optional, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence
 
 from .cli_silo import SILO_COMMANDS, add_silo_commands, run_silo_command
 from .cli_spine import SPINE_COMMANDS, add_spine_commands, run_spine_command
@@ -27,6 +27,9 @@ from .models.params import (
     ExecutionOptions,
     MultiRoiRegistrationParams,
 )
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def _add_silo_options(parser: argparse.ArgumentParser) -> None:
@@ -199,7 +202,7 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_reg_stats_command(subparsers) -> None:
+def _add_reg_stats_command(subparsers: argparse._SubParsersAction) -> None:
     """``giant reg-stats``: statistics of registered trials."""
     stats = subparsers.add_parser(
         "reg-stats",
@@ -299,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _add_export_f0_command(subparsers) -> None:
+def _add_export_f0_command(subparsers: argparse._SubParsersAction) -> None:
     """``giant export-f0``: F0 network training data from a SILo run."""
     from .export.f0_training import add_arguments
 
@@ -319,7 +322,7 @@ def _cmd_export_f0(args: argparse.Namespace) -> int:
     return run_command(args)
 
 
-def _add_export_f0_injected_command(subparsers) -> None:
+def _add_export_f0_injected_command(subparsers: argparse._SubParsersAction) -> None:
     """``giant export-f0-injected``: the GFP kind of the F0 training data."""
     from .export.f0_injected import add_arguments
 
@@ -339,7 +342,7 @@ def _cmd_export_f0_injected(args: argparse.Namespace) -> int:
     return run_command(args)
 
 
-def _add_export_f0_layout_command(subparsers) -> None:
+def _add_export_f0_layout_command(subparsers: argparse._SubParsersAction) -> None:
     """``giant export-f0-layout``: raster layouts for the F0 simulator."""
     from .export.f0_layout import add_arguments
 
@@ -359,7 +362,7 @@ def _cmd_export_f0_layout(args: argparse.Namespace) -> int:
     return run_command(args)
 
 
-def _add_view_command(subparsers) -> None:
+def _add_view_command(subparsers: argparse._SubParsersAction) -> None:
     """``giant view``: a browser viewer of SILo runs."""
     from .viewer.server import add_arguments
 
@@ -490,7 +493,7 @@ def _cmd_reg_stats(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
-def _report_registration(fields: dict, present) -> int:
+def _report_registration(fields: dict, present: np.ndarray) -> int:
     """Summarize ``register_multiroi``'s outcome; nonzero if a trial raised.
 
     Trials flagged ``registrationFailed`` (too much motion, or too few
@@ -518,7 +521,7 @@ def _report_registration(fields: dict, present) -> int:
     raised = unnamed & present
     flagged = failed & ~unnamed
 
-    def trials(mask):
+    def trials(mask: np.ndarray) -> str:
         """``trial t (path d)`` for each selected trial."""
         return ", ".join(f"trial {t + 1} (path {d + 1})" for d, t in zip(*np.nonzero(mask)))
 

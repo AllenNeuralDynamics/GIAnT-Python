@@ -25,13 +25,17 @@ import json
 import multiprocessing
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
-from typing import Optional
+from typing import Any, Optional, TypeVar
 
 import h5py
 import numpy as np
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 
 STAGE_VERSION = 3
 """Changes when a stage's outputs change for the same settings.
@@ -109,7 +113,7 @@ def now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
-def attr(path: Path, name: str):
+def attr(path: Path, name: str) -> Any:  # noqa: ANN401 - an HDF5 attribute has any type
     """Read an attribute of an HDF5 file, or None if absent or unreadable."""
     try:
         with h5py.File(path, "r") as f:
@@ -131,7 +135,7 @@ def _worker_init(threads: int) -> None:
     torch.set_num_threads(threads)
 
 
-def _warm(_):
+def _warm(_: int) -> int:
     """Run a first task, so that the pool starts all its workers at once."""
     time.sleep(0.5)
     return os.getpid()
@@ -166,7 +170,7 @@ def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
     return pool
 
 
-def run_jobs(func, jobs: list, workers: int, threads: int) -> list:
+def run_jobs(func: Callable[[_T], _R], jobs: list[_T], workers: int, threads: int) -> list[_R]:
     """Run tasks in a process pool (or here, for one worker)."""
     if not jobs:
         return []
@@ -176,14 +180,14 @@ def run_jobs(func, jobs: list, workers: int, threads: int) -> list:
         return list(pool.map(func, jobs))
 
 
-def _decode(value) -> str:
+def _decode(value: object) -> str:
     """Decode a string element of an HDF5 dataset."""
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
     return str(value)
 
 
-def _read(f: h5py.File, name: str, row_major: bool):
+def _read(f: h5py.File, name: str, row_major: bool) -> np.ndarray | None:
     """Read a dataset in MATLAB orientation (strings decoded), or None."""
     if name not in f:
         return None
@@ -197,7 +201,7 @@ def _read(f: h5py.File, name: str, row_major: bool):
     return value
 
 
-def _grid(value, shape) -> np.ndarray:
+def _grid(value: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     """Reshape a value to a per-path, per-trial grid of the table's shape."""
     a = np.asarray(value)
     if a.size == shape[0] * shape[1]:
@@ -267,12 +271,12 @@ class SiloSession:
     @classmethod
     def open(
         cls,
-        table,
-        moco_dir=None,
-        data_dir=None,
-        out_dir=None,
-        work_dir=None,
-        annotations=None,
+        table: str | Path,
+        moco_dir: str | Path | None = None,
+        data_dir: str | Path | None = None,
+        out_dir: str | Path | None = None,
+        work_dir: str | Path | None = None,
+        annotations: str | Path | None = None,
         inputs: str = "all",
     ) -> "SiloSession":
         """Read a trial table and verify the session's files.
@@ -433,7 +437,7 @@ class SiloSession:
         """Marker of a trial-path that is not extracted."""
         return self.container_file(d, t).with_suffix(".skip.json")
 
-    def results_file(self, d: int, t: int, span=None) -> Path:
+    def results_file(self, d: int, t: int, span: tuple[int, int] | None = None) -> Path:
         """Results file of trial-path ``(d, t)``.
 
         Or of subproblems ``span = (a, b)``, ``a`` to ``b - 1``.

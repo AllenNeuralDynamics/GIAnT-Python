@@ -12,10 +12,13 @@ trace averaged into the 80 Hz frames with the given weights.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 
 from giant_python.extraction.raster.alignment import TrialWarp
 from giant_python.viewer.render import frame_weights
@@ -42,7 +45,12 @@ def make_warp(mode: str) -> TrialWarp:
     return TrialWarp(affine, nodes, 15.0, disp)
 
 
-def gaussian(shape, centre, sigma=SIGMA, at=None):
+def gaussian(
+    shape: tuple[int, int],
+    centre: Sequence[float],
+    sigma: float = SIGMA,
+    at: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
     """Build a Gaussian image summing to 1 on the canvas grid (zero beyond 3 sigma).
 
     With ``at = (rows, cols)``, the same function evaluated at those canvas
@@ -50,7 +58,7 @@ def gaussian(shape, centre, sigma=SIGMA, at=None):
     """
     rr, cc = np.mgrid[: shape[0], : shape[1]]
 
-    def f(r, c):
+    def f(r: np.ndarray, c: np.ndarray) -> np.ndarray:
         """Evaluate the truncated, unnormalized Gaussian."""
         d2 = (r - centre[0]) ** 2 + (c - centre[1]) ** 2
         return np.where(d2 > (3 * sigma) ** 2, 0.0, np.exp(-d2 / (2 * sigma**2)))
@@ -71,18 +79,18 @@ def traces(n200: int, n_src: int) -> np.ndarray:
     return x
 
 
-def _put(g, name: str, a) -> None:
+def _put(g: h5py.Group, name: str, a: npt.ArrayLike) -> None:
     """Write ``a`` as MATLAB would (h5py shows the axes reversed)."""
     a = np.asarray(a)
     g.create_dataset(name, data=a.T if a.ndim > 1 else a)
 
 
-def _strings(a) -> np.ndarray:
+def _strings(a: npt.ArrayLike) -> np.ndarray:
     """Convert to a string array for the trial table."""
     return np.asarray(a, dtype=object).astype(h5py.string_dtype())
 
 
-def write_session(root: Path, mode: str = "rigid", n80: int = 120):
+def write_session(root: Path, mode: str = "rigid", n80: int = 120) -> dict[str, Any]:
     """Write the synthetic session under ``root``.
 
     Returns a dict of its folders, the warp and the true trial-frame
@@ -145,7 +153,9 @@ def _write_table(path: Path, savedr: Path, moco: Path) -> None:
         f["datadr"] = _strings([[str(savedr / "raw")]])
 
 
-def _write_summaries(out: Path, warp, lines, x200, mode: str) -> None:
+def _write_summaries(
+    out: Path, warp: TrialWarp, lines: np.ndarray, x200: list[np.ndarray], mode: str
+) -> None:
     """Both summaries of the synthetic run."""
     n_src, total = CENTRES.shape[0], lines.size * N_TRIALS
     fp = np.stack([gaussian((H, W), c) for c in CENTRES])  # canvas

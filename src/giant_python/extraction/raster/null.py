@@ -33,8 +33,12 @@ through the same filters and score:
 from __future__ import annotations
 
 import time
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from .localization import RasterLocalizationParams
 
 
 class NullUnavailable(ValueError):
@@ -191,7 +195,7 @@ def noise_model(
     )
 
 
-def _filter_rows_cols(d: np.ndarray, kr: np.ndarray, kc: np.ndarray):
+def _filter_rows_cols(d: np.ndarray, kr: np.ndarray, kc: np.ndarray) -> np.ndarray:
     """Zero-padded 'same' convolution of each frame with ``kr`` and ``kc``."""
     from scipy import ndimage
 
@@ -219,7 +223,18 @@ def _fill_unobserved(lam: np.ndarray) -> np.ndarray:
     return out
 
 
-def _variance_factor(lam, a, b, h, vidx, rows, cols, kt, kr, kc):
+def _variance_factor(
+    lam: np.ndarray,
+    a: int,
+    b: int,
+    h: int,
+    vidx: np.ndarray,
+    rows: int,
+    cols: int,
+    kt: np.ndarray,
+    kr: np.ndarray,
+    kc: np.ndarray,
+) -> np.ndarray:
     """Per-voxel factor (frames a..b-1).
 
     It gives each voxel the variance ``gain * b * v``.
@@ -335,7 +350,7 @@ def null_movie(
     return out
 
 
-def _brightness_bins(lp: np.ndarray, draws: int):
+def _brightness_bins(lp: np.ndarray, draws: int) -> tuple[np.ndarray, np.ndarray]:
     """Bins of log brightness, each holding at least ``_MIN_BIN_VALUES`` null values.
 
     Null values are pixels x draws; the minimum holds when there are that many
@@ -353,7 +368,7 @@ def _brightness_bins(lp: np.ndarray, draws: int):
     if edges.size == 1:  # a single brightness: one bin
         edges = np.repeat(edges, 2)
 
-    def assign(edges):
+    def assign(edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Bin of each pixel and values per bin; the top value goes last."""
         b = np.clip(np.searchsorted(edges, lp, side="right") - 1, 0, None)
         b = np.minimum(b, edges.size - 2)
@@ -370,7 +385,9 @@ def _brightness_bins(lp: np.ndarray, draws: int):
     return bins, counts
 
 
-def _calibration_maps(photons, centre, m0, s0):
+def _calibration_maps(
+    photons: np.ndarray, centre: np.ndarray, m0: np.ndarray, s0: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Per-pixel null centre and scale.
 
     Linear in log photons between the bins' centres, constant beyond the outer
@@ -398,7 +415,7 @@ def null_calibration(
     valid: np.ndarray,
     vidx: np.ndarray,
     noise: dict,
-    params,
+    params: RasterLocalizationParams,
     sd_u: float | None,
 ) -> tuple[np.ndarray, dict]:
     """Calibrate a trial's activity image per pixel brightness.

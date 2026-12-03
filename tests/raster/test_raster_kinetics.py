@@ -10,6 +10,7 @@ one trial; a trial without traces).
 """
 
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
@@ -26,13 +27,13 @@ DATA = Path(__file__).parent / "data" / "matlab_kinetics.h5"
 
 
 @pytest.fixture(scope="module")
-def ref():
+def ref() -> dict[str, Any]:
     """MATLAB's inputs and results."""
     with h5py.File(DATA, "r") as f:
         return {k: f[k][()] for k in f}
 
 
-def test_islocalmax_matches_matlab(ref) -> None:
+def test_islocalmax_matches_matlab(ref: dict[str, Any]) -> None:
     """Maxima, runs of equal values and MinSeparation as MATLAB's."""
     for i, sep in enumerate(ref["seps"]):
         got = islocalmax(ref["Y"], sep)
@@ -54,7 +55,7 @@ def test_islocalmax_rules() -> None:
     np.testing.assert_array_equal(islocalmax(two)[1], islocalmax(y[::-1]))
 
 
-def test_kinetics_scores_match_matlab(ref) -> None:
+def test_kinetics_scores_match_matlab(ref: dict[str, Any]) -> None:
     """Scores and event counts of sourceKinetics; the sources kept."""
     traces = list(ref["LS"]) + [None]
     score, n_events = source_kinetics(traces, 0.024, 200.0)
@@ -75,7 +76,7 @@ def test_movmean_omitnan() -> None:
     assert np.isnan(movmean_omitnan(np.full((1, 4), np.nan), 3)).all()
 
 
-def test_source_minutes(ref) -> None:
+def test_source_minutes(ref: dict[str, Any]) -> None:
     """Minutes of each source's frames that were not discarded, over the trials with traces.
 
     This gives the rate the evidence test compares.

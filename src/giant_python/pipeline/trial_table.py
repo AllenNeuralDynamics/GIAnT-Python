@@ -26,11 +26,13 @@ import math
 import os
 import re
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
+import numpy.typing as npt
 
 LINE_DIFF_THRESH = 2000
 """Line counts closer than this (about 0.2 s) are the same trial length."""
@@ -128,7 +130,7 @@ def _later_cycle_file(name: str) -> bool:
     return m is not None and int(m.group(1)) > 0
 
 
-def _recording_mtime(dat_dir: Path, name: str, all_names) -> float:
+def _recording_mtime(dat_dir: Path, name: str, all_names: Iterable[str]) -> float:
     """Modification datenum of a recording.
 
     Of its file, or for a CYCLE-split recording of its last file, written when
@@ -249,7 +251,7 @@ def matlab_linspace(d1: float, d2: float, n: int) -> np.ndarray:
 def _find_reference(dat_dir: Path, dmd: int) -> Path:
     """Find the reference stack TIFF of one path, searched under ``dat_dir``."""
 
-    def find(pattern):
+    def find(pattern: str) -> list[Path]:
         """Files below ``dat_dir`` matching a pattern, sorted."""
         return sorted(p for p in dat_dir.rglob(pattern) if p.is_file())
 
@@ -266,7 +268,7 @@ def _find_reference(dat_dir: Path, dmd: int) -> Path:
     return tifs[0]
 
 
-def _json_array(value) -> np.ndarray:
+def _json_array(value: npt.ArrayLike) -> np.ndarray:
     """Convert a JSON number or array as MATLAB's ``jsondecode`` gives it."""
     arr = np.asarray(value, dtype=np.float64)
     if arr.ndim == 0:
@@ -349,7 +351,14 @@ class _Trials:
     start: list = field(default_factory=list)
     end: list = field(default_factory=list)
 
-    def add(self, files, first, last, start, end) -> None:
+    def add(
+        self,
+        files: tuple[str, str],
+        first: tuple[float, float],
+        last: tuple[float, float],
+        start: float,
+        end: float,
+    ) -> None:
         """Append one trial."""
         self.files.append(files)
         self.first.append(first)
@@ -358,7 +367,12 @@ class _Trials:
         self.end.append(end)
 
 
-def _path_files(names, order, info, mtime) -> _PathFiles:
+def _path_files(
+    names: list[str],
+    order: Iterable[int],
+    info: dict[str, DatInfo],
+    mtime: dict[str, float],
+) -> _PathFiles:
     """One path's files in the given order with their counts and times."""
     ordered = [names[i] for i in order]
     return _PathFiles(
@@ -369,7 +383,9 @@ def _path_files(names, order, info, mtime) -> _PathFiles:
     )
 
 
-def _paths_in_order(names, info, mtime):
+def _paths_in_order(
+    names: list[str], info: dict[str, DatInfo], mtime: dict[str, float]
+) -> tuple[_PathFiles, _PathFiles, bool]:
     """Split files into the two paths and order them by acquisition.
 
     Falls back to modification times (with a warning) when the names don't
@@ -396,7 +412,9 @@ def _paths_in_order(names, info, mtime):
     return p1, p2, names_ok
 
 
-def _warn_copy_times(p1, p2, line_period_s, names_ok) -> None:
+def _warn_copy_times(
+    p1: _PathFiles, p2: _PathFiles, line_period_s: float, names_ok: bool
+) -> None:
     """Warn when modification times, used for trial times, look like copies."""
     reason = _copy_time_reason(p1.mtime, p1.lines, line_period_s, names_ok) or _copy_time_reason(
         p2.mtime, p2.lines, line_period_s, names_ok
@@ -412,7 +430,9 @@ def _warn_copy_times(p1, p2, line_period_s, names_ok) -> None:
         )
 
 
-def _continuous_trials(p1, p2, use_clock, line_period_s) -> _Trials:
+def _continuous_trials(
+    p1: _PathFiles, p2: _PathFiles, use_clock: bool, line_period_s: float
+) -> _Trials:
     """Cut each continuous recording into trials of at most 200000 lines."""
     if len(p1.names) != len(p2.names):
         raise ValueError(
@@ -436,7 +456,9 @@ def _continuous_trials(p1, p2, use_clock, line_period_s) -> _Trials:
     return trials
 
 
-def _triggered_trials(p1, p2, use_clock, line_period_s) -> _Trials:
+def _triggered_trials(
+    p1: _PathFiles, p2: _PathFiles, use_clock: bool, line_period_s: float
+) -> _Trials:
     """Line up one-file-per-trial recordings across the two paths.
 
     A trial ends where either path's file ends; a path whose file holds more
@@ -486,12 +508,14 @@ def _triggered_trials(p1, p2, use_clock, line_period_s) -> _Trials:
     return trials
 
 
-def _rows(values, n: int, dtype=np.float64) -> np.ndarray:
+def _rows(values: npt.ArrayLike, n: int, dtype: npt.DTypeLike = np.float64) -> np.ndarray:
     """Per-trial pairs (path 1, path 2) as a 2 x n array."""
     return np.array(values, dtype=dtype).reshape(n, 2).T
 
 
-def _write_tables(table, out_dir, max_duration_s, line_period_s) -> dict:
+def _write_tables(
+    table: dict, out_dir: Union[str, Path], max_duration_s: Optional[float], line_period_s: float
+) -> dict:
     """Write trial_table.h5 (and the untrimmed table when trimming)."""
     from ..io.hdf5 import save_struct_h5
 
@@ -640,7 +664,7 @@ def trim_trial_table(table: dict, max_duration_s: float, line_period_s: float) -
         keep_lines = max(1, math.floor(remaining_s / line_period_s))
         last[:, k] = np.minimum(last[:, k], first[:, k] + keep_lines - 1)
 
-    def cols(value):
+    def cols(value: npt.ArrayLike) -> np.ndarray:
         """Select the kept trials (columns) of a per-path, per-trial array."""
         arr = np.asarray(value)
         return arr.reshape(2, -1)[:, keep] if arr.size == 2 * n_in else arr

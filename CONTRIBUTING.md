@@ -45,7 +45,7 @@ For internal members, please create a branch. For external members, please fork 
 
 where scope (optional) describes the packages affected by the code changes and type (mandatory) is one of:
 
-- **build**: Changes that affect build tools or external dependencies (example scopes: pyproject.toml, setup.py)
+- **build**: Changes that affect build tools or external dependencies (example scopes: pyproject.toml)
 - **ci**: Changes to our CI configuration files and scripts (examples: .github/workflows/ci.yml)
 - **docs**: Documentation only changes
 - **feat**: A new feature

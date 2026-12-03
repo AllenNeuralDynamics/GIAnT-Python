@@ -1,6 +1,7 @@
 """Registration kernels against direct ports of the GIAnT-MATLAB code."""
 
 import warnings
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -23,7 +24,9 @@ from giant_python.registration.outputs import (
 from giant_python.registration.template import TemplateState
 
 
-def xcorr_reference(frame, fresh, template, s):
+def xcorr_reference(
+    frame: np.ndarray, fresh: np.ndarray, template: np.ndarray, s: int
+) -> np.ndarray:
     """Loop port of ``xcorr2_nans_weighted`` (correlation map only)."""
     h, w = template.shape
     rows, cols = np.nonzero(~np.isnan(frame))
@@ -43,11 +46,15 @@ def xcorr_reference(frame, fresh, template, s):
     return out
 
 
-def interp_reference(m1, view_c, view_r, fresh):
+def interp_reference(
+    m1: np.ndarray, view_c: np.ndarray, view_r: np.ndarray, fresh: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Gather port of ``interpFrame`` (one-based view coordinates)."""
     h, w = m1.shape
 
-    def corner(rfun, cfun):
+    def corner(
+        rfun: Callable[[np.ndarray], np.ndarray], cfun: Callable[[np.ndarray], np.ndarray]
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Frame and freshness at one bilinear corner, NaN outside."""
         rr = rfun(view_r).astype(int)
         cc = cfun(view_c).astype(int)
@@ -80,7 +87,9 @@ def interp_reference(m1, view_c, view_r, fresh):
     return num / den, vim
 
 
-def random_frame(rng, h=18, w=23, frac=0.4):
+def random_frame(
+    rng: np.random.Generator, h: int = 18, w: int = 23, frac: float = 0.4
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Smooth frame with a NaN pattern, its freshness and a template."""
     base = rng.random((h + 8, w + 8))
     img = (base[4:-4, 4:-4] + base[5:-3, 4:-4] + base[4:-4, 5:-3]) * 10
@@ -94,7 +103,7 @@ def random_frame(rng, h=18, w=23, frac=0.4):
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
-def test_correlation_map_matches_matlab_loop(dtype) -> None:
+def test_correlation_map_matches_matlab_loop(dtype: torch.dtype) -> None:
     """Weighted NCC equals the MATLAB loop at every shift."""
     rng = np.random.default_rng(0)
     frame, fresh, template = random_frame(rng)
@@ -187,7 +196,7 @@ def test_motion_failed_needs_two_frames_with_motion() -> None:
 
 
 @pytest.mark.parametrize("mr,mc", [(0.0, 0.0), (0.3, -0.7), (-1.25, 2.5), (3.0, -0.4), (30, 2)])
-def test_interp_frame_matches_matlab(mr, mc) -> None:
+def test_interp_frame_matches_matlab(mr: float, mc: float) -> None:
     """Resampling equals interpFrame, including NaN and edge behaviour."""
     rng = np.random.default_rng(2)
     frame, fresh, _ = random_frame(rng)

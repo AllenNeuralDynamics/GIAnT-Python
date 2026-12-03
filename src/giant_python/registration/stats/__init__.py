@@ -18,6 +18,9 @@ registered earlier, MATLAB's included. See ``docs/source/reg_stats.rst``.
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
+
+import numpy.typing as npt
 
 from .accumulate import TrialStatsAccumulator
 from .gain import GainCurve, measure_gain_curves, validity_mismatch
@@ -30,6 +33,9 @@ from .io import (
     write_stats,
 )
 from .session import combine_trials
+
+if TYPE_CHECKING:
+    from ..sources import CompensatedFrames, PlainFrames
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +54,9 @@ __all__ = [
 ]
 
 
-def new_accumulator(source, ds, margin: int, n_channels: int):
+def new_accumulator(
+    source: PlainFrames | CompensatedFrames, ds: npt.ArrayLike, margin: int, n_channels: int
+) -> TrialStatsAccumulator:
     """Create the statistics accumulator of a trial.
 
     Parameters

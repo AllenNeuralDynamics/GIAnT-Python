@@ -60,8 +60,11 @@ arbitrary).
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 
 # MATLAB's constant for a normal SD from a median absolute deviation
 _MAD_SD = 0.6745
@@ -72,7 +75,7 @@ _TIE_RTOL = 1e-9
 _SS_RTOL = 1e-10
 
 
-def trial_blocks(acquisition, unknown_consecutive: bool = True) -> np.ndarray:
+def trial_blocks(acquisition: npt.ArrayLike, unknown_consecutive: bool = True) -> np.ndarray:
     """Blocks of consecutive acquisition numbers, as ``spineTrends.m``.
 
     A new block starts where the number jumps by more than 1.
@@ -106,7 +109,7 @@ def trial_blocks(acquisition, unknown_consecutive: bool = True) -> np.ndarray:
     return np.cumsum(new).astype(np.int64)
 
 
-def image_blocks(path_blocks, rows) -> np.ndarray:
+def image_blocks(path_blocks: npt.ArrayLike, rows: npt.ArrayLike) -> np.ndarray:
     """Blocks of a subset of a path's trials (an image's trials with values).
 
     A new block starts where the path's block changes or where the subset
@@ -135,7 +138,9 @@ def image_blocks(path_blocks, rows) -> np.ndarray:
     return np.cumsum(new).astype(np.int64)
 
 
-def check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change=0.1) -> None:
+def check_trend_settings(
+    n_perm: int, fdr_q: float, max_brief: int, seed: int, min_change: float = 0.1
+) -> None:
     """Refuse settings the tests cannot use (ValueError).
 
     ``n_perm`` must be at least 0, ``max_brief`` at least 1, ``fdr_q`` in
@@ -155,7 +160,7 @@ def check_trend_settings(n_perm, fdr_q, max_brief, seed, min_change=0.1) -> None
         raise ValueError(f"seed must be a whole number >= 0, not {seed}")
 
 
-def step_stat(x: np.ndarray):
+def step_stat(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Find the largest ``|t|`` of a step over all splits, per row.
 
     Parameters
@@ -205,7 +210,7 @@ def step_stat(x: np.ndarray):
     return t_best, k_best, d_best
 
 
-def step_at(x: np.ndarray, k):
+def step_at(x: np.ndarray, k: npt.ArrayLike) -> tuple[np.ndarray, np.ndarray]:
     """Compute the step statistic at given splits (``spineTrends.m``'s ``stepAt``).
 
     Parameters
@@ -238,7 +243,7 @@ def step_at(x: np.ndarray, k):
     return t, d
 
 
-def _kth_without(srt, removed, j: int) -> np.ndarray:
+def _kth_without(srt: np.ndarray, removed: np.ndarray, j: int) -> np.ndarray:
     """Per row, the ``j``-th smallest (zero-based) of the sorted values ``srt``.
 
     The elements of ranks ``removed`` are taken out first.
@@ -257,7 +262,7 @@ def _kth_without(srt, removed, j: int) -> np.ndarray:
     return np.take_along_axis(srt, i[:, None], axis=1)[:, 0]
 
 
-def _median_without(srt, removed, m: int) -> np.ndarray:
+def _median_without(srt: np.ndarray, removed: np.ndarray, m: int) -> np.ndarray:
     """Per row, the median of the ``m`` sorted values left.
 
     The values are those left once the elements of ranks ``removed`` are
@@ -270,7 +275,9 @@ def _median_without(srt, removed, m: int) -> np.ndarray:
     return (_kth_without(srt, removed, m // 2 - 1) + _kth_without(srt, removed, m // 2)) / 2
 
 
-def brief_stat(x: np.ndarray, blocks, max_len: int = 3):
+def brief_stat(
+    x: np.ndarray, blocks: npt.ArrayLike, max_len: int = 3
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Find the strongest transient change of 1 to ``max_len`` trials, per row.
 
     Parameters
@@ -342,7 +349,7 @@ def brief_stat(x: np.ndarray, blocks, max_len: int = 3):
     return t_best, s_best, w_best, d_best
 
 
-def bh_adjust(p) -> np.ndarray:
+def bh_adjust(p: npt.ArrayLike) -> np.ndarray:
     """Benjamini-Hochberg adjusted p-values (q-values).
 
     A test passes FDR ``q`` exactly when its q-value is at most ``q``, the
@@ -362,7 +369,7 @@ def bh_adjust(p) -> np.ndarray:
     return out
 
 
-def shared_mode(x: np.ndarray):
+def shared_mode(x: np.ndarray) -> tuple[np.ndarray, float]:
     """Find the trend shared by the rows: the first right singular vector.
 
     Parameters
@@ -402,7 +409,7 @@ def _corr(x: np.ndarray, v: np.ndarray) -> np.ndarray:
 _ORDER_CELLS = 1_000_000
 
 
-def trial_orders(seed: int, source: int, n_perm: int, n_trials: int):
+def trial_orders(seed: int, source: int, n_perm: int, n_trials: int) -> np.ndarray:
     """Draw the random trial orders of one source: ``(n_perm, n_trials)`` indices.
 
     The indices come from numpy's generator seeded with ``(seed, source)``, so
@@ -415,7 +422,9 @@ def trial_orders(seed: int, source: int, n_perm: int, n_trials: int):
     return np.concatenate(list(_order_chunks(seed, source, n_perm, n_trials, n_perm)))
 
 
-def _order_chunks(seed, source, n_perm: int, n_trials: int, rows: int):
+def _order_chunks(
+    seed: int, source: int, n_perm: int, n_trials: int, rows: int
+) -> Iterator[np.ndarray]:
     """:func:`trial_orders` in chunks of up to ``rows`` orders.
 
     The same orders: the generator permutes row after row.
@@ -451,7 +460,17 @@ TREND_FIELDS = (
 )
 
 
-def _perm_p(x, resid, t_obs, seed, source, n_perm, blocks, max_brief, rows=None):
+def _perm_p(
+    x: np.ndarray,
+    resid: np.ndarray,
+    t_obs: Sequence[float],
+    seed: int,
+    source: int,
+    n_perm: int,
+    blocks: npt.ArrayLike,
+    max_brief: int,
+    rows: int | None = None,
+) -> list[float]:
     """One source's permutation p-values of the step, brief and resid tests.
 
     ``t_obs``: the observed statistics, in that order. From the trial orders
@@ -473,7 +492,18 @@ def _perm_p(x, resid, t_obs, seed, source, n_perm, blocks, max_brief, rows=None)
     return [(1 + h) / (n_perm + 1) for h in hits]
 
 
-def _permute(out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progress) -> None:
+def _permute(
+    out: dict[str, Any],
+    idx: np.ndarray,
+    x: np.ndarray,
+    resid: np.ndarray,
+    seed: int,
+    n_perm: int,
+    blocks: np.ndarray,
+    max_brief: int,
+    workers: int | None,
+    progress: Callable[[int, int], None] | None,
+) -> None:
     """Fill ``out``'s step, brief and resid p-values of the sources ``idx``.
 
     The sources are rows of ``x`` and ``resid``; in threads (numpy releases
@@ -486,7 +516,7 @@ def _permute(out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progr
         workers = min(8, os.cpu_count() or 1)
     names = ("step", "brief", "resid")
 
-    def one(j):
+    def one(j: int) -> list[float]:
         """p-values of the j-th tested source."""
         s = idx[j]
         t_obs = [out[f"{nm}_t"][s] for nm in names]
@@ -502,16 +532,16 @@ def _permute(out, idx, x, resid, seed, n_perm, blocks, max_brief, workers, progr
 
 def trend_tests(
     norm: np.ndarray,
-    ok,
-    acquisition,
+    ok: npt.ArrayLike,
+    acquisition: npt.ArrayLike,
     n_perm: int = 20000,
     fdr_q: float = 0.1,
     max_brief: int = 3,
     seed: int = 1,
     workers: int | None = None,
-    progress=None,
+    progress: Callable[[int, int], None] | None = None,
     unknown_consecutive: bool = True,
-    blocks=None,
+    blocks: npt.ArrayLike | None = None,
     min_change: float = 0.1,
 ) -> dict:
     """Run the step, brief and beyond-trend tests of every source.

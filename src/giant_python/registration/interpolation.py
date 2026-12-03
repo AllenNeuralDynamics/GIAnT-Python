@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 
-def _corner(x: torch.Tensor, ri: torch.Tensor, ci: torch.Tensor):
+def _corner(x: torch.Tensor, ri: torch.Tensor, ci: torch.Tensor) -> torch.Tensor:
     """Values at rows ``ri`` and columns ``ci``, NaN outside ``x``."""
     h, w = x.shape
     out = x.index_select(0, ri.clamp(0, h - 1)).index_select(1, ci.clamp(0, w - 1))
@@ -87,7 +87,7 @@ def interp_frame(
             for x in (frame, freshness)
         ]
 
-        def corner(which, ri, ci):
+        def corner(which: int, ri: np.ndarray, ci: np.ndarray) -> torch.Tensor:
             """Slice of the padded frame (0) or freshness (1)."""
             r0, c0 = int(ri[0]) + pr, int(ci[0]) + pc
             return pads[which][r0 : r0 + ri.size, c0 : c0 + ci.size]
@@ -95,7 +95,7 @@ def interp_frame(
     else:
         dev = frame.device
 
-        def corner(which, ri, ci):
+        def corner(which: int, ri: np.ndarray, ci: np.ndarray) -> torch.Tensor:
             """Gathered frame (0) or freshness (1), NaN outside."""
             return _corner(
                 (frame, freshness)[which],

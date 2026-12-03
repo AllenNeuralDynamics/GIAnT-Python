@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 
 from .coverage import unimaged_pixels, window_weight_kept
 from .gains import (
@@ -59,8 +61,8 @@ from .qc import (
     window_motion,
 )
 from .readout import common_valid, mask_mean, norm_log, project
-from .rois import masks_roiset, sources_roiset
-from .summary_io import RunSummary
+from .rois import RoiSet, masks_roiset, sources_roiset
+from .summary_io import RunSummary, TrialMap
 from .trends import (
     check_trend_settings,
     image_blocks,
@@ -74,7 +76,7 @@ _REGISTERED = "_REGISTERED"
 _F0_CACHE_FORMAT = 1
 
 
-def _stem(name) -> str | None:
+def _stem(name: object) -> str | None:
     """Return a registered movie's trial stem (``E1T1DMD1``), or None."""
     name = str(name) if name is not None else ""
     if _REGISTERED not in name:
@@ -84,7 +86,7 @@ def _stem(name) -> str | None:
     return _base_name(name).split(_REGISTERED)[0]
 
 
-def _replay_report(out: Path, report: dict, say) -> None:
+def _replay_report(out: Path, report: dict, say: Callable[[str], None]) -> None:
     """Fill ``report`` from the report stored in a reused summary file.
 
     Keeps what this call already found, such as the network images' cache
@@ -103,7 +105,9 @@ def _replay_report(out: Path, report: dict, say) -> None:
         say(msg)
 
 
-def _trials_and_window(n: int, images: dict, nfr, say):
+def _trials_and_window(
+    n: int, images: dict, nfr: npt.ArrayLike, say: Callable[[str], None]
+) -> tuple[np.ndarray, list[str]]:
     """Choose the trials read out and the images that set the windows.
 
     The images that cover the field of view (``covers`` 'field') set them:
@@ -141,7 +145,7 @@ def _trials_and_window(n: int, images: dict, nfr, say):
     return np.flatnonzero(ok), window
 
 
-def _not_covered(r: dict, images: dict, window: list, used) -> dict:
+def _not_covered(r: dict, images: dict, window: list, used: np.ndarray) -> dict:
     """Per image that does not set the windows: how many windows it leaves without a value.
 
     Windows without a value in some trial used where the window images have
@@ -162,7 +166,7 @@ def _not_covered(r: dict, images: dict, window: list, used) -> dict:
     return out
 
 
-def _normalize(r: dict, images: dict, window: list, used) -> dict:
+def _normalize(r: dict, images: dict, window: list, used: np.ndarray) -> dict:
     """Compute the normalized sizes of every image's source readouts.
 
     See :func:`~giant_python.spine.readout.norm_log`.
@@ -193,7 +197,16 @@ def _normalize(r: dict, images: dict, window: list, used) -> dict:
     return norm
 
 
-def _trends(n, norm: dict, acq, opts: dict, workers, say, note, activity_channel=1) -> tuple:
+def _trends(
+    n: int,
+    norm: dict,
+    acq: np.ndarray,
+    opts: dict,
+    workers: int | None,
+    say: Callable[[str], None],
+    note: Callable[[str], None],
+    activity_channel: int = 1,
+) -> tuple:
     """Run the trend tests of every image's normalized source sizes.
 
     :func:`~giant_python.spine.trends.trend_tests`, over the trials in which
@@ -295,7 +308,9 @@ def _trends(n, norm: dict, acq, opts: dict, workers, say, note, activity_channel
     return trends, summary
 
 
-def _check_coverage_settings(frac, dilate, min_window, max_share) -> None:
+def _check_coverage_settings(
+    frac: float, dilate: int, min_window: float, max_share: float
+) -> None:
     """Refuse settings of the not-imaged pixels and windows that cannot work.
 
     Raises ValueError.
@@ -310,7 +325,9 @@ def _check_coverage_settings(frac, dilate, min_window, max_share) -> None:
         raise ValueError(f"unimaged_max_share must be in (0, 1], not {max_share}")
 
 
-def _leave_out_unimaged(n, images: dict, opts: tuple, report, note):
+def _leave_out_unimaged(
+    n: int, images: dict, opts: tuple, report: dict, note: Callable[[str], None]
+) -> tuple[dict, np.ndarray | None]:
     """Every image without the pixels its trial did not image, and those pixels.
 
     :func:`~giant_python.spine.coverage.unimaged_pixels`, from the mean
@@ -349,7 +366,16 @@ def _leave_out_unimaged(n, images: dict, opts: tuple, report, note):
     return out, un
 
 
-def _drop_small_windows(n, r, rs, valid, images, min_window, report, note) -> None:
+def _drop_small_windows(
+    n: int,
+    r: dict,
+    rs: RoiSet,
+    valid: np.ndarray,
+    images: dict,
+    min_window: float,
+    report: dict,
+    note: Callable[[str], None],
+) -> None:
     """NaN sizes for the sources whose window keeps less than ``min_window`` of their weight.
 
     Less than ``min_window`` of their footprint weight; records each source's
@@ -381,7 +407,16 @@ def _sized_images(norm: dict) -> list:
     ]
 
 
-def _window_motion(run, n, affine_base, rs, valid, used, shape, note):
+def _window_motion(
+    run: RunSummary,
+    n: int,
+    affine_base: int | None,
+    rs: RoiSet,
+    valid: np.ndarray,
+    used: np.ndarray,
+    shape: tuple[int, int],
+    note: Callable[[str], None],
+) -> np.ndarray:
     """Compute the sources' window motion beyond each trial's shift.
 
     :func:`~giant_python.spine.qc.window_motion`; NaN, with a note, when the
@@ -397,7 +432,15 @@ def _window_motion(run, n, affine_base, rs, valid, used, shape, note):
     return window_motion(tmap, rs, valid, used, shape)
 
 
-def _report_calls(n, image, rec, rs, opts, report, note) -> None:
+def _report_calls(
+    n: int,
+    image: str,
+    rec: dict,
+    rs: RoiSet,
+    opts: dict,
+    report: dict,
+    note: Callable[[str], None],
+) -> None:
     """Report a path's calls in its default image.
 
     The sources (one-based ids) whose change beyond the shared trend passes
@@ -423,7 +466,7 @@ def _report_calls(n, image, rec, rs, opts, report, note) -> None:
     )
 
 
-def table_trials(table_path, path: int) -> tuple[list, np.ndarray]:
+def table_trials(table_path: str | Path, path: int) -> tuple[list, np.ndarray]:
     """Each trial's stem and acquisition trial number for one path.
 
     Returns
@@ -454,13 +497,13 @@ def table_trials(table_path, path: int) -> tuple[list, np.ndarray]:
     return stems, np.asarray(acq, np.int64)
 
 
-def _base_name(name) -> str:
+def _base_name(name: object) -> str:
     """Return the last part of a path written on any system."""
     name = str(name) if name is not None else ""
     return PurePosixPath(name.replace("\\", "/")).name
 
 
-def _write_atomic(dest, write) -> None:
+def _write_atomic(dest: str | Path, write: Callable[[Path], None]) -> None:
     """Write ``dest`` through a temporary file of its own in the same folder.
 
     ``write(tmp)`` writes it, then it is moved into place.
@@ -491,7 +534,14 @@ def _write_atomic(dest, write) -> None:
         raise
 
 
-def _f0_cache_key(stems, baseline_dir, moco_dir, tmap, shape, settings):
+def _f0_cache_key(
+    stems: list[str | None],
+    baseline_dir: str | Path,
+    moco_dir: str | Path,
+    tmap: TrialMap,
+    shape: tuple[int, int],
+    settings: dict,
+) -> str:
     """Cache key of a path's network F0 stack.
 
     Its inputs' identities, the map, the frame and the settings.
@@ -519,15 +569,15 @@ def _f0_cache_key(stems, baseline_dir, moco_dir, tmap, shape, settings):
 
 
 def cached_f0_stack(
-    cache_dir,
+    cache_dir: str | Path,
     path: int,
-    stems,
-    baseline_dir,
-    moco_dir,
-    tmap,
-    shape,
+    stems: list[str | None],
+    baseline_dir: str | Path,
+    moco_dir: str | Path,
+    tmap: TrialMap,
+    shape: tuple[int, int],
     settings: dict,
-    progress=None,
+    progress: Callable[[int, int, str | None], None] | None = None,
 ) -> tuple[F0Stack, str, bool]:
     """Get a path's network F0 stack, from the cache when its key matches.
 
@@ -570,7 +620,7 @@ def cached_f0_stack(
         progress=progress,
     )
 
-    def write(tmp) -> None:
+    def write(tmp: Path) -> None:
         """Write the stack to ``tmp``."""
         with h5py.File(tmp, "w") as f:
             f.create_dataset(
@@ -591,21 +641,21 @@ def cached_f0_stack(
 
 
 def make_spine_summary(  # noqa: C901
-    run_dir,
-    table_path,
-    out_dir,
-    baseline_dir=None,
-    moco_dir=None,
-    paths=None,
+    run_dir: str | Path,
+    table_path: str | Path,
+    out_dir: str | Path,
+    baseline_dir: str | Path | None = None,
+    moco_dir: str | Path | None = None,
+    paths: Sequence[int] | None = None,
     trim_s: float = 1.0,
     align_hz: float | None = None,
     motion_thresh: float | None = None,
     discard_initial_s: float | None = None,
-    cache_dir=None,
+    cache_dir: str | Path | None = None,
     overwrite: bool = False,
     images_only: bool = False,
-    affine_base=None,
-    gain_work_dir=None,
+    affine_base: int | None = None,
+    gain_work_dir: str | Path | None = None,
     unimaged_frac: float = 0.5,
     unimaged_dilate: int = 1,
     unimaged_max_share: float = 0.25,
@@ -615,7 +665,7 @@ def make_spine_summary(  # noqa: C901
     max_brief: int = 3,
     seed: int = 1,
     workers: int | None = None,
-    progress=None,
+    progress: Callable[[str], None] | None = None,
     min_change: float = 0.1,
 ) -> dict:
     """Read out spine sizes from a run and write a ``spine_summary`` file.
@@ -766,7 +816,7 @@ def make_spine_summary(  # noqa: C901
         if baseline_dir is not None:
             shape = run.shape(n)
 
-            def prog(t, total, stem, n=n) -> None:
+            def prog(t: int, total: int, stem: str | None, n: int = n) -> None:
                 """Report a trial's start."""
                 say(f"Path{n}: network F0 image {t + 1}/{total} ({stem})")
 
@@ -814,7 +864,7 @@ def make_spine_summary(  # noqa: C901
     content: dict = {}
     notes: list = []
 
-    def note(msg) -> None:
+    def note(msg: str) -> None:
         """Add a note about the readout: shown, and stored with it."""
         notes.append(msg)
         say(msg)

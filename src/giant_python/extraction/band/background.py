@@ -6,6 +6,7 @@ from typing import Tuple
 
 import numpy as np
 import pandas as pd
+from numpy.typing import DTypeLike
 from scipy.interpolate import CubicSpline
 
 try:
@@ -14,7 +15,15 @@ except ImportError:
     bn = None
 
 
-def _collect_interp_columns(cols, s_c, s_r, sel_idxs_by_col_all, sel_rows, r0, r1):
+def _collect_interp_columns(
+    cols: np.ndarray,
+    s_c: np.ndarray,
+    s_r: np.ndarray,
+    sel_idxs_by_col_all: dict[int, np.ndarray],
+    sel_rows: np.ndarray,
+    r0: int,
+    r1: int,
+) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray], list[tuple[np.ndarray, int]]]:
     """Group a motion bin's reference pixels by column for interpolation.
 
     Columns with a single reference pixel become ``single_points`` (copied
@@ -45,16 +54,16 @@ def _collect_interp_columns(cols, s_c, s_r, sel_idxs_by_col_all, sel_rows, r0, r
 
 # Preserve scientific parity with the reference interpolation branches.
 def _interp_columns(  # noqa: C901
-    out,
-    rows_by_col,
-    idxs_by_col,
-    sel_idxs_by_col_all,
-    sel_rows,
-    data,
-    frames,
-    dtype,
-    method="linear",
-    spline_weight_cache=None,
+    out: np.ndarray,
+    rows_by_col: dict[int, np.ndarray],
+    idxs_by_col: dict[int, np.ndarray],
+    sel_idxs_by_col_all: dict[int, np.ndarray],
+    sel_rows: np.ndarray,
+    data: np.ndarray,
+    frames: np.ndarray,
+    dtype: DTypeLike,
+    method: str = "linear",
+    spline_weight_cache: dict[tuple, np.ndarray] | None = None,
 ) -> None:
     """Interpolate each multi-point column onto its selected pixels.
 
@@ -159,7 +168,7 @@ def build_interp_data(
     mot_inds_yx: np.ndarray,
     height: int = 800,
     width: int = 1280,
-    dtype=np.float32,
+    dtype: DTypeLike = np.float32,
     method: str = "cubic",
 ) -> Tuple[np.ndarray, Tuple[int, int], Tuple[int, int]]:
     """Interpolate reference-pixel traces onto the selected-pixel grid.

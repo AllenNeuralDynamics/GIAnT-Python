@@ -23,12 +23,16 @@ minus each source's own mean.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import numpy as np
 
 from .rois import RoiSet
 
 
-def common_valid(stacks, trials=None) -> np.ndarray:
+def common_valid(
+    stacks: Sequence[np.ndarray], trials: Sequence[int] | np.ndarray | None = None
+) -> np.ndarray:
     """Pixels with a value in every given trial of every stack.
 
     Parameters
@@ -57,7 +61,7 @@ def common_valid(stacks, trials=None) -> np.ndarray:
     return ok
 
 
-def project(images: np.ndarray, rois: RoiSet, valid: np.ndarray):
+def project(images: np.ndarray, rois: RoiSet, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Footprint-weighted readout of each ROI in each trial.
 
     Parameters
@@ -95,7 +99,9 @@ def project(images: np.ndarray, rois: RoiSet, valid: np.ndarray):
     return out, n_pix
 
 
-def mask_mean(images: np.ndarray, rois: RoiSet, valid=None):
+def mask_mean(
+    images: np.ndarray, rois: RoiSet, valid: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """Mean of each ROI's pixels with a value, per trial.
 
     Without ``valid`` this is GIAnT-MATLAB's ``user_rois/per_trial_F0``:

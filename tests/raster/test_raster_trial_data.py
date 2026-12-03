@@ -6,7 +6,9 @@ the frames against slow loops written from the definition, and the whole
 loader on small synthetic recordings of a static scene under known motion.
 """
 
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -19,6 +21,7 @@ from giant_python.extraction.raster.trial_data import (
     OnlineCompensation,
     RigidShift,
     TrialAlignment,
+    TrialData,
     TrialLoadParams,
     block_compensation,
     block_edges,
@@ -37,7 +40,7 @@ from giant_python.extraction.raster.trial_data import (
     upsample_discard,
     upsample_motion,
 )
-from giant_python.io.slap2_raster import read_raster_samples
+from giant_python.io.slap2_raster import RasterLayout, read_raster_samples
 from giant_python.registration import multiroi
 from giant_python.registration.compensation import MAPPING, line_offsets
 from giant_python.registration.frames import FrameFormer, PixelFormer
@@ -51,15 +54,22 @@ from tests.registration.synthetic import (
 DATA = Path(__file__).parent / "data" / "matlab_trial_data.mat"
 MARGIN = 3  # rows and columns of the registered frame around the raster
 
+Recording = tuple[RasterLayout, np.ndarray, np.ndarray]
+"""The ``recording`` fixture: layout, samples and true motion."""
+OnlineRecording = tuple[
+    RasterLayout, np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]
+]
+"""The ``online_recording`` fixture: layout, samples, true motion and online offsets."""
+
 
 @pytest.fixture(scope="module")
-def ref():
+def ref() -> dict[str, Any]:
     """Values computed by MATLAB."""
     return scipy.io.loadmat(DATA)
 
 
 @pytest.fixture(scope="module")
-def recording(tmp_path_factory):
+def recording(tmp_path_factory: pytest.TempPathFactory) -> Recording:
     """Layout, samples and true motion of a short recording."""
     path = tmp_path_factory.mktemp("rec") / "synthetic_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=500, seed=3)
@@ -69,7 +79,7 @@ def recording(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def online_recording(tmp_path_factory):
+def online_recording(tmp_path_factory: pytest.TempPathFactory) -> OnlineRecording:
     """Make a recording whose online offsets move the DMD pattern."""
     path = tmp_path_factory.mktemp("rec") / "online_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400, seed=5)
@@ -85,21 +95,21 @@ class Noiseless:
     Samples are 20 times their expected count instead of Poisson draws.
     """
 
-    def __init__(self, seed) -> None:
+    def __init__(self, seed: int) -> None:
         """Keep a real generator for the other draws."""
         self._rng = np.random.Generator(np.random.PCG64(seed))
 
-    def poisson(self, lam):
+    def poisson(self, lam: np.ndarray) -> np.ndarray:
         """Return the expected count, scaled to keep whole-number rounding small."""
         return np.round(20 * lam)
 
-    def random(self, n):
+    def random(self, n: int) -> np.ndarray:
         """Uniform draws (which samples are invalid)."""
         return self._rng.random(n)
 
 
 @pytest.fixture(scope="module")
-def quiet_online_recording(tmp_path_factory):
+def quiet_online_recording(tmp_path_factory: pytest.TempPathFactory) -> RasterLayout:
     """Make a noise-free recording whose online offsets move the DMD pattern.
 
     What varies in its motion-corrected samples is motion-correction error
@@ -119,7 +129,7 @@ def quiet_online_recording(tmp_path_factory):
 # ---------------------------------------------------------------- MATLAB
 
 
-def test_movmean_matches_smoothdata(ref) -> None:
+def test_movmean_matches_smoothdata(ref: dict[str, Any]) -> None:
     """Even, odd and fractional windows are placed as smoothdata's."""
     x = ref["mm_x"]
     for w, want in zip(ref["mm_w"].ravel(), ref["mm_y"]):
@@ -133,7 +143,7 @@ def test_movmean_matches_smoothdata(ref) -> None:
     assert np.isnan(movmean(np.full((1, 5), np.nan), 3)).all()
 
 
-def test_medfilt3_and_labeled_pixels(ref) -> None:
+def test_medfilt3_and_labeled_pixels(ref: dict[str, Any]) -> None:
     """medfilt2 is NaN wherever its window holds a NaN; zero padding."""
     got = medfilt3(ref["med_in"])
     np.testing.assert_array_equal(got, ref["med_out"])
@@ -141,7 +151,7 @@ def test_medfilt3_and_labeled_pixels(ref) -> None:
     assert not labeled_pixels(np.full((4, 4), np.nan)).any()
 
 
-def test_upsample_motion_matches_interp1_pchip(ref) -> None:
+def test_upsample_motion_matches_interp1_pchip(ref: dict[str, Any]) -> None:
     """Pchip with extrapolation, as interp1.
 
     Frames without motion left out; one frame's motion used throughout.
@@ -162,7 +172,7 @@ def test_upsample_motion_matches_interp1_pchip(ref) -> None:
         upsample_motion(x, np.full(x.size, np.nan), q)
 
 
-def test_upsample_discard_and_block_edges(ref) -> None:
+def test_upsample_discard_and_block_edges(ref: dict[str, Any]) -> None:
     """A frame is discarded if either registered frame around it is."""
     d = ref["disc_in"].ravel() > 0
     want = ref["disc_out"].ravel() > 0
@@ -181,7 +191,7 @@ def test_frame_lines_are_ceil_of_matlab_colon() -> None:
     np.testing.assert_array_equal(frame_lines(2.5, 20.0, 4.0)[:3], [3, 7, 11])
 
 
-def test_roi_svd_trace_matches_matlab(ref) -> None:
+def test_roi_svd_trace_matches_matlab(ref: dict[str, Any]) -> None:
     """Nansvd and the component choice of loadTrial."""
     d = ref["svd_d"]
     u, s, v, bg = nansvd(d, 3, 10, 0.33)
@@ -223,7 +233,9 @@ def test_nansvd_selects_until_the_choice_is_stable() -> None:
 
 @pytest.mark.parametrize("dtype, rtol", [(np.float64, 1e-12), (np.float32, 2e-6)])
 @pytest.mark.parametrize("rows", [2, 512])
-def test_finish_pixels_matches_matlab(ref, dtype, rtol, rows) -> None:
+def test_finish_pixels_matches_matlab(
+    ref: dict[str, Any], dtype: type[np.floating], rtol: float, rows: int
+) -> None:
     """Discards, outliers and gap filling as at the end of loadTrial.
 
     A pixel without samples, gaps longer than the window (15 passes over
@@ -279,7 +291,14 @@ def test_finish_pixels_rejects_what_it_cannot_fill() -> None:
 # ------------------------------------------------- frames, by definition
 
 
-def raw_reference(layout, samples, times, dt, channels, shift=None):
+def raw_reference(
+    layout: RasterLayout,
+    samples: np.ndarray,
+    times: np.ndarray,
+    dt: int,
+    channels: Sequence[int],
+    shift: Callable[[int], tuple[int, int]] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     """Num and Den images by the definition (slow loops).
 
     getImages' kernel without the lines exactly ``max(3 dt, P)`` from the
@@ -307,7 +326,16 @@ def raw_reference(layout, samples, times, dt, channels, shift=None):
     return num, den
 
 
-def frames_reference(num, den, trim_rows, trim_cols, r_d, c_d, m_r, m_c):
+def frames_reference(
+    num: np.ndarray,
+    den: np.ndarray,
+    trim_rows: np.ndarray,
+    trim_cols: np.ndarray,
+    r_d: np.ndarray,
+    c_d: np.ndarray,
+    m_r: np.ndarray,
+    m_c: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     """slap2FramesAt's interpolation by the definition.
 
     ``num`` and ``den`` are whole-DMD sums. Returns ``(channels, points,
@@ -347,7 +375,9 @@ def frames_reference(num, den, trim_rows, trim_cols, r_d, c_d, m_r, m_c):
     return y, fq
 
 
-def collect(parts):
+def collect(
+    parts: Iterable[tuple[slice, torch.Tensor, torch.Tensor]],
+) -> tuple[np.ndarray, np.ndarray]:
     """All parts of :func:`frames_at` as NumPy arrays."""
     ys, fqs = [], []
     for _, y, fq in parts:
@@ -356,7 +386,7 @@ def collect(parts):
     return np.concatenate(ys, 2), np.concatenate(fqs, 1)
 
 
-def raster_window(layout):
+def raster_window(layout: RasterLayout) -> tuple[np.ndarray, np.ndarray]:
     """One-based DMD rows and columns of the raster's bounding box."""
     rows = (layout.slot_pixel - 1) // layout.n_cols + 1
     cols = (layout.slot_pixel - 1) % layout.n_cols + 1
@@ -366,7 +396,7 @@ def raster_window(layout):
     )
 
 
-def test_exclusive_boundary_and_pixel_sums(recording) -> None:
+def test_exclusive_boundary_and_pixel_sums(recording: Recording) -> None:
     """The exclusive kernel leaves out the lines exactly max(3 dt, P) from a frame.
 
     PixelFormer's sums are FrameFormer's, pixel by pixel.
@@ -390,7 +420,7 @@ def test_exclusive_boundary_and_pixel_sums(recording) -> None:
     assert (samples == -32768).any()  # some sums leave samples out
 
 
-def test_pixel_sums_with_shifts_match_shifted_sums(online_recording) -> None:
+def test_pixel_sums_with_shifts_match_shifted_sums(online_recording: OnlineRecording) -> None:
     """Grouped by displacement, as FrameFormer.shifted_sums."""
     layout, samples, _, _ = online_recording
     offsets = line_offsets(layout, (1, layout.total_lines))
@@ -411,7 +441,9 @@ def test_pixel_sums_with_shifts_match_shifted_sums(online_recording) -> None:
         np.testing.assert_allclose(d1.numpy(), d0.numpy().transpose(0, 2, 1), rtol=1e-12)
 
 
-def view_points(layout, step=1):
+def view_points(
+    layout: RasterLayout, step: int = 1
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Whole-pixel points of a registered frame around the raster."""
     trim_rows, trim_cols = raster_window(layout)
     r, c = np.meshgrid(
@@ -427,7 +459,7 @@ def view_points(layout, step=1):
     )
 
 
-def test_frames_at_matches_definition(recording) -> None:
+def test_frames_at_matches_definition(recording: Recording) -> None:
     """Frames at whole-pixel and at fractional points.
 
     With motion that crosses whole pixels and takes points off the image.
@@ -453,7 +485,7 @@ def test_frames_at_matches_definition(recording) -> None:
     assert np.isnan(want[0]).any() and not np.isnan(want[0]).all()
 
 
-def test_frames_at_points_off_the_raster(recording) -> None:
+def test_frames_at_points_off_the_raster(recording: Recording) -> None:
     """Points whose neighbours are all outside the image need no sample.
 
     Every value is missing.
@@ -500,7 +532,7 @@ def test_frames_at_points_off_the_raster(recording) -> None:
         assert y.shape == (2, 0, times.size) and fq.shape == (0, times.size)
 
 
-def test_frames_at_compensated_matches_definition(online_recording) -> None:
+def test_frames_at_compensated_matches_definition(online_recording: OnlineRecording) -> None:
     """With compensation, each line's samples move by its online offset.
 
     The offset is relative to the block's reference; samples move also past
@@ -518,7 +550,7 @@ def test_frames_at_compensated_matches_definition(online_recording) -> None:
     pad = compensation_pad(comp_b, layout, times, dt)
     assert pad >= 1 and compensation_pad(None, layout, times, dt) == 0
 
-    def shift(line):
+    def shift(line: int) -> tuple[int, int]:
         """Return a line's displacement around the block's reference."""
         return (
             int(offsets.y_eff[line - 1] - comp_b.ref_offset[1]),
@@ -571,7 +603,7 @@ def test_frames_at_compensated_matches_definition(online_recording) -> None:
     np.testing.assert_allclose(got[0][inner], other[0][inner], rtol=1e-9)
 
 
-def test_compensation_helpers(online_recording) -> None:
+def test_compensation_helpers(online_recording: OnlineRecording) -> None:
     """The helpers of onlineCompensation.
 
     The motion to interpolate is the saved motion plus each registered
@@ -625,7 +657,12 @@ def test_compensation_helpers(online_recording) -> None:
 # ------------------------------------------------------- the whole loader
 
 
-def loader_inputs(layout, truth, shift=(0.0, 0.0), ds_step=20):
+def loader_inputs(
+    layout: RasterLayout,
+    truth: np.ndarray,
+    shift: tuple[float, float] = (0.0, 0.0),
+    ds_step: int = 20,
+) -> tuple[TrialAlignment, np.ndarray, np.ndarray, list[np.ndarray], np.ndarray, np.ndarray]:
     """Alignment, maps and masks for loading a synthetic recording.
 
     The registered frame is the raster's bounding box with MARGIN pixels
@@ -678,7 +715,9 @@ def loader_inputs(layout, truth, shift=(0.0, 0.0), ds_step=20):
     return alignment, sel, mean, [roi_a, roi_b, roi_c], discard, image
 
 
-def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
+def test_load_trial_follows_the_scene(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Motion-corrected samples of a static scene are steady and equal the scene.
 
     The scene is taken at each pixel's position; traces, discards and filled
@@ -778,7 +817,9 @@ def test_load_trial_follows_the_scene(recording, monkeypatch) -> None:
     np.testing.assert_allclose(td.roi_fsvd, one.roi_fsvd, rtol=1e-7, equal_nan=True)
 
 
-def test_load_trial_with_a_general_warp(recording, monkeypatch) -> None:
+def test_load_trial_with_a_general_warp(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A callable warp is evaluated at every pixel.
 
     The same shift given as a function gives the same data, and an affine
@@ -794,7 +835,7 @@ def test_load_trial_with_a_general_warp(recording, monkeypatch) -> None:
     shift = (0.3, -0.4)
     rigid = load_trial(*args, RigidShift(*shift), *rest, dtype=np.float64)
 
-    def as_function(r, c):
+    def as_function(r: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Apply the shift as a general coordinate map."""
         return r + shift[0], c + shift[1]
 
@@ -807,7 +848,7 @@ def test_load_trial_with_a_general_warp(recording, monkeypatch) -> None:
     a = np.array([[1.02, 0.015], [-0.01, 0.98]])
     x0 = np.array([12.0, 17.0])
 
-    def affine(r, c):
+    def affine(r: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Apply a stretch and shear about the field's centre, plus a shift."""
         p = a @ (np.stack([r, c]) - x0[:, None]) + x0[:, None]
         return p[0] + 0.25, p[1] - 0.15
@@ -826,7 +867,9 @@ def test_load_trial_with_a_general_warp(recording, monkeypatch) -> None:
     assert err < 0.5 * np.abs(got[used] - ignored[used]).mean()
 
 
-def test_load_trial_reads_selected_pixels_beyond_the_frame(recording, monkeypatch) -> None:
+def test_load_trial_reads_selected_pixels_beyond_the_frame(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The consensus frame may be larger than a trial's registered frame.
 
     A selected pixel beyond the frame is read where the warp puts it: with a
@@ -848,7 +891,7 @@ def test_load_trial_reads_selected_pixels_beyond_the_frame(recording, monkeypatc
     assert (td.finv[k, keep] < 100 * np.median(td.finv[k])).all()
     np.testing.assert_allclose(td.y[0, k, keep].mean() * 25.0, image[beyond], rtol=0.1)
 
-    def as_function(r, c):
+    def as_function(r: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Apply the shift as a general coordinate map."""
         return r + shift[0], c + shift[1]
 
@@ -857,7 +900,9 @@ def test_load_trial_reads_selected_pixels_beyond_the_frame(recording, monkeypatc
     np.testing.assert_allclose(general.finv, td.finv, rtol=1e-8)
 
 
-def test_recording_layout_is_read_once_per_file(recording, monkeypatch, tmp_path) -> None:
+def test_recording_layout_is_read_once_per_file(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Trials of one recording file read its layout once, also when loaded at the same time.
 
     The trials are a continuous recording's line ranges. A changed file,
@@ -872,7 +917,7 @@ def test_recording_layout_is_read_once_per_file(recording, monkeypatch, tmp_path
     calls = []
     lock = threading.Lock()
 
-    def counted(path):
+    def counted(path: str | Path) -> RasterLayout:
         """Return the fake layout, counting reads."""
         with lock:
             calls.append(str(path))
@@ -883,7 +928,7 @@ def test_recording_layout_is_read_once_per_file(recording, monkeypatch, tmp_path
     rest = (discard, mean, rois, TrialLoadParams(baseline_window_s=0.2))
     path = layout.files[0]
 
-    def load(first, last):
+    def load(first: float, last: float) -> TrialData:
         """One line range of the recording."""
         return load_trial(path, first, last, alignment, sel, RigidShift(),
                           *rest, dtype=np.float64)  # fmt: skip
@@ -932,7 +977,9 @@ def test_recording_layout_is_read_once_per_file(recording, monkeypatch, tmp_path
         np.testing.assert_array_equal(got.finv, ref.finv)
 
 
-def test_recording_layout_follows_segments_and_metadata(recording, monkeypatch, tmp_path) -> None:
+def test_recording_layout_follows_segments_and_metadata(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """A CYCLE-split recording's layout is read again when its segments change.
 
     That is, when a segment is added or removed or its metadata changes. The
@@ -999,7 +1046,9 @@ def test_recording_layout_follows_segments_and_metadata(recording, monkeypatch, 
     assert len(calls) == 8  # not the cached layout of folder/first
 
 
-def test_load_trial_without_selected_pixels(recording, monkeypatch) -> None:
+def test_load_trial_without_selected_pixels(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """No selected pixel, no ROI and no labeled pixel: empty data, and the traces are missing.
 
     A selection that is never sampled is an error.
@@ -1020,7 +1069,9 @@ def test_load_trial_without_selected_pixels(recording, monkeypatch) -> None:
         load_trial(*args, margin, RigidShift(), discard, mean)
 
 
-def test_load_trial_rejects_bad_inputs(recording, monkeypatch) -> None:
+def test_load_trial_rejects_bad_inputs(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The activity channel and the mean image must fit the recording."""
     layout, _, truth = recording
     monkeypatch.setattr(trial_data, "raster_layout", lambda path: layout)
@@ -1036,7 +1087,9 @@ def test_load_trial_rejects_bad_inputs(recording, monkeypatch) -> None:
     assert TrialLoadParams(activity_channel=np.int64(2)).ordered_channels(2) == [1, 0]
 
 
-def test_load_trial_second_activity_channel(recording, monkeypatch) -> None:
+def test_load_trial_second_activity_channel(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """With activityChannel 2, channel 0 of the data is the file's second channel.
 
     The global trace stays in the file's order.
@@ -1069,7 +1122,7 @@ def test_load_trial_second_activity_channel(recording, monkeypatch) -> None:
 
 
 def test_load_trial_after_compensated_registration(
-    quiet_online_recording, tmp_path, monkeypatch
+    quiet_online_recording: RasterLayout, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Registered with compensateOnline, the loader undoes the online correction too.
 
@@ -1110,7 +1163,7 @@ def test_load_trial_after_compensated_registration(
     np.testing.assert_allclose(td.finv, other.finv, rtol=1e-5)
 
 
-def test_read_alignment_orientation(tmp_path) -> None:
+def test_read_alignment_orientation(tmp_path: Path) -> None:
     """ViewR and viewC are read in MATLAB's orientation.
 
     This holds for files written column-major (MATLAB, GIAnT-Python) or
@@ -1141,7 +1194,7 @@ def test_read_alignment_orientation(tmp_path) -> None:
         assert a.align_hz == 80.0 and a.motion_c.shape == (5,)
 
 
-def test_cuda_matches_cpu(recording) -> None:
+def test_cuda_matches_cpu(recording: Recording) -> None:
     """Frames agree on CUDA and CPU (skipped without a GPU)."""
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")

@@ -3,9 +3,13 @@
 The baseline is mapped onto the extraction's pixels, frames and units.
 """
 
+from collections.abc import Callable
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 from giant_python.extraction.raster.baseline_map import (
     MappedBaseline,
@@ -19,7 +23,9 @@ from giant_python.extraction.raster.solver_baseline import initial_baseline
 from giant_python.extraction.raster.solver_setup import SolverParams
 
 
-def _plane(n_t, n_r, n_c, a=100.0, br=10.0, bc=5.0):
+def _plane(
+    n_t: int, n_r: int, n_c: int, a: float = 100.0, br: float = 10.0, bc: float = 5.0
+) -> np.ndarray:
     """Build a stack that is linear in row and column, the same in every frame."""
     r, c = np.meshgrid(np.arange(n_r), np.arange(n_c), indexing="ij")
     return np.broadcast_to(a + br * r + bc * c, (n_t, n_r, n_c)).copy()
@@ -32,7 +38,7 @@ def test_baseline_file_names() -> None:
     assert baseline_file("d", name).name == "E1T2DMD1_BASELINE-80Hz.h5"
 
 
-def test_read_network_baseline_orientation(tmp_path) -> None:
+def test_read_network_baseline_orientation(tmp_path: Path) -> None:
     """slap2-f0 writes (frame, MATLAB col, MATLAB row).
 
     Reading gives (frame, row, col).
@@ -48,7 +54,7 @@ def test_read_network_baseline_orientation(tmp_path) -> None:
     assert attrs["checkpoint"] == "x.pt"
 
 
-def test_read_network_baseline_rejects_other_shapes(tmp_path) -> None:
+def test_read_network_baseline_rejects_other_shapes(tmp_path: Path) -> None:
     """A /baseline that is not three-dimensional is refused."""
     path = tmp_path / "b.h5"
     with h5py.File(path, "w") as f:
@@ -133,7 +139,18 @@ def test_interp_frames_linear_in_lines() -> None:
         interp_frames(vals[:, :3], src, dst)
 
 
-def _registration(n_r=12, n_c=14, lines_80=100, lines_200=40, n_lines=8000):
+def _registration(
+    n_r: int = 12,
+    n_c: int = 14,
+    lines_80: int = 100,
+    lines_200: int = 40,
+    n_lines: int = 8000,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    Callable[[ArrayLike, ArrayLike, ArrayLike], np.ndarray],
+]:
     """Build a synthetic network baseline: a plane times a slow time course.
 
     Returns the stack (counts), the registered frames' lines, the
@@ -143,7 +160,7 @@ def _registration(n_r=12, n_c=14, lines_80=100, lines_200=40, n_lines=8000):
     ds = np.arange(1, n_lines, lines_80, dtype=np.float64)
     fl = np.arange(1, n_lines, lines_200, dtype=np.float64)
 
-    def truth(r, c, line):
+    def truth(r: ArrayLike, c: ArrayLike, line: ArrayLike) -> np.ndarray:
         """Return the baseline in counts."""
         return (200 + 8 * r + 3 * c) * (1 + 0.1 * np.sin(line / 2000.0))
 

@@ -34,6 +34,7 @@ error per unit of baseline error, for each type.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -97,13 +98,18 @@ class RefitTruth:
     b_fit: np.ndarray | None = None
 
 
+# `truth_baseline(b, sub, rng) -> b'` and `given_baseline(truth, sub, rng) -> b`.
+TruthBaseline = Callable[[np.ndarray, Subproblem, np.random.Generator], np.ndarray]
+GivenBaseline = Callable[[RefitTruth, Subproblem, np.random.Generator], np.ndarray]
+
+
 def draw_refit_data(
     sub: Subproblem,
     truth: SubproblemResult,
     params: SolverParams,
     rng: np.random.Generator,
     truth_scale: float = 1.0,
-    truth_baseline=None,
+    truth_baseline: TruthBaseline | None = None,
     baseline_rng: np.random.Generator | None = None,
 ) -> RefitTruth:
     """Redraw a subproblem's data from a fit of it (steps 1 and 2).
@@ -214,7 +220,7 @@ def score_refit(
     return sources, events
 
 
-def by_size(events: list[dict], edges=SIZE_EDGES) -> list[dict]:
+def by_size(events: list[dict], edges: Sequence[float] = SIZE_EDGES) -> list[dict]:
     """Recovery by true event size.
 
     One row per size bin with events: ``n``, ``share_found``,
@@ -247,11 +253,11 @@ def by_size(events: list[dict], edges=SIZE_EDGES) -> list[dict]:
 def summarize(sources: list[dict], events: list[dict]) -> dict:
     """Medians and quartiles over sources, and the pooled recovery."""
 
-    def col(name):
+    def col(name: str) -> np.ndarray:
         """Return a column of the sources' rows."""
         return np.array([s[name] for s in sources], dtype=np.float64)
 
-    def q(name, pct):
+    def q(name: str, pct: float) -> float:
         """Compute a percentile of a column, NaN left out."""
         v = col(name)
         v = v[np.isfinite(v)]
@@ -309,8 +315,8 @@ def refit_test(
     seed: int = 0,
     keep_truths: bool = False,
     fits: list[SubproblemResult] | None = None,
-    truth_baseline=None,
-    given_baseline=None,
+    truth_baseline: TruthBaseline | None = None,
+    given_baseline: GivenBaseline | None = None,
 ) -> RefitResult:
     """Run the refit test on subproblems.
 
@@ -395,7 +401,7 @@ def refit_test(
     )
 
 
-def fit_baseline_given(truth: RefitTruth, sub: Subproblem, rng) -> np.ndarray:
+def fit_baseline_given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
     """``given_baseline``: the fit's baseline, before ``truth_baseline`` changed it.
 
     It is the true baseline when nothing changed it.
@@ -403,24 +409,24 @@ def fit_baseline_given(truth: RefitTruth, sub: Subproblem, rng) -> np.ndarray:
     return truth.b if truth.b_fit is None else truth.b_fit
 
 
-def scale_error(scale: float):
+def scale_error(scale: float) -> GivenBaseline:
     """``given_baseline``: the true baseline times ``1 + scale``."""
 
-    def given(truth, sub, rng):
+    def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
         """Return the scaled true baseline."""
         return truth.b * (1 + scale)
 
     return given
 
 
-def drift_error(drift: float):
+def drift_error(drift: float) -> GivenBaseline:
     """``given_baseline``: the true baseline times a linear drift.
 
     The drift goes from ``1 - drift / 2`` at the first frame to ``1 + drift / 2``
     at the last.
     """
 
-    def given(truth, sub, rng):
+    def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
         """Return the drifting true baseline."""
         n = truth.b.shape[1]
         ramp = np.linspace(-0.5, 0.5, n) if n > 1 else np.zeros(1)
@@ -429,14 +435,14 @@ def drift_error(drift: float):
     return given
 
 
-def edge_error(error: float, frames: int):
+def edge_error(error: float, frames: int) -> GivenBaseline:
     """``given_baseline``: the true baseline times ``1 + error`` at the trial's edges.
 
     The edges are the first and last ``frames`` frames (a trial-edge error;
     frames in both windows of a short trial are scaled once).
     """
 
-    def given(truth, sub, rng):
+    def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
         """Return the true baseline with its ends scaled."""
         b = truth.b.copy()
         n = b.shape[1]
@@ -449,7 +455,7 @@ def edge_error(error: float, frames: int):
     return given
 
 
-def blur_error(sigma: float):
+def blur_error(sigma: float) -> GivenBaseline:
     """``given_baseline``: the true baseline blurred in space.
 
     A Gaussian of ``sigma`` pixels over the subproblem's crop, divided by
@@ -457,7 +463,7 @@ def blur_error(sigma: float):
     of the selection averages over selected pixels only.
     """
 
-    def given(truth, sub, rng):
+    def given(truth: RefitTruth, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
         """Return the blurred true baseline."""
         rows, cols = sel_coords(sub.sel)
         mask = np.zeros(sub.sel.shape)
@@ -472,7 +478,7 @@ def blur_error(sigma: float):
     return given
 
 
-def shared_component(rms: float, smooth_frames: int = 5):
+def shared_component(rms: float, smooth_frames: int = 5) -> TruthBaseline:
     """``truth_baseline``: a fast change shared by all pixels.
 
     The true baseline times ``1 + rms * n(t)``, ``n`` white noise smoothed
@@ -481,7 +487,7 @@ def shared_component(rms: float, smooth_frames: int = 5):
     frames resolve).
     """
 
-    def changed(b, sub, rng):
+    def changed(b: np.ndarray, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
         """Return the baseline with the shared component."""
         n = b.shape[1]
         noise = rng.standard_normal(n + smooth_frames - 1)

@@ -19,13 +19,16 @@ from giant_python.export.f0_layout import (
     slot_statistics,
 )
 from giant_python.io.hdf5 import save_struct_h5
-from giant_python.io.slap2_raster import INVALID_SAMPLE, read_raster_samples
+from giant_python.io.slap2_raster import INVALID_SAMPLE, RasterLayout, read_raster_samples
 from giant_python.registration import multiroi
 from giant_python.registration.stats.gain import next_slots
 
 from ..registration.synthetic import make_layout, online_offsets, write_recording
 
 MOVIE = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
+
+Registered = tuple[RasterLayout, Path, Path]
+"""The layout of a registered synthetic trial, its trial table and its folder."""
 
 
 def _table(tmp_path: Path, dat: Path, last: float = 3000.0) -> Path:
@@ -49,7 +52,7 @@ def _table(tmp_path: Path, dat: Path, last: float = 3000.0) -> Path:
 
 
 @pytest.fixture(scope="module")
-def registered(tmp_path_factory):
+def registered(tmp_path_factory: pytest.TempPathFactory) -> Registered:
     """Register a synthetic trial (moving scene, some invalid samples).
 
     Gives the layout, its trial table and its output folder.
@@ -72,7 +75,7 @@ def registered(tmp_path_factory):
 
 
 @pytest.fixture
-def patched(registered, monkeypatch):
+def patched(registered: Registered, monkeypatch: pytest.MonkeyPatch) -> Registered:
     """Serve the recording's layout to the exporter."""
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: registered[0])
     return registered
@@ -86,7 +89,7 @@ def _movie(path: Path, n_channels: int) -> np.ndarray:
     return np.swapaxes(pages, -1, -2).transpose(1, 0, 2, 3)
 
 
-def test_file_reproduces_the_registered_movie(patched, tmp_path) -> None:
+def test_file_reproduces_the_registered_movie(patched: Registered, tmp_path: Path) -> None:
     """Frames formed from the file and its slots' raw samples are registration's.
 
     Missing pixels included.
@@ -114,7 +117,7 @@ def test_file_reproduces_the_registered_movie(patched, tmp_path) -> None:
     np.testing.assert_allclose(got, want, rtol=2e-5, atol=1e-4, equal_nan=True)
 
 
-def test_slots_and_their_statistics(patched, tmp_path) -> None:
+def test_slots_and_their_statistics(patched: Registered, tmp_path: Path) -> None:
     """The file's slots are the window's, with their means and zeros."""
     layout, table, _ = patched
     export_layouts(table, tmp_path)
@@ -149,7 +152,7 @@ def test_slots_and_their_statistics(patched, tmp_path) -> None:
     assert 0.97 < lay["slots/valid_share"].mean() < 0.99
 
 
-def test_existing_files_are_kept_and_selection(patched, tmp_path) -> None:
+def test_existing_files_are_kept_and_selection(patched: Registered, tmp_path: Path) -> None:
     """A second run keeps the file; ``--overwrite`` and the selection."""
     from giant_python.cli import main
 
@@ -169,7 +172,7 @@ def test_existing_files_are_kept_and_selection(patched, tmp_path) -> None:
     assert layout_path("a/movie.h5") == Path("a/movie_F0LAYOUT.h5")
 
 
-def test_missing_alignment_and_old_versions(patched, tmp_path) -> None:
+def test_missing_alignment_and_old_versions(patched: Registered, tmp_path: Path) -> None:
     """A trial without its alignment file fails.
 
     Other versions are refused.
@@ -188,7 +191,9 @@ def test_missing_alignment_and_old_versions(patched, tmp_path) -> None:
         read_layout(out)
 
 
-def test_compensated_registration_is_reproduced(tmp_path, monkeypatch) -> None:
+def test_compensated_registration_is_reproduced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A registration that undid the online correction is reproduced.
 
     The file holds the lines' offsets and the frames' own, and frames formed
@@ -252,7 +257,7 @@ def test_compensated_registration_is_reproduced(tmp_path, monkeypatch) -> None:
     assert np.abs(off - want)[both].max() > 1.0
 
 
-def test_version_3_files_are_read(patched, tmp_path) -> None:
+def test_version_3_files_are_read(patched: Registered, tmp_path: Path) -> None:
     """A file of version 3 is read with its slots' positions.
 
     Version 3 has no slot positions (registrations without online
@@ -285,7 +290,14 @@ def test_version_3_files_are_read(patched, tmp_path) -> None:
     )
 
 
-def _shared_pulses(rate, nxt, rng, p_split=0.35, k=5.0, theta=22.0):
+def _shared_pulses(
+    rate: np.ndarray,
+    nxt: np.ndarray,
+    rng: np.random.Generator,
+    p_split: float = 0.35,
+    k: float = 5.0,
+    theta: float = 22.0,
+) -> np.ndarray:
     """Compound-Poisson samples ``(slots, cycles)`` with pulses shared with the next slot.
 
     The pulses (gamma heights) are split with the next slot on the line with
@@ -403,7 +415,7 @@ def test_run_starts_are_not_measured() -> None:
     assert (first < 25).mean() > 5 * max(low, 0.01)
 
 
-def test_layout_file_marks_line_ends(patched, tmp_path) -> None:
+def test_layout_file_marks_line_ends(patched: Registered, tmp_path: Path) -> None:
     """``slots/next`` links consecutive samples of neighbouring pixels.
 
     ``slots/line_end`` marks the slots that nothing follows which could share
@@ -511,7 +523,12 @@ def test_pulse_statistics_without_dim_pairs() -> None:
     assert none["pairs"][0] == 0 and none["height_single"].sum() == 0
 
 
-def _bursts(rate, nxt, rng, lengths=(0.5, 0.35, 0.12, 0.03)):
+def _bursts(
+    rate: np.ndarray,
+    nxt: np.ndarray,
+    rng: np.random.Generator,
+    lengths: tuple[float, ...] = (0.5, 0.35, 0.12, 0.03),
+) -> np.ndarray:
     """Draw samples ``(slots, cycles)`` of events that occupy 1-4 consecutive slots.
 
     The lengths have the given probabilities, every part 40 + 10 x its place
@@ -548,7 +565,7 @@ def test_burst_cells() -> None:
     assert burst_cells(np.zeros((0, 2))).shape == (0,)
 
 
-def test_burst_library_and_counts_by_stratum(patched, tmp_path) -> None:
+def test_burst_library_and_counts_by_stratum(patched: Registered, tmp_path: Path) -> None:
     """The library's counts are the events' length distribution.
 
     Its examples are whole events, part by part; the counts by stratum tell
@@ -627,7 +644,9 @@ def test_burst_library_and_counts_by_stratum(patched, tmp_path) -> None:
     assert lay["attrs"]["burst_level"] == 2.0
 
 
-def _level_case(rng, visits, n_cycles=3000):
+def _level_case(
+    rng: np.random.Generator, visits: int, n_cycles: int = 3000
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Simulate a raster whose pixels are sampled ``visits`` times per cycle.
 
     It has lines of two brightnesses that change together from cycle to cycle;
@@ -659,7 +678,7 @@ def _level_case(rng, visits, n_cycles=3000):
 
 
 @pytest.mark.parametrize("visits", [2, 1])
-def test_level_statistics_measure_the_events(visits) -> None:
+def test_level_statistics_measure_the_events(visits: int) -> None:
     """The moments by level are those of the events, per unit of mean.
 
     At every brightness, also where the brightness changes between cycles (two

@@ -14,6 +14,7 @@ can hold tens of gigabytes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,7 +32,9 @@ def _row_major(f: h5py.File) -> bool:
     return bool(np.asarray(f["row_major"][()]).reshape(-1)[0])
 
 
-def read_array(ds: h5py.Dataset, row_major: bool, index=()) -> np.ndarray:
+def read_array(
+    ds: h5py.Dataset, row_major: bool, index: tuple[slice | int, ...] = ()
+) -> np.ndarray:
     """Read a dataset in MATLAB's dimension order.
 
     Parameters
@@ -58,7 +61,9 @@ def read_array(ds: h5py.Dataset, row_major: bool, index=()) -> np.ndarray:
     return np.asarray(np.transpose(data))
 
 
-def _per_trial(read, edges, n_sources: int, mean: bool) -> np.ndarray:
+def _per_trial(
+    read: Callable[[int, int], np.ndarray], edges: np.ndarray, n_sources: int, mean: bool
+) -> np.ndarray:
     """Per-trial mean (``mean``) or number of positive frames of a trace.
 
     The trace is ``(sources, frames)``, each trial's frames read with
@@ -165,7 +170,7 @@ class RunSummary:
         Folder with the summaries.
     """
 
-    def __init__(self, run_dir) -> None:
+    def __init__(self, run_dir: str | Path) -> None:
         """Open a run folder; raise ValueError without an experiment summary."""
         self.run_dir = Path(run_dir)
         self.experiment_path = self.run_dir / EXPERIMENT_SUMMARY
@@ -200,12 +205,14 @@ class RunSummary:
         with self._exp() as f:
             return f"Path{path}/{name}" in f
 
-    def array(self, path: int, name: str, index=()) -> np.ndarray:
+    def array(self, path: int, name: str, index: tuple[slice | int, ...] = ()) -> np.ndarray:
         """``Path<path>/<name>`` of the experiment summary, in MATLAB's dimension order."""
         with self._exp() as f:
             return read_array(f[f"Path{path}/{name}"], self._row_major, index)
 
-    def per_trial_array(self, path: int, name: str, index=()) -> np.ndarray:
+    def per_trial_array(
+        self, path: int, name: str, index: tuple[slice | int, ...] = ()
+    ) -> np.ndarray:
         """``Path<path>/<name>`` of the per-trial summary, in MATLAB's dimension order."""
         with self._per_trial() as f:
             row_major = _row_major(f)
@@ -239,7 +246,7 @@ class RunSummary:
         """Return the path's activity image, ``(rows, cols)``."""
         return self.array(path, "visualizations/act_im")[0]
 
-    def per_trial_images(self, path: int, name: str, channel=None):
+    def per_trial_images(self, path: int, name: str, channel: int | None = None) -> np.ndarray:
         """Read a per-trial image stack, ``(trials, rows, cols)``.
 
         Parameters
@@ -314,7 +321,7 @@ class RunSummary:
                 affine[:, :, 2] += affine[:, :, 0] + affine[:, :, 1] - 1
         return TrialMap(affine, None)
 
-    def param(self, name: str, default=None):
+    def param(self, name: str, default: float | str | None = None) -> float | str | None:
         """Return a scalar setting of the run, or ``default`` if it is not recorded.
 
         The setting is the summary's ``params/<name>``.

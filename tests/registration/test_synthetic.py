@@ -4,6 +4,7 @@ import dataclasses
 import hashlib
 import json
 import os
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NoReturn
 
@@ -11,19 +12,23 @@ import h5py
 import numpy as np
 import pytest
 import torch
+from numpy.typing import ArrayLike
 
 from giant_python.io.hdf5 import load_struct_h5, save_struct_h5
 from giant_python.io.slap2 import is_cycle_split
-from giant_python.io.slap2_raster import read_line_offsets, read_raster_samples
+from giant_python.io.slap2_raster import RasterLayout, read_line_offsets, read_raster_samples
 from giant_python.io.trial_table import read_trial_table
 from giant_python.registration import multiroi
 from giant_python.registration.frames import FrameFormer
 
 from .synthetic import HEADER_WORDS, make_layout, write_recording
 
+Recording = tuple[RasterLayout, np.ndarray]
+"""A synthetic recording's layout and its true motion."""
+
 
 @pytest.fixture(scope="module")
-def recording(tmp_path_factory):
+def recording(tmp_path_factory: pytest.TempPathFactory) -> Recording:
     """Layout, data file and true motion of a 6-second recording."""
     path = tmp_path_factory.mktemp("rec") / "synthetic_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400)
@@ -31,7 +36,9 @@ def recording(tmp_path_factory):
     return layout, truth
 
 
-def frames_reference(layout, samples, times, dt):
+def frames_reference(
+    layout: RasterLayout, samples: np.ndarray, times: np.ndarray, dt: float
+) -> tuple[np.ndarray, np.ndarray]:
     """Per-pixel weighted means by the definition (slow loops)."""
     p, total = layout.lines_per_cycle, layout.total_lines
     pix = np.unique(layout.slot_pixel)
@@ -53,7 +60,7 @@ def frames_reference(layout, samples, times, dt):
     return num, den
 
 
-def test_reader_and_line_headers(recording) -> None:
+def test_reader_and_line_headers(recording: Recording) -> None:
     """Samples land at their slots; header offsets decode."""
     layout, _ = recording
     s = read_raster_samples(layout, (10, 20), chunk_cycles=3)
@@ -68,7 +75,7 @@ def test_reader_and_line_headers(recording) -> None:
     np.testing.assert_allclose(z, 0.25 * cyc)
 
 
-def test_frame_former_matches_definition(recording) -> None:
+def test_frame_former_matches_definition(recording: Recording) -> None:
     """Exp-kernel sums equal the definition, invalid samples masked."""
     layout, _ = recording
     samples = read_raster_samples(layout, (0, layout.num_cycles))
@@ -84,7 +91,9 @@ def test_frame_former_matches_definition(recording) -> None:
         part.sums([20], 20)
 
 
-def test_register_trial_recovers_motion(recording, tmp_path, monkeypatch) -> None:
+def test_register_trial_recovers_motion(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Recovered motion follows the known motion (up to a constant)."""
     layout, truth = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -116,14 +125,14 @@ def test_register_trial_recovers_motion(recording, tmp_path, monkeypatch) -> Non
     assert not (tmp_path / "a.h5.partial").exists()
 
 
-def digests(*paths):
+def digests(*paths: str | Path) -> list[str]:
     """SHA-256 of each file."""
     return [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths]
 
 
 @pytest.mark.parametrize("save_tif", [True, False])
 def test_failed_rerun_keeps_the_previous_outputs(
-    recording, tmp_path, monkeypatch, save_tif
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_tif: bool
 ) -> None:
     """A run that fails while writing leaves an existing pair as it was."""
     layout, _ = recording
@@ -137,13 +146,19 @@ def test_failed_rerun_keeps_the_previous_outputs(
     before = digests(movie, adata, stats)
     add = multiroi.OutputSink.add
 
-    def fail_midway(self, k, regs, var_factor, *rest):
+    def fail_midway(
+        self: multiroi.OutputSink,
+        k: int,
+        regs: list[torch.Tensor],
+        var_factor: torch.Tensor,
+        *rest: object,
+    ) -> torch.Tensor:
         """Write 50 frames, then fail."""
         if k == 50:
             raise OSError("disk full")
         return add(self, k, regs, var_factor, *rest)
 
-    def fail_at_the_end(*args, **kwargs) -> NoReturn:
+    def fail_at_the_end(*args: object, **kwargs: object) -> NoReturn:
         """Fail after the movie is complete."""
         raise OSError("disk full")
 
@@ -159,7 +174,9 @@ def test_failed_rerun_keeps_the_previous_outputs(
         assert sorted(tmp_path.iterdir()) == sorted([movie, adata, stats])
 
 
-def test_interrupted_publish_leaves_no_alignment_file(recording, tmp_path, monkeypatch) -> None:
+def test_interrupted_publish_leaves_no_alignment_file(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A pair that cannot be moved into place leaves no alignment file.
 
     The movie may then be new, but without an alignment file the trial is
@@ -173,7 +190,7 @@ def test_interrupted_publish_leaves_no_alignment_file(recording, tmp_path, monke
     multiroi.register_trial(*args)
     replace = os.replace
 
-    def refuse_alignment_file(src, dst) -> None:
+    def refuse_alignment_file(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
         """Fail to move the alignment file into place."""
         if Path(dst) == adata:
             raise PermissionError("in use")
@@ -187,7 +204,11 @@ def test_interrupted_publish_leaves_no_alignment_file(recording, tmp_path, monke
     assert sorted(tmp_path.iterdir()) == sorted([movie, stats])
 
 
-def blank_frames(monkeypatch, blank, half=None) -> None:
+def blank_frames(
+    monkeypatch: pytest.MonkeyPatch,
+    blank: Callable[[np.ndarray], np.ndarray],
+    half: Callable[[np.ndarray], np.ndarray] | None = None,
+) -> None:
     """Frames formed at times where ``blank(times)`` holds have no samples.
 
     Where ``half(times)`` holds, the lower half of the raster has none.
@@ -196,7 +217,9 @@ def blank_frames(monkeypatch, blank, half=None) -> None:
 
     frames = FrameFormer.frames
 
-    def blanked(self, times, dt, channels=None):
+    def blanked(
+        self: FrameFormer, times: ArrayLike, dt: int, channels: Sequence[int] | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Form the frames, with the selected ones emptied."""
         vals, fresh = frames(self, times, dt, channels)
         t = np.asarray(times).ravel()
@@ -213,7 +236,9 @@ def blank_frames(monkeypatch, blank, half=None) -> None:
 
 
 @pytest.mark.parametrize("schedule", ["sequential", "grow"])
-def test_frame_without_samples_is_missing(recording, tmp_path, monkeypatch, schedule) -> None:
+def test_frame_without_samples_is_missing(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, schedule: str
+) -> None:
     """A frame without valid samples in mid-trial gets NaN motion and an all-NaN movie frame.
 
     The other frames are registered exactly as in a run without that frame,
@@ -275,7 +300,7 @@ def test_frame_without_samples_is_missing(recording, tmp_path, monkeypatch, sche
 
 @pytest.mark.parametrize("schedule", ["sequential", "grow"])
 def test_trial_without_samples_at_its_start_or_at_all(
-    recording, tmp_path, monkeypatch, schedule
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, schedule: str
 ) -> None:
     """A recording that starts late is registered from its first frames with samples.
 
@@ -312,7 +337,9 @@ def test_trial_without_samples_at_its_start_or_at_all(
         assert np.isnan(f["data"][()]).all()
 
 
-def test_register_trial_keeps_fractional_lines(recording, tmp_path, monkeypatch) -> None:
+def test_register_trial_keeps_fractional_lines(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fractional trial edges set the frame times, as in MATLAB.
 
     Trial tables of continuous recordings cut trials at ``linspace`` edges;
@@ -336,7 +363,9 @@ def test_register_trial_keeps_fractional_lines(recording, tmp_path, monkeypatch)
     assert res.ds_frames[0] == 1001
 
 
-def test_register_multiroi_updates_trial_table(recording, tmp_path, monkeypatch) -> None:
+def test_register_multiroi_updates_trial_table(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The pipeline writes MATLAB-named outputs and motion_correction."""
     from giant_python.pipeline.register import register_multiroi
 
@@ -378,7 +407,7 @@ def test_register_multiroi_updates_trial_table(recording, tmp_path, monkeypatch)
     assert mc["registration_failed"].dtype == np.int8
 
 
-def one_trial_table(layout, tmp_path):
+def one_trial_table(layout: RasterLayout, tmp_path: Path) -> Path:
     """Write a MATLAB-style trial table with one 3000-line trial."""
     dat = Path(layout.files[0])
     table = tmp_path / "trial_table.h5"
@@ -399,7 +428,9 @@ def one_trial_table(layout, tmp_path):
     return table
 
 
-def test_rerun_keeps_the_saved_failure_flag(recording, tmp_path, monkeypatch) -> None:
+def test_rerun_keeps_the_saved_failure_flag(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reused outputs report the registrationFailed they were saved with."""
     from giant_python.pipeline.register import register_multiroi
 
@@ -422,7 +453,9 @@ def test_rerun_keeps_the_saved_failure_flag(recording, tmp_path, monkeypatch) ->
     assert read_trial_table(table).motion_correction["registration_failed"]
 
 
-def test_rerun_with_other_settings_registers_again(recording, tmp_path, monkeypatch) -> None:
+def test_rerun_with_other_settings_registers_again(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Outputs are reused only if made with the requested settings."""
     from giant_python.pipeline.register import register_multiroi
     from giant_python.registration.outputs import SETTINGS_ATTR
@@ -459,7 +492,9 @@ def test_rerun_with_other_settings_registers_again(recording, tmp_path, monkeypa
         assert SETTINGS_ATTR in f.attrs
 
 
-def test_failed_rerun_does_not_name_the_old_outputs(recording, tmp_path, monkeypatch) -> None:
+def test_failed_rerun_does_not_name_the_old_outputs(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A re-registration that raises leaves the old files on disk but clears their names.
 
     So the table never pairs them with new settings.
@@ -476,7 +511,7 @@ def test_failed_rerun_does_not_name_the_old_outputs(recording, tmp_path, monkeyp
     files = [moco / fields["fn_reg_ds"][0, 0], moco / fields["fn_adata"][0, 0]]
     before = digests(*files)
 
-    def fail(*args, **kwargs) -> NoReturn:
+    def fail(*args: object, **kwargs: object) -> NoReturn:
         """Fail before anything is published."""
         raise OSError("disk full")
 
@@ -492,7 +527,9 @@ def test_failed_rerun_does_not_name_the_old_outputs(recording, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("case", ["row_major", "channels", "device"])
-def test_rejected_request_writes_nothing(recording, tmp_path, monkeypatch, case) -> None:
+def test_rejected_request_writes_nothing(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
     """A request that fails validation leaves outputs and table untouched.
 
     Such requests are a row-major table, an unsupported recording, an
@@ -531,7 +568,9 @@ def test_rejected_request_writes_nothing(recording, tmp_path, monkeypatch, case)
     assert sorted(moco.iterdir()) == sorted(old)
 
 
-def test_ragged_table_skips_empty_cells(recording, tmp_path, monkeypatch) -> None:
+def test_ragged_table_skips_empty_cells(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A cell without a recording (one path has fewer trials) is skipped and flagged.
 
     It gets empty output names; the other cells register.
@@ -577,7 +616,9 @@ def test_ragged_table_skips_empty_cells(recording, tmp_path, monkeypatch) -> Non
     assert mc["registration_failed"][1, 1] == 1
 
 
-def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch) -> None:
+def test_trial_table_update_keeps_other_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Only the registration fields are replaced, once all are written.
 
     Other entries of the group and their attributes are left untouched.
@@ -610,13 +651,13 @@ def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch) -> None:
     }
     write = register.write_matlab_value
 
-    def fail_on_align_params(grp, key, value) -> None:
+    def fail_on_align_params(grp: h5py.Group, key: str, value: dict | ArrayLike) -> None:
         """Fail while writing the last field."""
         if key.startswith("align_params"):
             raise OSError("disk full")
         write(grp, key, value)
 
-    def entries():
+    def entries() -> set[str]:
         """Every entry under motion_correction."""
         names = []
         with h5py.File(table) as f:
@@ -649,7 +690,9 @@ def test_trial_table_update_keeps_other_entries(tmp_path, monkeypatch) -> None:
     assert mc["align_params"]["alignHz"].item() == 80.0
 
 
-def test_register_multiroi_keeps_fractional_lines(recording, tmp_path, monkeypatch) -> None:
+def test_register_multiroi_keeps_fractional_lines(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The pipeline passes the table's fractional trial edges on unrounded."""
     from giant_python.io.hdf5 import load_struct_h5
     from giant_python.pipeline.register import register_multiroi
@@ -695,7 +738,7 @@ def test_unsupported_options_raise() -> None:
         resolve_registration_options({"compensateOnline": True})
 
 
-def test_save_struct_h5_is_column_major(tmp_path) -> None:
+def test_save_struct_h5_is_column_major(tmp_path: Path) -> None:
     """Values come back in MATLAB orientation and MATLAB classes."""
     path = tmp_path / "s.h5"
     save_struct_h5(
@@ -722,7 +765,9 @@ def test_save_struct_h5_is_column_major(tmp_path) -> None:
     assert back["g"]["single"].dtype == np.float32
 
 
-def test_registration_runs_on_cuda_like_cpu(recording, tmp_path, monkeypatch) -> None:
+def test_registration_runs_on_cuda_like_cpu(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """CUDA and CPU give the same motion (skipped without a GPU)."""
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
@@ -746,7 +791,9 @@ def test_registration_runs_on_cuda_like_cpu(recording, tmp_path, monkeypatch) ->
     assert np.median(diff) < 1e-3 and diff.max() < 0.1
 
 
-def test_var_factor_deflate_keeps_values(recording, tmp_path, monkeypatch) -> None:
+def test_var_factor_deflate_keeps_values(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Deflated varFacDS (default) holds the same values as uncompressed."""
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -783,7 +830,7 @@ def test_cycle_split_names() -> None:
     assert not is_cycle_split("CYCLE-1/acq_DMD1-TRIAL000001.dat")
 
 
-def split_recording(layout, k, tmp_path):
+def split_recording(layout: RasterLayout, k: int, tmp_path: Path) -> RasterLayout:
     """Write the recording as two files, split before cycle ``k``."""
     raw = np.fromfile(layout.files[0], dtype=np.int16)
     head = raw[:HEADER_WORDS]
@@ -803,7 +850,9 @@ def split_recording(layout, k, tmp_path):
     )
 
 
-def test_split_recording_reads_and_registers_alike(recording, tmp_path, monkeypatch) -> None:
+def test_split_recording_reads_and_registers_alike(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reads and registration across two files equal those of one file."""
     layout, _ = recording
     k = 500

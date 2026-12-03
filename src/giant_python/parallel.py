@@ -11,7 +11,7 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 
-def _maybe_bar(trials: list, desc: Optional[str]):
+def _maybe_bar(trials: list[T], desc: Optional[str]) -> Iterable[T]:
     """Wrap ``trials`` in a tqdm bar when ``desc`` is set, else as-is."""
     if desc is None:
         return trials

@@ -19,15 +19,25 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import TYPE_CHECKING, Optional, Sequence, Union
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 
+from ..io.slap2_raster import RasterLayout
 from ..io.trial_table import read_trial_table
+from ..models.params import MultiRoiRegistrationParams
+from ..models.trial_table import TrialTable
 from ..parallel import map_trials
 from .register import recorded_cells
+
+if TYPE_CHECKING:
+    import torch
+
+    from ..registration.sources import CompensatedFrames, PlainFrames
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +45,7 @@ FRAMES_PER_READ = 64
 """Frames read from the movie at a time."""
 
 
-def _scalar(f: h5py.File, name: str, default=None):
+def _scalar(f: h5py.File, name: str, default: float | None = None) -> np.generic | float | None:
     """Read a scalar of a MATLAB-layout file (``default`` if absent)."""
     if name not in f:
         return default
@@ -120,7 +130,12 @@ def _compensation_record(grp: h5py.Group, row_major: bool) -> dict:
     }
 
 
-def _check_compensation(dat, source, ds, saved: Optional[dict]) -> None:
+def _check_compensation(
+    dat: Union[str, Path],
+    source: PlainFrames | CompensatedFrames,
+    ds: np.ndarray,
+    saved: Optional[dict],
+) -> None:
     """Refuse a trial whose online compensation differs from the one its registration saved.
 
     The compensation is rebuilt from the raw recording; other offsets,
@@ -139,7 +154,9 @@ def _check_compensation(dat, source, ds, saved: Optional[dict]) -> None:
             )
 
 
-def registration_params(alignment: dict, table_settings: Optional[dict]):
+def registration_params(
+    alignment: dict, table_settings: Optional[dict]
+) -> MultiRoiRegistrationParams:
     """Build the settings that formed the trial's frames.
 
     The alignment file's own record (GIAnT-Python), else the trial table's
@@ -161,7 +178,14 @@ def registration_params(alignment: dict, table_settings: Optional[dict]):
     return MultiRoiRegistrationParams(**kw)
 
 
-def _source(dat, first, last, alignment, params, device):
+def _source(
+    dat: Union[str, Path],
+    first: float,
+    last: float,
+    alignment: dict,
+    params: MultiRoiRegistrationParams,
+    device: Union[str, torch.device],
+) -> tuple[RasterLayout, PlainFrames | CompensatedFrames, np.ndarray]:
     """Open the trial's frame source, checked against the alignment file."""
     from ..registration.multiroi import open_trial
     from ..registration.sources import make_source
@@ -187,7 +211,7 @@ def _source(dat, first, last, alignment, params, device):
     return layout, source, ds
 
 
-def _movie_reader(path: Path, n_channels: int):
+def _movie_reader(path: Path, n_channels: int) -> Iterator[tuple[int, np.ndarray]]:
     """Iterate over the ``(frame, (channels, rows, cols))`` float32 frames of a registered movie.
 
     The movie is HDF5 ``/data`` or TIFF pages.
@@ -213,7 +237,7 @@ def _movie_reader(path: Path, n_channels: int):
             yield k, np.stack(frame).astype(np.float32, copy=False)
 
 
-def _var_factor_reader(path: Path):
+def _var_factor_reader(path: Path) -> Iterator[np.ndarray]:
     """Iterate over each frame's ``(rows, cols)`` ``varFacDS``."""
     with h5py.File(path, "r") as f:
         vf = f["slap2/varFacDS"]
@@ -225,13 +249,13 @@ def _var_factor_reader(path: Path):
 
 
 def trial_stats(
-    dat,
+    dat: Union[str, Path],
     first: float,
     last: float,
     movie: Union[str, Path],
     adata: Union[str, Path],
     out: Union[str, Path],
-    device="cpu",
+    device: Union[str, torch.device] = "cpu",
     table_settings: Optional[dict] = None,
 ) -> dict:
     """Compute and write one registered trial's statistics.
@@ -361,12 +385,14 @@ def _table_settings(path: Path) -> Optional[dict]:
     return ap if isinstance(ap, dict) else None
 
 
-def _grid(value, shape) -> np.ndarray:
+def _grid(value: npt.ArrayLike, shape: tuple[int, ...]) -> np.ndarray:
     """Reshape a trial-table field as an object grid of ``shape``."""
     return np.asarray(value, dtype=object).reshape(shape)
 
 
-def _selected(shape, paths, trials) -> np.ndarray:
+def _selected(
+    shape: tuple[int, ...], paths: Optional[Sequence[int]], trials: Optional[Sequence[int]]
+) -> np.ndarray:
     """Cells of the requested one-based paths and trials (all if None)."""
     keep = np.ones(shape, dtype=bool)
     if paths is not None:
@@ -376,7 +402,7 @@ def _selected(shape, paths, trials) -> np.ndarray:
     return keep
 
 
-def _jobs(tt, files, opts: dict):
+def _jobs(tt: TrialTable, files: np.ndarray, opts: dict) -> tuple[list[dict], list[dict]]:
     """One job per registered trial-path that needs statistics.
 
     Also the results of those whose movie or alignment file is missing

@@ -375,8 +375,8 @@ def _max3x3(stack: np.ndarray) -> np.ndarray:
 def check_inputs(
     shape: tuple,
     params: RasterLocalizationParams,
-    baseline=None,
-    var_factor=None,
+    baseline: np.ndarray | None = None,
+    var_factor: np.ndarray | None = None,
 ) -> None:
     """Reject inputs :func:`localize_sources` cannot use (before any retry).
 
@@ -409,7 +409,7 @@ def summary_image(act_im: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return s
 
 
-def _left_out(shape2d, find_peaks: bool, reason) -> RasterLocalization:
+def _left_out(shape2d: tuple[int, ...], find_peaks: bool, reason: object) -> RasterLocalization:
     """Build the localization of a trial left out of seeding.
 
     No valid pixels, a NaN activity image (as a trial without valid pixels;

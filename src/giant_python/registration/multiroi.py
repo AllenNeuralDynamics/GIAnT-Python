@@ -16,6 +16,7 @@ nor ``registrationFailed``. MATLAB gives them an arbitrary finite motion
 
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Union
@@ -45,10 +46,10 @@ from .outputs import (
     rec_neg_err,
     settings_record,
 )
-from .sources import has_samples, make_source
+from .sources import CompensatedFrames, PlainFrames, has_samples, make_source
 from .stats.io import stats_path
 from .stats.worker import FAILED, StatsWorker
-from .template import TemplateState, consensus, initial_template
+from .template import ConsensusResult, TemplateState, consensus, initial_template
 
 log = logging.getLogger(__name__)
 
@@ -99,7 +100,7 @@ class TrialRegistration:
 class Timer:
     """Wall time of consecutive phases (synchronizing CUDA at each mark)."""
 
-    def __init__(self, device) -> None:
+    def __init__(self, device: str | torch.device) -> None:
         """Start timing."""
         self.device = torch.device(device)
         self.times = {}
@@ -152,7 +153,9 @@ def check_recording(dat_path: Union[str, Path]) -> None:
     check_layout(raster_layout(dat_path))
 
 
-def frame_times(first_line: float, last_line: float, dt: float, n_init: int):
+def frame_times(
+    first_line: float, last_line: float, dt: float, n_init: int
+) -> tuple[np.ndarray, np.ndarray]:
     """Line times of the initial frames and of the registered (DS) frames.
 
     Parameters
@@ -175,7 +178,12 @@ def frame_times(first_line: float, last_line: float, dt: float, n_init: int):
     return init[1:-1].astype(np.int64), ds.astype(np.int64)
 
 
-def build_template(source, init, params, dtype):
+def build_template(
+    source: PlainFrames | CompensatedFrames,
+    init: np.ndarray,
+    params: MultiRoiRegistrationParams,
+    dtype: torch.dtype,
+) -> tuple[TemplateState, ConsensusResult]:
     """Build the initial template from the ``init`` frames of a source.
 
     Returns
@@ -246,17 +254,17 @@ class OutputSink:
 
     def __init__(
         self,
-        movie_path,
-        adata_path,
-        out_shape,
-        n_frames,
-        n_channels,
-        save_tif,
-        device,
+        movie_path: str | Path,
+        adata_path: str | Path,
+        out_shape: tuple[int, int],
+        n_frames: int,
+        n_channels: int,
+        save_tif: bool,
+        device: torch.device,
         movie_deflate: int = 1,
         var_deflate: int = 1,
-        stats=None,
-        stats_path=None,
+        stats: StatsWorker | None = None,
+        stats_path: str | Path | None = None,
     ) -> None:
         """Open the movie and the alignment file."""
         ho, wo = out_shape
@@ -285,7 +293,13 @@ class OutputSink:
         nan = float("nan")
         self.add(k, [blank] * self.sum.shape[0], blank, (nan, nan))
 
-    def add(self, k: int, regs, var_factor: torch.Tensor, motion=None) -> torch.Tensor:
+    def add(
+        self,
+        k: int,
+        regs: Sequence[torch.Tensor],
+        var_factor: torch.Tensor,
+        motion: tuple[float, float] | np.ndarray | None = None,
+    ) -> torch.Tensor:
         """Record frame ``k``'s registered channels; return their sum.
 
         ``motion`` (row, column) is the frame's motion, which the summary
@@ -316,7 +330,7 @@ class OutputSink:
         mean = self.sum / torch.clamp(self.count, min=1)
         return mean.masked_fill(self.count < 1, float("nan")).cpu().numpy()
 
-    def _write_stats(self, fields: dict):
+    def _write_stats(self, fields: dict) -> Path | None:
         """Finish the statistics and write them under a temporary name.
 
         Returns
@@ -382,14 +396,14 @@ class OutputSink:
 
 
 def register_sequential(
-    source,
+    source: PlainFrames | CompensatedFrames,
     state: TemplateState,
-    ds,
-    params,
+    ds: np.ndarray,
+    params: MultiRoiRegistrationParams,
     sink: OutputSink,
-    dtype,
+    dtype: torch.dtype,
     chunk: int = 32,
-):
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """MATLAB's frame loop: match, resample, add to the template.
 
     Frames without valid samples are missing (NaN motion, all-NaN output)
@@ -453,16 +467,16 @@ def register_sequential(
 
 
 def register_grow(
-    source,
-    state,
-    cons,
-    init,
-    ds,
-    params,
+    source: PlainFrames | CompensatedFrames,
+    state: TemplateState,
+    cons: ConsensusResult,
+    init: np.ndarray,
+    ds: np.ndarray,
+    params: MultiRoiRegistrationParams,
     sink: OutputSink,
-    dtype,
+    dtype: torch.dtype,
     timer: Optional[Timer] = None,
-):
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, GrowthQC]:
     """Batched growth from seed frames, then rendering in frame order.
 
     Returns
@@ -503,7 +517,7 @@ def register_grow(
     return motion[:, 0].copy(), motion[:, 1].copy(), qc.peak.copy(), qc
 
 
-def motion_failed(motion_r, motion_c) -> bool:
+def motion_failed(motion_r: np.ndarray, motion_c: np.ndarray) -> bool:
     """``registrationFailed``: motion SD above 1.5 pixels on either axis.
 
     Missing frames (NaN motion) are left out. A trial of several frames
@@ -521,14 +535,14 @@ def motion_failed(motion_r, motion_c) -> bool:
 
 def alignment_fields(
     layout: RasterLayout,
-    source,
-    ds,
-    motion_r,
-    motion_c,
+    source: PlainFrames | CompensatedFrames,
+    ds: np.ndarray,
+    motion_r: np.ndarray,
+    motion_c: np.ndarray,
     sink: OutputSink,
-    params,
+    params: MultiRoiRegistrationParams,
     failed: bool,
-):
+) -> dict:
     """Build the ALIGNMENTDATA struct, as MultiRoiRegistration saves it."""
     m = int(params.maxshift)
     window = source.window
@@ -566,7 +580,14 @@ def alignment_fields(
     }
 
 
-def open_trial(dat_path, first_line, last_line, params, device, mask_unlit=True):
+def open_trial(
+    dat_path: str | Path,
+    first_line: float,
+    last_line: float,
+    params: MultiRoiRegistrationParams,
+    device: str | torch.device,
+    mask_unlit: bool = True,
+) -> tuple[RasterLayout, FrameFormer, np.ndarray, np.ndarray, int]:
     """Read a trial's samples and frame times.
 
     ``mask_unlit`` (default) marks the samples taken behind the DMD curtain
@@ -600,7 +621,9 @@ def open_trial(dat_path, first_line, last_line, params, device, mask_unlit=True)
     return layout, FrameFormer(layout, samples, c0, 1, device), init, ds, dtk
 
 
-def trial_stats(source, ds, margin: int, n_channels: int) -> Optional[StatsWorker]:
+def trial_stats(
+    source: PlainFrames | CompensatedFrames, ds: np.ndarray, margin: int, n_channels: int
+) -> Optional[StatsWorker]:
     """Start the trial's statistics (:class:`.stats.worker.StatsWorker`).
 
     On a GPU their accumulator is set up on a thread of its own while the
@@ -619,7 +642,16 @@ def trial_stats(source, ds, margin: int, n_channels: int) -> Optional[StatsWorke
         return None
 
 
-def _template_and_sink(source, init, ds, params, dtype, paths, stats, timer):
+def _template_and_sink(
+    source: PlainFrames | CompensatedFrames,
+    init: np.ndarray,
+    ds: np.ndarray,
+    params: MultiRoiRegistrationParams,
+    dtype: torch.dtype,
+    paths: tuple[str | Path, str | Path],
+    stats: bool,
+    timer: Timer,
+) -> tuple[TemplateState, ConsensusResult, OutputSink]:
     """Start the statistics, build the template and open the outputs.
 
     The statistics are started if ``stats``; the outputs are ``paths`` (movie,
@@ -659,8 +691,8 @@ def register_trial(
     movie_path: Union[str, Path],
     adata_path: Union[str, Path],
     params: Optional[MultiRoiRegistrationParams] = None,
-    device="cpu",
-    dtype=torch.float32,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
     stats: bool = True,
 ) -> TrialRegistration:
     """Register the lines ``first_line .. last_line`` of a recording.

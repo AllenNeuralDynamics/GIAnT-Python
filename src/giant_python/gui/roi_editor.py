@@ -4,6 +4,8 @@ Accepts prepared band reference geometry and returns in-memory records/masks.
 There is no file IO here, and tkinter/cv2 are imported only on drawing paths.
 """
 
+from types import ModuleType
+
 import numpy as np
 
 from ..extraction.band.rois import user_roi_superpixel_lists_from_masks
@@ -76,7 +78,9 @@ def _normalize_plane(
     return (im8 * 255).astype(np.uint8)
 
 
-def _select_rois_for_dmd(cv2, dmd_ix: int, g: dict):
+def _select_rois_for_dmd(
+    cv2: ModuleType, dmd_ix: int, g: dict
+) -> tuple[list[np.ndarray], list[dict]]:
     """Run the per-DMD interactive loop, returning masks and records."""
     ref = g["ref"]
     num_ref_z = g["num_ref_z"]
@@ -130,7 +134,9 @@ def _select_rois_for_dmd(cv2, dmd_ix: int, g: dict):
     return roi_masks, roi_records
 
 
-def _compose_display(cv2, im8, sp_plane, roi_plane):
+def _compose_display(
+    cv2: ModuleType, im8: np.ndarray, sp_plane: np.ndarray, roi_plane: np.ndarray
+) -> np.ndarray:
     """Overlay the superpixel mask in green and ROI union in red."""
     disp = cv2.cvtColor(im8, cv2.COLOR_GRAY2BGR)
     if np.any(sp_plane):
@@ -145,16 +151,16 @@ def _compose_display(cv2, im8, sp_plane, roi_plane):
 
 
 def _edit_rois(
-    cv2,
-    im8,
-    sp_plane,
-    curr_fz,
-    dmd_ix,
-    num_fast_z,
-    yx_shape,
-    roi_masks,
-    roi_union,
-    roi_records,
+    cv2: ModuleType,
+    im8: np.ndarray,
+    sp_plane: np.ndarray,
+    curr_fz: int,
+    dmd_ix: int,
+    num_fast_z: int,
+    yx_shape: tuple[int, int],
+    roi_masks: list[np.ndarray],
+    roi_union: np.ndarray,
+    roi_records: list[dict],
 ) -> None:
     """Append selected rectangles as polygon records and overlapping masks."""
     edit_name = f"Edit ROIs z={curr_fz + 1}"

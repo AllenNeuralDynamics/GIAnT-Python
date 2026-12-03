@@ -4,6 +4,8 @@ That is ``seed_acceptance='null'`` (GIAnT-Python#51); also tests of the null
 images that carry it from the localize stage to the plan stage.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from scipy import ndimage
@@ -29,7 +31,9 @@ from giant_python.extraction.raster.stage_files import (
 from giant_python.models.params import SiloParams
 
 
-def _noise_field(rng, shape=(120, 140), sigma=1.3):
+def _noise_field(
+    rng: np.random.Generator, shape: tuple[int, int] = (120, 140), sigma: float = 1.3
+) -> np.ndarray:
     """Smoothed Gaussian noise: a stand-in for a null activity image."""
     return ndimage.gaussian_filter(rng.standard_normal(shape), sigma)
 
@@ -150,7 +154,12 @@ def test_combined_null_is_combined_like_the_image() -> None:
     np.testing.assert_allclose(null[0], im, equal_nan=True)
 
 
-def _trials(rng, n=3, shape=(48, 52), null=True):
+def _trials(
+    rng: np.random.Generator,
+    n: int = 3,
+    shape: tuple[int, int] = (48, 52),
+    null: bool = True,
+) -> list[TrialImages]:
     """Trials of one structured mean image with noise activity images."""
     base = ndimage.gaussian_filter(rng.random(shape), 2) * 100 + 10
     out = []
@@ -189,7 +198,7 @@ def test_plan_with_null_acceptance() -> None:
         PlanParams(seed_false_per_field=0)
 
 
-def test_null_images_round_trip(tmp_path) -> None:
+def test_null_images_round_trip(tmp_path: Path) -> None:
     """Localization files keep the null images when given."""
     rng = np.random.default_rng(6)
     act = rng.random((6, 7))

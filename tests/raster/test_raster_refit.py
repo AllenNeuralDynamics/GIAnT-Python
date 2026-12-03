@@ -57,7 +57,7 @@ def test_find_events() -> None:
     assert find_events(y, 5).tolist() == [21]
 
 
-def _truth(x, h=None):
+def _truth(x: np.ndarray, h: np.ndarray | None = None) -> RefitTruth:
     """Build a truth with the given activity, flat baseline and F0."""
     n_src, n_t = x.shape
     if h is None:
@@ -160,7 +160,7 @@ def test_refit_test_on_a_real_subproblem() -> None:
         draw_refit_data(sub, fit, PARAMS, np.random.default_rng(0))
 
 
-def _crop_truth(n_t=40):
+def _crop_truth(n_t: int = 40) -> tuple[Subproblem, RefitTruth]:
     """Build a truth on a 4 x 5 crop with a baseline that varies over pixels."""
     sel = np.ones((4, 5), bool)
     sub = Subproblem(
@@ -319,7 +319,7 @@ def test_truth_baseline_gets_a_copy() -> None:
     fit = solve_subproblem(sub, PARAMS, SolverOptions(keep_baseline=True))
     before = fit.baseline.copy()
 
-    def in_place(b, sub, rng):
+    def in_place(b: np.ndarray, sub: Subproblem, rng: np.random.Generator) -> np.ndarray:
         """Scale the given array itself."""
         b *= 1.5
         return b

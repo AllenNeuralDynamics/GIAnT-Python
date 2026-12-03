@@ -29,14 +29,17 @@ are relative to the containers' and results' folders given at run time.
 
 from __future__ import annotations
 
+import concurrent.futures as cf
 import json
 import os
 import time
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
+import numpy.typing as npt
 
 from ..models.params import SiloExecution, SiloParams
 from .silo_session import (
@@ -46,6 +49,12 @@ from .silo_session import (
     skip_hash,
     stage_hash,
 )
+
+if TYPE_CHECKING:
+    from ..extraction.raster.container import Container
+    from ..extraction.raster.solver import SolverOptions, SubproblemResult
+    from ..extraction.raster.solver_setup import SolverParams, Subproblem
+    from .silo import _ContainerView
 
 JOB_FORMAT = "giant-silo-job"
 JOB_VERSION = 1
@@ -58,7 +67,7 @@ running beside them). A job's ``estimated_seconds`` is for one such
 process; P processes take about 1/P of it. A guide for shard sizes only."""
 
 
-def subproblem_work(n_pixels, n_sources, n_frames) -> np.ndarray:
+def subproblem_work(n_pixels: npt.ArrayLike, n_sources: npt.ArrayLike, n_frames: int) -> np.ndarray:
     """Estimated cost of subproblems: pixels x frames x (sources + 1).
 
     The fits' arrays are pixels x frames, and the footprint and activity
@@ -71,7 +80,7 @@ def subproblem_work(n_pixels, n_sources, n_frames) -> np.ndarray:
     )
 
 
-def effective_batch(options) -> Optional[float]:
+def effective_batch(options: SolverOptions) -> Optional[float]:
     """Return the batch size the solver uses.
 
     That is ``batch_bytes``, or on a GPU its default of 2e8
@@ -84,7 +93,7 @@ def effective_batch(options) -> Optional[float]:
     return None if str(options.device).split(":")[0] == "cpu" else 2e8
 
 
-def _solve_record(params: SiloParams, options) -> dict:
+def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     """Collect what a results file depends on besides its container and range."""
     return {
         "stage": "solve",
@@ -101,7 +110,7 @@ def _solve_record(params: SiloParams, options) -> dict:
     }
 
 
-def solve_settings(params: SiloParams, options) -> str:
+def solve_settings(params: SiloParams, options: SolverOptions) -> str:
     """Hash of how subproblems are solved.
 
     The same for every results file of one run; recorded as
@@ -110,7 +119,9 @@ def solve_settings(params: SiloParams, options) -> str:
     return stage_hash(_solve_record(params, options))
 
 
-def solve_hash(params: SiloParams, options, container_hash: str, span) -> str:
+def solve_hash(
+    params: SiloParams, options: SolverOptions, container_hash: str, span: Sequence[int]
+) -> str:
     """Hash the settings of a results file.
 
     How, which container, which subproblems.
@@ -122,7 +133,7 @@ def solve_hash(params: SiloParams, options, container_hash: str, span) -> str:
     })
 
 
-def with_f0_frames(subs: list, discard, params: SiloParams) -> list:
+def with_f0_frames(subs: list, discard: npt.ArrayLike, params: SiloParams) -> list:
     """Give a trial's subproblems the frames their F0 images average.
 
     See :func:`~giant_python.extraction.raster.solver_setup.f0_image_frames`;
@@ -138,14 +149,19 @@ def with_f0_frames(subs: list, discard, params: SiloParams) -> list:
     return subs
 
 
-def _solve_one(sub, params, options):
+def _solve_one(sub: Subproblem, params: SolverParams, options: SolverOptions) -> SubproblemResult:
     """Solve one subproblem (a pool task)."""
     from ..extraction.raster.solver import solve_subproblem
 
     return solve_subproblem(sub, params, options)
 
 
-def solve_subproblem_list(subs, params, options, pool=None) -> list:
+def solve_subproblem_list(
+    subs: Sequence[Subproblem],
+    params: SolverParams,
+    options: SolverOptions,
+    pool: cf.Executor | None = None,
+) -> list:
     """Solve subproblems, in a pool if given; results in input order.
 
     When the solver batches (:func:`effective_batch`: always on a GPU)
@@ -176,15 +192,15 @@ def solve_science(params: SiloParams) -> str:
 
 
 def results_attrs(
-    container,
+    container: Container | _ContainerView,
     name: str,
     container_hash: str,
-    span,
-    n_sub,
-    extracted,
-    h,
+    span: Sequence[int],
+    n_sub: int,
+    extracted: bool,
+    h: str,
     params: SiloParams,
-    options,
+    options: SolverOptions,
 ) -> dict:
     """Attributes of a results file.
 
@@ -221,7 +237,7 @@ def results_attrs(
     }
 
 
-def check_container(container, params: SiloParams, name: str) -> None:
+def check_container(container: Container, params: SiloParams, name: str) -> None:
     """Refuse to solve a container with other settings than it was prepared for.
 
     That is, other baseline settings or another footprint support, or without
@@ -259,12 +275,12 @@ def check_container(container, params: SiloParams, name: str) -> None:
 
 
 def solve_container(
-    container_path,
-    out_path,
+    container_path: str | Path,
+    out_path: str | Path,
     params: SiloParams,
-    options,
-    span=None,
-    pool=None,
+    options: SolverOptions,
+    span: Sequence[int] | None = None,
+    pool: cf.Executor | None = None,
     overwrite: bool = False,
 ) -> Optional[dict]:
     """Solve subproblems of one container into a results file.
@@ -488,7 +504,7 @@ def _n_sub(entries: list, name: str) -> int:
     return 0
 
 
-def read_job(path) -> dict:
+def read_job(path: str | Path) -> dict:
     """Read and check a job file."""
     job = json.loads(Path(path).read_text(encoding="utf-8"))
     if job.get("format") != JOB_FORMAT:
@@ -499,9 +515,9 @@ def read_job(path) -> dict:
 
 
 def solve_job(
-    job_file,
-    containers_dir=None,
-    results_dir=None,
+    job_file: str | Path,
+    containers_dir: str | Path | None = None,
+    results_dir: str | Path | None = None,
     execution: Optional[SiloExecution] = None,
 ) -> dict:
     """Run one job file (stage ``solve`` on one machine).
@@ -588,7 +604,7 @@ def solve_containers(
     return done
 
 
-def _pool(ex: SiloExecution, options):
+def _pool(ex: SiloExecution, options: SolverOptions) -> cf.ProcessPoolExecutor | None:
     """Make a pool of solver processes, or None to solve here.
 
     None when one process is asked for, or with batches; this process's

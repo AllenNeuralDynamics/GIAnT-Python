@@ -28,16 +28,21 @@ record does not assume.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
 from .f0_mask import source_noise
+
+if TYPE_CHECKING:
+    from ..viewer.run import SiloRun
 
 QUANTILES = (0.1, 0.25, 0.5, 0.75, 0.9)
 EVENT_K = 6.0
 RATE_KS = (3.0, 4.0, 5.0, 6.0, 8.0)
 
 
-def events(den: np.ndarray, threshold: float, keep: np.ndarray):
+def events(den: np.ndarray, threshold: float, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Find the runs of kept frames where ``den`` exceeds ``threshold``.
 
     Return them as ``(starts, ends)`` (end exclusive).
@@ -49,7 +54,9 @@ def events(den: np.ndarray, threshold: float, keep: np.ndarray):
     return np.flatnonzero(d == 1), np.flatnonzero(d == -1)
 
 
-def event_sizes(den: np.ndarray, f0: np.ndarray, starts, ends):
+def event_sizes(
+    den: np.ndarray, f0: np.ndarray, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Peak of ``dF_denoised`` in each event, raw and as dF/F.
 
     The dF/F size is the peak over ``F0`` at the peak.
@@ -63,7 +70,7 @@ def event_sizes(den: np.ndarray, f0: np.ndarray, starts, ends):
     return np.asarray(raw), np.asarray(dff)
 
 
-def _median(x: np.ndarray):
+def _median(x: np.ndarray) -> float | None:
     """Median of the finite values (None without any)."""
     x = np.asarray(x, np.float64)
     x = x[np.isfinite(x)]
@@ -80,7 +87,7 @@ def _quantiles(x: np.ndarray) -> dict:
     return out
 
 
-def synchrony(trials: list, window: int):
+def synchrony(trials: list, window: int) -> dict[str, float | int | None]:
     """Share of events with another source's onset within ``window`` frames.
 
     Onsets count within the same trial, observed and expected for independent
@@ -124,7 +131,7 @@ def synchrony(trials: list, window: int):
     }
 
 
-def path_statistics(run, d: int, sync_frames: int = 2, k: float = EVENT_K) -> dict:
+def path_statistics(run: SiloRun, d: int, sync_frames: int = 2, k: float = EVENT_K) -> dict:
     """Event statistics of path ``d`` (one-based) of a SILo run.
 
     The run is a :class:`~giant_python.viewer.run.SiloRun`; events cross ``k``
@@ -203,7 +210,7 @@ def path_statistics(run, d: int, sync_frames: int = 2, k: float = EVENT_K) -> di
             })
             continue
 
-        def rate(c):
+        def rate(c: float | np.integer) -> float | None:
             """Events per observed minute (None without observed time)."""
             return float(c / minutes) if minutes > 0 else None
 

@@ -3,6 +3,8 @@
 saveExperimentSummaryH5, savePerTrialSummaryH5.
 """
 
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
@@ -32,7 +34,7 @@ FRAMES = {1: 30, 2: 40}  # trial 0 is not valid
 SHIFTS = np.array([[np.nan, np.nan], [0.0, 0.0], [1.0, -2.0]])
 
 
-def make_plan():
+def make_plan() -> ExtractionPlan:
     """Build a plan of four sources on a 14 x 18 frame, three trials."""
     rng = np.random.default_rng(0)
     rows, cols = np.array([3, 4, 9, 10]), np.array([3, 5, 12, 15])
@@ -80,7 +82,7 @@ def make_plan():
     )
 
 
-def outcome(t, n_px, extracted=True):
+def outcome(t: int, n_px: int, extracted: bool = True) -> TrialOutcome:
     """Build a trial's outcome with distinct values per source and channel."""
     n = FRAMES[t]
     rng = np.random.default_rng(t)
@@ -108,7 +110,7 @@ def outcome(t, n_px, extracted=True):
     return TrialOutcome(rec, act)
 
 
-def alignment(t):
+def alignment(t: int) -> AlignmentRecord:
     """Build a registration record with 5 registered frames over the trial."""
     ds = np.linspace(100 * t + 1, 100 * t + 1 + FRAMES[t] * 8, 5)
     return AlignmentRecord(
@@ -123,7 +125,7 @@ def alignment(t):
 
 
 @pytest.fixture
-def written(tmp_path):
+def written(tmp_path: Path) -> tuple[Path, Path, PathResult]:
     """Both summaries of one path (activity channel 2)."""
     plan = make_plan()
     n_px = plan.n_pixels
@@ -157,12 +159,12 @@ def written(tmp_path):
     return exp, per, result
 
 
-def sizes(path):
+def sizes(path: Path) -> dict[str, tuple[tuple[int, ...], str, int]]:
     """Every dataset's MATLAB size and class."""
     out = {}
     with h5py.File(path, "r") as f:
 
-        def visit(name, obj) -> None:
+        def visit(name: str, obj: h5py.HLObject) -> None:
             """Record a dataset."""
             if isinstance(obj, h5py.Dataset):
                 out[name] = (
@@ -175,7 +177,7 @@ def sizes(path):
     return out
 
 
-def test_experiment_summary_schema(written) -> None:
+def test_experiment_summary_schema(written: tuple[Path, Path, PathResult]) -> None:
     """Names, MATLAB sizes and classes of saveExperimentSummaryH5."""
     exp, _, _ = written
     s = sizes(exp)
@@ -218,7 +220,7 @@ def test_experiment_summary_schema(written) -> None:
     assert {k: v for k, v in s.items() if k not in params} == want
 
 
-def test_experiment_summary_values(written) -> None:
+def test_experiment_summary_values(written: tuple[Path, Path, PathResult]) -> None:
     """Traces at their trials' frames in file channel order.
 
     Kept sources only; frame records; ROI traces reordered; profiles averaged.
@@ -283,7 +285,7 @@ def test_experiment_summary_values(written) -> None:
     )
 
 
-def test_per_trial_summary(written) -> None:
+def test_per_trial_summary(written: tuple[Path, Path, PathResult]) -> None:
     """Per-trial images, peaks in the consensus frame, footprints."""
     _, per, result = written
     s = sizes(per)
@@ -332,7 +334,7 @@ def test_per_trial_summary(written) -> None:
     assert (coords[:, :, 0] == 0).all() and np.isnan(coords[0, :, 1:]).all()
 
 
-def test_short_trial_and_no_peaks(tmp_path) -> None:
+def test_short_trial_and_no_peaks(tmp_path: Path) -> None:
     """A trial loaded but not extracted adds frames, no sources.
 
     Without per-trial peaks the peak fields are left out.
@@ -361,7 +363,7 @@ def test_short_trial_and_no_peaks(tmp_path) -> None:
     assert "sources" not in p
 
 
-def test_trial_without_sources_is_nan(tmp_path) -> None:
+def test_trial_without_sources_is_nan(tmp_path: Path) -> None:
     """Frames of a trial loaded but not extracted are NaN in the sources' traces.
 
     When other trials have sources.
@@ -395,7 +397,7 @@ def test_nearest_interpolation() -> None:
     np.testing.assert_array_equal(_nearest(ds[:1], v[:1], [0, 4]), [10, 10])
 
 
-def test_evidence_test_removes_weak_sources(tmp_path) -> None:
+def test_evidence_test_removes_weak_sources(tmp_path: Path) -> None:
     """With min_snr the sources whose SNR averaged over trials is below it are removed.
 
     They are removed with the kinetics test's, and marked in the summary; the
@@ -421,7 +423,7 @@ def test_evidence_test_removes_weak_sources(tmp_path) -> None:
     assert off.weak is None and off.keep.all()
 
 
-def test_evidence_test_event_rate(tmp_path) -> None:
+def test_evidence_test_event_rate(tmp_path: Path) -> None:
     """min_event_rate compares each source's kinetics events per minute with the rate.
 
     Events per minute of its frames; the summary records the rejected

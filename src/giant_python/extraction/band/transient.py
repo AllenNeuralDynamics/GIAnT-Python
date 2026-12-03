@@ -11,6 +11,7 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+import numpy.typing as npt
 from scipy.optimize import minimize
 from scipy.signal import fftconvolve, lfilter
 
@@ -35,7 +36,7 @@ class TransientOptions:
     debias: bool = False
     event_threshold: float = 1e-6
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Reject invalid solver settings before fitting or reading data."""
         _positive("tau_s", self.tau_s)
         _positive("max_iter", self.max_iter, integer=True)
@@ -62,7 +63,9 @@ class TransientResult:
 class TransientOperator:
     """Causal convolution and exact adjoint without a dense temporal matrix."""
 
-    def __init__(self, analyze_hz, tau_s, kernel=None) -> None:
+    def __init__(
+        self, analyze_hz: float, tau_s: float, kernel: npt.ArrayLike | None = None
+    ) -> None:
         """Use a unit-peak exponential or a nonnegative causal kernel."""
         _positive("analyze_hz", analyze_hz)
         _positive("tau_s", tau_s)
@@ -77,18 +80,22 @@ class TransientOperator:
         ):
             raise ValueError("kernel must be finite, nonnegative, with kernel[0]>0")
 
-    def forward(self, events):
+    def forward(self, events: np.ndarray) -> np.ndarray:
         """Convolve all sources in chronological order, including gaps."""
         if self.kernel is None:
             return lfilter([1.0], [1.0, -self.gamma], events, axis=0)
         return fftconvolve(events, self.kernel[:, None], mode="full", axes=0)[: len(events)]
 
-    def adjoint(self, traces):
+    def adjoint(self, traces: np.ndarray) -> np.ndarray:
         """Apply the exact transpose, including finite-trial boundaries."""
         return self.forward(traces[::-1])[::-1]
 
 
-def _temporal_quadratic(normal, groups, trace):
+def _temporal_quadratic(
+    normal: dict[int, tuple[np.ndarray, np.ndarray]],
+    groups: dict[int, np.ndarray],
+    trace: np.ndarray,
+) -> tuple[float, np.ndarray]:
     """Half squared error minus its data constant, and the trace gradient."""
     gradient = np.zeros_like(trace)
     value = 0.0
@@ -101,7 +108,17 @@ def _temporal_quadratic(normal, groups, trace):
     return float(value), gradient
 
 
-def _prepare_transient_system(residual, designs, motion_indices, valid):
+def _prepare_transient_system(
+    residual: npt.ArrayLike,
+    designs: dict[int, np.ndarray],
+    motion_indices: npt.ArrayLike,
+    valid: npt.ArrayLike,
+) -> tuple[
+    tuple[int, int],
+    np.ndarray,
+    dict[int, np.ndarray],
+    dict[int, tuple[np.ndarray, np.ndarray]],
+]:
     """Validate arrays and build motion-specific sufficient statistics."""
     residual = np.asarray(residual)
     motion_indices = np.asarray(motion_indices)
@@ -139,15 +156,15 @@ def _prepare_transient_system(residual, designs, motion_indices, valid):
 
 
 def fit_transient_traces(
-    residual,
-    designs,
-    motion_indices,
-    valid,
-    analyze_hz,
+    residual: npt.ArrayLike,
+    designs: dict[int, np.ndarray],
+    motion_indices: npt.ArrayLike,
+    valid: npt.ArrayLike,
+    analyze_hz: float,
     *,
-    options=None,
-    kernel=None,
-):
+    options: TransientOptions | None = None,
+    kernel: npt.ArrayLike | None = None,
+) -> TransientResult:
     """Fit one trial using fixed motion-specific (superpixel, source) designs.
 
     Residual is (superpixels, frames). The complete nominal output grid must
@@ -182,7 +199,7 @@ def fit_transient_traces(
     amplitude_scale = max(float(np.max(np.abs(rhs_trace))) / gram_scale, 1e-12)
     objective_scale = gram_scale * amplitude_scale**2
 
-    def objective(flat, event_penalty=penalty):
+    def objective(flat: np.ndarray, event_penalty: float = penalty) -> tuple[float, np.ndarray]:
         """Evaluate the scaled objective and its analytic event gradient."""
         coefficients = flat.reshape(shape) * amplitude_scale
         trace = op.forward(coefficients)
@@ -227,7 +244,7 @@ def fit_transient_traces(
         free = np.flatnonzero(active.ravel())
         debias_info["retained_events"] = int(active[1:].sum())
 
-        def restricted_objective(reduced):
+        def restricted_objective(reduced: np.ndarray) -> tuple[float, np.ndarray]:
             """Refit selected events only; the initial state remains free."""
             full = np.zeros(np.prod(shape))
             full[free] = reduced

@@ -1,6 +1,7 @@
 """Tests of the multi-ROI (raster) SiLo localization port and its options."""
 
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
@@ -19,7 +20,7 @@ from giant_python.extraction.raster.localization import (
 FIXTURE = Path(__file__).parent / "data" / "matlab_localization.h5"
 
 
-def _fixture():
+def _fixture() -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, dict[str, Any]]]:
     """Read the synthetic trial and GIAnT-MATLAB's results on it.
 
     HDF5 holds MATLAB's (rows, cols, frames) arrays as (frames, cols, rows).
@@ -39,7 +40,7 @@ def _fixture():
     return movie, vf, base, ref
 
 
-def _seed_offsets(py, ml):
+def _seed_offsets(py: np.ndarray, ml: np.ndarray) -> np.ndarray:
     """Distance from each MATLAB seed (1-based) to the nearest Python seed."""
     if ml.size == 0 or py.size == 0:
         return np.array([])
@@ -48,7 +49,7 @@ def _seed_offsets(py, ml):
 
 
 @pytest.mark.parametrize("kind", ["movmedian", "external"])
-def test_matches_matlab(kind) -> None:
+def test_matches_matlab(kind: str) -> None:
     """Activity image, summary and seeds agree with GIAnT-MATLAB."""
     movie, vf, base, ref = _fixture()
     r = localize_sources(

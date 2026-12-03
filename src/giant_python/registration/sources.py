@@ -22,8 +22,9 @@ from typing import Optional
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 
-from ..io.slap2_raster import read_raster_samples
+from ..io.slap2_raster import RasterLayout, read_raster_samples
 from .compensation import (
     LineOffsets,
     frame_offsets,
@@ -116,7 +117,7 @@ class PlainFrames:
             cols=torch.from_numpy(former.cols[inside] - c0).to(dev),
         )
 
-    def frames(self, times):
+    def frames(self, times: ArrayLike) -> tuple[torch.Tensor, torch.Tensor]:
         """Form ``(channels, frames, pixels)`` values and ``(frames, pixels)`` freshness.
 
         Both are at the window's pixels.
@@ -124,7 +125,7 @@ class PlainFrames:
         vals, fresh = self.former.frames(times, self.dt)
         return vals[:, :, self.pixels], fresh[:, self.pixels]
 
-    def references(self, times) -> Optional[np.ndarray]:
+    def references(self, times: ArrayLike) -> Optional[np.ndarray]:
         """Frame reference offsets (none without compensation)."""
         return None
 
@@ -144,7 +145,9 @@ class CompensatedFrames:
         Every frame time the trial will request (sets the pixel list).
     """
 
-    def __init__(self, former: FrameFormer, offsets: LineOffsets, dt: int, times) -> None:
+    def __init__(
+        self, former: FrameFormer, offsets: LineOffsets, dt: int, times: ArrayLike
+    ) -> None:
         """Trim to the raster's extent and list every reachable pixel."""
         self.former = former
         self.compensation = offsets
@@ -167,7 +170,7 @@ class CompensatedFrames:
             cols=torch.from_numpy(cand % self._shape[1]).to(dev),
         )
 
-    def references(self, times) -> np.ndarray:
+    def references(self, times: ArrayLike) -> np.ndarray:
         """``(frames, 2)`` [x, y] offset each frame mostly saw."""
         return frame_offsets(
             self.compensation,
@@ -176,7 +179,7 @@ class CompensatedFrames:
             self.former.layout.lines_per_cycle,
         )
 
-    def _displacements(self, times) -> np.ndarray:
+    def _displacements(self, times: ArrayLike) -> np.ndarray:
         """Every (dr, dc) a sample of these frames can be moved by."""
         times = np.asarray(times, dtype=np.int64).ravel()
         refs = self.references(times)
@@ -199,7 +202,7 @@ class CompensatedFrames:
         inside = (r >= 0) & (r < h) & (c >= 0) & (c < w)
         return np.where(inside, r * w + c, -1)
 
-    def _destination(self, dr: int, dc: int):
+    def _destination(self, dr: int, dc: int) -> tuple[torch.Tensor, torch.Tensor]:
         """Pixel-list index of each former pixel moved by (dr, dc)."""
         key = (dr, dc)
         if key not in self._dest:
@@ -215,7 +218,7 @@ class CompensatedFrames:
             )
         return self._dest[key]
 
-    def frames(self, times):
+    def frames(self, times: ArrayLike) -> tuple[torch.Tensor, torch.Tensor]:
         """Form ``(channels, frames, pixels)`` values and ``(frames, pixels)`` freshness.
 
         Both are at the window's pixels, samples moved per line.
@@ -228,7 +231,7 @@ class CompensatedFrames:
         num = torch.zeros(n_ch, times.size * n, dtype=torch.float64, device=dev)
         den = torch.zeros_like(num)
 
-        def shifts(lines):
+        def shifts(lines: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
             """Displacement of each sample's line for its frame."""
             return line_shifts(self.compensation, lines, refs)
 
@@ -243,7 +246,7 @@ class CompensatedFrames:
         return (num / den).to(torch.float32), den[0].to(torch.float32)
 
 
-def _window_pixels(former: FrameFormer, init, dt: int) -> np.ndarray:
+def _window_pixels(former: FrameFormer, init: np.ndarray, dt: int) -> np.ndarray:
     """Select the former's pixels whose bounding box is the registration window.
 
     MATLAB trims to the pixels valid in the first initial frame. When that
@@ -262,7 +265,7 @@ def _window_pixels(former: FrameFormer, init, dt: int) -> np.ndarray:
     return np.ones(former.rows.size, dtype=bool)
 
 
-def _sampled(former: FrameFormer, times, dt: int) -> np.ndarray:
+def _sampled(former: FrameFormer, times: ArrayLike, dt: int) -> np.ndarray:
     """Whether each frame has a valid sample of each of the former's pixels in every channel.
 
     Returns ``(frames, pixels)``, counting the samples taken behind the DMD
@@ -297,7 +300,16 @@ def _sampled(former: FrameFormer, times, dt: int) -> np.ndarray:
     return out
 
 
-def make_source(layout, former, first_line, last_line, init, ds, dt, compensate: bool):
+def make_source(
+    layout: RasterLayout,
+    former: FrameFormer,
+    first_line: float,
+    last_line: float,
+    init: np.ndarray,
+    ds: np.ndarray,
+    dt: int,
+    compensate: bool,
+) -> PlainFrames | CompensatedFrames:
     """Make the trial's frame source.
 
     Parameters

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 from scipy import sparse
 
 from .localization import gauss_filter
@@ -75,7 +76,7 @@ _POSITIVE_IF_GIVEN = ("tau_full", "photon_scale")
 _NOT_NEGATIVE = ("lam", "phi", "baseline_penalty")
 
 
-def _check_numbers(params) -> None:
+def _check_numbers(params: SolverParams) -> None:
     """Reject numbers that are not finite or have the wrong sign."""
     given = [n for n in _POSITIVE_IF_GIVEN if getattr(params, n) is not None]
     for name in list(_POSITIVE) + given:
@@ -88,7 +89,7 @@ def _check_numbers(params) -> None:
             raise ValueError(f"{name} must not be negative")
 
 
-def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
+def f0_image_frames(discard: npt.ArrayLike, trim_s: float, analyze_hz: float) -> np.ndarray:
     """Return the frames a trial's F0 image averages.
 
     Those kept (not discarded for motion), less ``trim_s`` seconds at each
@@ -485,7 +486,7 @@ def _is_empty(ds: h5py.Dataset) -> bool:
     return "MATLAB_empty" in ds.attrs and bool(ds.attrs["MATLAB_empty"])
 
 
-def _mat_scalar(g: h5py.Group, name: str, default=None):
+def _mat_scalar(g: h5py.Group, name: str, default: float | None = None) -> float | None:
     """Read a numeric scalar field of a MATLAB struct, or ``default``."""
     if name not in g or _is_empty(g[name]):
         return default
@@ -525,7 +526,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
     """
     d = SolverParams()
 
-    def num(name, default):
+    def num(name: str, default: float | None) -> float | None:
         """Read a scalar field, or the default."""
         return _mat_scalar(g, name, default)
 
@@ -572,7 +573,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
     return p
 
 
-def _trial_pixel_index(trial_file: Path, row0, col0, sel) -> np.ndarray:
+def _trial_pixel_index(trial_file: Path, row0: int, col0: int, sel: np.ndarray) -> np.ndarray:
     """Find the indices of a crop's pixels in the trial's selected-pixel list."""
     with h5py.File(trial_file, "r") as f:
         full = np.asarray(f["selPix"], dtype=bool).T
@@ -589,7 +590,9 @@ def _trial_pixel_index(trial_file: Path, row0, col0, sel) -> np.ndarray:
     return index[r + row0, c + col0]
 
 
-def load_matlab_subproblem(path, dtype=np.float64) -> tuple[Subproblem, SolverParams]:
+def load_matlab_subproblem(
+    path: str | Path, dtype: npt.DTypeLike = np.float64
+) -> tuple[Subproblem, SolverParams]:
     """One of MATLAB's saved subproblems (``sub_###.mat``) and its params.
 
     ``extractTrial`` saves them with ``params.saveSubproblemsDir`` set:

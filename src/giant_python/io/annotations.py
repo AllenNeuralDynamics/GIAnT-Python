@@ -70,7 +70,9 @@ def save_annotations_h5(
     return path
 
 
-def _write_roi_group(grp, i: int, rec: dict, mask_list: list, str_dt) -> None:
+def _write_roi_group(
+    grp: h5py.Group, i: int, rec: dict, mask_list: list, str_dt: np.dtype
+) -> None:
     """Write one roi_### group with the established optional-field policy."""
     group = grp.create_group(f"roi_{i:03d}")
     roi_type = rec.get("type", "polygon")

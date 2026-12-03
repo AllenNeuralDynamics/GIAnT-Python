@@ -23,14 +23,17 @@ import os
 import warnings
 import zlib
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional, Union
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ..io.hdf5 import write_matlab_value
+from ..models.params import MultiRoiRegistrationParams
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +51,7 @@ that outputs saved before are registered again rather than reused.
 """
 
 
-def unlit_masked(adata_path) -> bool:
+def unlit_masked(adata_path: str | Path) -> bool:
     """Whether an alignment file's frames left out the samples taken behind the DMD curtain.
 
     ``slap2/unlitMasked``; False in files registered before it was recorded,
@@ -60,7 +63,7 @@ def unlit_masked(adata_path) -> bool:
         return bool(np.asarray(f["slap2/unlitMasked"][()]).ravel()[0])
 
 
-def settings_record(params) -> dict:
+def settings_record(params: MultiRoiRegistrationParams) -> dict:
     """Build the record of the settings that produced a trial's outputs, as saved with them.
 
     The trial table's ``align_params`` fields (MATLAB names) without
@@ -96,7 +99,7 @@ class _Background:
         self._pending = deque()
         self._max = max_pending
 
-    def submit(self, fn, *args) -> None:
+    def submit(self, fn: Callable[..., object], *args: object) -> None:
         """Queue ``fn(*args)``; wait while too many writes are pending."""
         self._pending.append(self._pool.submit(fn, *args))
         while len(self._pending) > self._max:
@@ -139,7 +142,9 @@ class _ChunkedFrames:
     filter, so any reader (MATLAB's ``h5read`` included) decompresses them.
     """
 
-    def __init__(self, group, name, n_frames, shape, level: int) -> None:
+    def __init__(
+        self, group: h5py.Group, name: str, n_frames: int, shape: tuple[int, int], level: int
+    ) -> None:
         """Create the dataset ``(n_frames, cols, rows)`` (MATLAB layout)."""
         rows, cols = shape
         self.level = int(level)
@@ -154,14 +159,14 @@ class _ChunkedFrames:
             **opts,
         )
 
-    def prepare(self, page: np.ndarray):
+    def prepare(self, page: np.ndarray) -> np.ndarray | Future[bytes]:
         """Start compressing a page; returns what :meth:`store` needs."""
         page = np.asarray(page, np.float32)
         if not self.level:
             return page
         return _compressors().submit(_deflate, page, self.level)
 
-    def store(self, index: int, prepared) -> None:
+    def store(self, index: int, prepared: np.ndarray | Future[bytes]) -> None:
         """Write a prepared page (call in frame order, from one thread)."""
         if not self.level:
             self.ds[index] = prepared.T
@@ -196,7 +201,7 @@ class MovieWriter:
     def __init__(
         self,
         path: Union[str, Path],
-        shape,
+        shape: tuple[int, int],
         n_pages: int,
         tiff: bool = True,
         deflate: int = 1,
@@ -231,7 +236,7 @@ class MovieWriter:
         self._bg.submit(self._write, page, self.n)
         self.n += 1
 
-    def _write(self, page, index: int) -> None:
+    def _write(self, page: np.ndarray | Future[bytes], index: int) -> None:
         """Write one page (on the background thread)."""
         if self.tiff:
             self._tw.write(
@@ -286,7 +291,7 @@ class AlignmentFile:
     def __init__(
         self,
         path: Union[str, Path],
-        var_shape,
+        var_shape: tuple[int, int],
         n_frames: int,
         deflate: int = 1,
     ) -> None:
@@ -413,7 +418,7 @@ def downsample2(image: np.ndarray) -> np.ndarray:
     return (x[..., 0::2, 0::2] + x[..., 0::2, 1::2] + x[..., 1::2, 0::2]) + x[..., 1::2, 1::2]
 
 
-def matlab_round(x):
+def matlab_round(x: ArrayLike) -> np.ndarray:
     """Round half away from zero, as MATLAB's ``round``."""
     x = np.asarray(x, dtype=np.float64)
     return np.sign(x) * np.floor(np.abs(x) + 0.5)

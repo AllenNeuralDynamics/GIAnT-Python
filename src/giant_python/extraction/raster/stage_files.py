@@ -40,12 +40,15 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import h5py
 import numpy as np
 
 from ... import __version__
+
+if TYPE_CHECKING:
+    from .plan import TrialImages
 
 LOCALIZATION_FORMAT = "giant-silo-localization"
 LOCALIZATION_VERSION = 1
@@ -80,7 +83,7 @@ class LocalizationRecord:
     half_ims: Optional[np.ndarray] = None
     null_im: Optional[np.ndarray] = None
 
-    def trial_images(self):
+    def trial_images(self) -> "TrialImages":
         """Return the plan stage's input.
 
         A :class:`~giant_python.extraction.raster.plan.TrialImages`.
@@ -97,7 +100,7 @@ class LocalizationRecord:
         )
 
 
-def _value(v):
+def _value(v: object) -> object:
     """Convert an HDF5 attribute to a Python value."""
     if isinstance(v, bytes):
         return v.decode()
@@ -107,7 +110,7 @@ def _value(v):
 
 
 def write_localization(
-    path,
+    path: str | Path,
     mean_im: np.ndarray,
     act_im: np.ndarray,
     summary: np.ndarray,
@@ -173,13 +176,13 @@ def write_localization(
     return path
 
 
-def peaks_file(path) -> Path:
+def peaks_file(path: str | Path) -> Path:
     """Return the sidecar of a localization file's peaks fitted later."""
     path = Path(path)
     return path.with_name(path.stem + ".peaks.h5")
 
 
-def _sidecar_peaks(path) -> Optional[np.ndarray]:
+def _sidecar_peaks(path: str | Path) -> Optional[np.ndarray]:
     """Peaks from a localization file's sidecar, or None."""
     side = peaks_file(path)
     if not side.exists():
@@ -188,7 +191,7 @@ def _sidecar_peaks(path) -> Optional[np.ndarray]:
         return f["peaks"][()]
 
 
-def localization_attrs(path) -> Optional[dict]:
+def localization_attrs(path: str | Path) -> Optional[dict]:
     """Read a localization file's attributes, or None if it cannot be read.
 
     ``peaks_fitted`` is 1 when the peaks are in the file or its sidecar.
@@ -205,7 +208,9 @@ def localization_attrs(path) -> Optional[dict]:
     return attrs
 
 
-def read_localization(path, peaks: bool = True, half_ims: bool = True) -> LocalizationRecord:
+def read_localization(
+    path: str | Path, peaks: bool = True, half_ims: bool = True
+) -> LocalizationRecord:
     """Read a localization file (and its peaks' sidecar, if there is one).
 
     Parameters
@@ -251,7 +256,7 @@ def read_localization(path, peaks: bool = True, half_ims: bool = True) -> Locali
     return rec
 
 
-def add_peaks(path, peaks: np.ndarray) -> Path:
+def add_peaks(path: str | Path, peaks: np.ndarray) -> Path:
     """Store a trial's peaks fitted later, in the localization file's sidecar.
 
     The sidecar is written whole, then moved into place.
@@ -282,7 +287,7 @@ def add_peaks(path, peaks: np.ndarray) -> Path:
     return side
 
 
-def write_seeds(path, seeds: dict, index_base: int = 0) -> Path:
+def write_seeds(path: str | Path, seeds: dict, index_base: int = 0) -> Path:
     """Write a seeds file.
 
     Parameters
@@ -308,7 +313,7 @@ def write_seeds(path, seeds: dict, index_base: int = 0) -> Path:
     return Path(path)
 
 
-def read_seeds(path, n_paths: int) -> list:
+def read_seeds(path: str | Path, n_paths: int) -> list:
     """Each path's seeds from a seeds file, zero-based.
 
     Parameters

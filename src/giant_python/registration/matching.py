@@ -25,7 +25,7 @@ def shift_tables(
     rows: torch.Tensor,
     cols: torch.Tensor,
     search: int,
-    dtype=torch.float32,
+    dtype: torch.dtype = torch.float32,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Template values at each pixel for every shift.
 
@@ -161,7 +161,7 @@ def peak_motion(corr: torch.Tensor, search: int) -> Tuple[torch.Tensor, torch.Te
     return -mot, peak
 
 
-def peak_index(corr: torch.Tensor):
+def peak_index(corr: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Integer position and value of each map's maximum.
 
     Ties go to the first maximum in MATLAB's column-major order; NaNs are
@@ -215,8 +215,8 @@ def match_maps(
     rows: torch.Tensor,
     cols: torch.Tensor,
     search: int,
-    dtype=torch.float32,
-):
+    dtype: torch.dtype = torch.float32,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Like :func:`match`, also returning the correlation maps.
 
     Returns
@@ -276,7 +276,7 @@ def wide_correlation(
     fb = [torch.fft.rfft2(b) for b in (tv.to(dt), tz, tz * tz)]
     n = 2 * reach + 1
 
-    def xc(a, b):
+    def xc(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
         """Correlation of frame-side ``a`` with template-side ``b``."""
         out = torch.fft.irfft2(torch.conj(a) * b[None], s=size)
         return out[:, :n, :n]
@@ -299,7 +299,7 @@ def match(
     rows: torch.Tensor,
     cols: torch.Tensor,
     search: int,
-    dtype=torch.float32,
+    dtype: torch.dtype = torch.float32,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Register frames to a template (``xcorr2_nans_weighted``).
 

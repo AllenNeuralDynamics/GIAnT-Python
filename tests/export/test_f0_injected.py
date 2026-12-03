@@ -3,9 +3,9 @@
 The tests run on a synthetic recording with injected events.
 """
 
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import h5py
 import numpy as np
@@ -34,7 +34,7 @@ from ..simulation.test_injection import (
 
 
 @pytest.fixture(scope="module")
-def copy(tmp_path_factory: pytest.TempPathFactory):
+def copy(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Build a synthetic recording and a registered copy with injected events.
 
     The recording is registered as two trials; the copy gets bright injected
@@ -210,7 +210,7 @@ def test_ragged_copy_and_bounded_reads(
 
     real = inj.read_truth
 
-    def ragged(path: str | Path):
+    def ragged(path: str | Path) -> dict:
         """Read the truth without trial 1 on path 1.
 
         Returns
@@ -226,7 +226,7 @@ def test_ragged_copy_and_bounded_reads(
     ranges = []
     real_read = slap2_raster.read_raster_samples
 
-    def spy(layout: RasterLayout, cycles: tuple[int, int], *a: Any, **k: Any):
+    def spy(layout: RasterLayout, cycles: tuple[int, int], *a: object, **k: object) -> np.ndarray:
         """Record the cycles read.
 
         Returns

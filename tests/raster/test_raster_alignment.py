@@ -1,5 +1,7 @@
 """Tests of the across-trial alignment of SiLo's plan stage."""
 
+from collections.abc import Callable, Sequence
+
 import numpy as np
 import pytest
 
@@ -19,13 +21,15 @@ from giant_python.extraction.raster.alignment import (
 NAN = np.nan
 
 
-def _scene(shape=(60, 80), n_blobs=25, seed=0):
+def _scene(
+    shape: tuple[int, int] = (60, 80), n_blobs: int = 25, seed: int = 0
+) -> Callable[..., np.ndarray]:
     """Build a smooth image of Gaussian blobs, with a function to shift it."""
     rng = np.random.default_rng(seed)
     centres = rng.uniform([8, 8], [shape[0] - 8, shape[1] - 8], (n_blobs, 2))
     amps = rng.uniform(1, 3, n_blobs)
 
-    def render(shift=(0.0, 0.0)):
+    def render(shift: Sequence[float] | np.ndarray = (0.0, 0.0)) -> np.ndarray:
         """Render the scene moved by ``shift``.
 
         Pixel p shows scene point p - shift.

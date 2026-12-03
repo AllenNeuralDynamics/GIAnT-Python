@@ -60,11 +60,13 @@ How the activity is rendered, and what differs from the MATLAB exporter:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import re
 import time
 import warnings
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from multiprocessing import get_context
@@ -73,6 +75,8 @@ from typing import Optional
 
 import h5py
 import numpy as np
+import numpy.typing as npt
+from scipy import sparse
 from scipy.ndimage import median_filter
 
 from .. import __version__
@@ -85,7 +89,7 @@ from ..viewer.render import (
     kernel_weights,
     place_footprints,
 )
-from ..viewer.run import SiloRun
+from ..viewer.run import PathData, SiloRun
 from ..viewer.trial import Session, _marker_rc
 from . import f0_events, f0_qc
 from .f0_mask import MaskRule, activity_mask, source_noise, temporal_mask
@@ -216,7 +220,7 @@ def read_stack(path: Path, num_channels: int) -> np.ndarray:
     return raw[: n * num_channels].reshape(n, num_channels, raw.shape[1], raw.shape[2])
 
 
-def _vec(f, name: str, n: Optional[int] = None):
+def _vec(f: h5py.File, name: str, n: Optional[int] = None) -> Optional[np.ndarray]:
     """Read a dataset of the alignment file as a flat float64 vector.
 
     None if missing.
@@ -291,7 +295,7 @@ def labeled_mask(mean_act: np.ndarray, valid: np.ndarray) -> np.ndarray:
     return lab
 
 
-def _nanmedian(x) -> float:
+def _nanmedian(x: npt.ArrayLike) -> float:
     """Median ignoring NaN (NaN when empty), without warnings."""
     x = np.asarray(x, np.float64)
     x = x[np.isfinite(x)]
@@ -310,7 +314,9 @@ def _crop_box(valid: np.ndarray) -> tuple:
     return int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
 
 
-def _render(job: TrialJob, ds_lines, shape):
+def _render(
+    job: TrialJob, ds_lines: np.ndarray, shape: tuple[int, int]
+) -> tuple[sparse.csr_matrix, list[np.ndarray], np.ndarray, dict[str, float]]:
     """Render the trial's footprints in its frame and the sources' 80 Hz traces.
 
     The traces are per SILo channel; also the 80 Hz discard share and the
@@ -369,7 +375,15 @@ def _render(job: TrialJob, ds_lines, shape):
     return H, x80, share, info
 
 
-def _qc(job, H, Xa, Y, valid, crop, discard):
+def _qc(
+    job: TrialJob,
+    H: sparse.csr_matrix,
+    Xa: np.ndarray,
+    Y: np.ndarray,
+    valid: np.ndarray,
+    crop: tuple[int, int, int, int],
+    discard: np.ndarray,
+) -> tuple[np.ndarray, dict[str, float]]:
     """Compute the QC values of the activity as written.
 
     See :mod:`~giant_python.export.f0_qc`.
@@ -410,7 +424,15 @@ def _qc(job, H, Xa, Y, valid, crop, discard):
     }
 
 
-def _ring_qc(H, Xa, Y, valid, crop, pk, discard):
+def _ring_qc(
+    H: sparse.csr_matrix,
+    Xa: np.ndarray,
+    Y: np.ndarray,
+    valid: np.ndarray,
+    crop: tuple[int, int, int, int],
+    pk: np.ndarray,
+    discard: np.ndarray,
+) -> f0_qc.RingEventRatios:
     """Compute the ring-event ratios on the cropped arrays.
 
     A source counts only when its 17 x 17 px box lies inside the crop, as in
@@ -420,7 +442,7 @@ def _ring_qc(H, Xa, Y, valid, crop, pk, discard):
     R, C = valid.shape
     cc = c1 - c0
 
-    def act_at(flat):
+    def act_at(flat: np.ndarray) -> np.ndarray:
         """Activity at the crop's flat pixels, ``(frames, n)``."""
         full = (flat // cc + r0) * C + flat % cc + c0
         return np.asarray(H[full] @ Xa).T
@@ -450,7 +472,13 @@ NO_QC = {
 }
 
 
-def _create(f, name: str, data, deflate: int, chunks=None) -> None:
+def _create(
+    f: h5py.Group,
+    name: str,
+    data: npt.ArrayLike,
+    deflate: int,
+    chunks: Optional[tuple[int, ...]] = None,
+) -> None:
     """Write a dataset with gzip and shuffle (one chunk unless given)."""
     data = np.asarray(data)
     if data.size == 0:
@@ -474,7 +502,7 @@ def _movie_chunks(shape: tuple) -> tuple:
     return (1, min(256, shape[1]), min(64, shape[2]), min(64, shape[3]))
 
 
-def _load(job: TrialJob):
+def _load(job: TrialJob) -> tuple[np.ndarray, dict, np.ndarray, np.ndarray]:
     """Load the movie stack and its alignment record.
 
     Also the motion discards and the valid pixels.
@@ -495,7 +523,14 @@ def _load(job: TrialJob):
     return stack, al, disc, valid
 
 
-def _activity(H, x80, chans: list, crop: tuple, shape: tuple, T: int):
+def _activity(
+    H: Optional[sparse.csr_matrix],
+    x80: Optional[list[np.ndarray]],
+    chans: list,
+    crop: tuple,
+    shape: tuple,
+    T: int,
+) -> np.ndarray:
     """Compute the written channels' activity in the crop.
 
     ``(channels, frames, rows, cols)`` float32, computed at the footprint
@@ -558,7 +593,7 @@ def _provenance(job: TrialJob) -> dict:
     }
 
 
-def _attr_value(v):
+def _attr_value(v: object) -> object:
     """Convert to an HDF5 attribute value (lists as float64 arrays)."""
     if isinstance(v, (list, tuple, np.ndarray)):
         return np.asarray(v, np.float64)
@@ -580,14 +615,14 @@ def _map_shift(job: TrialJob) -> list:
     return [float(np.mean(rt - r)), float(np.mean(ct - c))]
 
 
-def _support(H, shape) -> np.ndarray:
+def _support(H: Optional[sparse.csr_matrix], shape: tuple[int, int]) -> np.ndarray:
     """Pixels any footprint covers, ``(rows, cols)`` bool."""
     if H is None:
         return np.zeros(shape, bool)
     return (np.asarray(H.getnnz(axis=1)) > 0).reshape(shape)
 
 
-def _frame_arrays(al: dict, disc, Y, valid) -> dict:
+def _frame_arrays(al: dict, disc: np.ndarray, Y: np.ndarray, valid: np.ndarray) -> dict:
     """Build the per-frame datasets."""
     out = {"frame/discard": disc.astype(np.uint8)}
     for key in ("motion_row", "motion_col", "rec_neg_err"):
@@ -640,7 +675,17 @@ def _baseline_qc(job: TrialJob, arrays: dict, crop: tuple) -> dict:
     return out
 
 
-def _arrays(job, stack, Y, H, x80, valid, crop, disc, pk) -> dict:
+def _arrays(
+    job: TrialJob,
+    stack: np.ndarray,
+    Y: np.ndarray,
+    H: Optional[sparse.csr_matrix],
+    x80: Optional[list[np.ndarray]],
+    valid: np.ndarray,
+    crop: tuple[int, int, int, int],
+    disc: np.ndarray,
+    pk: np.ndarray,
+) -> dict:
     """Every dataset of the trial file but the per-frame ones."""
     st, o = job.settings, job.options
     ach = st["activity_channel"]
@@ -684,7 +729,7 @@ NO_KERNEL = {
 }
 
 
-def registration_stem(movie_file) -> str:
+def registration_stem(movie_file: str | Path) -> str:
     """Return the stem that a trial's registration files share.
 
     ``E1T3DMD2`` of ``E1T3DMD2_REGISTERED_DOWNSAMPLED-80Hz.h5`` (and of its
@@ -695,7 +740,16 @@ def registration_stem(movie_file) -> str:
     return name[:cut] if cut > 0 else Path(name).stem
 
 
-def _record(job, T, crop, valid, H, kern, qc, disc) -> dict:
+def _record(
+    job: TrialJob,
+    T: int,
+    crop: tuple[int, int, int, int],
+    valid: np.ndarray,
+    H: Optional[sparse.csr_matrix],
+    kern: dict[str, float],
+    qc: dict[str, float],
+    disc: np.ndarray,
+) -> dict:
     """Build the trial's summary record.
 
     Also its attributes, without ``file``.
@@ -766,7 +820,16 @@ def _export_trial(job: TrialJob) -> dict:
     return q
 
 
-def _mask(job, H, ds_lines, shape, crop, disc, arrays, Y) -> dict:
+def _mask(
+    job: TrialJob,
+    H: Optional[sparse.csr_matrix],
+    ds_lines: np.ndarray,
+    shape: tuple[int, int],
+    crop: tuple[int, int, int, int],
+    disc: np.ndarray,
+    arrays: dict,
+    Y: np.ndarray,
+) -> dict:
     """Add ``mask/activity`` to the arrays; return the rule and the masked shares.
 
     The shares are of the finite activity-channel samples at valid pixels in
@@ -869,7 +932,7 @@ def _network_records(run: SiloRun) -> dict:
         return {}
 
 
-def _selection(options, run, session) -> tuple:
+def _selection(options: ExportOptions, run: SiloRun, session: Session) -> tuple:
     """Select the one-based paths and trials to export, each once.
 
     ``None`` trials: SILo's own; refuses numbers the run or the trial table
@@ -911,7 +974,15 @@ def _remove_unscheduled(out_dir: Path, d: int, jobs: list) -> list:
     return removed
 
 
-def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
+def _path_jobs(
+    run: SiloRun,
+    session: Session,
+    d: int,
+    out_dir: str | Path,
+    options: ExportOptions,
+    prov: dict,
+    trials: Optional[Sequence[int]] = None,
+) -> list:
     """Build the trial jobs of one path.
 
     ``trials``: one-based, checked by :func:`_selection`; ``None``: the
@@ -971,7 +1042,7 @@ def _path_jobs(run, session, d, out_dir, options, prov, trials=None) -> list:
     return jobs
 
 
-def _mask_inputs(run, p, st, x) -> dict:
+def _mask_inputs(run: SiloRun, p: PathData, st: dict, x: Optional[np.ndarray]) -> dict:
     """Gather what the activity mask needs from the path.
 
     Each source's noise (activity channel; None without traces), the activity
@@ -1001,7 +1072,7 @@ def _mask_inputs(run, p, st, x) -> dict:
     return out
 
 
-def _ls_trace(run, d: int, c: int) -> Optional[np.ndarray]:
+def _ls_trace(run: SiloRun, d: int, c: int) -> Optional[np.ndarray]:
     """``dF_ls`` of path ``d``, channel index ``c``, ``(frames, sources)``.
 
     None without it.
@@ -1014,7 +1085,7 @@ def _ls_trace(run, d: int, c: int) -> Optional[np.ndarray]:
         return np.asarray(ds[:, min(c, ds.shape[1] - 1), :], np.float32)
 
 
-def _json_safe(v):
+def _json_safe(v: object) -> object:
     """NaN and infinities as None, NumPy values as Python ones."""
     if isinstance(v, dict):
         return {k: _json_safe(x) for k, x in v.items()}
@@ -1037,14 +1108,14 @@ def write_summary(out_dir: Path, summary: dict) -> None:
 
 
 def export_run(
-    run_dir,
-    out_dir,
-    table=None,
-    moco_dir=None,
-    baseline_dir=None,
-    data_dir=None,
+    run_dir: str | Path,
+    out_dir: str | Path,
+    table: str | Path | None = None,
+    moco_dir: str | Path | None = None,
+    baseline_dir: str | Path | None = None,
+    data_dir: str | Path | None = None,
     options: Optional[ExportOptions] = None,
-    log=print,
+    log: Callable[[str], None] = print,
 ) -> dict:
     """Export a SILo run as F0 training data.
 
@@ -1118,7 +1189,13 @@ def export_run(
     return summary
 
 
-def write_event_statistics(out_dir, run, paths, label, options) -> dict:
+def write_event_statistics(
+    out_dir: str | Path,
+    run: SiloRun,
+    paths: Iterable[int],
+    label: str,
+    options: ExportOptions,
+) -> dict:
     """``event_statistics.json``: per path, SILo's event statistics.
 
     See :func:`~giant_python.export.f0_events.path_statistics`.
@@ -1164,14 +1241,14 @@ def _check_options(o: ExportOptions) -> None:
         o.activity_mask.check()
 
 
-def _check_channels(channels, num_channels: int) -> None:
+def _check_channels(channels: Optional[Iterable[int]], num_channels: int) -> None:
     """Refuse channels outside the movie's one-based ``1..numChannels``."""
     bad = [c for c in channels or () if not 1 <= int(c) <= num_channels]
     if bad:
         raise ValueError(f"channels {bad} are not among the movie's channels 1..{num_channels}")
 
 
-def _run_jobs(jobs: list, workers: int):
+def _run_jobs(jobs: list, workers: int) -> Iterator[dict]:
     """Each job's record, in order of completion with several workers."""
     if workers <= 1 or len(jobs) <= 1:
         for job in jobs:
@@ -1206,7 +1283,7 @@ def find_table(run_dir: Path) -> Path:
 # ------------------------------------------------------------------ CLI
 
 
-def add_arguments(p) -> None:
+def add_arguments(p: argparse.ArgumentParser) -> None:
     """``giant export-f0``'s arguments."""
     p.add_argument("run", help="the giant silo run folder")
     p.add_argument("out", help="output folder (Path<k>/trial_<NNN>.h5)")
@@ -1351,7 +1428,7 @@ def add_arguments(p) -> None:
     )
 
 
-def run_command(args) -> int:
+def run_command(args: argparse.Namespace) -> int:
     """Handle ``giant export-f0``; nonzero if any trial failed."""
     options = ExportOptions(
         kernel=args.kernel,

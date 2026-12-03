@@ -23,9 +23,9 @@ untouched; supplied paths are replaced, and unrelated paths are retained.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, TypeVar, Union
 
 import h5py
 import numpy as np
@@ -52,14 +52,16 @@ _RASTER_SOURCE_FIELDS = (
 # the spot annotation's attributes (JSON in the file)
 _SPOT_ATTRS = ("labels", "settings")
 
+T = TypeVar("T")
 
-def _row(assembled: dict, key: str, j: int):
+
+def _row(assembled: dict, key: str, j: int) -> np.ndarray | None:
     """Row ``j`` of a per-source or per-ROI array, None without it."""
     arr = assembled.get(key)
     return None if arr is None or j >= arr.shape[0] else arr[j]
 
 
-def _scalar(assembled: dict, key: str, j: int, cast):
+def _scalar(assembled: dict, key: str, j: int, cast: Callable[[Any], T]) -> T | None:
     """Source ``j``'s value of a ``(sources, 1)`` array, None without it."""
     arr = assembled.get(key)
     if arr is None:
@@ -142,7 +144,7 @@ def _stack_required_arrays(arrays: Iterable[np.ndarray | None], field: str) -> n
     return np.stack(required)
 
 
-def _optional_array(array, reference: np.ndarray, field: str) -> np.ndarray:
+def _optional_array(array: np.ndarray | None, reference: np.ndarray, field: str) -> np.ndarray:
     """Validate a supplied trace, or mark unavailable samples with NaNs."""
     if array is None:
         dtype = reference.dtype if np.issubdtype(reference.dtype, np.inexact) else np.dtype(float)
@@ -314,7 +316,7 @@ def _write_spots(sources: h5py.Group, spots: dict) -> None:
             group.create_dataset(key, data=np.asarray(value))
 
 
-def _write_sources(group: h5py.Group, assembled: dict, path) -> None:
+def _write_sources(group: h5py.Group, assembled: dict, path: PathSummary) -> None:
     """Write a path's ``sources`` group.
 
     First the band schema's datasets, then raster SILo's fields that the
@@ -418,7 +420,7 @@ def write_summary(summary: ExperimentSummary, path: Union[str, Path]) -> None:
             _write_path_group(f, item)
 
 
-def _decoded(value):
+def _decoded(value: Any) -> Any:  # noqa: ANN401  # any HDF5 attribute, returned as is
     """Convert an HDF5 attribute to a plain value (bytes decoded)."""
     if isinstance(value, (bytes, np.bytes_)):
         return value.decode("utf-8", "replace")

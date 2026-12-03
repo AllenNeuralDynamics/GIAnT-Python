@@ -12,6 +12,7 @@ import math
 import os
 import struct
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 
 import h5py
@@ -43,19 +44,25 @@ def datenum(t: datetime.datetime) -> float:
 class FakeSession:
     """A data folder whose .dat files are empty, with a fake reader."""
 
-    def __init__(self, root: Path, monkeypatch) -> None:
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Create the data folder and put the fake reader in place."""
         self.dir = root / "data"
         self.dir.mkdir()
         self.info = {}
         monkeypatch.setattr(tt, "read_dat_info", self.read)
 
-    def read(self, path):
+    def read(self, path: str | Path) -> DatInfo:
         """Read a file's line count and first-line time (the fake reader)."""
         lines, first = self.info[Path(path).name]
         return DatInfo(lines, first, LINE_PERIOD_S)
 
-    def dat(self, name, lines, mtime, first_line=None) -> None:
+    def dat(
+        self,
+        name: str,
+        lines: int | np.integer,
+        mtime: datetime.datetime,
+        first_line: datetime.datetime | None = None,
+    ) -> None:
         """Add an empty .dat file with its line count, file time and first-line time."""
         p = self.dir / name
         p.write_bytes(b"")
@@ -64,7 +71,9 @@ class FakeSession:
         first = math.nan if first_line is None else datenum(first_line)
         self.info[name] = (lines, first)
 
-    def triggered(self, lines1, lines2):
+    def triggered(
+        self, lines1: Sequence[int], lines2: Sequence[int]
+    ) -> tuple[list[str], list[str]]:
         """Add triggered recordings of both paths with the given line counts."""
         dmd1 = [f"acq_DMD1-TRIAL{k:06d}.dat" for k in range(1, len(lines1) + 1)]
         dmd2 = [f"acq_DMD2-TRIAL{k:06d}.dat" for k in range(1, len(lines2) + 1)]
@@ -93,22 +102,22 @@ class FakeSession:
                         page = rng.random((8, 6)).astype(np.float32)
                         tw.write(page, description=json.dumps(desc), metadata=None)
 
-    def mtimes(self, names):
+    def mtimes(self, names: Sequence[str]) -> np.ndarray:
         """Return the files' modification times as MATLAB datenums."""
         return np.array([tt._mtime_datenum(self.dir / n) for n in names])
 
-    def build(self, save_dir, **kw):
+    def build(self, save_dir: Path, **kw: float | bool | None) -> dict:
         """Build the trial table of this folder."""
         return build_trial_table_slap2(self.dir, save_dir, **kw)
 
 
 @pytest.fixture
-def session(tmp_path, monkeypatch):
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeSession:
     """Provide a fake session in a temporary folder."""
     return FakeSession(tmp_path, monkeypatch)
 
 
-def test_triggered_trials(session, tmp_path) -> None:
+def test_triggered_trials(session: FakeSession, tmp_path: Path) -> None:
     """Triggered recordings of both paths give one trial per file pair."""
     lines = [100000, 120000, 110000]
     dmd1, dmd2 = session.triggered(lines, lines)
@@ -130,7 +139,7 @@ def test_triggered_trials(session, tmp_path) -> None:
     )
 
 
-def test_triggered_trial_line_mismatch(session, tmp_path) -> None:
+def test_triggered_trial_line_mismatch(session: FakeSession, tmp_path: Path) -> None:
     """A file holding two trials back to back is lined up with the other path."""
     # DMD1's trial number failed to increment: its second file holds DMD2's
     # second and third trials back to back
@@ -152,7 +161,7 @@ def test_triggered_trial_line_mismatch(session, tmp_path) -> None:
     )
 
 
-def test_order_from_file_names_not_mod_times(session, tmp_path) -> None:
+def test_order_from_file_names_not_mod_times(session: FakeSession, tmp_path: Path) -> None:
     """Acquisitions are ordered by the time in their names, not by file times."""
     # copies carry upload times: DMD1's are scrambled within a few seconds,
     # DMD2's identical; the earlier acquisition sorts last alphabetically
@@ -178,7 +187,7 @@ def test_order_from_file_names_not_mod_times(session, tmp_path) -> None:
     )
 
 
-def test_file_order_falls_back_to_mod_time(session, tmp_path) -> None:
+def test_file_order_falls_back_to_mod_time(session: FakeSession, tmp_path: Path) -> None:
     """Without a time in the names, files are ordered by modification time."""
     names = ["b_DMD1.dat", "a_DMD1.dat"]
     for k, n in enumerate(names, start=1):
@@ -194,7 +203,7 @@ def test_file_order_falls_back_to_mod_time(session, tmp_path) -> None:
     ]
 
 
-def test_trial_times_from_line_clock(session, tmp_path) -> None:
+def test_trial_times_from_line_clock(session: FakeSession, tmp_path: Path) -> None:
     """Trial times come from the line clock, which shows gaps the line counts hide."""
     # DMD1's second file holds trials 2 and 3, with a 0.5 s gap that the line
     # count alone doesn't show; mtimes are identical upload times
@@ -225,7 +234,7 @@ def test_trial_times_from_line_clock(session, tmp_path) -> None:
     )
 
 
-def test_multicycle_trials_and_times(session, tmp_path) -> None:
+def test_multicycle_trials_and_times(session: FakeSession, tmp_path: Path) -> None:
     """A continuous recording is cut into trials with times from the line clock."""
     lines = 450000
     t0 = datetime.datetime(2025, 3, 14, 11, 12, 55)
@@ -247,7 +256,7 @@ def test_multicycle_trials_and_times(session, tmp_path) -> None:
     np.testing.assert_allclose(s2["trial_end_time_from_pc"].ravel(), days[1:], rtol=0, atol=1e-9)
 
 
-def test_multicycle_times_from_mtime(session, tmp_path) -> None:
+def test_multicycle_times_from_mtime(session: FakeSession, tmp_path: Path) -> None:
     """Without the line clock, a continuous recording's times come from file times."""
     lines = 450000
     names = ["acq_DMD1-CYCLE-000000.dat", "acq_DMD2-CYCLE-000000.dat"]
@@ -272,7 +281,7 @@ def test_multicycle_times_from_mtime(session, tmp_path) -> None:
     )
 
 
-def test_multicycle_times_from_last_file_mtime(session, tmp_path) -> None:
+def test_multicycle_times_from_last_file_mtime(session: FakeSession, tmp_path: Path) -> None:
     """Without the line clock, a CYCLE-split recording ends at its last file's modification time.
 
     MATLAB takes the first file's.
@@ -304,7 +313,7 @@ def test_multicycle_times_from_last_file_mtime(session, tmp_path) -> None:
     )
 
 
-def test_multicycle_edges_are_matlab_linspace(session, tmp_path) -> None:
+def test_multicycle_edges_are_matlab_linspace(session: FakeSession, tmp_path: Path) -> None:
     """The trial edges of a continuous recording are MATLAB's linspace values."""
     # 3 trials of 599838 lines: the edges are fractional, as MATLAB's
     lines = 599837
@@ -328,7 +337,7 @@ def test_matlab_linspace_values() -> None:
     assert y[2] == 1 + (2 * (599838 - 1)) / 3
 
 
-def test_reference_stack(session, tmp_path) -> None:
+def test_reference_stack(session: FakeSession, tmp_path: Path) -> None:
     """Each path's reference stack is found and stored."""
     session.triggered([100000], [100000])
     session.references()
@@ -346,7 +355,7 @@ def test_reference_stack(session, tmp_path) -> None:
         assert ref["IM"].dtype == np.float32
 
 
-def test_write_trial_table_h5(session, tmp_path) -> None:
+def test_write_trial_table_h5(session: FakeSession, tmp_path: Path) -> None:
     """The written trial_table.h5 holds the table in MATLAB's column-major layout."""
     dmd1, dmd2 = session.triggered([100000, 120000], [100000, 120000])
     session.references()
@@ -370,7 +379,7 @@ def test_write_trial_table_h5(session, tmp_path) -> None:
         assert h["row_major"][()].item() == 0
 
 
-def test_max_duration_trims_and_keeps_untrimmed(session, tmp_path) -> None:
+def test_max_duration_trims_and_keeps_untrimmed(session: FakeSession, tmp_path: Path) -> None:
     """max_duration_s trims the table and also writes the untrimmed one."""
     session.triggered([100000, 120000, 110000], [100000, 120000, 110000])
     session.references()
@@ -409,14 +418,14 @@ def test_trim_keeps_whole_trials_before_the_limit() -> None:
         trim_trial_table(table, 0.0, 1e-4)
 
 
-def test_no_reference_stack_error(session, tmp_path) -> None:
+def test_no_reference_stack_error(session: FakeSession, tmp_path: Path) -> None:
     """A session without a reference stack raises FileNotFoundError."""
     session.triggered([100000], [100000])
     with pytest.raises(FileNotFoundError):
         session.build(tmp_path / "out")
 
 
-def test_unaligned_dmds_error(session, tmp_path) -> None:
+def test_unaligned_dmds_error(session: FakeSession, tmp_path: Path) -> None:
     """Paths whose recordings do not line up raise an error."""
     session.triggered([100000], [150000])
     session.references()
@@ -424,7 +433,7 @@ def test_unaligned_dmds_error(session, tmp_path) -> None:
         session.build(tmp_path / "out")
 
 
-def test_unmatched_trailing_recordings_warn(session, tmp_path) -> None:
+def test_unmatched_trailing_recordings_warn(session: FakeSession, tmp_path: Path) -> None:
     """Data left after the last trial that lines up is left out, as in MATLAB, with a warning."""
     session.triggered([100000, 100000], [100000])
     session.references()
@@ -433,7 +442,7 @@ def test_unmatched_trailing_recordings_warn(session, tmp_path) -> None:
     assert t["filename"].shape == (2, 1)
 
 
-def test_no_trials_error(session, tmp_path) -> None:
+def test_no_trials_error(session: FakeSession, tmp_path: Path) -> None:
     """A session in which no trial lines up warns and raises."""
     session.triggered([100000], [])
     session.references()
@@ -443,7 +452,7 @@ def test_no_trials_error(session, tmp_path) -> None:
 
 
 @pytest.mark.filterwarnings("ignore:Could not read acquisition times")
-def test_mixed_continuous_and_triggered_error(session, tmp_path) -> None:
+def test_mixed_continuous_and_triggered_error(session: FakeSession, tmp_path: Path) -> None:
     """Continuous and triggered recordings in one folder raise an error."""
     session.triggered([100000], [100000])
     for n in ("acq2_DMD1-CYCLE-000000.dat", "acq2_DMD2-CYCLE-000000.dat"):
@@ -514,7 +523,7 @@ def _write_mat_datetime(path: Path, ms: complex, tz: str = "") -> None:
         ds.attrs["MATLAB_class"] = np.bytes_(b"datetime")
 
 
-def test_read_mat_datetime(tmp_path) -> None:
+def test_read_mat_datetime(tmp_path: Path) -> None:
     """The .meta decoder reads an unzoned MATLAB datetime."""
     # 2025-03-14 09:30:20.5 wall clock, unzoned
     ms = (
@@ -529,7 +538,7 @@ def test_read_mat_datetime(tmp_path) -> None:
     assert read_mat_datetime_ms(p, "fpgaTimeReference") == pytest.approx(ms - 7 * 3600e3)
 
 
-def test_read_mat_datetime_offset_across_dst(tmp_path) -> None:
+def test_read_mat_datetime_offset_across_dst(tmp_path: Path) -> None:
     """The offset is elapsed time.
 
     01:30 PST plus two hours on the day DST starts is 04:30 PDT (MATLAB:
@@ -545,7 +554,7 @@ def test_read_mat_datetime_offset_across_dst(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("n", [0, 2])
-def test_read_mat_datetime_needs_one_value(tmp_path, n) -> None:
+def test_read_mat_datetime_needs_one_value(tmp_path: Path, n: int) -> None:
     """An empty or multi-element reference gives None, not an error or the first value.
 
     File times are used instead.
@@ -561,7 +570,7 @@ def test_read_mat_datetime_needs_one_value(tmp_path, n) -> None:
     assert read_mat_datetime_ms(p, "fpgaTimeReference") is None
 
 
-def test_first_line_timestamp(tmp_path) -> None:
+def test_first_line_timestamp(tmp_path: Path) -> None:
     """The first line's timestamp is read from the .dat file, after a magic-number check."""
 
     class File:

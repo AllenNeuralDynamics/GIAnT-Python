@@ -6,6 +6,8 @@ writes.
 
 import json
 import warnings
+from collections.abc import Sequence
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -47,7 +49,14 @@ def test_event_train_corr() -> None:
     assert np.isnan(sp.event_train_corr(a[None]))
 
 
-def _movie(pos, n=600, rate=0.03, amp=40.0, noise=2.0, seed=1):
+def _movie(
+    pos: Sequence[tuple[float, float]],
+    n: int = 600,
+    rate: float = 0.03,
+    amp: float = 40.0,
+    noise: float = 2.0,
+    seed: int = 1,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Simulate a 15 x 15 window of Gaussian events and white noise.
 
     Gaussian events (sigma 1.4) at positions ``pos`` (one drawn per event),
@@ -158,7 +167,7 @@ def test_summary_warp_matches_the_plan() -> None:
     np.testing.assert_allclose(got[1], [3.0 * 0.95, 12.25 * 0.95])
 
 
-def test_collect_writes_the_annotation(tmp_path, fake) -> None:  # noqa: F811
+def test_collect_writes_the_annotation(tmp_path: Path, fake: None) -> None:  # noqa: F811
     """Every run's summary gets each kept source's spot and each spot's label.
 
     With empty movies the event test is skipped (a warning) and the spots
@@ -255,7 +264,7 @@ def test_few_events_are_not_fitted() -> None:
     assert sp.event_test(one, src, st) == {"n_events": 1}
 
 
-def test_tiff_and_hdf5_pixels_agree(tmp_path) -> None:
+def test_tiff_and_hdf5_pixels_agree(tmp_path: Path) -> None:
     """A movie's pixels read from a TIFF (page by page) and from HDF5 are the same.
 
     They are NaN outside the image.
@@ -291,7 +300,7 @@ def test_missing_movies_warn() -> None:
         n_trials = 2
         keep = np.ones((1, 2), bool)
 
-        def movie(self, d, t) -> None:
+        def movie(self, d: int, t: int) -> None:
             """No movie."""
             return None
 
@@ -303,7 +312,7 @@ def test_missing_movies_warn() -> None:
     assert ev[0]["r"].size == 0
 
 
-def test_event_corr_uses_the_activity_channel(tmp_path) -> None:
+def test_event_corr_uses_the_activity_channel(tmp_path: Path) -> None:
     """The summary keeps physical channels.
 
     The correlation is the activity channel's.
@@ -329,7 +338,7 @@ def test_event_corr_uses_the_activity_channel(tmp_path) -> None:
         assert list(read_spots(summary, 1)["label"]) == [label]
 
 
-def test_truncated_files_are_refused(tmp_path) -> None:
+def test_truncated_files_are_refused(tmp_path: Path) -> None:
     """A baseline (or movie) without every frame asked for is an error.
 
     Frames are not left unfilled.
@@ -350,7 +359,7 @@ def test_truncated_files_are_refused(tmp_path) -> None:
             _read_pixels(path, 1, 0, [1], [1], n_frames=7)
 
 
-def test_reannotation_uses_the_recorded_run(tmp_path) -> None:
+def test_reannotation_uses_the_recorded_run(tmp_path: Path) -> None:
     """silo-spots reads the run's own activity channel.
 
     It annotates the paths the summary has (here only Path2).

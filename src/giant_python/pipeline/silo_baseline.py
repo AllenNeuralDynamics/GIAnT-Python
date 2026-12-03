@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import time
 import warnings
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Optional
 
@@ -54,7 +55,7 @@ _PREDICTION_SETTINGS = (
 _SHA_CACHE: dict = {}
 
 
-def file_sha256(path) -> str:
+def file_sha256(path: str | Path) -> str:
     """Compute a file's SHA-256 (cached per path, size and modification time)."""
     path = Path(path)
     st = path.stat()
@@ -68,7 +69,7 @@ def file_sha256(path) -> str:
     return _SHA_CACHE[key]
 
 
-def checkpoint_identity(path) -> dict:
+def checkpoint_identity(path: str | Path) -> dict:
     """Return a checkpoint's name, size and SHA-256.
 
     The SHA-256 is cached per path, size and modification time.
@@ -78,7 +79,7 @@ def checkpoint_identity(path) -> dict:
     return {"name": path.name, "size": path.stat().st_size, "sha256": sha}
 
 
-def baseline_path(baseline_dir, movie: Path) -> Path:
+def baseline_path(baseline_dir: str | Path, movie: Path) -> Path:
     """Return the network baseline file of a registered movie."""
     from ..extraction.raster.baseline_map import baseline_file
 
@@ -153,7 +154,7 @@ def write_baseline_record(
     baseline: Path,
     movie: Path,
     alignment: Path,
-    params,
+    params: SiloParams,
     checkpoint: dict,
     done: bool = True,
     digests: bool = False,
@@ -184,7 +185,7 @@ def write_baseline_record(
 
 
 def check_baseline_record(
-    baseline: Path, movie: Optional[Path], alignment: Path, params
+    baseline: Path, movie: Optional[Path], alignment: Path, params: SiloParams
 ) -> Optional[dict]:
     """Read the record of a baseline file, checked against the run.
 
@@ -229,14 +230,18 @@ def check_baseline_record(
     return rec
 
 
-def _units(session: SiloSession, units=None) -> list:
+def _units(session: SiloSession, units: Iterable[tuple[int, int]] | None = None) -> list:
     """Kept trial-paths ``(d, t)`` of ``units`` or all."""
     from .silo import _units as kept_units
 
     return kept_units(session, units)
 
 
-def missing_baselines(session: SiloSession, baseline_dir, units=None) -> list:
+def missing_baselines(
+    session: SiloSession,
+    baseline_dir: str | Path,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> list:
     """Kept trial-paths without a baseline file: ``[(d, t, movie), ...]``."""
     out = []
     for d, t in _units(session, units):
@@ -246,7 +251,7 @@ def missing_baselines(session: SiloSession, baseline_dir, units=None) -> list:
     return out
 
 
-def f0_movie(moco_dir, stem: str) -> Optional[Path]:
+def f0_movie(moco_dir: str | Path, stem: str) -> Optional[Path]:
     """Return the registered movie of a trial that ``predict-registered`` reads.
 
     That is ``.tif`` or ``.h5``, the newer where both exist (slap2-f0's
@@ -276,7 +281,14 @@ def _check_movies(session: SiloSession, todo: list) -> None:
             )
 
 
-def _check_kept(session, params, baseline_dir, units, todo, identity) -> None:
+def _check_kept(
+    session: SiloSession,
+    params: SiloParams,
+    baseline_dir: str | Path,
+    units: Iterable[tuple[int, int]] | None,
+    todo: set[tuple[int, int]],
+    identity: dict,
+) -> None:
     """Check that the baseline files that are kept fit the run.
 
     Their records must pass :func:`check_baseline_record`, and the checkpoint
@@ -299,7 +311,12 @@ def _check_kept(session, params, baseline_dir, units, todo, identity) -> None:
             )
 
 
-def _check_checkpoint(session, baseline_dir, units, ckpt: Path) -> None:
+def _check_checkpoint(
+    session: SiloSession,
+    baseline_dir: str | Path,
+    units: Iterable[tuple[int, int]] | None,
+    ckpt: Path,
+) -> None:
     """Warn when existing baseline files name another checkpoint."""
     import h5py
 
@@ -322,7 +339,7 @@ def _check_checkpoint(session, baseline_dir, units, ckpt: Path) -> None:
         )
 
 
-def _run(args: list, log: Path, verbose: bool):
+def _run(args: list, log: Path, verbose: bool) -> subprocess.CompletedProcess[bytes]:
     """Run a command, its output shown or appended to ``log``."""
     env = dict(os.environ)
     if verbose:
@@ -333,7 +350,16 @@ def _run(args: list, log: Path, verbose: bool):
         return subprocess.run(args, stdout=out, stderr=subprocess.STDOUT, env=env)
 
 
-def _predict_args(exe, session, params, ckpt, baseline_dir, todo, device, out_frames) -> list:
+def _predict_args(
+    exe: str,
+    session: SiloSession,
+    params: SiloParams,
+    ckpt: Path,
+    baseline_dir: Path,
+    todo: list[tuple[int, int, Path]],
+    device: str,
+    out_frames: int | None,
+) -> list:
     """Build the ``predict-registered`` command line for the trial-paths ``todo``.
 
     It uses the run's trial preparation settings.
@@ -368,9 +394,9 @@ def _predict_args(exe, session, params, ckpt, baseline_dir, todo, device, out_fr
 def predict_baselines(
     session: SiloSession,
     params: SiloParams,
-    baseline_dir,
-    ckpt,
-    units=None,
+    baseline_dir: str | Path,
+    ckpt: str | Path,
+    units: Iterable[tuple[int, int]] | None = None,
     device: str = "cuda",
     command: Optional[str] = None,
     verbose: bool = False,

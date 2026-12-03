@@ -4,15 +4,18 @@ Band geometry and superpixel reduction belong to the extraction.band backend,
 not this raw acquisition adapter.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Any, Protocol, Union
 
+import h5py
 import numpy as np
 
 from .hdf5 import load_struct_h5
 
 
-def _reshape_1d(src: dict, key: str):
+def _reshape_1d(src: dict, key: str) -> np.ndarray | None:
     """Flatten an optional raw alignment vector without altering its sign."""
     value = src.get(key)
     return None if value is None else np.asarray(value).reshape(-1)
@@ -55,7 +58,9 @@ class Slap2Reader(Protocol):
     lineSuperPixelIDs: Any
     lineFastZIdxs: Any
 
-    def getLineData(self, line_indices, cycle_indices, channels=None) -> None:
+    def getLineData(
+        self, line_indices: np.ndarray, cycle_indices: np.ndarray, channels: int | None = None
+    ) -> None:
         """Read a batch using the vendor reader's unchanged contract."""
 
 
@@ -76,7 +81,14 @@ _LINE_MAGIC = 322379495
 """``magicNumber`` field of every SLAP2 line header."""
 
 
-def first_line_timestamp(datafile) -> int:
+class _DatFileLike(Protocol):
+    """The parts of a ``slap2_utils`` ``DataFile`` that the first-line read uses."""
+
+    header: dict
+    datFileName: str
+
+
+def first_line_timestamp(datafile: _DatFileLike) -> int:
     """FPGA clock tick of the first line of a ``slap2_utils`` ``DataFile``.
 
     Line headers hold the tick as a uint64 at bytes 24-31; the first line's
@@ -125,7 +137,7 @@ def _mcos_property_sets(blob: bytes, start: int, end: int) -> list:
     return sets
 
 
-def _mcos_object_properties(h, object_id: int) -> dict:
+def _mcos_object_properties(h: h5py.File, object_id: int) -> dict:
     """Read the saved properties of one MCOS object of an open v7.3 MAT file.
 
     The ``FileWrapper__`` blob (first cell of ``#subsystem#/MCOS``) holds a
@@ -165,7 +177,7 @@ def _mcos_object_properties(h, object_id: int) -> dict:
     return props
 
 
-def _wall_clock_ms(ms: float, tz: str):
+def _wall_clock_ms(ms: float, tz: str) -> float | None:
     """UTC milliseconds since 1970 as the wall clock of time zone ``tz``."""
     import datetime
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -180,14 +192,14 @@ def _wall_clock_ms(ms: float, tz: str):
     return wall / datetime.timedelta(milliseconds=1)
 
 
-def _text(value) -> str:
+def _text(value: object) -> str:
     """Convert a MATLAB char array (uint16 codes) or string to ``str``."""
     if isinstance(value, np.ndarray):
         return "".join(map(chr, value.ravel())) if value.size else ""
     return str(value)
 
 
-def read_mat_datetime_ms(path: Union[str, Path], name: str, offset_ms: float = 0.0):
+def read_mat_datetime_ms(path: Union[str, Path], name: str, offset_ms: float = 0.0) -> float | None:
     """Read a MATLAB ``datetime`` saved in a v7.3 MAT file, as wall-clock ms.
 
     MATLAB stores a ``datetime`` as an MCOS object whose ``data`` property is

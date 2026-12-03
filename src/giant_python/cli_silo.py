@@ -36,9 +36,12 @@ import argparse
 import json
 from dataclasses import fields
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from .models.params import SiloExecution, SiloParams
+
+if TYPE_CHECKING:
+    from .pipeline.silo_session import SiloSession
 
 SILO_COMMANDS = (
     "silo",
@@ -334,7 +337,7 @@ def _add_execution(parser: argparse.ArgumentParser, solver: bool, fits: bool = T
     g.add_argument("--verbose", action="store_true", help="Print progress.")
 
 
-def add_silo_commands(subparsers) -> None:
+def add_silo_commands(subparsers: argparse._SubParsersAction) -> None:
     """Add SILo and the staged commands for the GIAnT subparsers."""
     run = subparsers.add_parser(
         "silo",
@@ -460,7 +463,7 @@ def _add_units(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _value(text: str):
+def _value(text: str) -> object:
     """Parse a parameter value as JSON, otherwise return the text."""
     try:
         return json.loads(text)
@@ -538,7 +541,7 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
     return SiloExecution(**values)
 
 
-def _session(args: argparse.Namespace):
+def _session(args: argparse.Namespace) -> SiloSession:
     """Open the session of the command's trial table and folders.
 
     Dispatch and collect need neither registered movies nor raw data.
@@ -557,7 +560,7 @@ def _session(args: argparse.Namespace):
     )
 
 
-def _selected_units(session, args) -> Optional[list]:
+def _selected_units(session: SiloSession, args: argparse.Namespace) -> Optional[list]:
     """Zero-based ``(path, trial)`` pairs of ``--paths`` and ``--trials``."""
     paths = parse_numbers(args.paths)
     trials = parse_numbers(args.trials)
@@ -568,7 +571,7 @@ def _selected_units(session, args) -> Optional[list]:
     return [(d - 1, t - 1) for d in paths for t in trials]
 
 
-def _print(record) -> None:
+def _print(record: object) -> None:
     """Print a stage's report as JSON."""
     print(json.dumps(record, indent=1, default=str))
 

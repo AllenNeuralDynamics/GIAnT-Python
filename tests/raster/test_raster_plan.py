@@ -1,5 +1,6 @@
 """Tests of SiLo's path-level plan (alignment, sources, pixels, groups)."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import h5py
@@ -28,7 +29,13 @@ SOURCES = np.array([[14, 16], [14, 60], [40, 30], [52, 70], [30, 50], [30, 54]],
 SHIFTS = np.array([[0, 0], [1, -1], [-1, 2], [2, 1], [0, -2]], dtype=float)
 
 
-def _blobs(shape, centres, amps, sigma, shift):
+def _blobs(
+    shape: tuple[int, int],
+    centres: np.ndarray,
+    amps: np.ndarray,
+    sigma: float,
+    shift: Sequence[float] | np.ndarray,
+) -> np.ndarray:
     """Gaussian blobs at ``centres + shift``."""
     rr, cc = np.mgrid[: shape[0], : shape[1]].astype(float)
     im = np.zeros(shape)
@@ -37,14 +44,20 @@ def _blobs(shape, centres, amps, sigma, shift):
     return im
 
 
-def _peaks(shape, centres, amp, sigma, shift):
+def _peaks(
+    shape: tuple[int, int],
+    centres: np.ndarray,
+    amp: float,
+    sigma: float,
+    shift: Sequence[float] | np.ndarray,
+) -> np.ndarray:
     """Narrow peaks at ``centres + shift``: Gaussians integrated over each pixel.
 
     This is the model that seeding fits (activity images are sharper than
     the PSF, and a sampled Gaussian would leave residual peaks).
     """
 
-    def axis(n, mu):
+    def axis(n: int, mu: float) -> np.ndarray:
         """Integral of the Gaussian over each of n pixels."""
         edges = (np.arange(n + 1) - 0.5 - mu) / (np.sqrt(2) * sigma)
         return np.sqrt(np.pi / 2) * sigma * np.diff(erf(edges))
@@ -55,7 +68,7 @@ def _peaks(shape, centres, amp, sigma, shift):
     return im
 
 
-def _synthetic_trials(shape=(64, 84), seed=0):
+def _synthetic_trials(shape: tuple[int, int] = (64, 84), seed: int = 0) -> list[TrialImages]:
     """Five trials of one scene at SHIFTS.
 
     With an imaged region, two channels, and activity images that peak at
@@ -85,7 +98,7 @@ def _synthetic_trials(shape=(64, 84), seed=0):
 
 
 @pytest.fixture(scope="module")
-def synthetic_plan():
+def synthetic_plan() -> tuple[ExtractionPlan, dict]:
     """Plan the synthetic path, and keep its intermediates."""
     details = {}
     plan = plan_path(_synthetic_trials(), params=PlanParams(peak_th=12.0), details=details)
@@ -166,7 +179,7 @@ def test_combined_activity_image() -> None:
     assert all(np.isnan(x).all() for x in empty)
 
 
-def test_plan_of_a_synthetic_path(synthetic_plan) -> None:
+def test_plan_of_a_synthetic_path(synthetic_plan: tuple[ExtractionPlan, dict]) -> None:
     """Shifts, valid trials, sources, selected pixels and groups of a path.
 
     The path has known sources.
@@ -293,7 +306,7 @@ def test_plan_soma_mask_and_given_seeds() -> None:
         plan_path(trials, params=PlanParams(peak_method="wmf"))
 
 
-def test_plan_of_trials_of_different_sizes(synthetic_plan) -> None:
+def test_plan_of_trials_of_different_sizes(synthetic_plan: tuple[ExtractionPlan, dict]) -> None:
     """Trials of different sizes share one canvas (top left, NaN beyond), as in MATLAB.
 
     Their mean images must have the same channels.
@@ -313,7 +326,7 @@ def test_plan_of_trials_of_different_sizes(synthetic_plan) -> None:
         plan_path(trials)
 
 
-def test_plan_with_a_trial_without_images(synthetic_plan) -> None:
+def test_plan_with_a_trial_without_images(synthetic_plan: tuple[ExtractionPlan, dict]) -> None:
     """A kept trial whose images are all NaN does not enter the template.
 
     Nothing was imaged often enough in it, so the other trials are planned
@@ -394,7 +407,7 @@ def _assert_plans_equal(a: ExtractionPlan, b: ExtractionPlan) -> None:
             np.testing.assert_array_equal(x, y)
 
 
-def test_write_and_read_plan(tmp_path, synthetic_plan) -> None:
+def test_write_and_read_plan(tmp_path: Path, synthetic_plan: tuple[ExtractionPlan, dict]) -> None:
     """A plan survives the file; several paths share a file by group.
 
     A file that is not a plan, or a newer version, is refused.
@@ -421,7 +434,7 @@ def test_write_and_read_plan(tmp_path, synthetic_plan) -> None:
         read_plan(fn, "other")
 
 
-def _matlab_case(case):
+def _matlab_case(case: str) -> tuple[list[TrialImages | None], PlanParams, dict]:
     """Read the inputs of one fixture case and MATLAB's results on them.
 
     The fixture holds a 72 x 96 window of five trials of one imaging path
@@ -453,14 +466,14 @@ def _matlab_case(case):
     return trials, params, ref
 
 
-def _lists(ref, name):
+def _lists(ref: dict, name: str) -> list[np.ndarray]:
     """Index lists of the fixture (``<name>_index`` and ``<name>_ptr``)."""
     index, ptr = ref[f"{name}_index"], ref[f"{name}_ptr"]
     return [index[a:b] for a, b in zip(ptr[:-1], ptr[1:])]
 
 
 @pytest.mark.parametrize("case", ["all_trials", "one_trial_out"])
-def test_plan_matches_matlab(case) -> None:
+def test_plan_matches_matlab(case: str) -> None:
     """Every step but the Gaussian fit of the seeds reproduces MATLAB.
 
     The template, shifts, valid trials, aligned and combined images to
@@ -508,7 +521,7 @@ def test_plan_matches_matlab(case) -> None:
 
 
 @pytest.mark.parametrize("case, same_pixel", [("all_trials", 0.85), ("one_trial_out", 1.0)])
-def test_own_seeds_are_close_to_matlabs(case, same_pixel) -> None:
+def test_own_seeds_are_close_to_matlabs(case: str, same_pixel: float) -> None:
     """Seeding with this package's fit gives nearly MATLAB's sources.
 
     The seeds are fit on MATLAB's combined activity image. They are not
@@ -528,7 +541,7 @@ def test_own_seeds_are_close_to_matlabs(case, same_pixel) -> None:
 
 
 @pytest.mark.parametrize("case", ["all_trials", "one_trial_out"])
-def test_default_seeding_on_matlabs_window(case) -> None:
+def test_default_seeding_on_matlabs_window(case: str) -> None:
     """The default seeding on MATLAB's combined activity image is close to MATLAB's.
 
     The default seeding uses local fits, merging residual peaks within
@@ -560,7 +573,9 @@ def test_default_seeding_on_matlabs_window(case) -> None:
     assert abs(unmerged.n_sources - len(matlab)) <= 1
 
 
-def test_plans_written_before_the_seed_options_read_as_matlabs(tmp_path, synthetic_plan) -> None:
+def test_plans_written_before_the_seed_options_read_as_matlabs(
+    tmp_path: Path, synthetic_plan: tuple[ExtractionPlan, dict]
+) -> None:
     """A plan file without the seed fields reads back with MATLAB's seed fit.
 
     Such a file was written before the fields existed; it reads back with

@@ -28,6 +28,7 @@ from ..extraction.raster.trial import discard_frames
 from ..pipeline.silo_session import _grid, _read
 from .render import (
     KERNELS,
+    TrialMap,
     frame_dt200,
     kernel_dt,
     kernel_weights,
@@ -54,7 +55,13 @@ class Session:
         table's ``datadr``; without them the kernel reaches 3 dt).
     """
 
-    def __init__(self, table, moco_dir=None, baseline_dir=None, data_dir=None) -> None:
+    def __init__(
+        self,
+        table: str | Path,
+        moco_dir: str | Path | None = None,
+        baseline_dir: str | Path | None = None,
+        data_dir: str | Path | None = None,
+    ) -> None:
         """Read the table's file names."""
         table = Path(table)
         if table.is_dir():
@@ -87,7 +94,7 @@ class Session:
         self._lpc: dict = {}
 
     @staticmethod
-    def _name(value) -> str:
+    def _name(value: object) -> str:
         """Return a table file name without its folder."""
         return PurePath(str(value).replace("\\", "/")).name
 
@@ -258,7 +265,9 @@ class TrialMovie:
         lo = min(max(t - (avg - 1) // 2, 0), self.T - 1)
         return lo, min(max(lo + avg, lo + 1), self.T)
 
-    def _stack(self, frames, pixels, kernel=None) -> list:
+    def _stack(
+        self, frames: slice, pixels: np.ndarray | slice, kernel: str | None = None
+    ) -> list:
         """Every layer's values ``(frames, pixels)`` at the given frames and pixels.
 
         The frames are a slice; the pixels an index array or a slice.
@@ -286,7 +295,7 @@ class TrialMovie:
             out += [m - a - b for a in acts]
         return out
 
-    def frame(self, t: int, avg: int, kernel=None) -> np.ndarray:
+    def frame(self, t: int, avg: int, kernel: str | None = None) -> np.ndarray:
         """Each layer's mean over ``avg`` frames at ``t``.
 
         ``(layers, valid pixels)`` float32, NaN-aware.
@@ -299,7 +308,7 @@ class TrialMovie:
                 out[i] = b[0] if hi - lo == 1 else np.nanmean(b, 0)
         return out
 
-    def trace(self, r: int, c: int, rad: int, kernel=None) -> tuple:
+    def trace(self, r: int, c: int, rad: int, kernel: str | None = None) -> tuple:
         """Each layer's mean over the valid pixels within ``rad`` rows and columns of ``(r, c)``.
 
         Returns ``(layers, frames)`` float32, and the number of pixels.
@@ -327,7 +336,7 @@ class TrialMovie:
 class _quiet:
     """Silence NumPy's all-NaN warnings inside a block."""
 
-    def __enter__(self):
+    def __enter__(self) -> None:
         """Start ignoring RuntimeWarnings."""
         import warnings
 
@@ -335,12 +344,12 @@ class _quiet:
         self._w.__enter__()
         warnings.simplefilter("ignore", RuntimeWarning)
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         """Restore the warning filters."""
         self._w.__exit__(*exc)
 
 
-def _marker_rc(tmap, rc: np.ndarray) -> np.ndarray:
+def _marker_rc(tmap: TrialMap | None, rc: np.ndarray) -> np.ndarray:
     """Canvas positions moved into the trial frame (NaN rows stay NaN)."""
     rc = np.asarray(rc, np.float64).reshape(-1, 2)
     if tmap is None or rc.size == 0:
@@ -351,7 +360,7 @@ def _marker_rc(tmap, rc: np.ndarray) -> np.ndarray:
     return out
 
 
-def run_layer(run: SiloRun, session: Session, d: int, t: int, ctx: dict):
+def run_layer(run: SiloRun, session: Session, d: int, t: int, ctx: dict) -> RunLayer:
     """One run's activity in trial ``t`` of path ``d`` (one-based path, zero-based trial).
 
     ``ctx`` holds the trial's ``shape``, valid flat pixel indices ``flat``,
@@ -419,7 +428,7 @@ def _settings(run: SiloRun) -> dict:
     }
 
 
-def _read_alignment(path: Path, n_frames: int):
+def _read_alignment(path: Path, n_frames: int) -> tuple[float, np.ndarray]:
     """``alignHz`` and ``recNegErr`` of a trial's alignment file."""
     with h5py.File(path, "r") as f:
         hz = float(np.ravel(f["alignHz"][()])[0])
@@ -531,7 +540,7 @@ def load_trial(
     )
 
 
-def _read_baseline(path: Optional[Path], shape: tuple, flat: np.ndarray):
+def _read_baseline(path: Optional[Path], shape: tuple, flat: np.ndarray) -> np.ndarray | None:
     """Read a network baseline at the valid pixels, float16 ``(frames, N)``."""
     if path is None:
         return None
@@ -564,7 +573,9 @@ def largest_events(x: np.ndarray, n: int, gap: int) -> np.ndarray:
     return np.asarray(taken, int)
 
 
-def source_events(run: SiloRun, session: Session, d: int, s: int, n=30):
+def source_events(
+    run: SiloRun, session: Session, d: int, s: int, n: int = 30
+) -> list[dict[str, float]]:
     """Find a source's largest denoised events over all trials, as movie frames.
 
     Returns a list of ``{trial, frame, line, value}`` (largest first).

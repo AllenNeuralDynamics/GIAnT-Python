@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 
 from ...io.slap2_raster import INVALID_SAMPLE
 
@@ -86,7 +87,7 @@ class GainCurve:
     zero_shared: np.ndarray = field(default_factory=lambda: np.zeros(0))
     n_pairs: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
 
-    def at(self, mean) -> dict:
+    def at(self, mean: ArrayLike) -> dict:
         """Gains at per-sample means ``mean`` (any shape).
 
         Linear in ``log(mean)`` between the groups' means and constant
@@ -256,7 +257,7 @@ def _pair_sums(xa: torch.Tensor, xb: torch.Tensor) -> np.ndarray:
     va, vb = xa != INVALID_SAMPLE, xb != INVALID_SAMPLE
     a0, b0 = torch.where(va, xa, 0), torch.where(vb, xb, 0)
 
-    def second(x0, v):
+    def second(x0: torch.Tensor, v: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Second differences and where they are defined."""
         ok = v[:, :-2] & v[:, 1:-1] & v[:, 2:]
         return 2 * x0[:, 1:-1] - x0[:, :-2] - x0[:, 2:], ok
@@ -273,7 +274,7 @@ def _pair_sums(xa: torch.Tensor, xb: torch.Tensor) -> np.ndarray:
     return _sums(cols, _cube_bound(a0, b0), xa.shape[1])
 
 
-def pair_sums(samples: torch.Tensor, channel: int, nxt: np.ndarray):
+def pair_sums(samples: torch.Tensor, channel: int, nxt: np.ndarray) -> np.ndarray:
     """:func:`_pair_sums` of every slot with a next slot, in passes."""
     first = np.flatnonzero(nxt >= 0)
     if samples.shape[2] < 3 or first.size == 0:
@@ -362,7 +363,9 @@ def curve_from_sums(sums: np.ndarray, n_bins: int = N_BINS) -> GainCurve:
     )
 
 
-def measure_gain_curves(samples: torch.Tensor, nxt=None, n_bins: int = N_BINS) -> list:
+def measure_gain_curves(
+    samples: torch.Tensor, nxt: np.ndarray | None = None, n_bins: int = N_BINS
+) -> list:
     """Every channel's :class:`GainCurve` from a trial's raw samples.
 
     Parameters

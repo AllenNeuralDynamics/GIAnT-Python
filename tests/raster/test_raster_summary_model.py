@@ -6,6 +6,7 @@ BandSILo's schema is also covered.
 
 import dataclasses
 import json
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -44,7 +45,7 @@ from .test_raster_summary import (  # noqa: F401  (fixture)
 TOTAL = sum(FRAMES.values())
 
 
-def _children(a, b, where):
+def _children(a: object, b: object, where: str) -> list[tuple[object, object, str]]:
     """Pairs of the members of two containers (dataclass, dict, list)."""
     if dataclasses.is_dataclass(a):
         assert type(a) is type(b), where
@@ -60,7 +61,7 @@ def _children(a, b, where):
     return [(x, y, f"{where}[{i}]") for i, (x, y) in enumerate(zip(a, b))]
 
 
-def _equal(a, b, where="summary") -> None:
+def _equal(a: object, b: object, where: str = "summary") -> None:
     """Two models hold the same values (NaN equal to NaN)."""
     if dataclasses.is_dataclass(a) or isinstance(a, (dict, list, tuple)):
         for x, y, w in _children(a, b, where):
@@ -78,7 +79,7 @@ def _equal(a, b, where="summary") -> None:
             assert np.array_equal(x, y), where
 
 
-def test_from_h5_reads_a_raster_summary(written) -> None:  # noqa: F811
+def test_from_h5_reads_a_raster_summary(written: tuple[Path, Path, PathResult]) -> None:  # noqa: F811
     """A raster summary loads with the dimension order of the README.
 
     It loads with its values, its kinetics and rejected sources, and no
@@ -121,7 +122,7 @@ def test_from_h5_reads_a_raster_summary(written) -> None:  # noqa: F811
     assert s.attrs == {}
 
 
-def test_paths_without_sources_rois_or_depth(tmp_path) -> None:
+def test_paths_without_sources_rois_or_depth(tmp_path: Path) -> None:
     """A path whose sources were all removed, without annotations and an unknown depth.
 
     It sits beside one with sources (in Path2).
@@ -129,7 +130,7 @@ def test_paths_without_sources_rois_or_depth(tmp_path) -> None:
     plan = make_plan()
     n_px = plan.n_pixels
 
-    def result(keep):
+    def result(keep: list[bool]) -> PathResult:
         """One path of the plan, with the kinetics' keep."""
         r = PathResult(
             plan=plan,
@@ -176,7 +177,7 @@ def test_paths_without_sources_rois_or_depth(tmp_path) -> None:
     _equal(back.paths[1], some)
 
 
-def _annotated(exp) -> None:
+def _annotated(exp: Path) -> None:
     """Add raster extras to the written summary, as raster SILo writes them.
 
     The extras are a spot annotation, a baseline image, a displacement field
@@ -211,7 +212,7 @@ def _annotated(exp) -> None:
         f.attrs["network_baseline"] = json.dumps({"path1_trial0002": {}})
 
 
-def test_spot_annotation_and_raster_extras(written) -> None:  # noqa: F811
+def test_spot_annotation_and_raster_extras(written: tuple[Path, Path, PathResult]) -> None:  # noqa: F811
     """The spot annotation with its attributes, and the summary's raster extras.
 
     These are each source's spot, the baseline image, the displacement field
@@ -241,7 +242,10 @@ def test_spot_annotation_and_raster_extras(written) -> None:  # noqa: F811
     assert json.loads(s.attrs["network_baseline"]) == {"path1_trial0002": {}}
 
 
-def test_raster_round_trip(written, tmp_path) -> None:  # noqa: F811
+def test_raster_round_trip(
+    written: tuple[Path, Path, PathResult],  # noqa: F811
+    tmp_path: Path,
+) -> None:
     """A raster model written with to_h5 reads back as the same model.
 
     to_h5 writes BandSILo's row-major schema plus the raster fields, and
@@ -261,7 +265,7 @@ def test_raster_round_trip(written, tmp_path) -> None:  # noqa: F811
         s.to_h5(exp)
 
 
-def _band_summary():
+def _band_summary() -> ExperimentSummary:
     """Build a BandSILo-like model: every band field, no raster field."""
     rng = np.random.default_rng(9)
     n, frames, ch = 2, 12, 2
@@ -335,7 +339,7 @@ BAND_DATASETS = {
 }
 
 
-def test_band_schema_unchanged(tmp_path) -> None:
+def test_band_schema_unchanged(tmp_path: Path) -> None:
     """A BandSILo model writes exactly the band datasets and reads back unchanged.
 
     It writes no raster field and no root attribute.
@@ -359,7 +363,7 @@ def test_band_schema_unchanged(tmp_path) -> None:
     np.testing.assert_array_equal(p.z_depths, [[12.5]])
 
 
-def test_partial_raster_scalars_are_refused(tmp_path) -> None:
+def test_partial_raster_scalars_are_refused(tmp_path: Path) -> None:
     """A raster field set for some sources only cannot be written."""
     s = _band_summary()
     s.paths[0].sources[0].kinetic_score = 0.5
@@ -367,7 +371,10 @@ def test_partial_raster_scalars_are_refused(tmp_path) -> None:
         s.to_h5(tmp_path / "x.h5")
 
 
-def test_raster_round_trip_without_snr(written, tmp_path) -> None:  # noqa: F811
+def test_raster_round_trip_without_snr(
+    written: tuple[Path, Path, PathResult],  # noqa: F811
+    tmp_path: Path,
+) -> None:
     """A raster file without SNR (no trial gave one) stays without it."""
     exp, _, _ = written
     with h5py.File(exp, "a") as f:
@@ -388,7 +395,7 @@ def test_raster_round_trip_without_snr(written, tmp_path) -> None:  # noqa: F811
         assert np.isnan(f["Path1/sources/temporal/SNR"][()]).all()
 
 
-def test_raster_path_without_frames(tmp_path) -> None:
+def test_raster_path_without_frames(tmp_path: Path) -> None:
     """A raster path without frames (no trial loaded) is written back and reads the same.
 
     It has no global trace, no sources and ROI masks without traces.
@@ -421,7 +428,7 @@ def test_raster_path_without_frames(tmp_path) -> None:
     _equal(ExperimentSummary.from_h5(out), s)
 
 
-def test_files_without_the_flag_are_refused(tmp_path) -> None:
+def test_files_without_the_flag_are_refused(tmp_path: Path) -> None:
     """A nonempty file without /row_major reads as column-major: refused.
 
     A new (empty) file is made row-major.
@@ -438,7 +445,7 @@ def test_files_without_the_flag_are_refused(tmp_path) -> None:
         assert int(np.asarray(f["row_major"][()]).ravel()[0]) == 1
 
 
-def test_partial_roi_traces_are_refused(tmp_path) -> None:
+def test_partial_roi_traces_are_refused(tmp_path: Path) -> None:
     """ROIs of which only some have a trace cannot be written."""
     from giant_python.models.experiment_summary import UserRoi
 

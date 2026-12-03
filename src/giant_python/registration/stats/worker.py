@@ -13,9 +13,14 @@ results are equal bit for bit.
 import logging
 import threading
 import time
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
+from typing import TYPE_CHECKING
 
 import torch
+
+if TYPE_CHECKING:
+    from .accumulate import TrialStatsAccumulator
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +56,11 @@ class StatsWorker:
         a thread.
     """
 
-    def __init__(self, setup, device="cpu") -> None:
+    def __init__(
+        self,
+        setup: Callable[[], "TrialStatsAccumulator"],
+        device: torch.device | str = "cpu",
+    ) -> None:
         """Start the worker with ``setup``."""
         self.seconds = 0.0
         self.failed = False
@@ -67,15 +76,20 @@ class StatsWorker:
                 self._stream = torch.cuda.Stream(device)
         self._submit(self._setup, None, setup)
 
-    def _setup(self, setup) -> None:
+    def _setup(self, setup: Callable[[], "TrialStatsAccumulator"]) -> None:
         """Make the accumulator."""
         self._acc = setup()
 
-    def _call(self, name: str, *args):
+    def _call(self, name: str, *args: object) -> object:
         """Call the accumulator's method ``name``."""
         return getattr(self._acc, name)(*args)
 
-    def _submit(self, fn, tensors, *args) -> Future:
+    def _submit(
+        self,
+        fn: Callable[..., object],
+        tensors: Iterable[torch.Tensor] | None,
+        *args: object,
+    ) -> Future:
         """Queue a step (waits while :data:`BACKLOG` steps are queued).
 
         Without a thread, run it now. ``tensors`` (made on the caller's stream)
@@ -98,7 +112,13 @@ class StatsWorker:
             self._slots.release()
             raise
 
-    def _step(self, fn, ready, tensors, *args):
+    def _step(
+        self,
+        fn: Callable[..., object],
+        ready: torch.cuda.Event | None,
+        tensors: Iterable[torch.Tensor] | None,
+        *args: object,
+    ) -> object:
         """Run a step unless an earlier one failed; time it."""
         try:
             if self.failed:
@@ -122,7 +142,13 @@ class StatsWorker:
             if self._pool is not None:
                 self._slots.release()
 
-    def add(self, k: int, regs, var_factor, motion) -> None:
+    def add(
+        self,
+        k: int,
+        regs: Iterable[torch.Tensor],
+        var_factor: torch.Tensor,
+        motion: tuple[float, float],
+    ) -> None:
         """Queue registered frame ``k``.
 
         See :meth:`~.accumulate.TrialStatsAccumulator.add`. The tensors must

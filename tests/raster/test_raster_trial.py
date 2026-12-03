@@ -31,7 +31,7 @@ def test_discard_frames_around_a_motion_event() -> None:
 
 
 @pytest.mark.parametrize("layout", ["one_series", "page_by_page"])
-def test_load_registered_trial(tmp_path, layout) -> None:
+def test_load_registered_trial(tmp_path: Path, layout: str) -> None:
     """Channels are deinterleaved, pages transposed to MATLAB's rows and columns.
 
     Discards are set to NaN, the variance factor read. The TIFF may hold one
@@ -74,7 +74,7 @@ def test_load_registered_trial(tmp_path, layout) -> None:
 
 
 @pytest.mark.parametrize("save_tif", [False, True])
-def test_load_registration_movie(tmp_path, save_tif) -> None:
+def test_load_registration_movie(tmp_path: Path, save_tif: bool) -> None:
     """Movies written by GIAnT-Python's registration, HDF5 or TIFF, load alike.
 
     HDF5 (the default) or TIFF load as the same frames in MATLAB's rows and
@@ -105,7 +105,7 @@ def test_load_registration_movie(tmp_path, save_tif) -> None:
     np.testing.assert_allclose(tr.mean_im[..., 1], 100)
 
 
-def test_localize_trial_retries_numerical_failures(monkeypatch) -> None:
+def test_localize_trial_retries_numerical_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     """Any failure of the localization itself is retried with the outer rows and columns NaN.
 
     MATLAB's catch; invalid inputs are not.
@@ -120,7 +120,7 @@ def test_localize_trial_retries_numerical_failures(monkeypatch) -> None:
     monkeypatch.setattr(trial_mod, "load_registered_trial", lambda *a: fake)
     seen = []
 
-    def flaky(mov, *args, **kwargs) -> str:
+    def flaky(mov: np.ndarray, *args: object, **kwargs: object) -> str:
         """Fails like a numerical error unless the edges are NaN."""
         seen.append(bool(np.isnan(mov[:, 0, :]).all()))
         if not seen[-1]:
@@ -141,7 +141,9 @@ def test_localize_trial_retries_numerical_failures(monkeypatch) -> None:
     "num_channels, activity_channel",
     [(2, 0), (2, 3), (0, 1), (2.0, 1), (2, True), (1, -1)],
 )
-def test_channel_arguments_checked(tmp_path, num_channels, activity_channel) -> None:
+def test_channel_arguments_checked(
+    tmp_path: Path, num_channels: float, activity_channel: float
+) -> None:
     """Channel arguments outside 1..num_channels, or not integers, raise before anything is read.
 
     0 would select the last channel.
@@ -155,7 +157,7 @@ def test_channel_arguments_checked(tmp_path, num_channels, activity_channel) -> 
         )
 
 
-def test_page_count_not_a_multiple_of_channels(tmp_path) -> None:
+def test_page_count_not_a_multiple_of_channels(tmp_path: Path) -> None:
     """An incomplete last frame is left out, with a warning."""
     tifffile = pytest.importorskip("tifffile")
     n, rows, cols = 400, 4, 5
@@ -210,7 +212,7 @@ def test_half_mean_images_match_matlab() -> None:
     np.testing.assert_array_equal(out, ref)
 
 
-def test_load_registered_trial_half_images(tmp_path) -> None:
+def test_load_registered_trial_half_images(tmp_path: Path) -> None:
     """Half images are returned only when asked for.
 
     Their mean is the trial's mean image where nothing is missing.

@@ -569,14 +569,21 @@ def variance_sortorder(phi_low_res: torch.Tensor, n_sources: int) -> np.ndarray:
 
 
 def reorder_sources(
-    order,
+    order: np.ndarray | torch.Tensor,
     source_params: torch.Tensor,
     source_seeds: np.ndarray,
     a: torch.Tensor,
     a_patches: torch.Tensor,
     x_support_mots: List[torch.Tensor],
     phi_low_res: torch.Tensor,
-):
+) -> tuple[
+    torch.Tensor,
+    np.ndarray,
+    torch.Tensor,
+    torch.Tensor,
+    list[torch.Tensor],
+    torch.Tensor,
+]:
     """Apply a source ordering / selection to every per-source array.
 
     Parameters

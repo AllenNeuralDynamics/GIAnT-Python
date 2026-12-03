@@ -88,7 +88,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--quiet", action="store_true", help="No progress lines.")
 
 
-def add_spine_commands(subparsers) -> None:
+def add_spine_commands(subparsers: argparse._SubParsersAction) -> None:
     """Add ``giant spine`` and its subcommands."""
     spine = subparsers.add_parser("spine", help="Spine-size readout from a SILo run.")
     sub = spine.add_subparsers(dest="spine_command")

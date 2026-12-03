@@ -1,11 +1,16 @@
 """Online-motion compensation (compensateOnline) on synthetic data."""
 
+from collections.abc import Sequence
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
 
+from giant_python.io.slap2_raster import RasterLayout
 from giant_python.registration import multiroi
 from giant_python.registration.compensation import (
+    LineOffsets,
     dmd_y,
     frame_offsets,
     line_offsets,
@@ -13,6 +18,9 @@ from giant_python.registration.compensation import (
 from giant_python.registration.sources import make_source
 
 from .synthetic import make_layout, online_offsets, write_recording
+
+# the layout, its online offsets (x, y_header, y_dmd) and the true motion
+OnlineRecording = tuple[RasterLayout, tuple[np.ndarray, np.ndarray, np.ndarray], np.ndarray]
 
 
 def test_dmd_y_leads_header_switches() -> None:
@@ -34,7 +42,7 @@ def test_dmd_y_leads_header_switches() -> None:
 
 
 @pytest.fixture(scope="module")
-def online_recording(tmp_path_factory):
+def online_recording(tmp_path_factory: pytest.TempPathFactory) -> OnlineRecording:
     """Synthetic recording whose online offsets move the DMD pattern."""
     path = tmp_path_factory.mktemp("rec") / "online_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400, seed=5)
@@ -43,7 +51,7 @@ def online_recording(tmp_path_factory):
     return layout, online, truth
 
 
-def test_line_offsets_reproduce_dmd_timing(online_recording) -> None:
+def test_line_offsets_reproduce_dmd_timing(online_recording: OnlineRecording) -> None:
     """Headers decode, y_eff equals the generator's DMD y."""
     layout, (x, y, y_dmd), _ = online_recording
     off = line_offsets(layout, (1, layout.total_lines))
@@ -58,7 +66,14 @@ def test_line_offsets_reproduce_dmd_timing(online_recording) -> None:
     assert part.x[0] == x[lo - 1] and part.x[-1] == x[hi - 1]
 
 
-def frames_reference(layout, former_samples, offsets, times, dt, box):
+def frames_reference(
+    layout: RasterLayout,
+    former_samples: np.ndarray,
+    offsets: LineOffsets,
+    times: np.ndarray,
+    dt: int,
+    box: Sequence[int],
+) -> tuple[np.ndarray, np.ndarray]:
     """Compensated weighted means by the definition (slow loops)."""
     p, total = layout.lines_per_cycle, layout.total_lines
     r0, r1, c0, c1 = box
@@ -83,7 +98,7 @@ def frames_reference(layout, former_samples, offsets, times, dt, box):
     return num, den
 
 
-def test_compensated_frames_match_definition(online_recording) -> None:
+def test_compensated_frames_match_definition(online_recording: OnlineRecording) -> None:
     """Each sample moves by its line's offset minus the frame's."""
     from giant_python.io.slap2_raster import read_raster_samples
     from giant_python.registration.frames import FrameFormer
@@ -109,7 +124,12 @@ def test_compensated_frames_match_definition(online_recording) -> None:
     np.testing.assert_allclose(src.window.image(fresh, 0.0).numpy(), den[0], rtol=1e-6)
 
 
-def total_motion_error(res, adata, truth, header):
+def total_motion_error(
+    res: multiroi.TrialRegistration,
+    adata: dict,
+    truth: np.ndarray,
+    header: tuple[np.ndarray, np.ndarray],
+) -> float:
     """RMS error of the total motion against the kernel-averaged truth.
 
     Compensated: motion plus each frame's reference offset (relative to
@@ -139,7 +159,9 @@ def total_motion_error(res, adata, truth, header):
     return float(np.sqrt(np.mean(err**2)))
 
 
-def test_compensated_registration_recovers_motion(online_recording, tmp_path, monkeypatch) -> None:
+def test_compensated_registration_recovers_motion(
+    online_recording: OnlineRecording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Total motion follows the truth with compensation, not without."""
     from giant_python.io.hdf5 import load_struct_h5
 
@@ -166,7 +188,7 @@ def test_compensated_registration_recovers_motion(online_recording, tmp_path, mo
     assert errors[True] < errors[False] / 3
 
 
-def test_compensation_on_cuda_matches_cpu(online_recording) -> None:
+def test_compensation_on_cuda_matches_cpu(online_recording: OnlineRecording) -> None:
     """Compensated frames agree on CUDA and CPU (skipped without a GPU)."""
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")

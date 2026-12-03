@@ -15,15 +15,16 @@ with the exclusive boundary of getImages, see ``FrameFormer(exclusive=True)``
 and :class:`PixelFormer`).
 """
 
-from typing import Tuple
+from collections.abc import Callable, Iterator, Sequence
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 
 from ..io.slap2_raster import INVALID_SAMPLE, RasterLayout
 
 
-def _bands(lo: np.ndarray, hi: np.ndarray, band: int):
+def _bands(lo: np.ndarray, hi: np.ndarray, band: int) -> list[np.ndarray]:
     """Split frames into groups whose cycle ranges span at most ``band``.
 
     Frames are taken in order of their first cycle; a frame without samples
@@ -90,7 +91,7 @@ class FrameFormer:
         samples: np.ndarray,
         cycle0: int,
         z_idx: int = 1,
-        device="cpu",
+        device: str | torch.device = "cpu",
         exclusive: bool = False,
         band: int = 256,
     ) -> None:
@@ -134,7 +135,9 @@ class FrameFormer:
         """Number of sampled pixels."""
         return int(self.pixels.size)
 
-    def _tables(self, times: np.ndarray, dt: int):
+    def _tables(
+        self, times: np.ndarray, dt: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Local cycle and weight of each (frame, line index, k) sample."""
         lay = self.layout
         p = lay.lines_per_cycle
@@ -156,7 +159,13 @@ class FrameFormer:
         local = np.clip(local, 0, self.n_cycles - 1)
         return local, w, lines, ok
 
-    def _accumulate(self, local, w, channels, band=None):
+    def _accumulate(
+        self,
+        local: np.ndarray,
+        w: np.ndarray,
+        channels: list[int],
+        band: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Num and Den at the pixels for given sample cycles and weights.
 
         ``local`` and ``w`` are ``(frames, P, k)`` NumPy arrays: the local
@@ -186,7 +195,16 @@ class FrameFormer:
             )
         return num, den
 
-    def _accumulate_band(self, local, w, used, channels, group, num, den) -> None:
+    def _accumulate_band(
+        self,
+        local: np.ndarray,
+        w: np.ndarray,
+        used: np.ndarray,
+        channels: list[int],
+        group: np.ndarray,
+        num: torch.Tensor,
+        den: torch.Tensor,
+    ) -> None:
         """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
         dev = self.device
         if not used.any():
@@ -218,7 +236,9 @@ class FrameFormer:
             num[k].index_add_(0, rows, add_n)
             den[k].index_add_(0, rows, add_d)
 
-    def sums(self, times, dt: int, channels=None) -> Tuple[torch.Tensor, torch.Tensor]:
+    def sums(
+        self, times: ArrayLike, dt: int, channels: Sequence[int] | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Weighted sample sums of frames.
 
         Parameters
@@ -241,13 +261,19 @@ class FrameFormer:
         local, w, _, _ = self._tables(times, int(dt))
         return self._accumulate(local, w, channels)
 
-    def _channels(self, channels) -> list:
+    def _channels(self, channels: Sequence[int] | None) -> list:
         """Zero-based channels, all by default."""
         if channels is None:
             return list(range(self.layout.num_channels))
         return list(channels)
 
-    def shifted_sums(self, times, dt: int, shift_fn, channels=None):
+    def shifted_sums(
+        self,
+        times: ArrayLike,
+        dt: int,
+        shift_fn: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
+        channels: Sequence[int] | None = None,
+    ) -> Iterator[tuple[tuple[int, int], np.ndarray, torch.Tensor, torch.Tensor]]:
         """Yield sums of frames whose samples move by a per-line displacement.
 
         Each frame's samples are grouped by the integer displacement
@@ -285,7 +311,9 @@ class FrameFormer:
             num, den = self._accumulate(local[sel], wg, channels)
             yield (int(r), int(c)), sel, num, den
 
-    def frames(self, times, dt: int, channels=None) -> Tuple[torch.Tensor, torch.Tensor]:
+    def frames(
+        self, times: ArrayLike, dt: int, channels: Sequence[int] | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Frames and freshness, as ``slap2Frames`` returns them.
 
         Returns
@@ -313,7 +341,7 @@ class PixelFormer(FrameFormer):
     sums, whose fixed order of additions registration keeps.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args: object, **kwargs: object) -> None:
         """Map every place of the padded line layout to its pixel."""
         super().__init__(*args, **kwargs)
         has = self._pix_flat >= 0
@@ -330,7 +358,13 @@ class PixelFormer(FrameFormer):
         self._slot_pix = pix
         self._slot_line = torch.div(flat, self._line_width, rounding_mode="floor")
 
-    def pixel_sums(self, times, dt: int, channels=None, shift_fn=None):
+    def pixel_sums(
+        self,
+        times: ArrayLike,
+        dt: int,
+        channels: Sequence[int] | None = None,
+        shift_fn: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None,
+    ) -> Iterator[tuple[tuple[int, int], np.ndarray, torch.Tensor, torch.Tensor]]:
         """Yield sums of frames, grouped by the displacement of their samples.
 
         Parameters
@@ -368,7 +402,9 @@ class PixelFormer(FrameFormer):
             num, den = self._pixel_accumulate(local[sel], wg, channels)
             yield (int(r), int(c)), sel, num, den
 
-    def _pixel_accumulate(self, local, w, channels):
+    def _pixel_accumulate(
+        self, local: np.ndarray, w: np.ndarray, channels: list[int]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Num and Den ``(channels, pixels, frames)``, band by band."""
         size = (len(channels), self.n_pixels, local.shape[0])
         num = torch.zeros(size, dtype=torch.float64, device=self.device)
@@ -380,7 +416,7 @@ class PixelFormer(FrameFormer):
             self._pixel_band(local[group], w[group], used[group], channels, group, num, den)
         return num, den
 
-    def _to_pixels(self, sums: torch.Tensor, index: torch.Tensor):
+    def _to_pixels(self, sums: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
         """Add rows of ``sums`` (places, frames) into their pixels."""
         out = torch.zeros(
             self.n_pixels + 1,
@@ -390,14 +426,23 @@ class PixelFormer(FrameFormer):
         )
         return out.index_add_(0, index, sums)[: self.n_pixels]
 
-    def _add_frames(self, total, group, part) -> None:
+    def _add_frames(self, total: torch.Tensor, group: np.ndarray, part: torch.Tensor) -> None:
         """Add a band's ``(pixels, frames)`` sums into its frames."""
         if group.size and np.all(np.diff(group) == 1):
             total[:, int(group[0]) : int(group[-1]) + 1] += part
         else:
             total.index_add_(1, torch.from_numpy(group).to(self.device), part)
 
-    def _pixel_band(self, local, w, used, channels, group, num, den) -> None:
+    def _pixel_band(
+        self,
+        local: np.ndarray,
+        w: np.ndarray,
+        used: np.ndarray,
+        channels: list[int],
+        group: np.ndarray,
+        num: torch.Tensor,
+        den: torch.Tensor,
+    ) -> None:
         """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
         if not used.any() or self._slot_pix.numel() == 0:
             return

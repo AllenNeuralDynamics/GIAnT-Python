@@ -4,6 +4,8 @@ Solved subproblems of a trial-path, written by the solve stage and assembled
 by the collect stage.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -24,7 +26,7 @@ from giant_python.extraction.raster.solver_setup import SolverParams
 N_PX, N_SRC, N_T = 9, 4, 50
 
 
-def record(seed=0):
+def record(seed: int = 0) -> TrialRecord:
     """Build a trial's record."""
     rng = np.random.default_rng(seed)
     return TrialRecord(
@@ -36,7 +38,7 @@ def record(seed=0):
     )
 
 
-def solved(seed=1):
+def solved(seed: int = 1) -> dict[int, tuple[np.ndarray, np.ndarray, SubproblemResult]]:
     """Three subproblems' placements and results."""
     rng = np.random.default_rng(seed)
     placements = [
@@ -62,7 +64,7 @@ def solved(seed=1):
     return out
 
 
-def attrs(**kw):
+def attrs(**kw: str | float) -> dict[str, str | float]:
     """Build a results file's attributes."""
     a = dict(
         settings_hash="h",
@@ -80,7 +82,7 @@ def attrs(**kw):
     return a
 
 
-def test_round_trip(tmp_path) -> None:
+def test_round_trip(tmp_path: Path) -> None:
     """The record, every result and the attributes come back."""
     rec, res = record(), solved()
     write_results(tmp_path / "r.h5", rec, res, attrs())
@@ -102,7 +104,7 @@ def test_round_trip(tmp_path) -> None:
     assert not list(tmp_path.glob("*.partial"))
 
 
-def test_assembly_does_not_depend_on_the_split(tmp_path) -> None:
+def test_assembly_does_not_depend_on_the_split(tmp_path: Path) -> None:
     """One file or one per subproblem: the same trial.
 
     Equal to assembleResults and processResult of the results.
@@ -121,7 +123,7 @@ def test_assembly_does_not_depend_on_the_split(tmp_path) -> None:
     class Place:
         """What assemble_results reads of a subproblem."""
 
-        def __init__(self, pix, src) -> None:
+        def __init__(self, pix: np.ndarray, src: np.ndarray) -> None:
             """Placement only."""
             self.pixels, self.sources = pix, src
 
@@ -142,7 +144,7 @@ def test_assembly_does_not_depend_on_the_split(tmp_path) -> None:
         np.testing.assert_array_equal(got.record.global_f, rec.global_f)
 
 
-def test_incomplete_or_conflicting_results_raise(tmp_path) -> None:
+def test_incomplete_or_conflicting_results_raise(tmp_path: Path) -> None:
     """Incomplete or conflicting results are errors.
 
     A missing subproblem, two different results of one, and files of two
@@ -188,7 +190,7 @@ def test_incomplete_or_conflicting_results_raise(tmp_path) -> None:
         trial_outcome([read_results(tmp_path / n) for n in ("g.h5", "h.h5")], p)
 
 
-def test_trial_not_extracted(tmp_path) -> None:
+def test_trial_not_extracted(tmp_path: Path) -> None:
     """A trial too short to extract has its record and no sources."""
     rec = record()
     write_results(tmp_path / "s.h5", rec, {}, attrs(extracted=0))
@@ -203,7 +205,7 @@ def test_subproblem_results() -> None:
     class Sub:
         """A subproblem's placement."""
 
-        def __init__(self, k) -> None:
+        def __init__(self, k: int) -> None:
             """Pixels and sources of subproblem ``k``."""
             self.pixels, self.sources = np.array([k]), np.array([k])
 

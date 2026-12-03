@@ -28,6 +28,7 @@ from typing import Optional, Union
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ..io.hdf5 import write_matlab_value
 from ..io.trial_table import read_trial_table
@@ -47,7 +48,7 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
-def recorded_cells(filenames) -> np.ndarray:
+def recorded_cells(filenames: ArrayLike) -> np.ndarray:
     """Which cells of a trial table's ``filename`` grid name a recording.
 
     Parameters
@@ -61,7 +62,7 @@ def recorded_cells(filenames) -> np.ndarray:
         Same shape (rank two).
     """
 
-    def named(x) -> bool:
+    def named(x: object) -> bool:
         """Whether a cell holds a filename."""
         if x is None or (isinstance(x, float) and np.isnan(x)):
             return False
@@ -168,7 +169,13 @@ def _reusable(movie: Path, adata: Path, settings: dict) -> Optional[bool]:
     return failed
 
 
-def _record(results, where, failed, fn_reg, fn_adata) -> None:
+def _record(
+    results: list[dict],
+    where: list[tuple[int, int]],
+    failed: np.ndarray,
+    fn_reg: np.ndarray,
+    fn_adata: np.ndarray,
+) -> None:
     """Enter each job's outcome in the trial table's grids.
 
     A trial whose registration raised published nothing; files left from

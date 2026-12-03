@@ -3,6 +3,8 @@
 See :mod:`giant_python.spine.coverage`.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -15,7 +17,7 @@ from giant_python.spine.summary_io import RunSummary
 from . import synthetic as syn
 
 
-def _stack(T=6, H=12, W=16, level=10.0):
+def _stack(T: int = 6, H: int = 12, W: int = 16, level: float = 10.0) -> np.ndarray:
     """Mean images with a NaN margin on the right (outside the scan)."""
     a = np.full((T, H, W), level)
     a[:, :, 14:] = np.nan
@@ -78,7 +80,7 @@ def test_window_weight_kept() -> None:
 
 
 @pytest.fixture
-def banded(tmp_path, monkeypatch):
+def banded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     """Build the synthetic session with a near-zero band at the right edge of trials 3 and 4.
 
     The band is as left by a step of online motion correction, in every
@@ -87,7 +89,9 @@ def banded(tmp_path, monkeypatch):
     s = syn.make_session(tmp_path)
     real = RunSummary.per_trial_images
 
-    def with_band(self, path, name, channel):
+    def with_band(
+        self: RunSummary, path: int, name: str, channel: int | None
+    ) -> np.ndarray:
         """Return the run's per-trial images with the band."""
         a = np.array(real(self, path, name, channel), dtype=np.float32)
         band = a[2:, :, 17:]
@@ -98,7 +102,7 @@ def banded(tmp_path, monkeypatch):
     return s
 
 
-def test_readout_leaves_out_the_band(banded, tmp_path) -> None:
+def test_readout_leaves_out_the_band(banded: dict[str, Path], tmp_path: Path) -> None:
     """The band is left out of every image.
 
     A source mostly in it gets NaN sizes, and a source partly in it keeps the
@@ -135,7 +139,7 @@ def test_readout_leaves_out_the_band(banded, tmp_path) -> None:
     assert p["image_attrs"]["mean_ch1"]["covers"] == "field"
 
 
-def test_without_the_mask_the_band_makes_a_dip(banded, tmp_path) -> None:
+def test_without_the_mask_the_band_makes_a_dip(banded: dict[str, Path], tmp_path: Path) -> None:
     """With the mask off, the partly covered source dips in the banded trials.
 
     This is what the mask removes.
@@ -168,7 +172,7 @@ def test_without_the_mask_the_band_makes_a_dip(banded, tmp_path) -> None:
         (dict(min_window=1.5), "min_window"),
     ],
 )
-def test_coverage_settings_are_checked(tmp_path, kw, match) -> None:
+def test_coverage_settings_are_checked(tmp_path: Path, kw: dict[str, float], match: str) -> None:
     """Settings that cannot work are refused before anything is read."""
     with pytest.raises(ValueError, match=match):
         make_spine_summary(tmp_path, tmp_path / "t.h5", tmp_path / "o", **kw)

@@ -14,6 +14,7 @@ import pytest
 
 from giant_python.extraction.raster.solver import (
     SolverOptions,
+    SubproblemResult,
     conv_same,
     solve_subproblem,
 )
@@ -35,13 +36,13 @@ PARAMS = SolverParams()
 KEEP = SolverOptions(keep_baseline=True)
 
 
-def _corr(a, b):
+def _corr(a: np.ndarray, b: np.ndarray) -> float:
     """Pearson correlation of two traces."""
     return float(np.corrcoef(np.ravel(a), np.ravel(b))[0, 1])
 
 
 @pytest.fixture(scope="module")
-def real():
+def real() -> tuple[Subproblem, SubproblemResult]:
     """Load a real two-source subproblem (activity channel only) and solve it.
 
     Returns it with the default solver's result on it, with its baseline.
@@ -56,7 +57,12 @@ def real():
     return sub, solve_subproblem(sub, PARAMS, KEEP)
 
 
-def _synthetic(seed=0, n_t=1600, shared=None, scale=1.0):
+def _synthetic(
+    seed: int = 0,
+    n_t: int = 1600,
+    shared: np.ndarray | None = None,
+    scale: float = 1.0,
+) -> tuple[Subproblem, np.ndarray, np.ndarray]:
     """Draw a one-source subproblem from a known baseline and events.
 
     The baseline is a bright stripe times a slow drift (and ``shared``, a
@@ -110,7 +116,7 @@ def test_params_and_subproblem_check_the_baseline() -> None:
         replace(sub, baseline=bad, _coords=None)
 
 
-def test_modes_other_than_fit_need_a_baseline(real) -> None:
+def test_modes_other_than_fit_need_a_baseline(real: tuple[Subproblem, SubproblemResult]) -> None:
     """Without Subproblem.baseline only the default mode runs."""
     sub, _ = real
     for mode in ("fixed", "gain", "gain_shared", "fit_from"):
@@ -118,7 +124,7 @@ def test_modes_other_than_fit_need_a_baseline(real) -> None:
             solve_subproblem(sub, replace(PARAMS, baseline_mode=mode))
 
 
-def test_fit_mode_ignores_an_external_baseline(real) -> None:
+def test_fit_mode_ignores_an_external_baseline(real: tuple[Subproblem, SubproblemResult]) -> None:
     """R0 gives the same results with and without an external baseline."""
     sub, r0 = real
     with_b = replace(sub, baseline=2 * r0.baseline[0], _coords=None)
@@ -127,7 +133,7 @@ def test_fit_mode_ignores_an_external_baseline(real) -> None:
         np.testing.assert_array_equal(getattr(again, name), getattr(r0, name))
 
 
-def test_fixed_mode_holds_the_baseline(real) -> None:
+def test_fixed_mode_holds_the_baseline(real: tuple[Subproblem, SubproblemResult]) -> None:
     """N0 keeps the given baseline (bounded below).
 
     Given R0's final baseline, it finds R0's sources.
@@ -149,7 +155,7 @@ def test_fixed_mode_holds_the_baseline(real) -> None:
     assert "baseline_step" not in n0.info
 
 
-def _mean_error(b, truth):
+def _mean_error(b: np.ndarray, truth: np.ndarray) -> float:
     """Mean absolute error of the pixels' time means, over the truth's mean."""
     return float(np.abs(b.mean(1) - truth.mean(1)).mean() / truth.mean())
 
@@ -367,7 +373,7 @@ def test_shared_change_found_when_most_frames_are_filled() -> None:
     assert _corr(c[~filled], true[~filled]) > 0.85
 
 
-def _paired_noise(rng, q, true):
+def _paired_noise(rng: np.random.Generator, q: np.ndarray, true: np.ndarray) -> np.ndarray:
     """Poisson data whose noise neighbouring pixel pairs share (as on resampled frames).
 
     Each pair's pixels are the mean of two draws.

@@ -1,5 +1,6 @@
 """Tests of the container: one trial-path's inputs of source extraction."""
 
+from pathlib import Path
 from typing import NoReturn
 
 import h5py
@@ -22,7 +23,9 @@ from giant_python.extraction.raster.trial_data import (
 SHAPE = (12, 15)  # consensus frame
 
 
-def make_trial(n_frames=40, seed=0):
+def make_trial(
+    n_frames: int = 40, seed: int = 0
+) -> tuple[TrialData, np.ndarray, list[np.ndarray], list[np.ndarray], np.ndarray]:
     """Make a small trial with two blobs of selected pixels and three sources.
 
     Returns the trial, the sources and each subproblem's pixels and
@@ -58,7 +61,7 @@ def make_trial(n_frames=40, seed=0):
 
 
 @pytest.mark.parametrize("compression", ["lzf", "gzip", None])
-def test_round_trip_is_exact(tmp_path, compression) -> None:
+def test_round_trip_is_exact(tmp_path: Path, compression: str | None) -> None:
     """Everything written is read back unchanged, whole or by subproblem."""
     trial, sources_rc, pixels, sources, sel = make_trial()
     params = {"loader": TrialLoadParams(), "lambda": 0.9, "k": np.arange(3.0)}
@@ -136,7 +139,7 @@ def test_round_trip_is_exact(tmp_path, compression) -> None:
         assert f.attrs["format_version"] == FORMAT_VERSION
 
 
-def test_baseline_is_reserved_and_can_be_filled(tmp_path) -> None:
+def test_baseline_is_reserved_and_can_be_filled(tmp_path: Path) -> None:
     """The F0 network's baseline has empty, resizable datasets."""
     trial, sources_rc, pixels, sources, _ = make_trial()
     path = write_container(tmp_path / "trial.h5", trial, sources_rc, pixels, sources, SHAPE)
@@ -181,7 +184,7 @@ def test_settings_hash_ignores_key_order_only() -> None:
     assert settings_hash({}) != settings_hash({"lambda": 0.9})
 
 
-def test_subproblem_lists_are_checked(tmp_path) -> None:
+def test_subproblem_lists_are_checked(tmp_path: Path) -> None:
     """Index lists must match, increase and stay inside their lists."""
     trial, sources_rc, pixels, sources, _ = make_trial()
     path = tmp_path / "trial.h5"
@@ -214,7 +217,7 @@ def test_subproblem_lists_are_checked(tmp_path) -> None:
                 read_subproblem(source, k)
 
 
-def test_empty_grouping_and_foreign_files(tmp_path) -> None:
+def test_empty_grouping_and_foreign_files(tmp_path: Path) -> None:
     """A container may hold no subproblems, or an empty one.
 
     Other HDF5 files and newer formats are refused.
@@ -243,7 +246,9 @@ def test_empty_grouping_and_foreign_files(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("compression", ["lzf", None])
-def test_trial_without_selected_pixels_round_trips(tmp_path, compression) -> None:
+def test_trial_without_selected_pixels_round_trips(
+    tmp_path: Path, compression: str | None
+) -> None:
     """A path without sources has no selected pixels.
 
     Its container holds the frames and traces, and empty data.
@@ -285,14 +290,16 @@ def test_trial_without_selected_pixels_round_trips(tmp_path, compression) -> Non
         read_subproblem(path, 0)
 
 
-def test_interrupted_write_leaves_the_old_container(tmp_path, monkeypatch) -> None:
+def test_interrupted_write_leaves_the_old_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A failed write keeps an existing container and no partial file under its name."""
     trial, sources_rc, pixels, sources, _ = make_trial()
     path = write_container(tmp_path / "trial.h5", trial, sources_rc, pixels, sources, SHAPE)
     before = path.read_bytes()
     from giant_python.extraction.raster import container
 
-    def fail(*args, **kwargs) -> NoReturn:
+    def fail(*args: object, **kwargs: object) -> NoReturn:
         """Stand in for a failure late in the write."""
         raise OSError("disk full")
 

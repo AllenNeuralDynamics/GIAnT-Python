@@ -3,6 +3,8 @@
 The module under test is :mod:`giant_python.spine.qc`.
 """
 
+from collections.abc import Sequence
+
 import numpy as np
 import pytest
 
@@ -19,7 +21,9 @@ from giant_python.spine.trends import shared_mode, step_at
 from . import synthetic as syn
 
 
-def _shift_field(shifts, bump=None):
+def _shift_field(
+    shifts: Sequence[Sequence[float]], bump: tuple[int, int, int, float] | None = None
+) -> TrialMap:
     """Build a displacement field per trial: the shifts everywhere, plus a bump.
 
     ``bump`` = (trial, row, col, amplitude): a Gaussian bump (sigma 2 px) of

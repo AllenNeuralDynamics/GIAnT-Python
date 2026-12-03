@@ -24,6 +24,7 @@ from typing import Iterator, Optional, Tuple
 
 import numpy as np
 import torch
+from numpy.typing import ArrayLike
 
 from ..io.slap2_raster import RasterLayout
 from ..registration.compensation import line_offsets
@@ -33,7 +34,9 @@ from ..registration.sources import CompensatedFrames, PlainFrames
 from .injection import Alignment, motion_at
 
 
-def _source(former: FrameFormer, alignment: Alignment, times, dt: int):
+def _source(
+    former: FrameFormer, alignment: Alignment, times: np.ndarray, dt: int
+) -> CompensatedFrames | PlainFrames:
     """Build the frame source matching the alignment's window and compensation."""
     layout = former.layout
     m = alignment.margin
@@ -100,11 +103,11 @@ def iter_registered_frames(
     samples: np.ndarray,
     cycle0: int,
     alignment: Alignment,
-    times,
+    times: ArrayLike,
     dt: int,
-    device="cpu",
+    device: str | torch.device = "cpu",
     chunk: int = 64,
-    offset_rc=(0.0, 0.0),
+    offset_rc: tuple[float, float] = (0.0, 0.0),
     exclusive: bool = False,
 ) -> Iterator[Tuple[np.ndarray, torch.Tensor, torch.Tensor]]:
     """Yield registered frames of ``samples``, a chunk of frames at a time.

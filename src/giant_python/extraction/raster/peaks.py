@@ -31,10 +31,11 @@ function returns 0-based rows and columns.
 from __future__ import annotations
 
 import numpy as np
+import numpy.typing as npt
 import scipy.ndimage as ndimage
 import scipy.sparse as sparse
 from numpy.lib.stride_tricks import sliding_window_view
-from scipy.optimize import least_squares
+from scipy.optimize import OptimizeResult, least_squares
 from scipy.special import erf
 
 _AMP_SCALE = 1.0 / 0.75
@@ -58,6 +59,9 @@ _LOCAL_WINDOW = 10
 _LOCAL_REFIT_RADIUS = 6.0
 _LOCAL_TOL = 1e-4
 _LOCAL_DENSE_MAX = 400
+
+# per-axis Gaussian integral, or (integral, d/dmu, d/dsigma) when derivatives are asked for
+_Terms = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
 def ordfilt3x3(a: np.ndarray, order: int) -> np.ndarray:
@@ -102,7 +106,9 @@ class _IntegratedGaussians:
         self.x_lo, self.x_hi = xe[:-1][xi], xe[1:][xi]
 
     @staticmethod
-    def _axis(lo, hi, mu, s, derivs=True):
+    def _axis(
+        lo: np.ndarray, hi: np.ndarray, mu: np.ndarray, s: np.ndarray, derivs: bool = True
+    ) -> _Terms:
         """Integral over [lo, hi] and (with ``derivs``) its derivatives.
 
         The derivatives are in mu and sigma.
@@ -117,7 +123,7 @@ class _IntegratedGaussians:
         d_s = val / s[None, :] - _SQRT2 * (u_hi * e_hi - u_lo * e_lo)
         return val, d_mu, d_s
 
-    def parts(self, theta: np.ndarray, derivs: bool = True):
+    def parts(self, theta: np.ndarray, derivs: bool = True) -> tuple[np.ndarray, _Terms, _Terms]:
         """Per-axis integrals (pixels x peaks).
 
         With their derivatives unless ``derivs`` is False.
@@ -152,7 +158,14 @@ def _eval_budget(n_par: int) -> int:
     return 1 + (_MAX_FUN_EVALS - 1) // (n_par + 1)
 
 
-def _fit(theta0, y, x, data, lb, ub):
+def _fit(
+    theta0: np.ndarray,
+    y: np.ndarray,
+    x: np.ndarray,
+    data: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+) -> np.ndarray:
     """lsqcurvefit-like bounded least squares of integrated Gaussians."""
     model = _IntegratedGaussians(y, x)
     lb_f, ub_f = lb.ravel(order="F"), ub.ravel(order="F")
@@ -177,7 +190,7 @@ def _fit(theta0, y, x, data, lb, ub):
     return res.x.reshape(theta0.shape, order="F")
 
 
-def _bounds(locs: np.ndarray, shape) -> tuple[np.ndarray, np.ndarray]:
+def _bounds(locs: np.ndarray, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
     """GetActImPeaks' bounds: positions within 1.5 px of the start."""
     n = locs.shape[0]
     ub = np.column_stack([
@@ -201,20 +214,28 @@ def _find_f(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return r + 1.0, c + 1.0
 
 
-def _round(x):
+def _round(x: npt.ArrayLike) -> np.ndarray | np.floating:
     """MATLAB's ``round`` (halves away from zero; numpy's go to even)."""
     x = np.asarray(x, dtype=float)
     return np.sign(x) * np.floor(np.abs(x) + 0.5)
 
 
-def _rounded_index(theta: np.ndarray, shape) -> tuple[np.ndarray, np.ndarray]:
+def _rounded_index(theta: np.ndarray, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
     """0-based pixel of each fitted peak (rounded and clamped)."""
     iy = np.clip(_round(theta[:, 1]), 1, shape[0]).astype(int) - 1
     ix = np.clip(_round(theta[:, 2]), 1, shape[1]).astype(int) - 1
     return iy, ix
 
 
-def _explore(res_im, buffer_mask, exclusion, reject, fit_support, sel, th):
+def _explore(
+    res_im: np.ndarray,
+    buffer_mask: np.ndarray,
+    exclusion: np.ndarray,
+    reject: np.ndarray,
+    fit_support: np.ndarray,
+    sel: np.ndarray,
+    th: float,
+) -> np.ndarray:
     """GetActImPeaks' search image for the next residual peak and its peak."""
     explored = res_im * ~buffer_mask * ~exclusion * ~reject * fit_support * sel
     if fit_support.any() and np.isfinite(explored).any():
@@ -331,14 +352,16 @@ def get_act_im_peaks(  # noqa: C901
     data = act[(sy - 1).astype(int), (sx - 1).astype(int)] - mu_bg
     theta = _fit(theta, sy, sx, data, lb, ub)
 
-    def fit_image(theta_now, ys, xs, fit_im):
+    def fit_image(
+        theta_now: np.ndarray, ys: np.ndarray, xs: np.ndarray, fit_im: np.ndarray
+    ) -> np.ndarray:
         """Write the model of all peaks at the given pixels into fit_im."""
         fit_im[(ys - 1).astype(int), (xs - 1).astype(int)] = _IntegratedGaussians(ys, xs).value(
             theta_now.ravel(order="F")
         )
         return fit_im
 
-    def peak_image(theta_now):
+    def peak_image(theta_now: np.ndarray) -> np.ndarray:
         """Mask of the fitted peaks' rounded positions."""
         p_im = np.zeros(shape, bool)
         iy, ix = _rounded_index(theta_now, shape)
@@ -415,7 +438,7 @@ def get_act_im_peaks(  # noqa: C901
     )
 
 
-def _next_to_another(theta, idx, merge_px):
+def _next_to_another(theta: np.ndarray, idx: int, merge_px: float) -> bool:
     """Whether peak ``idx``'s centre is within ``merge_px`` of another's."""
     if merge_px <= 0 or theta.shape[0] < 2:
         return False
@@ -424,7 +447,7 @@ def _next_to_another(theta, idx, merge_px):
     return bool(d.min() < merge_px)
 
 
-def _pixel_bounds(finite: np.ndarray):
+def _pixel_bounds(finite: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
     """1-based ``(lo, hi)`` edges of every row and of every column.
 
     As the local fit integrates them: from the rows and columns that hold data
@@ -445,7 +468,15 @@ def _pixel_bounds(finite: np.ndarray):
     return out
 
 
-def _finish(theta, peak_thresh, excl, masked, rule="matlab", mu_bg=0.0, bounds=None):
+def _finish(
+    theta: np.ndarray,
+    peak_thresh: float,
+    excl: np.ndarray,
+    masked: bool,
+    rule: str = "matlab",
+    mu_bg: float = 0.0,
+    bounds: list[tuple[np.ndarray, np.ndarray]] | None = None,
+) -> np.ndarray:
     """Drop peaks too small for the threshold and (if ``masked``) masked peaks.
 
     Masked peaks are those whose centre ended in the exclusion mask; 0-based
@@ -481,7 +512,9 @@ def _finish(theta, peak_thresh, excl, masked, rule="matlab", mu_bg=0.0, bounds=N
     return out
 
 
-def _integral(lo, hi, mu, s, derivs=False):
+def _integral(
+    lo: np.ndarray, hi: np.ndarray, mu: np.ndarray, s: np.ndarray, derivs: bool = False
+) -> _Terms:
     """Integral of a unit Gaussian over [lo, hi], elementwise.
 
     With ``derivs``, also its derivatives in ``mu`` and ``s``.
@@ -507,7 +540,14 @@ class _WindowedGaussians:
     offsets, column offsets and widths.
     """
 
-    def __init__(self, idx_im, edges, starts, window, rows) -> None:
+    def __init__(
+        self,
+        idx_im: np.ndarray,
+        edges: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        starts: np.ndarray,
+        window: int,
+        rows: np.ndarray,
+    ) -> None:
         """Pair each peak with the data pixels in its window.
 
         ``idx_im`` maps a pixel to its index in the data (-1 elsewhere),
@@ -537,7 +577,7 @@ class _WindowedGaussians:
         st = np.asarray(starts, float).reshape(-1, 2)
         self.y0, self.x0 = st[:, 0] + 1.0, st[:, 1] + 1.0
 
-    def _pairs(self, x):
+    def _pairs(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Amplitude, centre and width of the peak of every pixel pair."""
         n, k = self.n, self.k
         s = np.maximum(x[3 * n :], np.finfo(float).eps)
@@ -548,14 +588,14 @@ class _WindowedGaussians:
             s[k],
         )
 
-    def value(self, x):
+    def value(self, x: np.ndarray) -> np.ndarray:
         """Model value at each of the rows."""
         a, my, mx, s = self._pairs(x)
         vy = _integral(self.lo_y, self.hi_y, my, s)
         vx = _integral(self.lo_x, self.hi_x, mx, s)
         return np.bincount(self.p, a * vy * vx, minlength=self.m)
 
-    def jacobian(self, x, dense):
+    def jacobian(self, x: np.ndarray, dense: bool) -> np.ndarray | sparse.csr_matrix:
         """Jacobian (rows x parameters), dense or sparse (CSR)."""
         a, my, mx, s = self._pairs(x)
         vy, dmy, dsy = _integral(self.lo_y, self.hi_y, my, s, True)
@@ -582,7 +622,7 @@ class _WindowedGaussians:
         )
 
 
-def _to_offsets(theta, starts):
+def _to_offsets(theta: np.ndarray, starts: np.ndarray) -> np.ndarray:
     """``N x 4`` [A, mu_y, mu_x, sigma] (1-based) as the local fit's x."""
     return np.concatenate([
         theta[:, 0],
@@ -592,7 +632,7 @@ def _to_offsets(theta, starts):
     ])
 
 
-def _from_offsets(x, starts):
+def _from_offsets(x: np.ndarray, starts: np.ndarray) -> np.ndarray:
     """Convert the local fit's x to ``N x 4`` [A, mu_y, mu_x, sigma] (1-based)."""
     n = starts.shape[0]
     return np.column_stack([
@@ -603,7 +643,7 @@ def _from_offsets(x, starts):
     ])
 
 
-def _offset_bounds(starts, shape):
+def _offset_bounds(starts: np.ndarray, shape: tuple[int, ...]) -> tuple[np.ndarray, np.ndarray]:
     """GetActImPeaks' bounds as offsets.
 
     Within 1.5 px of the start pixel and inside the image; widths in [0, 5].
@@ -625,7 +665,7 @@ def _offset_bounds(starts, shape):
     return lb, ub
 
 
-def _cover(cover, pix, sign) -> None:
+def _cover(cover: np.ndarray, pix: np.ndarray, sign: int) -> None:
     """Add ``sign`` to the 9 x 9 squares around pixels.
 
     ``cover`` is padded by 4 on every side.
@@ -641,7 +681,14 @@ class _LocalFit:
     1-based ``theta`` rows with their 0-based start pixels.
     """
 
-    def __init__(self, act, background, peak_th, excl, buffer_se) -> None:
+    def __init__(
+        self,
+        act: np.ndarray,
+        background: tuple[float, float],
+        peak_th: float,
+        excl: np.ndarray,
+        buffer_se: np.ndarray,
+    ) -> None:
         """Index the image's finite pixels and their pixel edges."""
         self.act, self.shape = act, act.shape
         self.mu_bg, self.sigma_bg = background
@@ -657,12 +704,18 @@ class _LocalFit:
         self.edges = (ye[:-1][yi], ye[1:][yi], xe[:-1][xi], xe[1:][xi])
         self.data = act[rows, cols] - self.mu_bg
 
-    def rows_of(self, mask):
+    def rows_of(self, mask: np.ndarray) -> np.ndarray:
         """Sorted data indices of the pixels of a mask."""
         r = self.idx_im[mask]
         return np.sort(r[r >= 0])
 
-    def solve(self, theta, starts, rows, fixed=None):
+    def solve(
+        self,
+        theta: np.ndarray,
+        starts: np.ndarray,
+        rows: np.ndarray,
+        fixed: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Fit peaks to the data at ``rows`` (minus ``fixed``)."""
         model = _WindowedGaussians(self.idx_im, self.edges, starts, _LOCAL_WINDOW, rows)
         target = self.data[rows]
@@ -671,7 +724,7 @@ class _LocalFit:
         lb, ub = _offset_bounds(starts, self.shape)
         start = np.clip(_to_offsets(theta, starts), lb, ub)
 
-        def run(dense):
+        def run(dense: bool) -> OptimizeResult:
             """least_squares with a dense (SVD) or sparse (lsmr) solver."""
             return least_squares(
                 lambda x: model.value(x) - target,
@@ -695,7 +748,7 @@ class _LocalFit:
             res = run(False)
         return _from_offsets(res.x, starts)
 
-    def model_at(self, theta, starts, rows):
+    def model_at(self, theta: np.ndarray, starts: np.ndarray, rows: np.ndarray) -> np.ndarray:
         """All peaks' model at ``rows`` (peaks whose window reaches them)."""
         if rows.size == 0 or theta.shape[0] == 0:
             return np.zeros(rows.size)
@@ -712,7 +765,9 @@ class _LocalFit:
         model = _WindowedGaussians(self.idx_im, self.edges, starts[near], w, rows)
         return model.value(_to_offsets(theta[near], starts[near]))
 
-    def explore(self, fit_im, pix, cover, reject):
+    def explore(
+        self, fit_im: np.ndarray, pix: np.ndarray, cover: np.ndarray, reject: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Find the next residual peak (mask) and the fitted peaks' region."""
         sel = (cover[4:-4, 4:-4] > 0) & self.finite
         p_im = np.zeros(self.shape, bool)
@@ -735,7 +790,7 @@ class _LocalFit:
             )
         return new, sel
 
-    def run(self, cand, merge_px):
+    def run(self, cand: np.ndarray, merge_px: float) -> np.ndarray:
         """Fit the candidates, then add residual peaks; ``N x 4`` theta."""
         c, r = np.nonzero(cand.T)
         starts = np.column_stack([r, c]).astype(int)
@@ -772,7 +827,16 @@ class _LocalFit:
             new, sel = self.explore(fit_im, pix, cover, reject)
         return theta
 
-    def _add(self, theta, starts, pix, sel, fit_im, rc, merge_px):
+    def _add(
+        self,
+        theta: np.ndarray,
+        starts: np.ndarray,
+        pix: np.ndarray,
+        sel: np.ndarray,
+        fit_im: np.ndarray,
+        rc: tuple[int, int],
+        merge_px: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
         """Fit a residual peak with its neighbours; None if rejected.
 
         Updates ``fit_im`` in place when the peak is kept and returns the

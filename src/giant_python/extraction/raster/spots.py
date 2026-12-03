@@ -45,9 +45,11 @@ Labels (:data:`LABELS`), in this order of precedence:
 from __future__ import annotations
 
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.optimize import least_squares
 
 LABELS = ("single", "close_pair", "merge", "continuum", "undecided")
@@ -165,13 +167,22 @@ def event_train_corr(events: np.ndarray) -> float:
     return float(np.nanmean(cc[iu])) if np.isfinite(cc[iu]).any() else float("nan")
 
 
-def robust_sd(x, axis=None):
+def robust_sd(x: np.ndarray, axis: int | None = None) -> np.ndarray | float:
     """MAD-based SD, NaN left out."""
     med = np.nanmedian(x, axis=axis, keepdims=True)
     return _MAD * np.nanmedian(np.abs(x - med), axis=axis)
 
 
-def _fit_event(img, rr, cc, sd, r0, c0, sigma, radius):
+def _fit_event(
+    img: np.ndarray,
+    rr: np.ndarray,
+    cc: np.ndarray,
+    sd: np.ndarray,
+    r0: float,
+    c0: float,
+    sigma: float,
+    radius: float,
+) -> tuple[float, float, float, float, float] | None:
     """Weighted fit of ``A G(r, c; sigma) + b`` to one event image.
 
     Returns the position, its standard errors and the amplitude, or None.
@@ -181,7 +192,7 @@ def _fit_event(img, rr, cc, sd, r0, c0, sigma, radius):
         return None
     y, r, c, w = img[ok], rr[ok], cc[ok], 1.0 / sd[ok]
 
-    def res(p):
+    def res(p: np.ndarray) -> np.ndarray:
         """Weighted residuals at parameters ``p``."""
         a, pr, pc, b = p
         g = np.exp(-((r - pr) ** 2 + (c - pc) ** 2) / (2 * sigma**2))
@@ -242,7 +253,16 @@ def localize_events(
         return _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames)
 
 
-def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
+def _localize(
+    x: np.ndarray,
+    rr: np.ndarray,
+    cc: np.ndarray,
+    center: tuple[float, float],
+    radius: float,
+    settings: SpotSettings,
+    weight_sd: float,
+    n_frames: int,
+) -> dict[str, np.ndarray]:
     """:func:`localize_events` itself."""
     out = {k: [] for k in ("frame", "snr", "r", "c", "se_r", "se_c")}
     x = np.asarray(x, dtype=np.float64)
@@ -283,7 +303,7 @@ def _localize(x, rr, cc, center, radius, settings, weight_sd, n_frames):
 # ------------------------------------------------------------ mixture fit
 
 
-def _logn(x, mu, T):
+def _logn(x: np.ndarray, mu: np.ndarray, T: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``log N(x | mu, T)`` and ``T^-1`` for (n, 2) points, (n, 2, 2) T."""
     d = x - mu
     det = T[:, 0, 0] * T[:, 1, 1] - T[:, 0, 1] * T[:, 1, 0]
@@ -294,7 +314,7 @@ def _logn(x, mu, T):
     return -0.5 * (m + np.log(det) + 2 * np.log(2 * np.pi)), inv
 
 
-def error_cov(se_r, se_c) -> np.ndarray:
+def error_cov(se_r: ArrayLike, se_c: ArrayLike) -> np.ndarray:
     """Each event's position error covariance ``(n, 2, 2)``.
 
     From the fit's standard errors (:data:`ERROR_K`, :data:`ERROR_FLOOR_PX`).
@@ -332,7 +352,16 @@ class MixtureFit:
     outlier: float = 0.0
 
 
-def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
+def _xd(
+    x: np.ndarray,
+    S: np.ndarray,
+    K: int,
+    center: ArrayLike,
+    rng: np.random.Generator,
+    n_init: int,
+    iters: int,
+    w: float = 1e-3,
+) -> tuple[float, np.ndarray, np.ndarray, np.ndarray, float]:
     """Best of ``n_init`` extreme-deconvolution EM runs with K components.
 
     Plus the fixed outlier component at ``center``.
@@ -381,7 +410,16 @@ def _xd(x, S, K, center, rng, n_init, iters, w=1e-3):
     return best
 
 
-def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0, bic_margin=0.0):
+def mixture_fit(
+    x: np.ndarray,
+    S: np.ndarray,
+    center: ArrayLike,
+    kmax: int = 3,
+    n_init: int = 6,
+    iters: int = 200,
+    seed: int = 0,
+    bic_margin: float = 0.0,
+) -> tuple[MixtureFit, list[MixtureFit]]:
     """Fits with K = 1..kmax (at most one per 8 events).
 
     Returns the chosen fit and all fits: the one-component fit unless a fit
@@ -410,7 +448,7 @@ def mixture_fit(x, S, center, kmax=3, n_init=6, iters=200, seed=0, bic_margin=0.
     return (min(more, key=lambda f: f.bic) if more else fits[0]), fits
 
 
-def bic_gain(fits) -> float:
+def bic_gain(fits: Sequence[MixtureFit]) -> float:
     """BIC of one component minus the lowest BIC with more.
 
     NaN without such a fit; positive values favour separate clusters.
@@ -420,7 +458,15 @@ def bic_gain(fits) -> float:
     return float(fits[0].bic - min(f.bic for f in fits[1:]))
 
 
-def separation_power(points, S, outlier, center, n_sim=20, seed=0, bic_margin=0.0):
+def separation_power(
+    points: ArrayLike,
+    S: np.ndarray,
+    outlier: float,
+    center: ArrayLike,
+    n_sim: int = 20,
+    seed: int = 0,
+    bic_margin: float = 0.0,
+) -> float:
     """P(K >= 2, by BIC with ``bic_margin``) for events drawn from point sources.
 
     Events are drawn equally from point sources at ``points`` with the events'

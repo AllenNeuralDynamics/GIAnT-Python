@@ -5,6 +5,7 @@ They test against direct transcriptions of GIAnT-MATLAB's ``spineTrends.m`` and
 """
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -22,7 +23,7 @@ from giant_python.spine.trends import (
 )
 
 
-def _step_loop(x):
+def _step_loop(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``stepStat2`` as written in MATLAB (rows = series)."""
     n, T = x.shape
     tb, kb, db = np.zeros(n), np.ones(n, int), np.zeros(n)
@@ -38,7 +39,9 @@ def _step_loop(x):
     return tb, kb, db
 
 
-def _brief_loop(x, blk, max_w):
+def _brief_loop(
+    x: np.ndarray, blk: np.ndarray, max_w: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """``briefStat`` as written in MATLAB, zero-based, with np.median."""
     n, T = x.shape
     tb, db = np.zeros(n), np.zeros(n)
@@ -131,7 +134,7 @@ def test_image_blocks_keep_the_paths_boundaries() -> None:
         (dict(min_change=float("nan")), "min_change"),
     ],
 )
-def test_trend_settings_are_checked(kw, match) -> None:
+def test_trend_settings_are_checked(kw: dict[str, Any], match: str) -> None:
     """Settings the tests cannot use are refused."""
     with pytest.raises(ValueError, match=match):
         trend_tests(np.zeros((5, 2)), np.ones(2, bool), np.arange(5), **kw)
@@ -266,7 +269,9 @@ def test_shared_mode_sign_and_share() -> None:
     assert np.isnan(v).all() and np.isnan(share)
 
 
-def _session(rng, n_src=40, T=20, step=0.25):
+def _session(
+    rng: np.random.Generator, n_src: int = 40, T: int = 20, step: float = 0.25
+) -> np.ndarray:
     """Normalized-like sizes (trials, sources) with a shared drift and one step.
 
     Noise, a shared drift (most of the variance, as in real sessions) and

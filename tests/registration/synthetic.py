@@ -9,6 +9,7 @@ given directly as a :class:`RasterLayout`.
 from pathlib import Path
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.ndimage import gaussian_filter, map_coordinates
 
 from giant_python.io.slap2_raster import RasterLayout, lit_mirrors
@@ -22,9 +23,9 @@ def make_layout(
     n_cycles: int,
     seed: int = 0,
     p: int = 7,
-    curtain=None,
-    shear=None,
-):
+    curtain: ArrayLike | None = None,
+    shear: ArrayLike | None = None,
+) -> RasterLayout:
     """Layout of a synthetic recording (the data file is not written).
 
     Pixels of the raster block (rows 8-27, columns 10-39 of a 36 x 50 DMD)
@@ -100,7 +101,7 @@ def motion(n_lines: int, seed: int = 2) -> np.ndarray:
     )
 
 
-def online_offsets(n_lines: int, seed: int = 4):
+def online_offsets(n_lines: int, seed: int = 4) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Piecewise-constant online offsets and the y they put on the DMD.
 
     The correction switches every 37-80 lines; at a switch x, y or both
@@ -137,7 +138,12 @@ def online_offsets(n_lines: int, seed: int = 4):
     return x, y, y_dmd
 
 
-def write_recording(layout: RasterLayout, seed: int = 3, invalid=0.0, online=None):
+def write_recording(
+    layout: RasterLayout,
+    seed: int = 3,
+    invalid: float = 0.0,
+    online: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
     """Write Poisson samples of the moving scene; return the true motion.
 
     The sample of pixel (r, c) on line l is the scene at

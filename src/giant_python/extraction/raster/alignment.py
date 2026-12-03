@@ -45,17 +45,19 @@ MATLAB's arithmetic, with numpy's least-squares and linear solvers.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.ndimage as ndimage
 import scipy.sparse as sparse
+from numpy.typing import ArrayLike
 from scipy.spatial import cKDTree
 
 _EPS = float(np.finfo(np.float64).eps)
 
 
-def matlab_round(x) -> np.ndarray:
+def matlab_round(x: ArrayLike) -> np.ndarray:
     """MATLAB's ``round``: halves away from zero (numpy's go to even)."""
     x = np.asarray(x, dtype=np.float64)
     whole = np.trunc(x)
@@ -63,7 +65,7 @@ def matlab_round(x) -> np.ndarray:
     return whole + np.sign(x) * (np.abs(x - whole) >= 0.5)
 
 
-def interp2_linear(im: np.ndarray, rows, cols) -> np.ndarray:
+def interp2_linear(im: np.ndarray, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
     """MATLAB ``interp2(im, cols, rows, 'linear')`` at zero-based points.
 
     Bilinear interpolation, NaN outside the image and wherever a pixel that
@@ -159,7 +161,7 @@ class CubicInterpolant:
         self._flat = ext.ravel()
         self._w = w + 2
 
-    def __call__(self, rows, cols) -> np.ndarray:
+    def __call__(self, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
         """Values at zero-based ``rows``, ``cols`` (equal shapes)."""
         h, w = self.shape
         r = np.asarray(rows, dtype=np.float64)
@@ -185,7 +187,7 @@ class CubicInterpolant:
         return out
 
 
-def interp2_cubic(im: np.ndarray, rows, cols) -> np.ndarray:
+def interp2_cubic(im: np.ndarray, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
     """MATLAB ``interp2(im, cols, rows, 'cubic')`` at zero-based points.
 
     See :class:`CubicInterpolant`.
@@ -244,7 +246,9 @@ def _parabola_offset(c: np.ndarray, rr: int, cc: int) -> tuple[float, float]:
     return float(d_r), float(d_c)
 
 
-def _shifted_template_values(template: np.ndarray, t_valid: np.ndarray, d: int):
+def _shifted_template_values(
+    template: np.ndarray, t_valid: np.ndarray, d: int
+) -> Iterator[tuple[int, int, np.ndarray]]:
     """Yield the template at ``t_valid`` moved by every shift of ``[-d, d]^2``.
 
     Yields ``(i, j, values)`` with the values in MATLAB's column-major order
@@ -272,7 +276,7 @@ def _shifted_template_values(template: np.ndarray, t_valid: np.ndarray, d: int):
 
 
 def xcorr2_nans(
-    frame: np.ndarray, template: np.ndarray, shifts_center, d_shift: int
+    frame: np.ndarray, template: np.ndarray, shifts_center: ArrayLike, d_shift: int
 ) -> tuple[np.ndarray, float]:
     """Local normalized cross-correlation of images with NaN.
 
@@ -341,7 +345,7 @@ def xcorr2_nans(
 
 
 def dftregistration_clipped(
-    buf1ft: np.ndarray, buf2ft: np.ndarray, clip
+    buf1ft: np.ndarray, buf2ft: np.ndarray, clip: ArrayLike
 ) -> tuple[float, float, int, int]:
     """Whole-pixel registration by FFT cross-correlation, with a shift limit.
 
@@ -575,7 +579,7 @@ class TrialWarp:
             raise ValueError(f"the map of trial {trial} is not a shift")
         return self.affine[trial, :, 2].copy()
 
-    def coords(self, trial: int, rows, cols) -> tuple[np.ndarray, np.ndarray]:
+    def coords(self, trial: int, rows: ArrayLike, cols: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         """Positions in the trial's registered image of consensus points.
 
         Port of ``trialWarpCoords.m`` (zero-based): through the patchwise
@@ -618,7 +622,9 @@ class TrialWarp:
             a[1, 0] * r + a[1, 1] * c + a[1, 2],
         )
 
-    def inverse(self, trial: int, rows_t, cols_t) -> tuple[np.ndarray, np.ndarray]:
+    def inverse(
+        self, trial: int, rows_t: ArrayLike, cols_t: ArrayLike
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Consensus points that a trial's image points are read from.
 
         Port of ``trialWarpInverse.m`` (zero-based): the inverse of the
@@ -701,7 +707,7 @@ def warp_trial_image(
     im = np.asarray(im, dtype=np.float64)
     r_t, c_t = warp.grid_coords(trial, im.shape[:2]) if coords is None else coords
 
-    def one(plane):
+    def one(plane: np.ndarray) -> np.ndarray:
         """One channel."""
         lin = interp2_linear(plane, r_t, c_t)
         if method == "linear":
@@ -921,7 +927,7 @@ def _nanmean0(stack: np.ndarray) -> np.ndarray:
         return np.where(count > 0, total / count, np.nan)
 
 
-def _affine_template(s, tforms, trials):
+def _affine_template(s: np.ndarray, tforms: np.ndarray, trials: np.ndarray) -> np.ndarray:
     """Mean of the trials warped into the common frame (linear).
 
     NaN where fewer than half of the trials are seen.
@@ -939,7 +945,7 @@ def _corr(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.corrcoef(a, b)[0, 1])
 
 
-def _refine_affine(s, template, a):
+def _refine_affine(s: np.ndarray, template: np.ndarray, a: np.ndarray) -> np.ndarray:
     """Forward-additive Gauss-Newton refinement of an affine map.
 
     Minimize, over the template's pixels, ``sum (S(A x) - g T(x) - b)^2`` over
@@ -989,7 +995,7 @@ def _refine_affine(s, template, a):
     return a
 
 
-def _recentre(tforms, trials, x0):
+def _recentre(tforms: np.ndarray, trials: np.ndarray, x0: np.ndarray) -> np.ndarray:
     """Right-multiply every map so that the trials' mean linear part is the identity.
 
     The mean mapping of ``x0`` is unchanged.
@@ -1065,7 +1071,9 @@ def align_trials_affine(
 # --------------------------------------------------------- patchwise field
 
 
-def _plane_basis(nodes: np.ndarray, rows: np.ndarray, cols: np.ndarray):
+def _plane_basis(
+    nodes: np.ndarray, rows: np.ndarray, cols: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Build the plane's design at the centres and at the points.
 
     Centred, scaled coordinates; the mean with fewer than 3 centres.
@@ -1090,7 +1098,7 @@ def _pinv(a: np.ndarray) -> np.ndarray:
     return np.linalg.pinv(a, rcond=max(a.shape) * _EPS)
 
 
-def _blend(nodes, sigma, rows, cols) -> np.ndarray:
+def _blend(nodes: np.ndarray, sigma: float, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     """Gaussian weights of the centres at the points, summing to 1.
 
     Relative to the nearest centre (so far points do not underflow).
@@ -1101,7 +1109,7 @@ def _blend(nodes, sigma, rows, cols) -> np.ndarray:
 
 
 def patch_field_matrix(
-    nodes: np.ndarray, sigma: float, rows, cols
+    nodes: np.ndarray, sigma: float, rows: ArrayLike, cols: ArrayLike
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Displacements at points from displacements at patch centres.
 
@@ -1130,7 +1138,9 @@ def patch_field_matrix(
     return l_plane + _blend(nodes, sigma, r, c) @ e, e, l_plane
 
 
-def patch_field_apply(nodes: np.ndarray, sigma: float, rows, cols, d: np.ndarray) -> np.ndarray:
+def patch_field_apply(
+    nodes: np.ndarray, sigma: float, rows: ArrayLike, cols: ArrayLike, d: np.ndarray
+) -> np.ndarray:
     """``patch_field_matrix(nodes, sigma, rows, cols)[0] @ d`` without the matrix.
 
     Port of ``patchFieldApply.m``: the plane's coefficients and the centres'
@@ -1214,7 +1224,7 @@ def kmeans(
     return best[1], best[2]
 
 
-def _kmeans_plus_plus(x, k, rng) -> np.ndarray:
+def _kmeans_plus_plus(x: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
     """k-means++ starting centroids."""
     n = x.shape[0]
     cen = np.empty((k, x.shape[1]))
@@ -1290,7 +1300,14 @@ class PatchwiseFit:
     affine: np.ndarray
 
 
-def _patch_template(s, d, lmat, r, c, trials):
+def _patch_template(
+    s: np.ndarray,
+    d: np.ndarray,
+    lmat: np.ndarray,
+    r: np.ndarray,
+    c: np.ndarray,
+    trials: np.ndarray,
+) -> np.ndarray:
     """Average the trials warped into the common frame at the fit pixels.
 
     NaN where fewer than half are seen.
@@ -1307,7 +1324,7 @@ def _patch_template(s, d, lmat, r, c, trials):
     return template
 
 
-def _group_median(values, groups, k) -> np.ndarray:
+def _group_median(values: np.ndarray, groups: np.ndarray, k: int) -> np.ndarray:
     """Median of ``values`` per group 0..k-1.
 
     0 for an empty group, as MATLAB's ``accumarray`` with ``@median``.
@@ -1326,7 +1343,9 @@ def _group_median(values, groups, k) -> np.ndarray:
     return out
 
 
-def _interp2_linear_pair(ims, rows, cols):
+def _interp2_linear_pair(
+    ims: Sequence[np.ndarray], rows: ArrayLike, cols: ArrayLike
+) -> list[np.ndarray]:
     """:func:`interp2_linear` of two images at the same points.
 
     The weights and indices are computed once.
@@ -1359,7 +1378,17 @@ def _interp2_linear_pair(ims, rows, cols):
     return outs
 
 
-def _refine_field(s, template, d, lmat, r, c, pix, e_mat, lambda_rel):
+def _refine_field(
+    s: np.ndarray,
+    template: np.ndarray,
+    d: np.ndarray,
+    lmat: np.ndarray,
+    r: np.ndarray,
+    c: np.ndarray,
+    pix: np.ndarray,
+    e_mat: np.ndarray,
+    lambda_rel: float,
+) -> np.ndarray:
     """Robust Gauss-Newton for all centre displacements of one trial.
 
     ``refineField`` in ``alignTrialsPatchwise.m``: minimize the bisquare loss
@@ -1549,7 +1578,7 @@ def align_trials_patchwise(
     return fit, info
 
 
-def _field_planes(lay, disp: np.ndarray) -> np.ndarray:
+def _field_planes(lay: _FieldLayout, disp: np.ndarray) -> np.ndarray:
     """Each field's plane as a map ``(trials, 2, 3)``.
 
     The plane at the origin and one pixel along each axis.
@@ -1568,7 +1597,14 @@ def _field_planes(lay, disp: np.ndarray) -> np.ndarray:
     return out
 
 
-def _fit_quality(info, lay, s, disp, disp0, trials) -> None:
+def _fit_quality(
+    info: AlignmentInfo,
+    lay: _FieldLayout,
+    s: np.ndarray,
+    disp: np.ndarray,
+    disp0: np.ndarray,
+    trials: np.ndarray,
+) -> None:
     """Each trial's correlation with the final template over the patches.
 
     Also the RMS change of its field from the start (into ``info``).
@@ -1583,7 +1619,9 @@ def _fit_quality(info, lay, s, disp, disp0, trials) -> None:
         info.rms_disp[t] = np.sqrt(np.mean((du**2).sum(axis=1)))
 
 
-def _imaged_patches(s, tforms, trials, patch_px):
+def _imaged_patches(
+    s: np.ndarray, tforms: np.ndarray, trials: np.ndarray, patch_px: float
+) -> tuple[np.ndarray, np.ndarray] | None:
     """Patches on the pixels imaged in at least half of the trials.
 
     Imaged under the starting maps; None if fewer than 500 are.
@@ -1610,7 +1648,7 @@ class _FieldLayout:
 
     lambda_rel = 1e-2  # departures' penalty, relative to a centre's data
 
-    def __init__(self, patch, nodes) -> None:
+    def __init__(self, patch: ArrayLike, nodes: ArrayLike) -> None:
         """Compute the pixels in MATLAB's order, sigma and the field matrix."""
         self.patch = np.asarray(patch, dtype=np.int32)
         self.nodes = np.asarray(nodes, dtype=np.float64).reshape(-1, 2)
@@ -1627,11 +1665,11 @@ class _FieldLayout:
         self.c = cols.astype(np.float64)
         self.lmat, self.e_mat, _ = patch_field_matrix(self.nodes, self.sigma, self.r, self.c)
 
-    def template(self, s, disp, trials):
+    def template(self, s: np.ndarray, disp: np.ndarray, trials: np.ndarray) -> np.ndarray:
         """Average the trials warped into the common frame at the fit pixels."""
         return _patch_template(s, disp, self.lmat, self.r, self.c, trials)
 
-    def refine(self, s, template, d):
+    def refine(self, s: np.ndarray, template: np.ndarray, d: np.ndarray) -> np.ndarray:
         """:func:`_refine_field` of one trial's image."""
         return _refine_field(
             s,
@@ -1646,7 +1684,14 @@ class _FieldLayout:
         )
 
 
-def _halves_noise(lay, s, halves, disp, trials, mean0) -> np.ndarray:
+def _halves_noise(
+    lay: _FieldLayout,
+    s: np.ndarray,
+    halves: np.ndarray,
+    disp: np.ndarray,
+    trials: np.ndarray,
+    mean0: np.ndarray,
+) -> np.ndarray:
     """Each centre's noise variance of its departure from the plane.
 
     The trials are refit on each half against the final template; a quarter of

@@ -31,13 +31,17 @@ import math
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterable
 from pathlib import Path
+from typing import Any, TypeVar
 
 import h5py
 import numpy as np
 
 from ..product import FORMAT, read_roiset
-from ..rois import MARK_COLUMNS, nearest, read_marks, write_marks
+from ..rois import MARK_COLUMNS, RoiSet, nearest, read_marks, write_marks
+
+_T = TypeVar("_T")
 
 MARK_LABELS = ("Growing", "Shrinking", "Unsure", "Not a spine")
 MARK_RADIUS = 2.5
@@ -48,12 +52,12 @@ NEAR_PX = 4.0
 _MAD_NORMAL = 0.6741891400433162
 
 
-def _decode(v):
+def _decode(v: object) -> str:
     """Convert a string attribute to str."""
     return v.decode() if isinstance(v, bytes) else str(v)
 
 
-def _nanmean(a: np.ndarray, axis=0) -> np.ndarray:
+def _nanmean(a: np.ndarray, axis: int = 0) -> np.ndarray:
     """``nanmean`` without the warning for all-NaN slices (NaN there)."""
     import warnings
 
@@ -109,7 +113,7 @@ def trial_blocks_of(acquisition: np.ndarray) -> np.ndarray:
     return trial_blocks(acquisition)
 
 
-def _nbytes(val) -> int:
+def _nbytes(val: object) -> int:
     """Bytes of the arrays in a cached value (an array or a dict of them)."""
     if isinstance(val, np.ndarray):
         return int(val.nbytes)
@@ -134,14 +138,14 @@ class _Lru:
         self.lock = threading.Lock()
         self.making: dict = {}
 
-    def _hit(self, key):
+    def _hit(self, key: Hashable) -> tuple[bool, Any]:
         """Return ``(True, value)`` if ``key`` is cached (call with the lock)."""
         if key in self.d:
             self.d.move_to_end(key)
             return True, self.d[key]
         return False, None
 
-    def get(self, key, make):
+    def get(self, key: Hashable, make: Callable[[], _T]) -> _T:
         """Return the value of ``key``, made with ``make()`` if absent."""
         with self.lock:
             hit, val = self._hit(key)
@@ -189,7 +193,9 @@ class SpineProduct:
     activity) are read at once; the per-trial images per request.
     """
 
-    def __init__(self, path, name: str | None = None, cache_bytes: int = 2 * 1024**3) -> None:
+    def __init__(
+        self, path: str | Path, name: str | None = None, cache_bytes: int = 2 * 1024**3
+    ) -> None:
         """Open ``path`` (checked for the format)."""
         self.file = Path(path)
         self.name = name or self.file.stem
@@ -236,7 +242,7 @@ class SpineProduct:
         return out
 
     @staticmethod
-    def _read_path(g) -> dict:
+    def _read_path(g: h5py.Group) -> dict:
         """One path's small groups."""
         shape = (int(g.attrs["rows"]), int(g.attrs["cols"]))
         prim = g.attrs.get("primary_image")
@@ -296,7 +302,7 @@ class SpineProduct:
         ``medians``, ``trials``).
         """
 
-        def make():
+        def make() -> dict[str, np.ndarray]:
             """Read and normalize."""
             st = self._stack(n, image)
             has = np.isfinite(st.reshape(st.shape[0], -1)).any(axis=1)
@@ -335,7 +341,7 @@ class SpineProduct:
         trials with values (``blurred``, ``mean``, ``brightness``, ``trials``).
         """
 
-        def make():
+        def make() -> dict[str, np.ndarray]:
             """Blur and set the brightness."""
             nz = self.normalized(n, image)
             st = nz["stack"]
@@ -414,7 +420,7 @@ class SpineProduct:
         c = np.where(np.isfinite(cp["mean"]), c, np.nan)
         return np.stack([c, cp["brightness"]]).astype(np.float32)
 
-    def field(self, n: int, image: str, trial: int, view: str, vs: str):
+    def field(self, n: int, image: str, trial: int, view: str, vs: str) -> np.ndarray:
         """Return the field image of a view: ``(layers, rows, cols)`` float32.
 
         ``view`` 'image' (one layer: the normalized trial, or their mean
@@ -437,7 +443,12 @@ class SpineProduct:
 class SpineStore:
     """The products and marks behind the viewer's API."""
 
-    def __init__(self, products, marks=None, crop_half: int = CROP_HALF) -> None:
+    def __init__(
+        self,
+        products: Iterable[tuple[str | None, str | Path]],
+        marks: str | Path | None = None,
+        crop_half: int = CROP_HALF,
+    ) -> None:
         """``products``: (name or None, file) pairs; ``marks``: the marks CSV.
 
         The marks CSV is created on the first mark; None: no marks.
@@ -584,7 +595,7 @@ class SpineStore:
             "valid": (valid > 0).astype(int).tolist(),
         }
 
-    def crops(self, i, n, k, image, view, vs) -> np.ndarray:
+    def crops(self, i: int, n: int, k: int, image: str, view: str, vs: str) -> np.ndarray:
         """Source ``k``'s crops of an image: ``(layers, 1 + trials, s, s)``.
 
         The mean first (for the change view the late against the early
@@ -650,7 +661,16 @@ class SpineStore:
                 }
         return {"by_source": by, "unattached": off}
 
-    def set_mark(self, i: int, n: int, k: int, label, note: str, row=None, col=None):
+    def set_mark(
+        self,
+        i: int,
+        n: int,
+        k: int,
+        label: str | None,
+        note: str,
+        row: float | None = None,
+        col: float | None = None,
+    ) -> dict:
         """Mark source ``k``, keyed by its position; returns the path's marks.
 
         ``label`` '' clears its marks; None keeps the label the source has,
@@ -701,7 +721,7 @@ class SpineStore:
         return self.marks_for(i, n)
 
 
-def _check_position(rs, k: int, row, col) -> None:
+def _check_position(rs: RoiSet, k: int, row: float | None, col: float | None) -> None:
     """Refuse (ValueError) a mark whose caller sees source ``k`` at another position.
 
     That is, at another position than the summary has it (the summary was
@@ -730,12 +750,12 @@ def _kept_label(marks: list) -> str:
     return label if label in MARK_LABELS else "Unsure"
 
 
-def _centre(r, c) -> tuple:
+def _centre(r: float, c: float) -> tuple:
     """Return the integer pixel nearest a centroid."""
     return int(np.floor(r + 0.5)), int(np.floor(c + 0.5))
 
 
-def _crop(img: np.ndarray, r0: int, c0: int, hw: int, fill) -> np.ndarray:
+def _crop(img: np.ndarray, r0: int, c0: int, hw: int, fill: float) -> np.ndarray:
     """Crop the ``2 hw + 1`` square of ``img`` centred on ``(r0, c0)``.
 
     ``fill`` is used outside the frame.

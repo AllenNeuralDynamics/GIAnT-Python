@@ -23,11 +23,15 @@ from typing import Optional
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike
 
 from .render import TrialMap
 
+_Scalar = str | int | float | bool | list
+"""What an HDF5 parameter becomes (see :func:`_scalar`)."""
 
-def _mat(f, name: str):
+
+def _mat(f: h5py.File, name: str) -> np.ndarray | None:
     """Read a summary dataset in MATLAB orientation, or None."""
     if name not in f:
         return None
@@ -35,7 +39,7 @@ def _mat(f, name: str):
     return a.T if getattr(a, "ndim", 0) > 1 else a
 
 
-def _scalar(v):
+def _scalar(v: object) -> _Scalar:
     """Convert an HDF5 value to a Python scalar or string."""
     a = np.asarray(v)
     if a.dtype.kind in "SO":
@@ -46,7 +50,7 @@ def _scalar(v):
     return a.ravel()[0].item() if a.size == 1 else a.tolist()
 
 
-def find_summaries(run_dir) -> Path:
+def find_summaries(run_dir: str | Path) -> Path:
     """Find the folder holding a run's ``experiment_summary.h5``."""
     run_dir = Path(run_dir)
     for d in (run_dir, run_dir / "source_extraction"):
@@ -71,7 +75,7 @@ def _plan_file(run_dir: Path, summaries: Path, d: int) -> Optional[Path]:
     return None
 
 
-def footprint_width(profile: np.ndarray, r0: float, c0: float, radius=6):
+def footprint_width(profile: np.ndarray, r0: float, c0: float, radius: int = 6) -> float:
     """RMS width per axis (px) of a footprint image around its source pixel.
 
     It is taken over the disk of ``radius`` px around ``(r0, c0)``, values
@@ -126,14 +130,14 @@ class Sources:
         return int(self.rc.shape[0])
 
 
-def _vec(a, n: int, fill=np.nan) -> np.ndarray:
+def _vec(a: ArrayLike | None, n: int, fill: float = np.nan) -> np.ndarray:
     """Return a summary vector as float64 of length ``n``."""
     if a is None:
         return np.full(n, fill)
     return np.asarray(a, dtype=np.float64).ravel()[:n]
 
 
-def _rc(a) -> np.ndarray:
+def _rc(a: ArrayLike | None) -> np.ndarray:
     """``[0, row, col]`` rows as ``(n, 2)`` (empty when missing)."""
     if a is None:
         return np.zeros((0, 2))
@@ -203,7 +207,7 @@ class SiloRun:
         Label shown on the page (default: the folder's name).
     """
 
-    def __init__(self, run_dir, name: Optional[str] = None) -> None:
+    def __init__(self, run_dir: str | Path, name: Optional[str] = None) -> None:
         """Open the run and read its parameters."""
         self.run_dir = Path(run_dir)
         self.summaries = find_summaries(self.run_dir)
@@ -223,7 +227,7 @@ class SiloRun:
         self._paths: dict = {}
         self._lock = threading.Lock()
 
-    def param(self, name: str, default=None):
+    def param(self, name: str, default: _Scalar | None = None) -> _Scalar | None:
         """Return a value of the run's ``params`` (MATLAB names)."""
         v = self.params.get(name, default)
         return default if v is None or v == "" else v
@@ -331,7 +335,7 @@ class SiloRun:
                     out[name] = np.asarray(ds[:, c, :], np.float32)
         return out
 
-    def profile_patch(self, d: int, s: int, half: int = 7):
+    def profile_patch(self, d: int, s: int, half: int = 7) -> tuple[np.ndarray, int, int]:
         """Source ``s``'s mean footprint (``sources/spatial/profiles``) around its pixel.
 
         Returned as ``(patch, row0, col0)``.
@@ -364,7 +368,7 @@ class SiloRun:
         self.footprints(d)
         return self.path(d)._trial_rc
 
-    def _read_footprints(self, d: int, p: PathData):
+    def _read_footprints(self, d: int, p: PathData) -> tuple[list, np.ndarray]:
         """Read ``per_trial_profiles`` in blocks of columns."""
         n_t, n_s = p.n_frames.size, p.sources.n
         parts: list = [[] for _ in range(n_t)]
@@ -396,7 +400,7 @@ class SiloRun:
         return out, rc
 
 
-def _read_maps(f, fi: str, n_trials: int):
+def _read_maps(f: h5py.File, fi: str, n_trials: int) -> tuple[list[TrialMap | None], str]:
     """Each trial's ``TrialMap`` and the alignment mode."""
     affine = _mat(f, f"{fi}/trial_alignment_affine")
     disp = _mat(f, f"{fi}/trial_alignment_displacement")
@@ -418,7 +422,7 @@ def _read_maps(f, fi: str, n_trials: int):
     return maps, "rigid" if rigid else "affine"
 
 
-def _read_sources(f, g: str, shape) -> Sources:
+def _read_sources(f: h5py.File, g: str, shape: tuple[int, ...]) -> Sources:
     """Read a path's kept and rejected sources from the experiment summary."""
     rc = _rc(_mat(f, f"{g}/sources/spatial/coords"))
     n = rc.shape[0]

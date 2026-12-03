@@ -8,6 +8,8 @@ shot-like noise in two halves per trial.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import scipy.ndimage as ndimage
 
@@ -17,7 +19,9 @@ SIZE = (180, 260)
 N_TRIALS = 6
 
 
-def neuron(rng: np.random.Generator, size=SIZE):
+def neuron(
+    rng: np.random.Generator, size: tuple[int, int] = SIZE
+) -> tuple[np.ndarray, np.ndarray]:
     """Mean image of a labeled neuron and its scanned pixels (NaN outside them)."""
     h, w = size
     rr, cc = np.mgrid[0:h, 0:w].astype(np.float64)
@@ -45,14 +49,14 @@ def neuron(rng: np.random.Generator, size=SIZE):
 
 
 def trials(
-    truth,
-    scan,
+    truth: np.ndarray,
+    scan: np.ndarray,
     bends: bool,
     rng: np.random.Generator,
-    n_trials=N_TRIALS,
+    n_trials: int = N_TRIALS,
     bend_px: float = 0.25,
     affine_sd: float = 0.003,
-):
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Trial mean images, their halves, the true fields and the rigid starting maps.
 
     Mean images ``(trials, rows, cols)``, halves ``(trials, 2, rows, cols)``,
@@ -101,7 +105,13 @@ def trials(
     return m, mh, u, a0
 
 
-def field_error(coords, u, a0, truth, scan):
+def field_error(
+    coords: Callable[[int, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]],
+    u: np.ndarray,
+    a0: np.ndarray,
+    truth: np.ndarray,
+    scan: np.ndarray,
+) -> tuple[float, float]:
     """RMS error of fitted maps relative to the trials' mean map.
 
     Weighted by image structure; and the same for the rigid start.
@@ -123,11 +133,11 @@ def field_error(coords, u, a0, truth, scan):
     wgt = g_r[sel] ** 2 + g_c[sel] ** 2
     wgt[np.isnan(wgt)] = 0
 
-    def rel(x):
+    def rel(x: np.ndarray) -> np.ndarray:
         """Relative to the trials' mean."""
         return x - x.mean(axis=0)
 
-    def wrms(e):
+    def wrms(e: np.ndarray) -> float:
         """Structure-weighted RMS over trials and pixels."""
         return np.sqrt(np.sum((e**2).sum(axis=2).mean(axis=0) * wgt) / wgt.sum())
 

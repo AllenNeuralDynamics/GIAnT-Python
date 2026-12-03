@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Tuple
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ..io.slap2_raster import RasterLayout, read_line_offsets
 
@@ -27,7 +28,7 @@ MAPPING = np.array([[0.0, 1.0], [1.0, 0.0]])
 """Header offset difference [dx; dy] to [row; col] sample displacement."""
 
 
-def _mround(x):
+def _mround(x: ArrayLike) -> np.ndarray:
     """Round half away from zero (MATLAB ``round``)."""
     x = np.asarray(x, dtype=np.float64)
     return np.sign(x) * np.floor(np.abs(x) + 0.5)
@@ -64,7 +65,12 @@ class LineOffsets:
     y_lead: Tuple[int, int] = Y_LEAD
 
 
-def dmd_y(x, y, switch_lines, lead=Y_LEAD) -> np.ndarray:
+def dmd_y(
+    x: np.ndarray,
+    y: np.ndarray,
+    switch_lines: np.ndarray,
+    lead: Tuple[int, int] = Y_LEAD,
+) -> np.ndarray:
     """Y on the DMD: each change of the header y applied ``lead`` earlier.
 
     Parameters
@@ -92,7 +98,9 @@ def dmd_y(x, y, switch_lines, lead=Y_LEAD) -> np.ndarray:
     return y_eff
 
 
-def line_offsets(layout: RasterLayout, lines: Tuple[int, int], lead=Y_LEAD) -> LineOffsets:
+def line_offsets(
+    layout: RasterLayout, lines: Tuple[int, int], lead: Tuple[int, int] = Y_LEAD
+) -> LineOffsets:
     """Read the headers covering ``lines`` (``getLineOnlineOffsets``).
 
     Parameters
@@ -136,7 +144,9 @@ def line_offsets(layout: RasterLayout, lines: Tuple[int, int], lead=Y_LEAD) -> L
     )
 
 
-def frame_offsets(offsets: LineOffsets, times, dt: int, lines_per_cycle: int) -> np.ndarray:
+def frame_offsets(
+    offsets: LineOffsets, times: ArrayLike, dt: int, lines_per_cycle: int
+) -> np.ndarray:
     """Compute the offset each frame mostly saw (``frameOnlineOffsets``).
 
     Parameters
@@ -167,7 +177,9 @@ def frame_offsets(offsets: LineOffsets, times, dt: int, lines_per_cycle: int) ->
     return out
 
 
-def line_shifts(offsets: LineOffsets, lines: np.ndarray, refs: np.ndarray):
+def line_shifts(
+    offsets: LineOffsets, lines: np.ndarray, refs: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
     """Row and column displacement of samples on ``lines`` for each frame.
 
     Parameters

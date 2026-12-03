@@ -29,13 +29,15 @@ that frames give them no weight.
 """
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence, Tuple, Union
 
 import numpy as np
+from numpy.typing import ArrayLike
 
-from .slap2 import open_slap2_file
+from .slap2 import Slap2Reader, open_slap2_file
 
 log = logging.getLogger(__name__)
 
@@ -128,7 +130,7 @@ class RasterLayout:
         return self.num_cycles * self.lines_per_cycle
 
 
-def _line_ids(ids, n_samples: int) -> np.ndarray:
+def _line_ids(ids: ArrayLike, n_samples: int) -> np.ndarray:
     """Superpixel IDs of one line, checked against its sample count.
 
     ``slap2_utils`` decodes an empty MATLAB array of the parse plan as its
@@ -145,12 +147,12 @@ def _line_ids(ids, n_samples: int) -> np.ndarray:
     return ids
 
 
-def _data_files(reader) -> list:
+def _data_files(reader: Slap2Reader) -> list:
     """List the ``DataFile`` objects of a reader, in cycle order."""
     return list(getattr(reader, "hDataFiles", None) or [reader])
 
 
-def _text(value) -> str:
+def _text(value: object) -> str:
     """Decode a metadata string; ``slap2_utils`` gives some as character codes."""
     if isinstance(value, str):
         return value
@@ -159,7 +161,7 @@ def _text(value) -> str:
     return "".join(chr(int(c)) for c in np.asarray(value).ravel())
 
 
-def _dmd_curtain(meta, n_rows: int):
+def _dmd_curtain(meta: object, n_rows: int) -> tuple[np.ndarray | None, np.ndarray | None]:
     """Read the acquisition path's curtain and its DMD's line shear.
 
     Returns ``(None, None)`` when the metadata do not record a curtain;
@@ -258,7 +260,7 @@ def raster_layout(path: Union[str, Path]) -> RasterLayout:
     )
 
 
-def _file_spans(layout: RasterLayout, c0: int, c1: int):
+def _file_spans(layout: RasterLayout, c0: int, c1: int) -> Iterator[tuple[int, int, int, int]]:
     """Yield (file index, first local cycle, count, output offset)."""
     ends = np.cumsum(layout.file_cycles)
     starts = ends - layout.file_cycles
@@ -389,7 +391,7 @@ def read_line_offsets(
     return x, y, z
 
 
-def lit_mirrors(layout: RasterLayout, rows, cols) -> np.ndarray:
+def lit_mirrors(layout: RasterLayout, rows: ArrayLike, cols: ArrayLike) -> np.ndarray:
     """Whether the DMD curtain leaves mirrors lit.
 
     Parameters

@@ -5,13 +5,14 @@ Options ``SiloExecution.load_workers`` and ``load_memory_gb``.
 
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from giant_python.models.params import SiloExecution
+from giant_python.models.params import SiloExecution, SiloParams
 from giant_python.pipeline import silo
 from giant_python.pipeline.silo_session import SiloSession
 
@@ -26,12 +27,12 @@ from .test_raster_silo_stages import (  # noqa: F401
 )
 
 
-def _units(n, lines=100.0):
+def _units(n: int, lines: float = 100.0) -> list[silo._Unit]:
     """``n`` units of a path, each of ``lines`` lines."""
     return [silo._Unit(0, t, None, "", "", Path(f"r{t}.h5"), Path(""), lines) for t in range(n)]
 
 
-def test_loaded_keeps_order_and_limits(monkeypatch) -> None:
+def test_loaded_keeps_order_and_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Units come back in order whatever finishes first.
 
     At most ``load_workers`` load at once; with a memory limit only one loads
@@ -40,7 +41,7 @@ def test_loaded_keeps_order_and_limits(monkeypatch) -> None:
     active, most, started = [0], [0], []
     lock = threading.Lock()
 
-    def load(u):
+    def load(u: silo._Unit) -> dict:
         """Simulate a load that takes longer for earlier units."""
         with lock:
             active[0] += 1
@@ -78,7 +79,7 @@ def test_loaded_waits_for_a_measured_load_and_takes_units_lazily() -> None:
     active, most, taken = [0], [0], []
     lock = threading.Lock()
 
-    def load(u):
+    def load(u: silo._Unit) -> dict:
         """Load a unit; the first unit is short (no subproblems, no bytes)."""
         with lock:
             active[0] += 1
@@ -90,7 +91,7 @@ def test_loaded_waits_for_a_measured_load_and_takes_units_lazily() -> None:
                 return {}
             return {"nbytes": 1000}
 
-    def lazy(units):
+    def lazy(units: Iterable[silo._Unit]) -> Iterator[silo._Unit]:
         """Yield the units, noting when each is taken."""
         for u in units:
             taken.append(u.t)
@@ -117,7 +118,7 @@ def test_loaded_hands_on_earlier_units_before_a_failed_check() -> None:
     It reaches the caller after the units taken before it.
     """
 
-    def units():
+    def units() -> Iterator[silo._Unit]:
         """Two units, then a failing check."""
         yield from _units(2)
         raise FileNotFoundError("no baseline")
@@ -132,10 +133,10 @@ def test_loaded_hands_on_earlier_units_before_a_failed_check() -> None:
 
 @pytest.mark.parametrize("load_workers", [1, 3])
 def test_streamed_run_checks_later_trials_when_it_reaches_them(
-    tmp_path,
-    fake,
-    monkeypatch,
-    load_workers,  # noqa: F811
+    tmp_path: Path,
+    fake: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    load_workers: int,
 ) -> None:
     """A later trial whose check fails (here its baseline) does not stop the earlier trials.
 
@@ -147,7 +148,13 @@ def test_streamed_run_checks_later_trials_when_it_reaches_them(
     real = silo._extraction_baseline
     calls = []
 
-    def failing(session, params, d, t, baseline_dir):
+    def failing(
+        session: SiloSession,
+        params: SiloParams,
+        d: int,
+        t: int,
+        baseline_dir: str | Path | None,
+    ) -> Path | None:
         """Fails for the last trial of the first path."""
         calls.append((d, t))
         if (d, t) == (0, session.n_trials - 1):
@@ -168,7 +175,7 @@ def test_loaded_passes_on_errors() -> None:
     Later loads are not waited for beyond the running ones.
     """
 
-    def load(u):
+    def load(u: silo._Unit) -> dict:
         """Fails on the second unit."""
         if u.t == 1:
             raise RuntimeError("bad trial")
@@ -199,9 +206,9 @@ def test_options_are_checked() -> None:
 
 @pytest.mark.parametrize("memory", [None, 1e-9])
 def test_streamed_run_loading_ahead_is_the_same(
-    tmp_path,
-    fake,
-    memory,  # noqa: F811
+    tmp_path: Path,
+    fake: None,  # noqa: F811
+    memory: float | None,
 ) -> None:
     """Loading three trials ahead gives the results files and summaries of loading one at a time."""
     one = make_session(tmp_path / "one")
@@ -210,7 +217,7 @@ def test_streamed_run_loading_ahead_is_the_same(
     ex = replace(EX, load_workers=3, load_memory_gb=memory)
     r2 = silo.run_silo(ahead, PARAMS, ex)
 
-    def loaded(report):
+    def loaded(report: dict) -> list[tuple]:
         """Return the units the run loaded."""
         return [tuple(e["unit"]) for e in report["trials"] if "load" in e]
 

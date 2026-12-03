@@ -38,17 +38,19 @@ then rendered in frame order, exactly as in sequential mode.
 """
 
 import logging
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import List, Optional
 
 import numpy as np
 import torch
 
+from ..models.params import MultiRoiRegistrationParams
 from .interpolation import interp_frame
 from .matching import match_maps, peak_index, peak_margin, wide_correlation
 from .outputs import matlab_round
-from .sources import has_samples
-from .template import TemplateState
+from .sources import CompensatedFrames, PlainFrames, has_samples
+from .template import ConsensusResult, TemplateState
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +73,13 @@ class FrameCache:
         Larger caches are kept in CPU memory and moved per batch.
     """
 
-    def __init__(self, source, ds, chunk: int = 64, max_device_bytes: float = 3e9) -> None:
+    def __init__(
+        self,
+        source: PlainFrames | CompensatedFrames,
+        ds: np.ndarray,
+        chunk: int = 64,
+        max_device_bytes: float = 3e9,
+    ) -> None:
         """Form and store all frames."""
         self.window = source.window
         self.device = source.former.device
@@ -96,13 +104,13 @@ class FrameCache:
         """Which frames have at least one valid sample."""
         return has_samples(self.values)
 
-    def keep(self, mask) -> None:
+    def keep(self, mask: np.ndarray) -> None:
         """Keep only the frames selected by the boolean ``mask``."""
         sel = torch.as_tensor(np.flatnonzero(mask), device=self.values.device)
         self.values = self.values[:, sel]
         self.freshness = self.freshness[sel]
 
-    def batch(self, idx):
+    def batch(self, idx: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         """``(channels, B, pixels)`` values and ``(B, pixels)`` freshness."""
         sel = torch.as_tensor(np.asarray(idx), device=self.values.device)
         return (
@@ -110,12 +118,14 @@ class FrameCache:
             self.freshness[sel].to(self.device),
         )
 
-    def moving(self, idx):
+    def moving(self, idx: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         """Return the matching image ``sqrt(sum of channels)`` and freshness."""
         vals, fresh = self.batch(idx)
         return torch.sqrt(vals.sum(0)), fresh
 
-    def registered(self, k: int, motion, margin: int):
+    def registered(
+        self, k: int, motion: np.ndarray, margin: int
+    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
         """Register the channels and variance factor of frame ``k``."""
         vals, fresh = self.batch([k])
         fimg = self.window.image(fresh[0], 0.0)
@@ -125,7 +135,7 @@ class FrameCache:
             out.append(interp_frame(img, fimg, motion[0], motion[1], margin))
         return out
 
-    def registered_sum(self, ks, motions, margin: int) -> torch.Tensor:
+    def registered_sum(self, ks: np.ndarray, motions: np.ndarray, margin: int) -> torch.Tensor:
         """``(B, H + 2m, W + 2m)`` registered channel sums of frames."""
         imgs = []
         for k, mot in zip(ks, motions):
@@ -252,11 +262,11 @@ class Grower:
         self,
         cache: FrameCache,
         state: TemplateState,
-        params,
-        seeds,
-        candidates,
-        dtype=torch.float32,
-        independent=None,
+        params: MultiRoiRegistrationParams,
+        seeds: list[tuple[int, int, int]],
+        candidates: Sequence[int],
+        dtype: torch.dtype = torch.float32,
+        independent: np.ndarray | None = None,
     ) -> None:
         """Set up per-frame state."""
         self.cache = cache
@@ -286,7 +296,9 @@ class Grower:
         self.sub_round = 0
 
     # ----------------------------------------------------------- matching
-    def _match(self, items):
+    def _match(
+        self, items: list[tuple[int, int, int, int]]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Match ``(frame, init_r, init_c, search)`` items in init groups.
 
         Returns
@@ -325,14 +337,23 @@ class Grower:
             edge[idx] = on_edge.cpu().numpy()
         return motion, peak, margin, edge
 
-    def _init_of(self, motion):
+    def _init_of(self, motion: np.ndarray | Sequence[float]) -> tuple[int, int]:
         """Round and clamp a motion estimate to a starting shift."""
         r = int(np.clip(matlab_round(motion[0]), -self.m, self.m))
         c = int(np.clip(matlab_round(motion[1]), -self.m, self.m))
         return r, c
 
     # ---------------------------------------------------------- accepting
-    def _accept(self, ks, motions, peaks, margins, anchors, kinds, roots) -> None:
+    def _accept(
+        self,
+        ks: Sequence[int] | np.ndarray,
+        motions: np.ndarray,
+        peaks: np.ndarray,
+        margins: np.ndarray,
+        anchors: Sequence[int] | np.ndarray,
+        kinds: Sequence[int] | np.ndarray,
+        roots: Sequence[int] | np.ndarray,
+    ) -> None:
         """Record aligned frames and add them to the template."""
         ks = np.asarray(ks, dtype=np.int64)
         if ks.size == 0:
@@ -351,7 +372,7 @@ class Grower:
         imgs = self.cache.registered_sum(ks, motions, self.m)
         self.state.update(imgs)
 
-    def _withdraw(self, ks) -> None:
+    def _withdraw(self, ks: Sequence[int] | np.ndarray) -> None:
         """Remove aligned frames from the template and mark them unaligned."""
         ks = np.asarray(ks, dtype=np.int64)
         imgs = self.cache.registered_sum(ks, self.motion[ks], self.m)
@@ -376,7 +397,7 @@ class Grower:
             return 1.0
         return max(0.25, float(np.quantile(steps, 0.999)))
 
-    def _plausible(self, k: int, motion) -> bool:
+    def _plausible(self, k: int, motion: np.ndarray) -> bool:
         """Whether a seed's motion fits the nearest aligned frames."""
         v = self._step_limit()
         al = np.flatnonzero(self.aligned)
@@ -386,7 +407,7 @@ class Grower:
                     return False
         return True
 
-    def try_seeds(self, ks) -> None:
+    def try_seeds(self, ks: Iterable[int]) -> None:
         """Wide-search seed candidates; accept those passing the checks."""
         # each frame once: a frame matched twice would be added twice
         ks = list(dict.fromkeys(int(k) for k in ks if not self.aligned[k] and k not in self.tried))
@@ -449,7 +470,7 @@ class Grower:
         """Whether enough frames were grown to judge seed candidates."""
         return int(self._calibration_set().sum()) >= 100
 
-    def _gap_candidates(self, fronts: int):
+    def _gap_candidates(self, fronts: int) -> list[int]:
         """Middle frames of the gaps that most need a seed."""
         gaps = _runs(~self.aligned)
         if not gaps:
@@ -472,7 +493,7 @@ class Grower:
         return out
 
     # ------------------------------------------------------------- growth
-    def _fronts(self):
+    def _fronts(self) -> list[tuple[int, int]]:
         """``(frame, anchor)`` for the next frames outward of every island."""
         k_front = int(self.p.frames_per_front)
         targets = {}
@@ -489,7 +510,13 @@ class Grower:
                         targets[f] = edge
         return sorted(targets.items())
 
-    def _run_items(self, items, anchors, kind, roots):
+    def _run_items(
+        self,
+        items: list[tuple[int, int, int, int]],
+        anchors: Sequence[int],
+        kind: int,
+        roots: Sequence[int],
+    ) -> list[int]:
         """Match items; accept, or queue boundary retries."""
         motion, peak, margin, edge = self._match(items)
         acc = []
@@ -573,7 +600,7 @@ class Grower:
             return float(self.p.junction_jump_px)
         return max(1.0, self._step_limit())
 
-    def _check_junctions(self, ks) -> None:
+    def _check_junctions(self, ks: Sequence[int]) -> None:
         """Resolve junctions formed by newly aligned frames."""
         limit = self._jump_limit()
         for k in ks:
@@ -587,7 +614,9 @@ class Grower:
                 if jump > limit:
                     self._resolve(k, g, jump)
 
-    def _chain(self, order, start):
+    def _chain(
+        self, order: np.ndarray, start: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Realign frames one by one, each from the previous one's motion."""
         motion = np.zeros((len(order), 2))
         peak = np.zeros(len(order))
@@ -661,7 +690,7 @@ class Grower:
         self.step[order] = saved["step"]
 
     # ---------------------------------------------------------------- run
-    def run(self, max_rounds: Optional[int] = None):
+    def run(self, max_rounds: Optional[int] = None) -> tuple[np.ndarray, GrowthQC]:
         """Align every frame.
 
         Returns
@@ -686,7 +715,7 @@ class Grower:
         )
         return self.motion, self.qc
 
-    def polish(self, radius: int):
+    def polish(self, radius: int) -> np.ndarray:
         """Rematch every frame near its motion to the template without it."""
         st = self.state
         h, w = self.cache.window.shape
@@ -719,13 +748,15 @@ class Grower:
         return self.motion
 
 
-def _runs(mask: np.ndarray):
+def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
     """``(start, stop)`` of the runs of True in a boolean array."""
     d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
     return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
 
 
-def seeds_from_consensus(cons, init, ds, reach=None):
+def seeds_from_consensus(
+    cons: ConsensusResult, init: np.ndarray, ds: np.ndarray, reach: int | None = None
+) -> tuple[list[tuple[int, int, int]], list[int], np.ndarray]:
     """Consensus seeds and other candidates as DS frame indices.
 
     Parameters

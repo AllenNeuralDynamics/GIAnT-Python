@@ -21,13 +21,20 @@ weight 0, padded sources are held at 0.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import torch
 import torch.nn.functional as tnf
 
 
-def variance_loss(z, t, w, s0=None, order: int = 2):
+def variance_loss(
+    z: torch.Tensor,
+    t: torch.Tensor,
+    w: torch.Tensor,
+    s0: torch.Tensor | None = None,
+    order: int = 2,
+) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
     """Compute the solver's loss and its derivatives in the model T.
 
     Parameters
@@ -67,7 +74,7 @@ def variance_loss(z, t, w, s0=None, order: int = 2):
     return f, g, (2 * ws if order == 2 else None)
 
 
-def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool):
+def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool) -> torch.Tensor:
     """``sum_d a^d x[t - d]`` over d < taps (``x[t + d]`` if not back).
 
     By doubling: the sum over 2m taps is the sum over m plus a^m times
@@ -75,7 +82,7 @@ def _geometric_sum(x: torch.Tensor, a: float, taps: int, back: bool):
     shifted additions instead of n.
     """
 
-    def shifted_add(y, z, m, c):
+    def shifted_add(y: torch.Tensor, z: torch.Tensor, m: int, c: float) -> torch.Tensor:
         """Y + c * (z shifted by m frames, zero-filled)."""
         if m >= y.shape[-1]:
             return y
@@ -154,7 +161,7 @@ class TimeKernel:
         return y.reshape(x.shape)
 
 
-def _overlap_pairs(o: torch.Tensor):
+def _overlap_pairs(o: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Index pairs (j <= l) of a batch of symmetric overlap matrices.
 
     Pairs whose overlap is above 1e-12 of the geometric mean of their own
@@ -177,7 +184,7 @@ class _PairSum:
         self.jo, self.lo = jj[self.off], ll[self.off]
         self.self_idx = torch.nonzero(jj == ll).flatten()
 
-    def apply(self, m: torch.Tensor, x: torch.Tensor, dim: int = -1):
+    def apply(self, m: torch.Tensor, x: torch.Tensor, dim: int = -1) -> torch.Tensor:
         """``m`` holds the pairs along ``dim``, ``x`` the sources."""
         y = torch.zeros_like(x)
         y.index_add_(dim, self.jj, m * x.index_select(dim, self.ll))
@@ -211,7 +218,16 @@ class ActivityProblem:
         Fixed variance term.
     """
 
-    def __init__(self, z, h, b, k, w, lam: float, s0=None) -> None:
+    def __init__(
+        self,
+        z: torch.Tensor,
+        h: torch.Tensor,
+        b: torch.Tensor,
+        k: torch.Tensor,
+        w: torch.Tensor,
+        lam: float,
+        s0: torch.Tensor | None = None,
+    ) -> None:
         """Keep the data and find the source pairs that overlap."""
         self.z, self.h, self.b, self.w = z, h, b, w
         self.ht = h.transpose(1, 2).contiguous()
@@ -235,7 +251,7 @@ class ActivityProblem:
         f, _, _ = variance_loss(self.z, self.model(s), self.w, self.s0, 0)
         return f + self.lam * s.sum((-2, -1), dtype=torch.float64)
 
-    def value_grad(self, s: torch.Tensor):
+    def value_grad(self, s: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Loss and gradient at S; keeps the curvature for the products."""
         fixed_q = self.s0 is not None and self.q is not None
         f, g, c = variance_loss(self.z, self.model(s), self.w, self.s0, 1 if fixed_q else 2)
@@ -255,7 +271,7 @@ class ActivityProblem:
         """Return the Hessian's diagonal, in S's layout."""
         return self.kernel_sq.conv_adj(self.q[:, self.pairs.self_idx])
 
-    def _tail_curvature(self):
+    def _tail_curvature(self) -> torch.Tensor:
         """Each source's curvature summed over the decay that follows.
 
         ``sum_v m[v] decay^(2 (v - u))`` over v >= u, for every frame u,
@@ -278,7 +294,9 @@ class ActivityProblem:
             self._tail = torch.cat([tail, torch.zeros_like(tail[..., :1])], -1)
         return self._tail
 
-    def preconditioner(self, free: torch.Tensor, diag: torch.Tensor):
+    def preconditioner(
+        self, free: torch.Tensor, diag: torch.Tensor
+    ) -> Callable[[torch.Tensor], torch.Tensor]:
         """Build an approximate inverse of the Hessian on the free events.
 
         With an exponential kernel the activity follows a first-order
@@ -314,7 +332,7 @@ class ActivityProblem:
         cp, cn = cp.to(diag.dtype), cn.to(diag.dtype)
         scale = scale.to(diag.dtype)
 
-        def apply(r):
+        def apply(r: torch.Tensor) -> torch.Tensor:
             """D M^-1 D^T on the free events."""
             u = (r - cn * r.gather(-1, nxt)) * scale
             return fm * (u - cp * u.gather(-1, prv))
@@ -343,7 +361,16 @@ class FootprintProblem:
         Fixed variance term.
     """
 
-    def __init__(self, z, x, b, g, w, support, s0=None) -> None:
+    def __init__(
+        self,
+        z: torch.Tensor,
+        x: torch.Tensor,
+        b: torch.Tensor,
+        g: torch.Tensor,
+        w: torch.Tensor,
+        support: torch.Tensor,
+        s0: torch.Tensor | None = None,
+    ) -> None:
         """Keep the data and find the source pairs that interact."""
         self.z, self.x, self.b, self.w, self.g = z, x, b, w, g
         self.s0 = s0
@@ -364,7 +391,7 @@ class FootprintProblem:
         t = (self.g @ hs) @ self.x + self.b
         return variance_loss(self.z, t, self.w, self.s0, 0)[0]
 
-    def value_grad(self, hs: torch.Tensor):
+    def value_grad(self, hs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Loss and gradient at Hs; keeps the curvature for the products."""
         t = (self.g @ hs) @ self.x + self.b
         f, g, c = variance_loss(self.z, t, self.w, self.s0, 2)
@@ -380,7 +407,9 @@ class FootprintProblem:
         """Return the Hessian's diagonal, in Hs's layout."""
         return self.g2t @ self.p[:, :, self.pairs.self_idx]
 
-    def preconditioner(self, free: torch.Tensor, diag: torch.Tensor):
+    def preconditioner(
+        self, free: torch.Tensor, diag: torch.Tensor
+    ) -> Callable[[torch.Tensor], torch.Tensor]:
         """Build the inverse of the Hessian's diagonal on the free entries."""
         minv = free.to(diag.dtype) / diag
         return lambda r: minv * r
@@ -436,7 +465,13 @@ def _scale(s: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
     return _per_member(s.to(a.dtype), a) * a
 
 
-def _pcg(amul, rhs, precond, tol, max_iter: int):
+def _pcg(
+    amul: Callable[[torch.Tensor], torch.Tensor],
+    rhs: torch.Tensor,
+    precond: Callable[[torch.Tensor], torch.Tensor],
+    tol: torch.Tensor,
+    max_iter: int,
+) -> tuple[torch.Tensor, int]:
     """Preconditioned conjugate gradients for a batch of systems."""
     x = torch.zeros_like(rhs)
     r = rhs.clone()
@@ -466,7 +501,18 @@ def _pcg(amul, rhs, precond, tol, max_iter: int):
     return x, n
 
 
-def _arc_search(problem, g, d, hd, q, delta, t, lo, hi, search):
+def _arc_search(
+    problem: ActivityProblem | FootprintProblem,
+    g: torch.Tensor,
+    d: torch.Tensor,
+    hd: torch.Tensor,
+    q: torch.Tensor,
+    delta: torch.Tensor,
+    t: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+    search: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, int]:
     """Backtracking search on the model along a projected step.
 
     From the step ``d`` (model value ``q``, ``hd`` = H d), tries
@@ -497,7 +543,17 @@ def _arc_search(problem, g, d, hd, q, delta, t, lo, hi, search):
     return d, hd, q, raw, t, n_prod
 
 
-def _model_step(problem, g, diag, lo, hi, alive, tol, cg_iter, rounds):
+def _model_step(
+    problem: ActivityProblem | FootprintProblem,
+    g: torch.Tensor,
+    diag: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+    alive: torch.Tensor,
+    tol: torch.Tensor,
+    cg_iter: int,
+    rounds: int,
+) -> tuple[torch.Tensor, torch.Tensor, int]:
     """Compute a step that lowers the quadratic model within the bounds.
 
     Minimizes ``q(d) = g.d + d.Hd / 2`` over ``lo <= d <= hi``
@@ -552,10 +608,10 @@ def _model_step(problem, g, diag, lo, hi, alive, tol, cg_iter, rounds):
 
 
 def projected_newton(  # noqa: C901
-    problem,
+    problem: ActivityProblem | FootprintProblem,
     x0: torch.Tensor,
-    lb,
-    ub,
+    lb: torch.Tensor | float,
+    ub: torch.Tensor | float,
     *,
     max_iter: int = 100,
     ftol: float | None = None,
@@ -690,7 +746,17 @@ def projected_newton(  # noqa: C901
 
 
 def fit_activity(
-    z, h, b, k, w, lam: float, s_start, *, s0=None, free=None, **options
+    z: torch.Tensor,
+    h: torch.Tensor,
+    b: torch.Tensor,
+    k: torch.Tensor,
+    w: torch.Tensor,
+    lam: float,
+    s_start: torch.Tensor,
+    *,
+    s0: torch.Tensor | None = None,
+    free: torch.Tensor | None = None,
+    **options: float | bool | None,
 ) -> tuple[torch.Tensor, FitInfo]:
     """Fit the events S >= 0 (MATLAB's ``fitS``), to convergence.
 
@@ -722,7 +788,16 @@ def fit_activity(
 
 
 def fit_footprints(
-    z, x, b, g, w, hs_start, valid, *, s0=None, **options
+    z: torch.Tensor,
+    x: torch.Tensor,
+    b: torch.Tensor,
+    g: torch.Tensor,
+    w: torch.Tensor,
+    hs_start: torch.Tensor,
+    valid: torch.Tensor,
+    *,
+    s0: torch.Tensor | None = None,
+    **options: float | bool | None,
 ) -> tuple[torch.Tensor, FitInfo]:
     """Fit the super-resolved footprints Hs >= 0 on their support.
 

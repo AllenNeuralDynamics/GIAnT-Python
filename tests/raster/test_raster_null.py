@@ -1,5 +1,7 @@
 """Tests of the bootstrap null of the raster SiLo activity image."""
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
@@ -17,7 +19,15 @@ from giant_python.extraction.raster.null import (
 )
 
 
-def _gradient_movie(rng, t=1500, rows=40, cols=90, gain=8.0, margin=0, photons=None):
+def _gradient_movie(
+    rng: np.random.Generator,
+    t: int = 1500,
+    rows: int = 40,
+    cols: int = 90,
+    gain: float = 8.0,
+    margin: int = 0,
+    photons: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict, np.ndarray]:
     """Pure photon noise with brightness 0.03-30 photons across the columns.
 
     Brightness is the given photons per column, if any. The noise is filtered
@@ -95,7 +105,7 @@ def test_null_mean_is_the_baseline_and_skew_is_poisson() -> None:
     np.testing.assert_allclose(skew[:3], want[:3], rtol=0.25)
 
 
-def _tail(x):
+def _tail(x: np.ndarray) -> tuple[float, float]:
     """Median and (99.5th percentile - median) of an image's pixels."""
     x = x[np.isfinite(x)]
     m = np.median(x)
@@ -130,7 +140,7 @@ def test_bootstrap_calibrates_dim_and_bright_pixels() -> None:
     assert info["s0"][0] > 1.3 * info["s0"][-1]
 
 
-def _ar1(rng, t, n, rho=0.6):
+def _ar1(rng: np.random.Generator, t: int, n: int, rho: float = 0.6) -> np.ndarray:
     """Independent AR(1) series (one per column) with lag-1 correlation."""
     e = rng.standard_normal((t, n))
     r = np.empty((t, n))
@@ -147,7 +157,9 @@ def _ar1(rng, t, n, rho=0.6):
         lambda t: t % 3 != 2,  # 0, 1, 3, 4, 6, 7...: lag 2 spans a gap
     ],
 )
-def test_lag_correlations_use_recorded_frame_indices(kept) -> None:
+def test_lag_correlations_use_recorded_frame_indices(
+    kept: Callable[[np.ndarray], np.ndarray],
+) -> None:
     """Lags are counted in recorded frames.
 
     Pairs are matched by their original indices, also across a discarded
@@ -338,7 +350,7 @@ def test_null_has_no_noise_at_zero_baselines() -> None:
     np.testing.assert_allclose(bright.mean(), 1, rtol=0.1)
 
 
-def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch) -> None:
+def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch: pytest.MonkeyPatch) -> None:
     """The data's variance follows the per-frame variance factor.
 
     So the noise model and the null movies get it unsmoothed (the Z-score
@@ -355,12 +367,16 @@ def test_bootstrap_uses_the_per_frame_variance_factor(monkeypatch) -> None:
     seen = {}
     real_model, real_movie = null_mod.noise_model, null_mod.null_movie
 
-    def spy_model(resid, baseline, var_factor, *a, **k):
+    def spy_model(
+        resid: np.ndarray, baseline: np.ndarray, var_factor: np.ndarray, *a: object, **k: object
+    ) -> dict:
         """Record the variance factor given to the noise model."""
         seen["model"] = np.array(var_factor)
         return real_model(resid, baseline, var_factor, *a, **k)
 
-    def spy_movie(baseline, var_factor, *a, **k):
+    def spy_movie(
+        baseline: np.ndarray, var_factor: np.ndarray, *a: object, **k: object
+    ) -> np.ndarray:
         """Record the variance factor given to the null movie."""
         seen["movie"] = np.array(var_factor)
         return real_movie(baseline, var_factor, *a, **k)
@@ -427,7 +443,7 @@ def test_tied_brightness_end_to_end() -> None:
 
 
 @pytest.mark.parametrize("t", [1, 5])
-def test_trial_too_short_for_the_null_is_left_out(t) -> None:
+def test_trial_too_short_for_the_null_is_left_out(t: int) -> None:
     """A trial of a few frames is left out of localization with a warning.
 
     No pixel has enough frames for the noise model; the trial is left out as

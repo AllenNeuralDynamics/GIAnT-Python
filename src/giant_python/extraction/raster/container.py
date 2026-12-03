@@ -57,14 +57,15 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Sequence, Union
+from typing import Any, Optional, Sequence, Union
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike
 
 from ... import __version__
 from .baseline_map import TrialBaseline, subproblem_baseline
-from .solver_setup import Subproblem
+from .solver_setup import SolverParams, Subproblem
 from .trial_data import TrialData
 
 __all__ = [
@@ -87,7 +88,7 @@ CHUNK_PIXELS = 16
 """Pixels per chunk of the data (a chunk holds all frames)."""
 
 
-def _jsonable(value):
+def _jsonable(value: object) -> object:
     """Convert a value to JSON types: NumPy to Python, dataclasses to dicts."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         value = dataclasses.asdict(value)
@@ -104,7 +105,7 @@ def _jsonable(value):
     return value
 
 
-def settings_hash(params) -> str:
+def settings_hash(params: object) -> str:
     """SHA-256 of settings, independent of the order of their keys.
 
     Parameters
@@ -199,7 +200,7 @@ class Container:
         """Number of subproblems."""
         return len(self.subproblem_pixels)
 
-    def subproblem(self, k: int, solver_params=None) -> Subproblem:
+    def subproblem(self, k: int, solver_params: SolverParams | None = None) -> Subproblem:
         """Subproblem ``k`` (zero-based) of a container read with its data.
 
         Parameters
@@ -252,7 +253,7 @@ _NO_BASELINE = (
 )
 
 
-def _uses_baseline(solver_params) -> bool:
+def _uses_baseline(solver_params: SolverParams | None) -> bool:
     """Whether a solver's baseline mode reads ``Subproblem.baseline``."""
     return solver_params is not None and getattr(solver_params, "baseline_mode", "fit") != "fit"
 
@@ -271,7 +272,16 @@ def crop_of(pixel_rc: np.ndarray) -> np.ndarray:
     return np.array([lo[0], lo[1], hi[0] - lo[0] + 1, hi[1] - lo[1] + 1])
 
 
-def _subproblem(y, finv, pixel_rc, sources_rc, pixels, sources, crop, baseline=None):
+def _subproblem(
+    y: np.ndarray,
+    finv: np.ndarray,
+    pixel_rc: np.ndarray,
+    sources_rc: np.ndarray,
+    pixels: np.ndarray,
+    sources: np.ndarray,
+    crop: np.ndarray,
+    baseline: np.ndarray | None = None,
+) -> Subproblem:
     """Assemble a :class:`Subproblem` from its rows and index lists."""
     row0, col0, rows, cols = (int(v) for v in crop)
     sel = np.zeros((rows, cols), dtype=bool)
@@ -289,7 +299,7 @@ def _subproblem(y, finv, pixel_rc, sources_rc, pixels, sources, crop, baseline=N
     )
 
 
-def _index_list(values, k: int, what: str) -> np.ndarray:
+def _index_list(values: ArrayLike, k: int, what: str) -> np.ndarray:
     """One subproblem's indices as integers; whole numbers only."""
     a = np.asarray(values).ravel()
     if a.size == 0:
@@ -302,7 +312,7 @@ def _index_list(values, k: int, what: str) -> np.ndarray:
     return a.astype(np.int64)
 
 
-def _ragged(lists, n_max: int, what: str):
+def _ragged(lists: Sequence[ArrayLike], n_max: int, what: str) -> tuple[np.ndarray, np.ndarray]:
     """Concatenated index lists and their offsets, checked."""
     lists = [_index_list(v, k, what) for k, v in enumerate(lists)]
     for k, v in enumerate(lists):
@@ -315,7 +325,12 @@ def _ragged(lists, n_max: int, what: str):
     return flat.astype(np.int32), offsets.astype(np.int64)
 
 
-def _data_kwargs(shape, chunk_pixels, compression, compression_opts):
+def _data_kwargs(
+    shape: tuple[int, ...],
+    chunk_pixels: int,
+    compression: str | None,
+    compression_opts: int | None,
+) -> dict[str, Any]:
     """Chunking and filter of a ``(..., pixels, frames)`` dataset."""
     if shape[-2] == 0 or shape[-1] == 0:
         return {}
@@ -331,16 +346,16 @@ def _data_kwargs(shape, chunk_pixels, compression, compression_opts):
 
 
 def write_container(
-    path,
+    path: str | Path,
     trial: TrialData,
-    sources_rc,
+    sources_rc: ArrayLike,
     subproblem_pixels: Sequence,
     subproblem_sources: Sequence,
-    consensus_shape,
-    params=None,
+    consensus_shape: Sequence[int],
+    params: object | None = None,
     source: Optional[dict] = None,
     compression: Optional[str] = COMPRESSION,
-    compression_opts=None,
+    compression_opts: int | None = None,
     chunk_pixels: int = CHUNK_PIXELS,
     baseline: Optional[TrialBaseline] = None,
 ) -> Path:
@@ -455,7 +470,13 @@ def write_container(
     return path
 
 
-def _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts) -> None:
+def _reserve_baseline(
+    f: h5py.File,
+    n_px: int,
+    chunk_pixels: int,
+    compression: str | None,
+    compression_opts: int | None,
+) -> None:
     """Create the empty, resizable datasets of the network's baseline."""
     g = f.create_group("baseline")
     kwargs = {}
@@ -481,7 +502,7 @@ def _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts) -> N
     g.attrs["units"] = "counts / photon_scale"
 
 
-def _write_baseline(g, baseline: TrialBaseline) -> None:
+def _write_baseline(g: h5py.Group, baseline: TrialBaseline) -> None:
     """Fill the reserved datasets with the network's baseline."""
     values = np.asarray(baseline.values, dtype=np.float32)
     lines = np.asarray(baseline.lines, dtype=np.float64).ravel()
@@ -495,7 +516,7 @@ def _write_baseline(g, baseline: TrialBaseline) -> None:
     g.attrs["identity"] = json.dumps(_jsonable(baseline.identity), sort_keys=True)
 
 
-def _check_format(f) -> None:
+def _check_format(f: h5py.File) -> None:
     """Reject files that are not containers of a version this code reads."""
     if f.attrs.get("format") != FORMAT:
         raise ValueError(f"{f.filename} is not a SILo container")
@@ -511,7 +532,7 @@ def _split(flat: np.ndarray, offsets: np.ndarray) -> list:
     return [flat[a:b].astype(np.int64) for a, b in zip(offsets[:-1], offsets[1:])]
 
 
-def read_container(path, data: bool = True) -> Container:
+def read_container(path: str | Path, data: bool = True) -> Container:
     """Read a container.
 
     Parameters
@@ -563,7 +584,7 @@ def read_container(path, data: bool = True) -> Container:
         )
 
 
-def _read_rows(ds, rows: np.ndarray) -> np.ndarray:
+def _read_rows(ds: h5py.Dataset, rows: np.ndarray) -> np.ndarray:
     """Rows of the pixel axis (second to last) of a dataset.
 
     The span of the rows is read in one piece and indexed in memory: a
@@ -579,7 +600,7 @@ def _read_rows(ds, rows: np.ndarray) -> np.ndarray:
 def read_subproblem(
     container: Union[Container, str, Path, h5py.File],
     k: int,
-    solver_params=None,
+    solver_params: SolverParams | None = None,
 ) -> Subproblem:
     """Subproblem ``k`` of a container, in the shared convention.
 

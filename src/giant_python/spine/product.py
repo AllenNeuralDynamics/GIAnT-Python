@@ -101,6 +101,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -153,14 +154,20 @@ def read_roiset(g: h5py.Group, shape: tuple) -> RoiSet:
     )
 
 
-def _attr_str(v) -> str | None:
+def _attr_str(v: object) -> str | None:
     """Decode a string attribute as str (None when absent)."""
     if v is None:
         return None
     return v.decode() if isinstance(v, bytes) else str(v)
 
 
-def _write_root_attrs(f, settings, inputs, run_dir, report) -> None:
+def _write_root_attrs(
+    f: h5py.File,
+    settings: dict,
+    inputs: dict,
+    run_dir: str | Path,
+    report: dict | None,
+) -> None:
     """Write the file's attributes.
 
     Format, provenance, settings, inputs and the readout's report.
@@ -199,7 +206,7 @@ def _write_path_attrs(g: h5py.Group, p: dict) -> None:
         g.attrs["primary_image"] = str(p["primary_image"])
 
 
-def _write_unimaged(g: h5py.Group, unimaged) -> None:
+def _write_unimaged(g: h5py.Group, unimaged: np.ndarray | None) -> None:
     """Store a path's not-imaged pixels (nothing when not looked for)."""
     if unimaged is None:
         return
@@ -207,7 +214,14 @@ def _write_unimaged(g: h5py.Group, unimaged) -> None:
     g.create_dataset("unimaged", data=un, chunks=(1,) + un.shape[1:], **_IMAGE_OPTS)
 
 
-def write_product(path, paths: dict, settings: dict, inputs: dict, run_dir, report=None) -> None:
+def write_product(
+    path: str | Path,
+    paths: dict,
+    settings: dict,
+    inputs: dict,
+    run_dir: str | Path,
+    report: dict | None = None,
+) -> None:
     """Write a ``spine_summary`` file.
 
     Parameters
@@ -263,7 +277,7 @@ def write_product(path, paths: dict, settings: dict, inputs: dict, run_dir, repo
             _write_trends(g, p.get("trends", {}))
 
 
-def read_product(path) -> dict:
+def read_product(path: str | Path) -> dict:
     """Read a ``spine_summary`` file into nested dicts (images included).
 
     Returns

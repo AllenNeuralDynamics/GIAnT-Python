@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from ..models.experiment_summary import ExperimentSummary
 from ..models.params import (
@@ -75,7 +75,7 @@ class Pipeline:
         cls,
         path: TrialTableInput,
         microscope: str = "slap2",
-        **kwargs,
+        **kwargs: Any,  # noqa: ANN401 - forwarded to ``Pipeline.__init__``
     ) -> "Pipeline":
         """Start a session from a trial-table path or loaded metadata.
 

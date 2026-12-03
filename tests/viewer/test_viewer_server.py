@@ -5,18 +5,21 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from email.message import Message
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from giant_python.cli import build_parser
-from giant_python.viewer.server import make_server, make_store
+from giant_python.viewer.server import Store, make_server, make_store
 
 from .synthetic import N_TRIALS, H, W, write_session
 
 
 @pytest.fixture
-def server(tmp_path):
+def server(tmp_path: Path) -> Iterator[tuple[str, Store]]:
     """Start a running server on a synthetic session with two runs."""
     syn = write_session(tmp_path, "patchwise")
     args = build_parser().parse_args([
@@ -41,13 +44,13 @@ def server(tmp_path):
     srv.server_close()
 
 
-def _get(url):
+def _get(url: str) -> tuple[bytes, Message]:
     """Body and headers of a GET."""
     with urllib.request.urlopen(url, timeout=60) as r:
         return r.read(), r.headers
 
 
-def test_api(server) -> None:
+def test_api(server: tuple[str, Store]) -> None:
     """Every endpoint answers with the expected shapes."""
     base, store = server
     body, _ = _get(base + "/")
@@ -81,7 +84,7 @@ def test_api(server) -> None:
     assert json.loads(_get(base + "/api/progress?key=1/0")[0]) == {"msg": ""}
 
 
-def test_api_errors(server) -> None:
+def test_api_errors(server: tuple[str, Store]) -> None:
     """Unknown paths and bad keys are errors, not crashes."""
     base, _ = server
     with pytest.raises(urllib.error.HTTPError) as e:
@@ -98,7 +101,7 @@ def test_api_errors(server) -> None:
     assert e.value.code == 400
 
 
-def test_runs_must_share_the_activity_channel(tmp_path) -> None:
+def test_runs_must_share_the_activity_channel(tmp_path: Path) -> None:
     """Runs read with different activity channels are not compared."""
     from giant_python.viewer.run import SiloRun
     from giant_python.viewer.server import Store
@@ -120,7 +123,7 @@ def test_runs_must_share_the_activity_channel(tmp_path) -> None:
         Store([a, b], session)
 
 
-def test_large_valid_kernel_is_reported(tmp_path) -> None:
+def test_large_valid_kernel_is_reported(tmp_path: Path) -> None:
     """A 9 x 9 support (81 values) is still described."""
     import h5py
 

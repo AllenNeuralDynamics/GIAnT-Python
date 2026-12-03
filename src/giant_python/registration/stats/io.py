@@ -18,6 +18,7 @@ from typing import Union
 
 import h5py
 import numpy as np
+from numpy.typing import ArrayLike
 
 STATS_VERSION = 1
 """Version of the statistics' definitions and file layout."""
@@ -48,7 +49,7 @@ def stats_path(movie_path: Union[str, Path]) -> Path:
     return p.with_name(f"{p.stem}_REGSTATS.h5")
 
 
-def alignment_digest(ds_frames, motion_r, motion_c) -> str:
+def alignment_digest(ds_frames: ArrayLike, motion_r: ArrayLike, motion_c: ArrayLike) -> str:
     """SHA-256 of the frame times and motion (float64).
 
     These identify the registration the statistics were made from.
@@ -105,7 +106,7 @@ def write_stats(path: Union[str, Path], result: dict, attrs: dict) -> None:
             _dataset(g, k, np.asarray(v))
 
 
-def _attr(v):
+def _attr(v: object) -> object:
     """Convert a file attribute to a Python value (JSON decoded where it is)."""
     if isinstance(v, bytes):
         v = v.decode()

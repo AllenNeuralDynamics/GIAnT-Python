@@ -35,7 +35,7 @@ def test_cubic_reproduces_quadratics_and_grid_values() -> None:
     rng = np.random.default_rng(0)
     rr, cc = np.mgrid[0:9, 0:11].astype(float)
 
-    def f(r, c):
+    def f(r: np.ndarray, c: np.ndarray) -> np.ndarray:
         """Evaluate a quadratic surface."""
         return 1 + 0.3 * r - 0.2 * c + 0.05 * r * r - 0.04 * r * c + 0.02 * c**2
 
@@ -209,14 +209,16 @@ def test_patches_have_their_size() -> None:
 
 
 @pytest.fixture(scope="module")
-def synthetic_neuron():
+def synthetic_neuron() -> tuple[np.ndarray, np.ndarray, np.random.Generator]:
     """Build the labeled neuron of MATLAB's test and its scanned pixels."""
     rng = np.random.default_rng(1)
     truth, scan = neuron(rng)
     return truth, scan, rng
 
 
-def test_affine_recovers_known_maps(synthetic_neuron) -> None:
+def test_affine_recovers_known_maps(
+    synthetic_neuron: tuple[np.ndarray, np.ndarray, np.random.Generator],
+) -> None:
     """The relative maps between trials are recovered to 0.05 px.
 
     Much better than the rigid start.
@@ -230,7 +232,9 @@ def test_affine_recovers_known_maps(synthetic_neuron) -> None:
     assert np.all(info.corr > 0.9)
 
 
-def test_patchwise_recovers_bends(synthetic_neuron) -> None:
+def test_patchwise_recovers_bends(
+    synthetic_neuron: tuple[np.ndarray, np.ndarray, np.random.Generator],
+) -> None:
     """Smooth bends (over ~40 px) on top of affine maps are recovered to 0.08 px.
 
     Much better than the rigid start and beyond an affine fit; no patch under
@@ -252,7 +256,9 @@ def test_patchwise_recovers_bends(synthetic_neuron) -> None:
     assert np.isfinite(plane.coords(0, 1.0, 1.0)[0])
 
 
-def test_patchwise_adds_nothing_without_bends(synthetic_neuron) -> None:
+def test_patchwise_adds_nothing_without_bends(
+    synthetic_neuron: tuple[np.ndarray, np.ndarray, np.random.Generator],
+) -> None:
     """Affine maps only: the patchwise field is as good as the affine fit."""
     truth, scan, rng = synthetic_neuron
     m, mh, u, a0 = trials(truth, scan, False, rng)

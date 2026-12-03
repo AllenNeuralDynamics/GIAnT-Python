@@ -19,10 +19,15 @@ overlap between frames is that of the samples).
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import torch
 
 from .svd import shared_modes
+
+if TYPE_CHECKING:
+    from .accumulate import TrialStatsAccumulator
 
 ZERO_NU = np.geomspace(1e-4, 2.0, 33)
 """Non-zero rates per sample at which the photon-noise share of zeros is
@@ -45,7 +50,7 @@ def _np(t: torch.Tensor) -> np.ndarray:
     return t.detach().double().cpu().numpy()
 
 
-def _ratio(num, den, ok):
+def _ratio(num: np.ndarray, den: np.ndarray, ok: np.ndarray) -> np.ndarray:
     """``num / den`` where ``ok`` and ``den > 0``, else NaN."""
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(ok & (den > 0), num / den, np.nan)
@@ -57,7 +62,7 @@ def _pair_ratio(a: dict) -> np.ndarray:
         return np.where(a["s0"] > 0, a["sq"] / a["s0"], 0.0)
 
 
-def single_frame_maps(a: dict, mu, g: dict) -> dict:
+def single_frame_maps(a: dict, mu: np.ndarray, g: dict) -> dict:
     """Mean-related maps: valid frames, variance, share of zeros.
 
     ``var = mean(x^2) - mean(x)^2`` over a pixel's valid frames, and its
@@ -85,7 +90,7 @@ def single_frame_maps(a: dict, mu, g: dict) -> dict:
     }
 
 
-def slow_maps(a: dict, mu, g: dict) -> dict:
+def slow_maps(a: dict, mu: np.ndarray, g: dict) -> dict:
     """Variance of 64-frame block means and its photon-noise expectation.
 
     ``slow_var = sum_j (B_j - mean B)^2 / (J - 1)`` over the pixel's ``J``
@@ -100,7 +105,7 @@ def slow_maps(a: dict, mu, g: dict) -> dict:
     r = _pair_ratio(a)
     var = np.where(ok, (a["sb2"] - a["sb"] ** 2 / jj) / (jj - 1), np.nan)
 
-    def expect(vb, cb):
+    def expect(vb: np.ndarray, cb: np.ndarray) -> np.ndarray:
         """Compute the expectation of the block-mean variance from its sums."""
         return np.where(ok, (vb - (vb + 2 * cb) / jj) / (jj - 1), np.nan)
 
@@ -117,7 +122,7 @@ def slow_maps(a: dict, mu, g: dict) -> dict:
     }
 
 
-def fast_maps(a: dict, mu, g: dict) -> dict:
+def fast_maps(a: dict, mu: np.ndarray, g: dict) -> dict:
     """Second and third central moments of the fast part and their photon-noise expectations.
 
     Means over the pixel's centres.
@@ -152,7 +157,9 @@ def fast_maps(a: dict, mu, g: dict) -> dict:
     }
 
 
-def zero_maps(grid: np.ndarray, n: np.ndarray, nu: np.ndarray, share):
+def zero_maps(
+    grid: np.ndarray, n: np.ndarray, nu: np.ndarray, share: np.ndarray
+) -> dict[str, np.ndarray]:
     """Photon-noise share of exact zeros.
 
     A frame is exactly 0 when all of its contributing samples are
@@ -177,7 +184,7 @@ def zero_maps(grid: np.ndarray, n: np.ndarray, nu: np.ndarray, share):
     return {"zero_ph": zph, "zero_excess": share - zph}
 
 
-def sigma8_map(a: dict, mu, g: dict) -> np.ndarray:
+def sigma8_map(a: dict, mu: np.ndarray, g: dict) -> np.ndarray:
     """Photon SD of each pixel's 8-frame mean (mean over its valid bins)."""
     r = _pair_ratio(a)
     n8 = np.maximum(a["n8"], 1)
@@ -186,7 +193,7 @@ def sigma8_map(a: dict, mu, g: dict) -> np.ndarray:
         return np.where(a["n8"] > 0, np.sqrt(mu * v / n8), np.nan)
 
 
-def bin_var8(a: dict, mu, g: dict, kappa: float, lam: float) -> np.ndarray:
+def bin_var8(a: dict, mu: np.ndarray, g: dict, kappa: float, lam: float) -> np.ndarray:
     """Each pixel's share of the photon variance of a 2 x 2 sum of 8-frame means.
 
     The share is ``mu v8 (g2 kappa + 2 c2 lam) / n8``, with ``kappa`` the
@@ -200,7 +207,7 @@ def bin_var8(a: dict, mu, g: dict, kappa: float, lam: float) -> np.ndarray:
         return np.where(a["n8"] > 0, mu * v / n8, np.nan)
 
 
-def finish_maps(o) -> dict:
+def finish_maps(o: TrialStatsAccumulator) -> dict:
     """All statistics of a finished accumulator.
 
     Returns
@@ -231,7 +238,7 @@ def finish_maps(o) -> dict:
     var8 = bin_var8(a, mu, g, kappa, lam)
     svd = shared_modes(o.bins, idx, (h, w), compact["sigma8_ph"], var8)
 
-    def dense(v):
+    def dense(v: np.ndarray) -> np.ndarray:
         """Compact ``(channels, n_idx)`` values on the registered grid."""
         out = np.full((o.c, h * w), np.nan, dtype=np.float32)
         out[:, idx] = v

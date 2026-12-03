@@ -65,7 +65,7 @@ BASELINE_SUFFIX = "_BASELINE-80Hz.h5"
 _REGISTERED = "_REGISTERED"
 
 
-def baseline_file(baseline_dir, movie_or_stem: str) -> Path:
+def baseline_file(baseline_dir: str | Path, movie_or_stem: str) -> Path:
     """Return the network baseline file of a trial.
 
     Parameters
@@ -82,7 +82,7 @@ def baseline_file(baseline_dir, movie_or_stem: str) -> Path:
     return Path(baseline_dir) / f"{stem}{BASELINE_SUFFIX}"
 
 
-def read_network_baseline(path) -> tuple[np.ndarray, dict]:
+def read_network_baseline(path: str | Path) -> tuple[np.ndarray, dict]:
     """Read a network baseline file as ``(frames, rows, cols)`` float32 counts.
 
     ``slap2-f0`` writes ``/baseline`` as (frame, MATLAB column, MATLAB
@@ -262,7 +262,7 @@ def map_baseline(
     min_weight: float = 0.5,
     drop_frames: np.ndarray | None = None,
     fallback_data: np.ndarray | None = None,
-    solver_params=None,
+    solver_params: SolverParams | None = None,
 ) -> MappedBaseline:
     """Map the network's baseline to a trial's selected pixels and frames.
 
@@ -376,7 +376,7 @@ class TrialBaseline:
     identity: dict
 
 
-def _attr_value(v):
+def _attr_value(v: object) -> object:
     """Convert an HDF5 attribute to a JSON type."""
     if isinstance(v, bytes):
         return v.decode("utf-8", "replace")
@@ -388,7 +388,7 @@ def _attr_value(v):
 
 
 def read_trial_baseline(
-    path,
+    path: str | Path,
     trial_rc: np.ndarray,
     ds_lines: np.ndarray,
     photon_scale: float,
@@ -468,7 +468,7 @@ def subproblem_baseline(
     lines: np.ndarray,
     frame_lines: np.ndarray,
     data: np.ndarray,
-    solver_params=None,
+    solver_params: SolverParams | None = None,
 ) -> np.ndarray:
     """Time and the fallback of :func:`map_baseline`, for some pixels.
 

@@ -26,6 +26,7 @@ unit-norm time course, ``weight_ph`` divided by ``sigma8``.
 from __future__ import annotations
 
 import numpy as np
+import torch
 
 N_COMPONENTS = 3
 """Components kept."""
@@ -52,7 +53,7 @@ def _stack_bins(bins: list, n_idx: int) -> np.ndarray:
     return np.concatenate(parts, 1)
 
 
-def bin_members(idx, shape) -> np.ndarray:
+def bin_members(idx: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     """``(n_space, 4)`` compact positions of the four pixels of every 2 x 2 bin.
 
     Only bins whose pixels are all in the index are included (bins in raster
@@ -82,7 +83,7 @@ def _binned(full: np.ndarray, members: np.ndarray) -> np.ndarray:
     return full[:, members].mean(-1)
 
 
-def _bin_sigma(bin_var: np.ndarray, members: np.ndarray):
+def _bin_sigma(bin_var: np.ndarray, members: np.ndarray) -> np.ndarray:
     """Photon-noise SD of each 2 x 2 bin's mean ``(n_space,)``.
 
     From its pixels' shares (:func:`.maps.bin_var8`).
@@ -90,7 +91,7 @@ def _bin_sigma(bin_var: np.ndarray, members: np.ndarray):
     return np.sqrt(bin_var[members].sum(-1) / 16)
 
 
-def _components(y: np.ndarray, k: int):
+def _components(y: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray, float]:
     """Top ``k`` signed components of ``y`` ``(n_bins, n_space)``.
 
     From the eigenvectors of the smaller Gram matrix: ``y y^T`` (time bins
@@ -122,7 +123,7 @@ def _components(y: np.ndarray, k: int):
     return u * sign, s, float(np.trace(gram))
 
 
-def _descriptors(u: np.ndarray):
+def _descriptors(u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Skewness and lag-1 autocorrelation of each time course."""
     c = u - u.mean(0)
     m2 = (c**2).mean(0)
@@ -185,7 +186,16 @@ def _empty(c: int, nb: int, n_idx: int, k: int) -> dict:
     }
 
 
-def _channel(out, ch, full, idx, shape, sigma8, bin_var, k) -> None:
+def _channel(
+    out: dict,
+    ch: int,
+    full: np.ndarray,
+    idx: np.ndarray,
+    shape: tuple[int, int],
+    sigma8: np.ndarray,
+    bin_var: np.ndarray,
+    k: int,
+) -> None:
     """Fill channel ``ch`` of ``out``."""
     members = bin_members(idx, shape)
     b = _binned(full, members)
@@ -210,7 +220,14 @@ def _channel(out, ch, full, idx, shape, sigma8, bin_var, k) -> None:
         out["weight_ph"][ch, :, :n] = wts / sigma8[:, None]
 
 
-def shared_modes(bins, idx, shape, sigma8, bin_var, k=N_COMPONENTS) -> dict:
+def shared_modes(
+    bins: list[torch.Tensor],
+    idx: np.ndarray,
+    shape: tuple[int, int],
+    sigma8: np.ndarray,
+    bin_var: np.ndarray,
+    k: int = N_COMPONENTS,
+) -> dict:
     """Compute the trial's top shared modes per channel.
 
     Parameters

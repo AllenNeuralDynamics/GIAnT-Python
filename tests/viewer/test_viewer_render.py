@@ -1,5 +1,7 @@
 """Rendering of SILo's activity in a trial's movie (giant view)."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -27,7 +29,9 @@ from .synthetic import (
 )
 
 
-def _exporter_weights(lines200, disc, ds, dt, half):
+def _exporter_weights(
+    lines200: np.ndarray, disc: np.ndarray, ds: np.ndarray, dt: float, half: float
+) -> tuple[np.ndarray, np.ndarray]:
     """Run the exporter's loop (exportF0TrainingData.m), as a dense matrix."""
     wk = np.zeros((lines200.size, ds.size))
     share = np.zeros(ds.size)
@@ -68,7 +72,7 @@ def test_kernel_dt_and_matched_kernel() -> None:
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_trial_map_inverse(mode) -> None:
+def test_trial_map_inverse(mode: str) -> None:
     """The map's inverse undoes it (and agrees with TrialWarp's)."""
     warp = make_warp(mode)
     rng = np.random.default_rng(3)
@@ -102,14 +106,14 @@ def test_affine_map_inverse_is_exact() -> None:
     np.testing.assert_allclose(ic, c, atol=1e-12)
 
 
-def _fp_tuple(img, s):
+def _fp_tuple(img: np.ndarray, s: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Convert a canvas footprint image to ``(rows, cols, sources, values)``."""
     r, c = np.nonzero(img)
     return r, c, np.full(r.size, s), img[r, c]
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_place_footprints_moves_them_through_the_map(mode) -> None:
+def test_place_footprints_moves_them_through_the_map(mode: str) -> None:
     """A placed footprint lands at the mapped centroid.
 
     Its sum changes only by the map's local area factor (a few percent for
@@ -144,7 +148,7 @@ def test_place_footprints_blur_keeps_the_sum() -> None:
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_rendered_activity_reproduces_the_movie(tmp_path, mode) -> None:
+def test_rendered_activity_reproduces_the_movie(tmp_path: Path, mode: str) -> None:
     """The rendered activity of a synthetic run has the movie's flux and centroids.
 
     On a synthetic run whose movie is footprints x 80 Hz traces plus a
@@ -199,7 +203,7 @@ def test_rendered_activity_reproduces_the_movie(tmp_path, mode) -> None:
         assert fm.shape == (5, tr.N) and not np.array_equal(fm[1], fr[1])
 
 
-def test_run_reader(tmp_path) -> None:
+def test_run_reader(tmp_path: Path) -> None:
     """Sources, images, traces and per-trial footprints of a run."""
     syn = write_session(tmp_path, "rigid")
     run = SiloRun(syn["run"], "r")
@@ -218,7 +222,7 @@ def test_run_reader(tmp_path) -> None:
     assert 1.2 < w < 1.4  # a truncated Gaussian of sigma 1.33
 
 
-def test_movie_found_by_stem(tmp_path) -> None:
+def test_movie_found_by_stem(tmp_path: Path) -> None:
     """A table naming a TIFF finds the HDF5 movie, as SILo does."""
     import h5py
 
@@ -235,7 +239,7 @@ def test_movie_found_by_stem(tmp_path) -> None:
     assert session.movie_file(0, 0).suffix == ".h5"
 
 
-def test_kernels_follow_each_runs_frame_lines(tmp_path) -> None:
+def test_kernels_follow_each_runs_frame_lines(tmp_path: Path) -> None:
     """Each run's matched kernel comes from its own 200 Hz frame lines."""
     syn = write_session(tmp_path, "rigid")
     session = Session(syn["run"] / "trial_table.h5", syn["moco"], syn["base"])
@@ -250,7 +254,7 @@ def test_kernels_follow_each_runs_frame_lines(tmp_path) -> None:
     assert set(tr.info["render_dt_lines"]) == {"a", "b"}
 
 
-def _formed(x: np.ndarray, at: np.ndarray, dt: float, reach: float):
+def _formed(x: np.ndarray, at: np.ndarray, dt: float, reach: float) -> np.ndarray:
     """Frames formed from a densely sampled signal as weighted means.
 
     One sample per line, line ``i + 1`` holds ``x[i]``; the weights are
@@ -337,7 +341,7 @@ def test_exact_weights_with_discarded_frames() -> None:
 
 
 @pytest.mark.parametrize("mode", ["rigid", "patchwise"])
-def test_cubic_placement_keeps_the_shape(mode) -> None:
+def test_cubic_placement_keeps_the_shape(mode: str) -> None:
     """Moved by a fraction of a pixel, a footprint keeps its flux with either interpolation.
 
     The cubic spline also keeps its peak, where bilinear interpolation blurs

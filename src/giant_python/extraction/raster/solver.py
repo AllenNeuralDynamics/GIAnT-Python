@@ -79,7 +79,7 @@ from .solver_baseline import (
     source_f0,
     surround_operators,
 )
-from .solver_fits import TimeKernel, fit_activity, fit_footprints
+from .solver_fits import FitInfo, TimeKernel, fit_activity, fit_footprints
 from .solver_setup import (
     SolverParams,
     Subproblem,
@@ -248,7 +248,7 @@ def _lstsq(h: np.ndarray, r: np.ndarray) -> np.ndarray:
 class _Batch:
     """Subproblems padded to a common size, as torch tensors."""
 
-    def __init__(self, subs, params: SolverParams, opt: SolverOptions) -> None:
+    def __init__(self, subs: list[Subproblem], params: SolverParams, opt: SolverOptions) -> None:
         """Sizes, the sources' mask and the weights 1 / F."""
         self.subs, self.params, self.opt = subs, params, opt
         self.n = len(subs)
@@ -267,7 +267,7 @@ class _Batch:
         """Put an array on the fits' device, in their precision."""
         return torch.as_tensor(a, dtype=self.dt, device=self.dev)
 
-    def pixels_frames(self, arrays, fill: float) -> torch.Tensor:
+    def pixels_frames(self, arrays: list[np.ndarray], fill: float) -> torch.Tensor:
         """(batch, pixels, frames) from per-member pixels x frames."""
         out = torch.full(
             (self.n, self.p_max, self.n_t),
@@ -279,7 +279,9 @@ class _Batch:
             out[i, : a.shape[0]] = self.tensor(a)
         return out
 
-    def pixels_sources(self, arrays, dtype=None) -> torch.Tensor:
+    def pixels_sources(
+        self, arrays: list[np.ndarray], dtype: torch.dtype | None = None
+    ) -> torch.Tensor:
         """(batch, pixels, sources) from per-member pixels x sources."""
         out = torch.zeros(
             (self.n, self.p_max, self.s_max),
@@ -292,20 +294,20 @@ class _Batch:
             )
         return out
 
-    def sources_frames(self, arrays) -> torch.Tensor:
+    def sources_frames(self, arrays: list[np.ndarray]) -> torch.Tensor:
         """(batch, sources, frames) from per-member sources x frames."""
         out = torch.zeros((self.n, self.s_max, self.n_t), dtype=self.dt, device=self.dev)
         for i, a in enumerate(arrays):
             out[i, : a.shape[0]] = self.tensor(a)
         return out
 
-    def member(self, t: torch.Tensor, i: int, rows: int, cols=None):
+    def member(self, t: torch.Tensor, i: int, rows: int, cols: int | None = None) -> np.ndarray:
         """Member i of a padded tensor, unpadded, as float64 numpy."""
         a = t[i, :rows] if cols is None else t[i, :rows, :cols]
         return a.detach().to("cpu", torch.float64).numpy()
 
 
-def _note(info, name, fit, seconds) -> None:
+def _note(info: list[dict], name: str, fit: FitInfo, seconds: float) -> None:
     """Record how a fit ended, per member."""
     for i, d in enumerate(info):
         d[name] = dict(
@@ -317,7 +319,16 @@ def _note(info, name, fit, seconds) -> None:
         )
 
 
-def _debias(bt, z, h, b, k, s, info, name):
+def _debias(
+    bt: _Batch,
+    z: torch.Tensor,
+    h: torch.Tensor,
+    b: torch.Tensor,
+    k: torch.Tensor,
+    s: torch.Tensor,
+    info: list[dict],
+    name: str,
+) -> torch.Tensor:
     """Run the debias refit: the events found, refitted without their L1."""
     p = bt.params
     free = s >= _EVENT_FLOOR
@@ -344,7 +355,15 @@ def _debias(bt, z, h, b, k, s, info, name):
     return s
 
 
-def _baseline_step(b, b_ext, data, sel, p, operators, info):
+def _baseline_step(
+    b: np.ndarray,
+    b_ext: np.ndarray | None,
+    data: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    sel: np.ndarray,
+    p: SolverParams,
+    operators: list | None,
+    info: dict,
+) -> np.ndarray:
     """Update the baseline after an activity fit, by ``p.baseline_mode``.
 
     ``data`` is ``(y, x_thr, h, finv)`` of one subproblem; ``b`` the
@@ -363,7 +382,9 @@ def _baseline_step(b, b_ext, data, sel, p, operators, info):
     return b
 
 
-def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
+def _solve_batch(  # noqa: C901
+    subs: list[Subproblem], params: SolverParams, opt: SolverOptions
+) -> list[SubproblemResult]:
     """``extractSources`` for subproblems with equal frames and channels."""
     n_ch = subs[0].y.shape[0]
     if n_ch not in (1, 2):
@@ -517,7 +538,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     return results
 
 
-def _f0_image(base: list, frames) -> np.ndarray | None:
+def _f0_image(base: list, frames: np.ndarray | None) -> np.ndarray | None:
     """Each channel's final baseline (pixels x frames) averaged over ``frames``.
 
     The average is channels x pixels; None without frames.
@@ -613,7 +634,7 @@ class TrialResult:
     f0_image: np.ndarray | None = None
 
 
-def _check_placement(index, count: int, size: int, what: str) -> None:
+def _check_placement(index: np.ndarray, count: int, size: int, what: str) -> None:
     """Reject indices that would put results in the wrong place."""
     index = np.asarray(index)
     if index.shape != (count,):

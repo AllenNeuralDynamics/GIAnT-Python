@@ -207,7 +207,7 @@ def activity_noise(
     return resid_var, x_noise, x_snr
 
 
-def _bspline_parts(n_t: int, delta: float):
+def _bspline_parts(n_t: int, delta: float) -> tuple[np.ndarray, np.ndarray, int]:
     """Values and first column of the four splines at each frame."""
     t = np.arange(n_t, dtype=np.float64)
     n = max(1, int(math.floor((n_t - 1) / delta + 0.5)))
@@ -263,7 +263,7 @@ def curvature_penalty(n_coef: int) -> np.ndarray:
     return d.T @ d / (n_coef - 3)
 
 
-def _bvls_fallback(g, c, lb, ub):
+def _bvls_fallback(g: np.ndarray, c: np.ndarray, lb: np.ndarray, ub: np.ndarray) -> np.ndarray:
     """One bounded QP by scipy, with the objective as given.
 
     Variables whose bounds coincide are set to them first, and the others
@@ -299,7 +299,7 @@ def _bvls_fallback(g, c, lb, ub):
         if scale == 0:
             scale = 1.0  # no linear term: G's unit diagonal sets the scale
 
-        def objective(v):
+        def objective(v: np.ndarray) -> tuple[float, np.ndarray]:
             """Return the objective and its gradient, over the linear term's scale."""
             gv = gf @ v
             return (0.5 * v @ gv - cf @ v) / scale, (gv - cf) / scale
@@ -315,12 +315,20 @@ def _bvls_fallback(g, c, lb, ub):
     return x
 
 
-def _qp_objective(g, c, x):
+def _qp_objective(g: np.ndarray, c: np.ndarray, x: np.ndarray) -> np.ndarray:
     """``x'Gx/2 - c'x`` of each problem of a stack."""
     return 0.5 * np.einsum("mi,mij,mj->m", x, g, x) - (c * x).sum(1)
 
 
-def _qp_backtrack(g, c, x, target, grad, lo, hi):
+def _qp_backtrack(
+    g: np.ndarray,
+    c: np.ndarray,
+    x: np.ndarray,
+    target: np.ndarray,
+    grad: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+) -> np.ndarray:
     """Projected steps from x towards target that lower the objective.
 
     The step of each problem is halved until its objective decreases
@@ -388,7 +396,9 @@ def solve_box_qp(
     lo, hi = lb / scale, ub / scale
     eye = np.eye(n)
 
-    def newton_point(gk, x, grad, active):
+    def newton_point(
+        gk: np.ndarray, x: np.ndarray, grad: np.ndarray, active: np.ndarray
+    ) -> np.ndarray:
         """Minimum over the free variables, the active ones held."""
         free = ~active
         gm = gk * (free[:, :, None] & free[:, None, :])
@@ -401,7 +411,7 @@ def solve_box_qp(
             step = np.linalg.solve(gm + 1e-12 * eye[None], rhs)
         return x + step[..., 0]
 
-    def kkt_residual(x):
+    def kkt_residual(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Gradient, active bounds and the largest free gradient."""
         grad = np.einsum("mij,mj->mi", gs, x) - cs
         active = ((x <= lo) & (grad > 0)) | ((x >= hi) & (grad < 0)) | dead
@@ -576,7 +586,7 @@ def fit_baseline(
     operators: list | None = None,
     return_info: bool = False,
     offset: np.ndarray | None = None,
-):
+) -> np.ndarray | tuple[np.ndarray, dict]:
     """MATLAB's ``fitB``: the baseline given the activity, per pixel.
 
     For each pixel, a bounded weighted least-squares fit of ``y`` to the
@@ -816,7 +826,13 @@ def shared_time_course(
     return c, record
 
 
-def _shared_variance_halves(w, r, q, rel, halves):
+def _shared_variance_halves(
+    w: np.ndarray,
+    r: np.ndarray,
+    q: np.ndarray,
+    rel: np.ndarray,
+    halves: tuple[np.ndarray, np.ndarray],
+) -> tuple[float, float, np.ndarray]:
     """Covariance of two halves' factors over the reliable frames (>= 0).
 
     Returns ``(s2, cov, both)``: ``both`` are the frames reliable for the
@@ -864,7 +880,9 @@ def reliable_frames(den: np.ndarray) -> np.ndarray:
     return out
 
 
-def outside_halves(sel: np.ndarray, outside: np.ndarray, gap: float = 1.0):
+def outside_halves(
+    sel: np.ndarray, outside: np.ndarray, gap: float = 1.0
+) -> tuple[np.ndarray, np.ndarray]:
     """Two spatially separate halves of the outside pixels.
 
     The outside pixels (a boolean mask over the subproblem's pixels, in

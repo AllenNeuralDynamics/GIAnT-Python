@@ -1,10 +1,13 @@
 """The growth schedule: wide search, scheduler pieces, end to end."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
 
 from giant_python.io.hdf5 import load_struct_h5
+from giant_python.io.slap2_raster import RasterLayout
 from giant_python.registration import multiroi
 from giant_python.registration.growth import (
     GROWN,
@@ -98,7 +101,7 @@ def test_seeds_from_consensus() -> None:
 
 
 @pytest.fixture(scope="module")
-def plain_recording(tmp_path_factory):
+def plain_recording(tmp_path_factory: pytest.TempPathFactory) -> tuple[RasterLayout, np.ndarray]:
     """Synthetic recording without online offsets."""
     path = tmp_path_factory.mktemp("rec") / "grow_DMD1-TRIAL000001.dat"
     layout = make_layout(path, n_cycles=1400, seed=5)
@@ -106,7 +109,11 @@ def plain_recording(tmp_path_factory):
     return layout, truth
 
 
-def test_grow_matches_sequential(plain_recording, tmp_path, monkeypatch) -> None:
+def test_grow_matches_sequential(
+    plain_recording: tuple[RasterLayout, np.ndarray],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Growth aligns every frame, like sequential, and saves its record."""
     layout, _ = plain_recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
@@ -136,7 +143,9 @@ def test_grow_matches_sequential(plain_recording, tmp_path, monkeypatch) -> None
     assert qc["seedsAccepted"].item() == g.seeds_accepted
 
 
-def test_junction_regrows_a_wrong_island(plain_recording, monkeypatch) -> None:
+def test_junction_regrows_a_wrong_island(
+    plain_recording: tuple[RasterLayout, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """An island shifted by 2 px is realigned from its neighbour."""
     from giant_python.registration.growth import FrameCache, Grower
     from giant_python.registration.multiroi import build_template, open_trial
@@ -171,7 +180,7 @@ def test_junction_regrows_a_wrong_island(plain_recording, monkeypatch) -> None:
     assert err.max() < 0.2
 
 
-def test_sub_round_ends_when_seeds_align_the_last_frame(monkeypatch) -> None:
+def test_sub_round_ends_when_seeds_align_the_last_frame(monkeypatch: pytest.MonkeyPatch) -> None:
     """Seeds that align the last unaligned frame end the sub-round."""
     from giant_python.registration.growth import Grower
 
@@ -188,7 +197,7 @@ def test_sub_round_ends_when_seeds_align_the_last_frame(monkeypatch) -> None:
     grower.motion[:4] = 0.0
     grower.root[:4] = 0
 
-    def seed(ks) -> None:
+    def seed(ks: list[int]) -> None:
         """Align the candidates, as an accepted wide search would."""
         grower.aligned[ks] = True
         grower.motion[ks] = 0.0
@@ -199,7 +208,9 @@ def test_sub_round_ends_when_seeds_align_the_last_frame(monkeypatch) -> None:
     assert grower.aligned.all()
 
 
-def test_growth_handles_a_frame_without_valid_samples(plain_recording, monkeypatch) -> None:
+def test_growth_handles_a_frame_without_valid_samples(
+    plain_recording: tuple[RasterLayout, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Inside the grower, a frame whose correlation is undefined keeps its anchor's motion.
 
     It does not stop a realignment chain.
@@ -233,7 +244,9 @@ def test_growth_handles_a_frame_without_valid_samples(plain_recording, monkeypat
     assert np.isnan(peak[0])
 
 
-def test_consensus_seeds_stay_within_maxshift(plain_recording, monkeypatch) -> None:
+def test_consensus_seeds_stay_within_maxshift(
+    plain_recording: tuple[RasterLayout, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Seeds start inside the padded template even when the consensus motion exceeds ``maxshift``.
 
     The consensus motion goes up to ``init_search``.
@@ -263,7 +276,9 @@ def test_seed_candidates_are_listed_once() -> None:
     assert seeds == [(5, 0, 0)] and cands == [0]
 
 
-def test_a_seed_tried_twice_is_added_once(plain_recording, monkeypatch) -> None:
+def test_a_seed_tried_twice_is_added_once(
+    plain_recording: tuple[RasterLayout, np.ndarray], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A frame passed twice to the wide search adds one contribution to the template, not two."""
     from giant_python.registration.growth import FrameCache, Grower
     from giant_python.registration.multiroi import build_template, open_trial

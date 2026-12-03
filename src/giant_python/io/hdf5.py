@@ -16,10 +16,11 @@ Shared with GIAnT-MATLAB; see the package README.
 """
 
 from pathlib import Path
-from typing import Union, cast
+from typing import Any, Union, cast
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 
 
 def _is_string_dataset(ds: h5py.Dataset) -> bool:
@@ -29,14 +30,14 @@ def _is_string_dataset(ds: h5py.Dataset) -> bool:
     return ds.dtype.kind in ("S", "U", "O")
 
 
-def _decode_one(x) -> str:
+def _decode_one(x: object) -> str:
     """Decode a single bytes/str scalar to ``str``."""
     if isinstance(x, (bytes, np.bytes_)):
         return x.decode("utf-8", "replace")
     return str(x)
 
 
-def _decode_strings(val):
+def _decode_strings(val: object) -> str | np.ndarray:
     """Decode a scalar or ndarray of (variable-length) strings to ``str``.
 
     Parameters
@@ -57,7 +58,7 @@ def _decode_strings(val):
     return np.vectorize(_decode_one, otypes=[object])(arr)
 
 
-def _read_dataset(ds: h5py.Dataset, row_major: bool):
+def _read_dataset(ds: h5py.Dataset, row_major: bool) -> object:
     """Read one dataset in MATLAB ``size()`` orientation.
 
     Scalar strings/paths (e.g. ``datadr``) are returned as plain ``str``;
@@ -135,7 +136,7 @@ def load_struct_h5(path: Union[str, Path]) -> dict:
         return _read_group(f, row_major)
 
 
-def to_serializable(val):
+def to_serializable(val: object) -> Any:  # noqa: ANN401 - mirrors the structure of ``val``
     """Convert nested NumPy values to ordinary Python parameter values."""
     if isinstance(val, dict):
         return {k: to_serializable(v) for k, v in val.items()}
@@ -148,7 +149,7 @@ def to_serializable(val):
     return val
 
 
-def _write_preserved_array(grp: h5py.Group, key: str, value) -> None:
+def _write_preserved_array(grp: h5py.Group, key: str, value: np.ndarray | np.generic) -> None:
     """Write a NumPy value with its original shape and numeric dtype."""
     arr = np.asarray(value)
     if arr.dtype.kind in ("U", "S", "O"):
@@ -161,7 +162,7 @@ def _write_preserved_array(grp: h5py.Group, key: str, value) -> None:
         grp.create_dataset(key, data=arr)
 
 
-def _write_sequence(grp: h5py.Group, key: str, value) -> None:
+def _write_sequence(grp: h5py.Group, key: str, value: list | tuple) -> None:
     """Skip empty sequences and preserve persisted element stringification."""
     arr = np.asarray(value)
     if arr.size == 0:
@@ -176,7 +177,7 @@ def _write_sequence(grp: h5py.Group, key: str, value) -> None:
         grp.create_dataset(key, data=arr)
 
 
-def _matlab_array(value) -> np.ndarray:
+def _matlab_array(value: npt.ArrayLike) -> np.ndarray:
     """Convert a value to an array in MATLAB ``size()`` orientation (rank >= 2).
 
     Python scalars become ``1 x 1`` (``int`` and ``float`` as double, the
@@ -197,7 +198,7 @@ def _matlab_array(value) -> np.ndarray:
     return arr
 
 
-def write_matlab_value(grp: h5py.Group, key: str, value) -> None:
+def write_matlab_value(grp: h5py.Group, key: str, value: dict | npt.ArrayLike) -> None:
     """Write one value as GIAnT-MATLAB ``saveStructToH5`` would.
 
     Dictionaries become groups; strings and string arrays become variable

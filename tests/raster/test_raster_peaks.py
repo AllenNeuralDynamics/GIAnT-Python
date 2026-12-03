@@ -1,7 +1,10 @@
 """Tests of the getActImPeaks port (raster SiLo seeds)."""
 
+from typing import Any
+
 import numpy as np
 import pytest
+from scipy.optimize import OptimizeResult
 
 from giant_python.extraction.raster.peaks import (
     _eval_budget,
@@ -56,14 +59,14 @@ def test_finds_separated_gaussians() -> None:
     np.testing.assert_allclose(pk[order, 1:3], [[10.3, 12.6], [28.0, 35.4]], atol=0.15)
 
 
-def test_fit_falls_back_when_svd_fails(monkeypatch) -> None:
+def test_fit_falls_back_when_svd_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A LAPACK SVD failure in the default solver retries with lsmr."""
     import giant_python.extraction.raster.peaks as peaks
 
     calls = []
     real = peaks.least_squares
 
-    def flaky(*args, **kwargs):
+    def flaky(*args: Any, **kwargs: Any) -> OptimizeResult:  # noqa: ANN401 - forwards to scipy
         """least_squares whose default (SVD) solver always fails."""
         calls.append(kwargs.get("tr_solver"))
         if kwargs.get("tr_solver") is None:
@@ -143,7 +146,9 @@ def test_rounding_is_matlabs() -> None:
     np.testing.assert_array_equal(ix, [2, 6])  # MATLAB 3 and 7
 
 
-def _windowed(shape, starts, window, rows=None):
+def _windowed(
+    shape: tuple[int, int], starts: np.ndarray, window: int, rows: np.ndarray | None = None
+) -> tuple[_WindowedGaussians, np.ndarray, np.ndarray]:
     """Build a windowed model on a gap-free image, and the edges it uses."""
     cols, rws = np.nonzero(np.ones(shape, bool).T)
     idx = np.full(shape, -1, np.int64)
@@ -185,7 +190,9 @@ def test_windowed_model_is_the_integrated_model_within_its_window() -> None:
 
 @pytest.mark.parametrize("dense_max", [400, 0])
 @pytest.mark.parametrize("merge_px", [0.0, 1.5])
-def test_local_fit_finds_separated_gaussians(merge_px, dense_max, monkeypatch) -> None:
+def test_local_fit_finds_separated_gaussians(
+    merge_px: float, dense_max: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The local fit finds the blobs the MATLAB fit finds, at their centres.
 
     With the dense (SVD) solver of small fits and with the sparse (lsmr) one
@@ -206,7 +213,7 @@ def test_local_fit_finds_separated_gaussians(merge_px, dense_max, monkeypatch) -
     np.testing.assert_allclose(pk[order, 1:3], [[10.3, 12.6], [28.0, 35.4]], atol=0.15)
 
 
-def _split_prone_image():
+def _split_prone_image() -> np.ndarray:
     """Two sources as activity images show them.
 
     A peak narrower than a pixel on a wider base, on unit noise.
@@ -220,7 +227,7 @@ def _split_prone_image():
     return img
 
 
-def test_local_fit_falls_back_when_svd_fails(monkeypatch) -> None:
+def test_local_fit_falls_back_when_svd_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A LAPACK SVD failure in a local fit's dense solver retries with the sparse one.
 
     And the seeds are found.
@@ -230,7 +237,7 @@ def test_local_fit_falls_back_when_svd_fails(monkeypatch) -> None:
     calls = []
     real = peaks.least_squares
 
-    def flaky(*args, **kwargs):
+    def flaky(*args: Any, **kwargs: Any) -> OptimizeResult:  # noqa: ANN401 - forwards to scipy
         """least_squares whose dense (SVD) solver always fails."""
         calls.append(kwargs.get("tr_solver"))
         if kwargs.get("tr_solver") == "exact":
@@ -244,7 +251,7 @@ def test_local_fit_falls_back_when_svd_fails(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("fit", ["matlab", "local"])
-def test_merge_keeps_one_seed_per_split_peak(fit) -> None:
+def test_merge_keeps_one_seed_per_split_peak(fit: str) -> None:
     """MATLAB's rule fits each source as several peaks less than 1.5 px apart.
 
     merge_px 1.5 keeps one per source, at the source.

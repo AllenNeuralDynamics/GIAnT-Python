@@ -47,6 +47,7 @@ import h5py
 import numpy as np
 
 from ... import __version__
+from .container import Container
 from .solver import (
     SubproblemResult,
     TrialActivity,
@@ -54,6 +55,7 @@ from .solver import (
     process_result,
 )
 from .solver_setup import SolverParams, Subproblem
+from .trial_data import TrialData
 
 FORMAT = "giant-silo-results"
 FORMAT_VERSION = 1
@@ -85,7 +87,7 @@ class TrialRecord:
         return int(np.asarray(self.frame_lines).size)
 
     @classmethod
-    def from_trial(cls, trial) -> "TrialRecord":
+    def from_trial(cls, trial: "TrialData | Container") -> "TrialRecord":
         """From a loaded trial or a container.
 
         Either a ``TrialData`` or a ``Container``.
@@ -134,7 +136,7 @@ class ResultsFile:
     attrs: dict
 
 
-def _json_default(value):
+def _json_default(value: object) -> object:
     """NumPy values in a solver's info as JSON types.
 
     The baseline modes' per-pixel gains are arrays.
@@ -147,7 +149,7 @@ def _json_default(value):
 
 
 def write_results(
-    path,
+    path: str | Path,
     record: TrialRecord,
     results: dict,
     attrs: dict,
@@ -214,7 +216,7 @@ def write_results(
     return path
 
 
-def _attr(value):
+def _attr(value: object) -> object:
     """Convert an HDF5 attribute to a Python value."""
     if isinstance(value, bytes):
         return value.decode()
@@ -223,7 +225,7 @@ def _attr(value):
     return value
 
 
-def read_results(path, data: bool = True) -> ResultsFile:
+def read_results(path: str | Path, data: bool = True) -> ResultsFile:
     """Read a results file.
 
     Parameters
@@ -379,7 +381,7 @@ class _Placement:
     sources: np.ndarray
 
 
-def _solve_settings(attrs: dict):
+def _solve_settings(attrs: dict) -> str | None:
     """Return the hash of how a results file was solved.
 
     The hash excludes its subproblem range (``solve_settings``; None if the

@@ -23,7 +23,12 @@ shared modes (SVD) are per trial and are not combined.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
+
+if TYPE_CHECKING:
+    from ...extraction.raster.alignment import TrialWarp
 
 WEIGHTS = {
     "n_valid": (
@@ -63,7 +68,13 @@ def _normalised(m: dict) -> dict:
     return out
 
 
-def _resample(img: np.ndarray, warp, trial: int, shape, coords=None) -> np.ndarray:
+def _resample(
+    img: np.ndarray,
+    warp: TrialWarp,
+    trial: int,
+    shape: tuple[int, int],
+    coords: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
     """Resample a trial's ``(channels, rows, cols)`` map in the consensus frame.
 
     The map is placed at the top left of the ``shape`` canvas first (NaN
@@ -83,7 +94,9 @@ def _resample(img: np.ndarray, warp, trial: int, shape, coords=None) -> np.ndarr
     )
 
 
-def combine_trials(stats: list, warp=None, shifts=None) -> dict:
+def combine_trials(
+    stats: list, warp: TrialWarp | None = None, shifts: np.ndarray | None = None
+) -> dict:
     """Session maps of one imaging path.
 
     Parameters
@@ -99,11 +112,6 @@ def combine_trials(stats: list, warp=None, shifts=None) -> dict:
         Instead of ``warp``: rigid shifts (consensus pixel ``(r, c)`` is at
         ``(r + dr, c + dc)`` in the trial), NaN for trials left out.
 
-    Raises
-    ------
-    ValueError
-        If the trials' statistics differ in their number of channels.
-
     Returns
     -------
     dict
@@ -113,6 +121,11 @@ def combine_trials(stats: list, warp=None, shifts=None) -> dict:
         counts summed, the moments and expectations averaged, the
         normalised maps formed from them, and ``n_trials`` (trials with data
         at each pixel).
+
+    Raises
+    ------
+    ValueError
+        If the trials' statistics differ in their number of channels.
     """
     from ...extraction.raster.alignment import TrialWarp
 

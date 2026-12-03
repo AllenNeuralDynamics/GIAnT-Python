@@ -1,5 +1,7 @@
 """Tests of SILo's one parameter set and the types shared by its stages."""
 
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
@@ -139,7 +141,7 @@ def test_defaults_are_matlabs_slap2_silo() -> None:
     assert p.sel_radius == 6
 
 
-def test_footprint_default_is_the_solvers(monkeypatch) -> None:
+def test_footprint_default_is_the_solvers(monkeypatch: pytest.MonkeyPatch) -> None:
     """The footprint fit's default comes from the solver, not from here."""
     from dataclasses import fields
 
@@ -171,7 +173,7 @@ def test_one_setting_reaches_every_stage() -> None:
     assert net.localization_params(80).variance_floor is False
 
 
-def test_to_matlab_has_matlabs_fields_types_and_values(tmp_path) -> None:
+def test_to_matlab_has_matlabs_fields_types_and_values(tmp_path: Path) -> None:
     """Written as saveStructToH5 would, the struct of MATLAB's algorithm has MATLAB's schema."""
     m = SiloParams(**MATLAB_ALGORITHM).to_matlab(2, 80.0, 12, "a", "b")
     assert set(m) == set(MATLAB_FIELDS)
@@ -263,7 +265,7 @@ def test_python_only_settings_are_recorded_when_not_matlabs() -> None:
         {"valid_kernel": True},
     ],
 )
-def test_invalid_values_are_rejected(kwargs) -> None:
+def test_invalid_values_are_rejected(kwargs: dict[str, object]) -> None:
     """Values no stage can run with raise ValueError."""
     with pytest.raises(ValueError):
         SiloParams(**kwargs)
@@ -395,7 +397,7 @@ def test_execution_options() -> None:
         resolve_silo_options({"nWorkers": 2})
 
 
-def _trial(sel, n_frames=30, seed=0):
+def _trial(sel: np.ndarray, n_frames: int = 30, seed: int = 0) -> TrialData:
     """Build a trial with random data at the selected pixels of ``sel``."""
     rng = np.random.default_rng(seed)
     cols, rows = np.nonzero(sel.T)
@@ -416,7 +418,7 @@ def _trial(sel, n_frames=30, seed=0):
     )
 
 
-def test_plan_groups_container_and_solver_share_one_type(tmp_path) -> None:
+def test_plan_groups_container_and_solver_share_one_type(tmp_path: Path) -> None:
     """A plan group's subproblem equals the container's: the solver's type."""
     shape = (20, 24)
     rows, cols = np.array([5, 6, 14]), np.array([5, 8, 17])

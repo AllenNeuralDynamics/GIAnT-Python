@@ -36,26 +36,29 @@ frames; ``kernel`` exporter, matched or exact, default ``--kernel``),
 
 from __future__ import annotations
 
+import argparse
 import json
 import threading
 import time
 import webbrowser
 from collections import OrderedDict
+from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+import numpy.typing as npt
 
 from .run import TRACES, SiloRun
-from .trial import Session, load_trial, source_events
+from .trial import Session, TrialMovie, load_trial, source_events
 
 PAGE = Path(__file__).with_name("page.html")
 DEFAULT_PORT = 8766
 
 
-def _json_safe(o):
+def _json_safe(o: object) -> object:
     """``o`` with non-finite floats as None (the browser rejects NaN)."""
     if isinstance(o, float):
         return o if np.isfinite(o) else None
@@ -70,7 +73,7 @@ def _json_safe(o):
     return o
 
 
-def _r(a, nd: int = 3) -> list:
+def _r(a: npt.ArrayLike, nd: int = 3) -> list:
     """Round an array to ``nd`` decimals as nested lists."""
     return np.round(np.asarray(a, dtype=np.float64), nd).tolist()
 
@@ -94,12 +97,12 @@ class Store:
 
     def __init__(
         self,
-        runs,
-        session,
-        label="",
-        cache_trials=2,
-        blur=0.0,
-        kernel="matched",
+        runs: list[SiloRun],
+        session: Session,
+        label: str = "",
+        cache_trials: int = 2,
+        blur: float = 0.0,
+        kernel: str = "matched",
     ) -> None:
         """Check that the runs fit together."""
         if not runs:
@@ -257,7 +260,7 @@ class Store:
                 out[i] = tr[name][:, s]
         return out
 
-    def trial(self, d: int, t: int):
+    def trial(self, d: int, t: int) -> TrialMovie:
         """Trial-path ``(d, t)``, loaded once (a second request waits)."""
         key = (d, t)
         while True:
@@ -285,7 +288,7 @@ class Store:
                 ev.set()
             return tr
 
-    def _load(self, d: int, t: int):
+    def _load(self, d: int, t: int) -> TrialMovie:
         """Load a trial-path and report the time."""
         if not self.session.has_movie(d - 1, t):
             raise KeyError(f"no movie for path {d} trial {t + 1}")
@@ -326,12 +329,12 @@ class Store:
         }
 
 
-def _ints(q: dict, *names) -> list:
+def _ints(q: dict, *names: str) -> list:
     """Integer query values."""
     return [int(q[n]) for n in names]
 
 
-def _route(store: Store, path: str, q: dict):
+def _route(store: Store, path: str, q: dict) -> tuple[str, dict | np.ndarray, dict[str, str]]:
     """Answer one API request: ``(kind, payload, headers)``."""
     if path == "/api/meta":
         return "json", store.meta(), {}
@@ -377,10 +380,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     store: Store
 
-    def log_message(self, *a) -> None:
+    def log_message(self, *a: object) -> None:
         """Quiet."""
 
-    def _send(self, code: int, body: bytes, ctype: str, headers=None) -> None:
+    def _send(
+        self, code: int, body: bytes, ctype: str, headers: dict[str, str] | None = None
+    ) -> None:
         """Send one response."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -391,7 +396,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, obj, code: int = 200, headers=None) -> None:
+    def _json(self, obj: object, code: int = 200, headers: dict[str, str] | None = None) -> None:
         """Send JSON (non-finite floats as null)."""
         body = json.dumps(_json_safe(obj), allow_nan=False).encode()
         self._send(code, body, "application/json", headers)
@@ -420,12 +425,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
 
-def make_handler(store: Store):
+def make_handler(store: Store) -> type[_Handler]:
     """Build the request handler class serving ``store``."""
     return type("Handler", (_Handler,), {"store": store})
 
 
-def _run_args(items) -> list:
+def _run_args(items: Iterable[str]) -> list:
     """``NAME=DIR`` or ``DIR`` arguments as ``(name, dir)``."""
     out = []
     for item in items:
@@ -445,7 +450,7 @@ def _default_table(run_dir: Path) -> Optional[Path]:
     return None
 
 
-def make_store(args) -> Store:
+def make_store(args: argparse.Namespace) -> Store:
     """Build the store for parsed ``giant view`` arguments."""
     runs = [SiloRun(d, name) for name, d in _run_args(args.runs)]
     table = args.table or _default_table(runs[0].run_dir)
@@ -456,12 +461,14 @@ def make_store(args) -> Store:
     return Store(runs, session, label, args.cache_trials, args.blur, args.kernel)
 
 
-def make_server(store: Store, host="127.0.0.1", port=DEFAULT_PORT):
+def make_server(
+    store: Store, host: str = "127.0.0.1", port: int = DEFAULT_PORT
+) -> ThreadingHTTPServer:
     """Build an HTTP server for ``store`` (not started)."""
     return ThreadingHTTPServer((host, port), make_handler(store))
 
 
-def add_arguments(p) -> None:
+def add_arguments(p: argparse.ArgumentParser) -> None:
     """``giant view``'s options."""
     p.add_argument(
         "runs",
@@ -523,7 +530,7 @@ def add_arguments(p) -> None:
     p.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
 
 
-def serve(args) -> int:
+def serve(args: argparse.Namespace) -> int:
     """Run ``giant view`` until interrupted."""
     store = make_store(args)
     server = make_server(store, args.host, args.port)

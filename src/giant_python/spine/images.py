@@ -21,15 +21,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import h5py
 import numpy as np
 
-from ..extraction.raster.alignment import interp2_linear
+from ..extraction.raster.alignment import TrialWarp, interp2_linear
 from ..extraction.raster.baseline_map import baseline_file
 from ..extraction.raster.trial import discard_frames
+from .summary_io import TrialMap
 
 ALIGNMENT_SUFFIX = "_ALIGNMENTDATA.h5"
 
@@ -90,13 +92,15 @@ def kept_frames(
     return trimmed if trimmed.any() else keep
 
 
-def read_rec_neg_err(alignment_path) -> np.ndarray:
+def read_rec_neg_err(alignment_path: str | Path) -> np.ndarray:
     """``recNegErr`` of an alignment file (one value per registered frame)."""
     with h5py.File(alignment_path, "r") as f:
         return np.asarray(f["recNegErr"][()], dtype=np.float64).ravel()
 
 
-def baseline_trial_mean(path, keep: np.ndarray, chunk: int = 64) -> tuple[np.ndarray, int]:
+def baseline_trial_mean(
+    path: str | Path, keep: np.ndarray, chunk: int = 64
+) -> tuple[np.ndarray, int]:
     """Mean of a network baseline file over the kept frames.
 
     The file is read in blocks of ``chunk`` frames, so a trial never has to
@@ -140,7 +144,9 @@ def baseline_trial_mean(path, keep: np.ndarray, chunk: int = 64) -> tuple[np.nda
     return np.ascontiguousarray(mean.T), int(keep.sum())
 
 
-def to_consensus(image: np.ndarray, trial_map, trial: int, shape: tuple[int, int]) -> np.ndarray:
+def to_consensus(
+    image: np.ndarray, trial_map: TrialMap | TrialWarp, trial: int, shape: tuple[int, int]
+) -> np.ndarray:
     """Resample a trial's image into the consensus frame.
 
     Parameters
@@ -169,7 +175,7 @@ def to_consensus(image: np.ndarray, trial_map, trial: int, shape: tuple[int, int
     return interp2_linear(canvas, rows, cols)
 
 
-def file_identity(path) -> dict:
+def file_identity(path: str | Path) -> dict:
     """Return the resolved path, name, size and modification time of a file.
 
     These are its identity for caching.
@@ -216,16 +222,16 @@ class F0Stack:
 
 
 def network_f0_stack(
-    baseline_dir,
-    moco_dir,
+    baseline_dir: str | Path,
+    moco_dir: str | Path,
     stems: list,
-    trial_map,
+    trial_map: TrialMap | TrialWarp,
     shape: tuple[int, int],
     align_hz: float = 80.0,
     trim_s: float = 1.0,
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
-    progress=None,
+    progress: Callable[[int, int, str | None], None] | None = None,
 ) -> F0Stack:
     """Per-trial F0 images of one path from the network's baselines.
 
@@ -297,7 +303,7 @@ def network_f0_stack(
     return F0Stack(images, n_frames, untrimmed, inputs, attrs)
 
 
-def stack_key(*parts) -> str:
+def stack_key(*parts: object) -> str:
     """Hash JSON-serializable parts and arrays into a short cache key."""
     h = hashlib.sha1()
     for p in parts:

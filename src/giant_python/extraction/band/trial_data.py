@@ -15,7 +15,7 @@ from typing import Optional
 
 import numpy as np
 
-from ...io.slap2 import open_slap2_file
+from ...io.slap2 import Slap2Reader, open_slap2_file
 from .inputs import load_alignment_data_h5
 
 __all__ = [
@@ -46,7 +46,9 @@ def compute_ds_frames(first_line: float, last_line: float, dt: float) -> np.ndar
     return np.ceil(np.arange(first_line, last_line + 1, dt))
 
 
-def _build_time_windows(ds_frames: np.ndarray, dt: float, lines_per_cycle: int, num_cycles: int):
+def _build_time_windows(
+    ds_frames: np.ndarray, dt: float, lines_per_cycle: int, num_cycles: int
+) -> tuple[list[np.ndarray], list[np.ndarray], list[np.ndarray]]:
     """Return per-frame time windows and their line/cycle index arrays."""
     dt_read = max(3 * dt, lines_per_cycle)
     max_line = num_cycles * lines_per_cycle
@@ -62,7 +64,9 @@ def _build_time_windows(ds_frames: np.ndarray, dt: float, lines_per_cycle: int, 
     return time_windows, line_indices, cycle_indices
 
 
-def _build_line_cycle_cache(line_indices: list, cycle_indices: list):
+def _build_line_cycle_cache(
+    line_indices: list, cycle_indices: list
+) -> tuple[np.ndarray, np.ndarray, dict[tuple[int, int], int]]:
     """Return unique (line, cycle) arrays and their ``(line, cycle)`` map."""
     pairs = set()
     for lines, cycles in zip(line_indices, cycle_indices):
@@ -99,7 +103,7 @@ def _accumulate_line(
 
 
 def accumulate_superpixel_data(
-    data_file,
+    data_file: Slap2Reader,
     ds_frames: np.ndarray,
     dt: float,
     super_pixel_ids: np.ndarray,

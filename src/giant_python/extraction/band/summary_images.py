@@ -22,6 +22,7 @@ intentionally dropped (it only prints timings and does not affect output).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import cast
 
 import numpy as np
@@ -464,7 +465,9 @@ def phase_matched_nanmedian(  # noqa: C901
     values = image.ravel()[selected]
     outputs = np.flatnonzero(np.isfinite(phase) & np.isfinite(values))
 
-    def windows(output_positions):
+    def windows(
+        output_positions: NDArray[np.intp],
+    ) -> Iterator[tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.bool_]]]:
         """Yield chunked spatial lookups and exact selected-pixel support."""
         for start in range(0, output_positions.size, chunk_size):
             positions = output_positions[start : start + chunk_size]

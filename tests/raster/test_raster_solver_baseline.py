@@ -6,10 +6,12 @@ estimate, against GIAnT-MATLAB's values.
 
 import warnings
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 from scipy import optimize
 
 from giant_python.extraction.raster import solver_baseline as sb
@@ -36,7 +38,7 @@ SMALL = SolverParams(
 )
 
 
-def _close(a, b, tol=1e-12) -> None:
+def _close(a: ArrayLike, b: ArrayLike, tol: float = 1e-12) -> None:
     """Equal NaN patterns, and differences below tol of the largest value."""
     a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
     assert a.shape == b.shape
@@ -44,26 +46,26 @@ def _close(a, b, tol=1e-12) -> None:
     assert np.nanmax(np.abs(a - b)) <= tol * np.nanmax(np.abs(b))
 
 
-def _conv_same(x, k):
+def _conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
     """MATLAB convn(x, k, 'same') along the rows."""
     c = len(k) // 2
     return np.stack([np.convolve(r, k)[c : c + x.shape[1]] for r in x])
 
 
-def _read_tree(g):
+def _read_tree(g: h5py.Group) -> dict[str, Any]:
     """Read an HDF5 group as nested dicts of arrays."""
     return {k: _read_tree(v) if isinstance(v, h5py.Group) else v[()] for k, v in g.items()}
 
 
 @pytest.fixture(scope="module")
-def helpers():
+def helpers() -> dict[str, Any]:
     """MATLAB's values for the helper functions."""
     with h5py.File(HELPERS, "r") as f:
         return _read_tree(f)
 
 
 @pytest.fixture(scope="module")
-def sub():
+def sub() -> dict[str, Any]:
     """Load the subproblem fixture: inputs as float64, MATLAB's intermediates."""
     with h5py.File(SUBPROBLEM, "r") as f:
         d = _read_tree(f)
@@ -75,7 +77,7 @@ def sub():
 
 
 @pytest.mark.parametrize("window", [4, 7, 20, 50])
-def test_lowess_and_movmean_match_matlab(helpers, window) -> None:
+def test_lowess_and_movmean_match_matlab(helpers: dict[str, Any], window: int) -> None:
     """Smoothdata's lowess and movmean, for even, odd and too long windows."""
     s = helpers["smooth"]
     _close(sb.smooth_lowess(s["A"], window), s[f"lowess_{window}"])
@@ -83,7 +85,7 @@ def test_lowess_and_movmean_match_matlab(helpers, window) -> None:
 
 
 @pytest.mark.parametrize("window", [7, 20])
-def test_lowess_omits_nan_as_matlab(helpers, window) -> None:
+def test_lowess_omits_nan_as_matlab(helpers: dict[str, Any], window: int) -> None:
     """NaN samples are left out of the local fits."""
     s = helpers["smooth"]
     assert np.isnan(s["An"]).sum() == 10
@@ -117,7 +119,9 @@ def test_lowess_degenerate_windows() -> None:
         ("med_9", 5, 9, "symmetric"),
     ],
 )
-def test_order_filters_match_matlab(helpers, name, order, n, pad) -> None:
+def test_order_filters_match_matlab(
+    helpers: dict[str, Any], name: str, order: int, n: int, pad: str
+) -> None:
     """ordfilt2 and medfilt2 along rows, with both paddings.
 
     The window of 46 is longer than the 41 samples.
@@ -126,7 +130,7 @@ def test_order_filters_match_matlab(helpers, name, order, n, pad) -> None:
     assert np.array_equal(sb.ordfilt_rows(o["a"], order, n, pad), o[name])
 
 
-def test_split_freq_matches_matlab(helpers) -> None:
+def test_split_freq_matches_matlab(helpers: dict[str, Any]) -> None:
     """splitFreq, also for a trial too short to interpolate."""
     s = helpers["split"]
     lp, hp = sb.split_freq(s["A"], 10, 6)
@@ -137,7 +141,7 @@ def test_split_freq_matches_matlab(helpers) -> None:
     _close(sb.split_freq(s["D"], 10, 6)[0], s["LP_nan"])
 
 
-def test_initial_baseline_takes_min_where_nan(monkeypatch) -> None:
+def test_initial_baseline_takes_min_where_nan(monkeypatch: pytest.MonkeyPatch) -> None:
     """Where splitFreq's low-pass is NaN the baseline is min_baseline.
 
     As MATLAB's max(minBaseline, NaN) gives; elsewhere it is bounded below.
@@ -148,14 +152,14 @@ def test_initial_baseline_takes_min_where_nan(monkeypatch) -> None:
     assert np.array_equal(b, [[0.01, 0.5, 0.01], [2.0, 0.01, 0.01]])
 
 
-def test_compute_floor_matches_matlab(helpers) -> None:
+def test_compute_floor_matches_matlab(helpers: dict[str, Any]) -> None:
     """computeFloor, for integer and fractional windows."""
     f = helpers["floor"]
     _close(sb.compute_floor(f["X"], 7, 45.5), f["out"])
     _close(sb.compute_floor(f["X"], 6, 40), f["out_int"])
 
 
-def test_bspline_basis_matches_matlab(helpers) -> None:
+def test_bspline_basis_matches_matlab(helpers: dict[str, Any]) -> None:
     """bsplineBasis: whole knot intervals tile the trial.
 
     One interval when the spacing exceeds it. The products are those of the
@@ -181,7 +185,7 @@ def test_curvature_penalty() -> None:
     assert quad @ pc @ quad == pytest.approx(5 * 2.0**2 / 4)
 
 
-def test_surround_matches_matlab(helpers) -> None:
+def test_surround_matches_matlab(helpers: dict[str, Any]) -> None:
     """GetSurround on a map with a hole, dense and sparse operators."""
     sel = helpers["foot"]["selPix"].astype(bool)
     s = helpers["surround"]
@@ -194,7 +198,7 @@ def test_surround_matches_matlab(helpers) -> None:
     _close(sb.get_surround(s["HP"], sparse_ops), ref)
 
 
-def test_fit_baseline_matches_matlab(helpers) -> None:
+def test_fit_baseline_matches_matlab(helpers: dict[str, Any]) -> None:
     """FitB on a small synthetic problem.
 
     MATLAB's quadprog stops at its tolerance, so the baselines agree to about
@@ -212,7 +216,9 @@ def test_fit_baseline_matches_matlab(helpers) -> None:
     assert info["coef"][:, :2].min() >= 0
 
 
-def _random_qp(rng, m, n, rank=None):
+def _random_qp(
+    rng: np.random.Generator, m: int, n: int, rank: int | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build a stack of random bounded quadratic programs."""
     a = rng.standard_normal((m, rank or n + 3, n))
     g = np.einsum("mki,mkj->mij", a, a)
@@ -336,7 +342,7 @@ def test_box_qp_zero_rows_and_fallback() -> None:
     np.testing.assert_allclose(x, good, atol=1e-7)
 
 
-def test_subproblem_start_matches_matlab(sub) -> None:
+def test_subproblem_start_matches_matlab(sub: dict[str, Any]) -> None:
     """Starting baseline, least squares and events of a real subproblem."""
     y, every = sub["y"][0], sub["every"]
     b = sb.initial_baseline(y, PARAMS)
@@ -350,7 +356,7 @@ def test_subproblem_start_matches_matlab(sub) -> None:
     _close(b2[:, ::every], sub["ch2"]["B"])
 
 
-def test_subproblem_noise_and_floor_match_matlab(sub) -> None:
+def test_subproblem_noise_and_floor_match_matlab(sub: dict[str, Any]) -> None:
     """Noise, SNR and floor from MATLAB's first activity fit."""
     y, it1 = sub["y"][0], sub["it1"]
     b = sb.initial_baseline(y, PARAMS)
@@ -364,7 +370,7 @@ def test_subproblem_noise_and_floor_match_matlab(sub) -> None:
     _close(np.fmax(0, x - floor - noise[:, None]), it1["X_thr"])
 
 
-def test_subproblem_baseline_fit_matches_matlab(sub) -> None:
+def test_subproblem_baseline_fit_matches_matlab(sub: dict[str, Any]) -> None:
     """FitB on a real subproblem, to quadprog's tolerance.
 
     Its trial is shorter than the lowess window of the high-pass split.
@@ -385,7 +391,7 @@ def test_subproblem_baseline_fit_matches_matlab(sub) -> None:
     assert info["converged"].all() and info["kkt"].max() < 1e-9
 
 
-def test_subproblem_footprint_update_matches_matlab(sub) -> None:
+def test_subproblem_footprint_update_matches_matlab(sub: dict[str, Any]) -> None:
     """H from MATLAB's fitted Hs through the footprint filter, and the normalization."""
     it1 = sub["it1"]
     h = conv_operator(sub["sel"], PARAMS.hfilter) @ it1["Hs_out"]
@@ -398,7 +404,7 @@ def test_subproblem_footprint_update_matches_matlab(sub) -> None:
     assert h.shape == (rows.size, 2)
 
 
-def test_subproblem_outputs_match_matlab(sub) -> None:
+def test_subproblem_outputs_match_matlab(sub: dict[str, Any]) -> None:
     """SNR, least squares and F0 from MATLAB's final activity."""
     y, out, it1 = sub["y"], sub["out"], sub["it1"]
     h = out["H"]

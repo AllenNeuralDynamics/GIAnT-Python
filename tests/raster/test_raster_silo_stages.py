@@ -7,21 +7,29 @@ settings hashes, skipping, shards, assembly, summaries) is tested with the
 real plan stage, solver, kinetics test and writers.
 """
 
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from pathlib import Path
+from typing import Any
 
 import h5py
 import numpy as np
 import pytest
+import torch
+from numpy.typing import ArrayLike, DTypeLike
 
 from giant_python.cli import build_parser, main
 from giant_python.cli_silo import params_from_args, parse_numbers
 from giant_python.extraction.raster import trial as trial_mod
 from giant_python.extraction.raster import trial_data as trial_data_mod
-from giant_python.extraction.raster.localization import RasterLocalization
+from giant_python.extraction.raster.localization import (
+    RasterLocalization,
+    RasterLocalizationParams,
+)
 from giant_python.extraction.raster.plan import read_plan
 from giant_python.extraction.raster.results import read_results
 from giant_python.extraction.raster.trial import RegisteredTrial
-from giant_python.extraction.raster.trial_data import TrialData
+from giant_python.extraction.raster.trial_data import TrialAlignment, TrialData, TrialLoadParams
 from giant_python.io.hdf5 import load_struct_h5, save_struct_h5
 from giant_python.models.params import SiloExecution, SiloParams
 from giant_python.pipeline import silo, silo_collect, silo_solve
@@ -34,7 +42,9 @@ FRAMES = {0: 260, 1: 240, 2: 60}  # trial 3 is too short to extract
 SHIFTS = {0: (0, 0), 1: (1, -1), 2: (0, 1)}
 
 
-def _blobs(amplitude, sigma=1.3, shift=(0, 0)):
+def _blobs(
+    amplitude: Sequence[float], sigma: float = 1.3, shift: tuple[int, int] = (0, 0)
+) -> np.ndarray:
     """Gaussian blobs at the sources (moved into a trial's frame)."""
     r, c = np.mgrid[:H, :W]
     img = np.zeros((H, W))
@@ -43,7 +53,13 @@ def _blobs(amplitude, sigma=1.3, shift=(0, 0)):
     return img
 
 
-def fake_localize(moco_dir, fn, num_channels, params=None, **kw):
+def fake_localize(
+    moco_dir: str | Path,
+    fn: str,
+    num_channels: int,
+    params: RasterLocalizationParams | None = None,
+    **kw: object,
+) -> tuple[RasterLocalization, RegisteredTrial]:
     """Images of a localized trial (instead of reading its movie)."""
     t = int(fn.split("T")[1][0]) - 1
     rng = np.random.default_rng(t)
@@ -72,19 +88,19 @@ def fake_localize(moco_dir, fn, num_channels, params=None, **kw):
 
 
 def fake_load(
-    dat_path,
-    first_line,
-    last_line,
-    alignment,
-    sel_pix,
-    warp,
-    discard_frames,
-    mean_image,
-    roi_masks=(),
-    params=None,
-    device="cpu",
-    dtype=np.float32,
-):
+    dat_path: str | Path,
+    first_line: float,
+    last_line: float,
+    alignment: TrialAlignment | str | Path,
+    sel_pix: np.ndarray,
+    warp: Callable,
+    discard_frames: ArrayLike,
+    mean_image: np.ndarray,
+    roi_masks: Sequence[np.ndarray] = (),
+    params: TrialLoadParams | None = None,
+    device: str | torch.device = "cpu",
+    dtype: DTypeLike = np.float32,
+) -> TrialData:
     """Make a trial at the selected pixels: baseline plus sources with events."""
     name = Path(dat_path).name
     t = int(name.split("TRIAL")[1][:6]) - 1
@@ -170,7 +186,7 @@ def make_session(root: Path) -> Path:
 
 
 @pytest.fixture
-def fake(monkeypatch) -> None:
+def fake(monkeypatch: pytest.MonkeyPatch) -> None:
     """Synthetic localization and loading, in this process."""
     monkeypatch.setattr(trial_mod, "localize_trial", fake_localize)
     monkeypatch.setattr(trial_data_mod, "load_trial", fake_load)
@@ -197,14 +213,14 @@ def seeds_file(root: Path) -> Path:
     return path
 
 
-def _seeds(session, root):
+def _seeds(session: SiloSession, root: Path) -> list:
     """Read the seeds of :func:`seeds_file` per path."""
     from giant_python.extraction.raster.stage_files import read_seeds
 
     return read_seeds(seeds_file(root), session.n_paths)
 
 
-def _data(path):
+def _data(path: Path) -> dict:
     """Read the solved arrays of a results file, by subproblem."""
     r = read_results(path)
     return {
@@ -213,7 +229,7 @@ def _data(path):
     }
 
 
-def _all_results(session):
+def _all_results(session: SiloSession) -> dict:
     """Every subproblem's arrays, keyed by (path, trial, subproblem)."""
     out = {}
     for f in sorted(session.results_dir.glob("*.h5")):
@@ -223,14 +239,14 @@ def _all_results(session):
     return out
 
 
-def _summary(path):
+def _summary(path: Path) -> dict:
     """Read a summary file's datasets (params' times left out)."""
     s = load_struct_h5(path)
     s.pop("params", None)
     return s
 
 
-def _equal(a, b) -> None:
+def _equal(a: dict, b: dict) -> None:
     """Nested dicts of arrays are equal (NaN equal)."""
     assert a.keys() == b.keys()
     for k in a:
@@ -240,7 +256,7 @@ def _equal(a, b) -> None:
             np.testing.assert_array_equal(a[k], b[k])
 
 
-def test_streamed_and_staged_runs_agree(tmp_path, fake) -> None:
+def test_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:
     """The streaming driver, one job and three jobs give the same results and summaries.
 
     Reruns keep finished units.
@@ -315,7 +331,7 @@ def test_streamed_and_staged_runs_agree(tmp_path, fake) -> None:
     assert many, "three jobs split a container into ranges"
 
 
-def test_valid_kernel_through_the_run(tmp_path, fake) -> None:
+def test_valid_kernel_through_the_run(tmp_path: Path, fake: None) -> None:
     """One footprint support for the whole run.
 
     Streamed and staged runs at 5 agree, differ from 3, and record it; a
@@ -374,7 +390,7 @@ def test_valid_kernel_through_the_run(tmp_path, fake) -> None:
     assert any(not np.array_equal(three[k]["footprints"], staged[k]["footprints"]) for k in staged)
 
 
-def test_settings_change_redoes_units(tmp_path, fake) -> None:
+def test_settings_change_redoes_units(tmp_path: Path, fake: None) -> None:
     """A changed solver setting redoes the solve stage only."""
     s = SiloSession.open(make_session(tmp_path))
     silo.localize(s, PARAMS, EX)
@@ -391,7 +407,9 @@ def test_settings_change_redoes_units(tmp_path, fake) -> None:
     assert all(v is not None for v in done.values())
 
 
-def test_inputs_and_stale_results(tmp_path, fake, monkeypatch) -> None:
+def test_inputs_and_stale_results(
+    tmp_path: Path, fake: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A changed raw file redoes prepare.
 
     Collect uses only results of the current plan and solve settings; a trial
@@ -426,7 +444,7 @@ def test_inputs_and_stale_results(tmp_path, fake, monkeypatch) -> None:
             silo_collect.collect(s, third, EX)
 
     # the trial has no data any more: its container and results go
-    def no_data(dat_path, *args, **kw):
+    def no_data(dat_path: str | Path, *args: Any, **kw: Any) -> TrialData:  # noqa: ANN401
         """Path 1, trial 1 has no data now."""
         if "DMD1-TRIAL000001" in str(dat_path):
             raise ValueError(NO_DATA)
@@ -452,7 +470,7 @@ def test_inputs_and_stale_results(tmp_path, fake, monkeypatch) -> None:
             silo_collect.collect(s, other, EX)
 
 
-def test_collect_and_dispatch_without_raw_data(tmp_path, fake) -> None:
+def test_collect_and_dispatch_without_raw_data(tmp_path: Path, fake: None) -> None:
     """Dispatch and collect need neither the raw data nor the movies.
 
     A short trial is one item of no work.
@@ -483,7 +501,7 @@ def test_collect_and_dispatch_without_raw_data(tmp_path, fake) -> None:
     assert frames.tolist() == [FRAMES[0], FRAMES[1], FRAMES[2]]
 
 
-def test_localize_fits_missing_peaks(tmp_path, fake) -> None:
+def test_localize_fits_missing_peaks(tmp_path: Path, fake: None) -> None:
     """Localization files without their peaks get them from silo-localize.
 
     Such files come from a streaming run stopped before its background fits.
@@ -502,7 +520,7 @@ def test_localize_fits_missing_peaks(tmp_path, fake) -> None:
     assert silo.localize(s, PARAMS, EX) == []
 
 
-def test_job_needs_its_container(tmp_path, fake) -> None:
+def test_job_needs_its_container(tmp_path: Path, fake: None) -> None:
     """A job refuses a container other than the one it was made for."""
     s = SiloSession.open(make_session(tmp_path))
     silo.localize(s, PARAMS, EX)
@@ -515,7 +533,7 @@ def test_job_needs_its_container(tmp_path, fake) -> None:
         silo_solve.solve_job(job, execution=EX)
 
 
-def test_job_without_valid_kernel_is_matlabs(tmp_path, fake) -> None:
+def test_job_without_valid_kernel_is_matlabs(tmp_path: Path, fake: None) -> None:
     """A job file written before valid_kernel existed solves at MATLAB's 3 x 3.
 
     Its params lack the field; its containers are solved at MATLAB's 3 x 3,
@@ -539,14 +557,16 @@ def test_job_without_valid_kernel_is_matlabs(tmp_path, fake) -> None:
     assert results.results
 
 
-def test_trial_without_data_is_skipped(tmp_path, fake, monkeypatch) -> None:
+def test_trial_without_data_is_skipped(
+    tmp_path: Path, fake: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A trial whose selected pixels have no sample is marked and left out of the summaries.
 
     Streamed and staged alike.
     """
     from giant_python.pipeline.silo_session import NO_DATA
 
-    def no_data(dat_path, *args, **kw):
+    def no_data(dat_path: str | Path, *args: Any, **kw: Any) -> TrialData:  # noqa: ANN401
         """Path 2, trial 2 has no data."""
         if "DMD2-TRIAL000002" in str(dat_path):
             raise ValueError(NO_DATA)
@@ -574,7 +594,7 @@ def test_trial_without_data_is_skipped(tmp_path, fake, monkeypatch) -> None:
         assert silo.prepare(s, PARAMS, EX, units=[(1, 1)]) == []
 
 
-def test_seeds_file_replaces_seeding(tmp_path, fake) -> None:
+def test_seeds_file_replaces_seeding(tmp_path: Path, fake: None) -> None:
     """Seeds from a file (one-based, MATLAB's thetaf) give the plan's sources."""
     from giant_python.extraction.raster.plan import read_plan
     from giant_python.extraction.raster.stage_files import (
@@ -595,7 +615,7 @@ def test_seeds_file_replaces_seeding(tmp_path, fake) -> None:
     np.testing.assert_array_equal(p.source_cols, [7, 20])
 
 
-def test_cli(tmp_path, fake, capsys) -> None:
+def test_cli(tmp_path: Path, fake: None, capsys: pytest.CaptureFixture[str]) -> None:
     """The commands parse their options and run the stages."""
     assert parse_numbers("1,3-4") == [1, 3, 4]
     assert parse_numbers(None) is None
@@ -663,11 +683,11 @@ def test_cli(tmp_path, fake, capsys) -> None:
 class _FakePool:
     """A pool whose tasks finish at a set time on a controlled clock."""
 
-    def __init__(self, now, finish_at) -> None:
+    def __init__(self, now: list[float], finish_at: list[float | None]) -> None:
         """Take the clock and each task's finish time."""
         self.now, self.finish_at, self.futures = now, list(finish_at), []
 
-    def submit(self, *args, **kwargs):
+    def submit(self, *args: object, **kwargs: object) -> Future[None]:
         """Return a future.
 
         It is finished at once (before the next submit) when its time is None.
@@ -682,7 +702,7 @@ class _FakePool:
         return f
 
 
-def test_solve_span_is_the_last_subproblem_solved(monkeypatch) -> None:
+def test_solve_span_is_the_last_subproblem_solved(monkeypatch: pytest.MonkeyPatch) -> None:
     """A trial's solve span ends when its last subproblem is done.
 
     A subproblem solved while the rest are still submitted keeps its own

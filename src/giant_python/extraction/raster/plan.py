@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 import warnings
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional, Sequence
@@ -40,8 +41,10 @@ from typing import Optional, Sequence
 import h5py
 import numpy as np
 import scipy.ndimage as ndimage
+from numpy.typing import ArrayLike
 
 from .alignment import (
+    AlignmentInfo,
     TrialWarp,
     align_trials,
     align_trials_affine,
@@ -49,7 +52,7 @@ from .alignment import (
     mask_to_consensus,
     warp_trial_image,
 )
-from .localization import nanmedfilt2
+from .localization import RasterLocalization, nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .seeding import (
     SEED_ACCEPTANCE,
@@ -60,6 +63,7 @@ from .seeding import (
     sources_from_seeds,
 )
 from .solver_setup import Subproblem
+from .trial import RegisteredTrial
 from .trial_data import RigidShift
 
 ALIGNMENT_MODES = ("rigid", "affine", "patchwise")
@@ -236,7 +240,9 @@ class TrialImages:
     null_im: np.ndarray | None = None
 
     @classmethod
-    def from_localization(cls, localization, trial) -> "TrialImages":
+    def from_localization(
+        cls, localization: RasterLocalization, trial: RegisteredTrial
+    ) -> "TrialImages":
         """From the two results of :func:`~giant_python.extraction.raster.trial.localize_trial`.
 
         With the bootstrap null's images, when the localization drew them.
@@ -314,7 +320,9 @@ class SubproblemGroup:
         )
 
 
-def loader_warp(warp: TrialWarp, trial: int):
+def loader_warp(
+    warp: TrialWarp, trial: int
+) -> RigidShift | Callable[[ArrayLike, ArrayLike], tuple[np.ndarray, np.ndarray]]:
     """Return a trial's across-trial map in the form the trial loader takes.
 
     Parameters
@@ -343,7 +351,7 @@ def loader_warp(warp: TrialWarp, trial: int):
         row, col = warp.shift(trial)
         return RigidShift(float(row), float(col))
 
-    def coords(rows, cols):
+    def coords(rows: ArrayLike, cols: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
         """Consensus to trial-frame positions (zero-based)."""
         return warp.coords(trial, rows, cols)
 
@@ -594,7 +602,7 @@ class ExtractionPlan:
         return mask
 
 
-def _canvas(trials: Sequence, keep: np.ndarray):
+def _canvas(trials: Sequence, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Place the trials' mean and activity images on one canvas (top left).
 
     NaN elsewhere and for trials that are not kept.
@@ -618,7 +626,9 @@ def _canvas(trials: Sequence, keep: np.ndarray):
     return mean_ims, act_ims
 
 
-def _valid_trials(corr, act_aligned, max_corr_thresh):
+def _valid_trials(
+    corr: np.ndarray, act_aligned: np.ndarray, max_corr_thresh: float
+) -> tuple[np.ndarray, float, np.ndarray]:
     """SiLo's valid trials: outliers of alignment quality and coverage out.
 
     Returns the valid trials, the correlation threshold and each trial's
@@ -707,7 +717,13 @@ def combined_null_image(
     return out
 
 
-def _aligned_nulls(trials, valid, warp, shape, refined) -> np.ndarray:
+def _aligned_nulls(
+    trials: Sequence[TrialImages | None],
+    valid: np.ndarray,
+    warp: TrialWarp,
+    shape: tuple[int, int],
+    refined: bool,
+) -> np.ndarray:
     """Place the valid trials' null images in the consensus frame.
 
     Shape ``(trials, draws, rows, cols)``, placed and warped as the activity
@@ -761,7 +777,12 @@ def _saved_params(text: str) -> dict:
     return saved
 
 
-def _soma_canvas(soma_mask, shape, warp=None, trial=None) -> np.ndarray:
+def _soma_canvas(
+    soma_mask: np.ndarray | None,
+    shape: tuple[int, int],
+    warp: TrialWarp | None = None,
+    trial: int | None = None,
+) -> np.ndarray:
     """Place the soma mask on the consensus canvas (top left).
 
     With ``trial``, the mask is in that trial's registered image and is
@@ -784,7 +805,7 @@ def _soma_canvas(soma_mask, shape, warp=None, trial=None) -> np.ndarray:
     return mask_to_consensus(out, warp, trial, shape)
 
 
-def _canvas_halves(trials: Sequence, keep: np.ndarray, shape) -> np.ndarray:
+def _canvas_halves(trials: Sequence, keep: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     """Sum the kept trials' half images over channels, on the canvas.
 
     MATLAB's ``Mhalves``: ``(trials, 2, rows, cols)``; NaN for trials without
@@ -808,7 +829,7 @@ def refine_alignment(
     valid: np.ndarray,
     params: PlanParams,
     halves: np.ndarray | None = None,
-):
+) -> tuple[TrialWarp, np.ndarray, AlignmentInfo]:
     """Refine the rigid alignment of the valid trials.
 
     ``SILo.m`` after the rigid fit: affine maps or patchwise fields, groupwise.
@@ -1184,7 +1205,13 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
                     tr.create_dataset(f"{t}/{name}", data=data)
 
 
-def _read_groups(gr, rows, cols, src_rows, src_cols) -> list:
+def _read_groups(
+    gr: h5py.Group,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    src_rows: np.ndarray,
+    src_cols: np.ndarray,
+) -> list:
     """Read the subproblem groups of a plan file."""
     sources = _unragged(gr["source_index"][()], gr["source_ptr"][()])
     pixels = _unragged(gr["pixel_index"][()], gr["pixel_ptr"][()])
@@ -1250,7 +1277,7 @@ def read_plan(path: str | Path, group: str = "/") -> ExtractionPlan:
         n_trials = a["shifts"].shape[0]
         tr = g["trials"]
 
-        def trial_data(name, as_bool=False):
+        def trial_data(name: str, as_bool: bool = False) -> list[np.ndarray | None]:
             """One optional array per trial."""
             out = []
             for t in range(n_trials):

@@ -367,7 +367,7 @@ def seed_sources(
     )
 
 
-def _check_acceptance(acceptance: str, null_im) -> None:
+def _check_acceptance(acceptance: str, null_im: np.ndarray | None) -> None:
     """Reject an unknown acceptance, or a null one without the null."""
     if acceptance not in SEED_ACCEPTANCE:
         raise ValueError(f"acceptance must be one of {SEED_ACCEPTANCE}, not {acceptance!r}")
@@ -375,7 +375,14 @@ def _check_acceptance(acceptance: str, null_im) -> None:
         raise ValueError(f"acceptance={acceptance!r} needs the null image (null_im)")
 
 
-def _threshold(acceptance, peak_th, null_im, false_per_field, mask, info):
+def _threshold(
+    acceptance: str,
+    peak_th: float,
+    null_im: np.ndarray | None,
+    false_per_field: float,
+    mask: np.ndarray | None,
+    info: dict | None,
+) -> tuple[tuple[float, float] | None, float]:
     """Return the background (None: the image's own) and threshold of a seeding.
 
     Recorded in ``info`` when given.
