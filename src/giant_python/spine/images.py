@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,7 @@ import numpy as np
 from ..extraction.raster.alignment import interp2_linear
 from ..extraction.raster.baseline_map import baseline_file
 from ..extraction.raster.trial import discard_frames
+from .parallel import ordered_map
 
 ALIGNMENT_SUFFIX = "_ALIGNMENTDATA.h5"
 
@@ -100,8 +102,14 @@ def baseline_trial_mean(
 ) -> tuple[np.ndarray, int]:
     """Mean of a network baseline file over the kept frames.
 
-    The file is read in blocks of ``chunk`` frames, so a trial never has to
-    fit in memory as float32.
+    The frames are summed in blocks of ``chunk`` frames as float64, so a
+    trial never has to fit in memory in that type. They are read from the
+    file in the stored type and in whole storage chunks along the frames
+    (the network writes 256 frames per chunk): a compressed chunk larger
+    than HDF5's chunk cache is otherwise decompressed again for every block
+    that touches it. Where a storage chunk does not end on a block of
+    ``chunk`` frames, the block's frames are completed from the next read,
+    so the same frames are summed together whatever the storage chunks.
 
     Parameters
     ----------
@@ -110,7 +118,7 @@ def baseline_trial_mean(
     keep : ndarray of bool, shape (frames,)
         Frames to average.
     chunk : int
-        Frames read at once.
+        Frames summed at once.
 
     Returns
     -------
@@ -130,14 +138,26 @@ def baseline_trial_mean(
             )
         total = np.zeros(ds.shape[1:], np.float64)
         count = np.zeros(ds.shape[1:], np.int64)
-        for i0 in range(0, ds.shape[0], chunk):
-            k = keep[i0 : i0 + chunk]
-            if not k.any():
-                continue
-            block = np.asarray(ds[i0 : i0 + k.size], dtype=np.float64)[k]
-            ok = np.isfinite(block)
-            total += np.where(ok, block, 0.0).sum(axis=0)
-            count += ok.sum(axis=0)
+        n = ds.shape[0]
+        depth = ds.chunks[0] if ds.chunks else chunk
+        step = depth * -(-chunk // depth)  # whole storage chunks per read
+        pending = []  # kept frames of the block of `chunk` being filled
+        for j0 in range(0, n, step):
+            j1 = min(n, j0 + step)
+            stored = ds[j0:j1] if keep[j0:j1].any() else None
+            for b0 in range(j0 - j0 % chunk, j1, chunk):
+                b1 = min(n, b0 + chunk)
+                lo, hi = max(b0, j0), min(b1, j1)
+                k = keep[lo:hi]
+                if stored is not None and k.any():
+                    pending.append(stored[lo - j0 : hi - j0][k])
+                if hi < b1 or not pending:  # the next read completes it
+                    continue
+                block = np.asarray(np.concatenate(pending), dtype=np.float64)
+                pending = []
+                ok = np.isfinite(block)
+                total += np.where(ok, block, 0.0).sum(axis=0)
+                count += ok.sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         mean = np.where(count > 0, total / np.maximum(count, 1), np.nan)
     return np.ascontiguousarray(mean.T), int(keep.sum())
@@ -166,12 +186,19 @@ def to_consensus(
     ndarray of float64, shape ``shape``
         NaN outside the image or next to NaN.
     """
+    canvas = _canvas(image, shape)
+    rows, cols = trial_map.grid_coords(trial, tuple(shape))
+    return interp2_linear(canvas, rows, cols)
+
+
+def _canvas(image: np.ndarray, shape) -> np.ndarray:
+    """``image`` on a NaN canvas of the consensus frame's ``shape`` (cut
+    where it is larger), as :func:`to_consensus` resamples it."""
     canvas = np.full(tuple(shape), np.nan)
     h = min(shape[0], image.shape[0])
     w = min(shape[1], image.shape[1])
     canvas[:h, :w] = image[:h, :w]
-    rows, cols = trial_map.grid_coords(trial, tuple(shape))
-    return interp2_linear(canvas, rows, cols)
+    return canvas
 
 
 def file_identity(path) -> dict:
@@ -230,6 +257,7 @@ def network_f0_stack(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
     progress=None,
+    pool=None,
 ) -> F0Stack:
     """Per-trial F0 images of one path from the network's baselines.
 
@@ -249,7 +277,18 @@ def network_f0_stack(
     align_hz, trim_s, motion_thresh, discard_initial_s : float
         See :func:`kept_frames`.
     progress : callable, optional
-        Called with ``(trial, n_trials, stem)`` before each trial.
+        Called with ``(trial, n_trials, stem)`` as each trial is started, in
+        trial order (also for the trials left out): without a pool (or with
+        one worker) just before the trial's files are looked at and read;
+        with a pool when the trial is handed to the workers, which hold
+        up to twice their number of trials whose images are not done yet
+        (trials left out are not handed over and do not count: a run of
+        them is reported at once).
+    pool : concurrent.futures.Executor, optional
+        Workers that average the trials' baselines (one trial per task;
+        :func:`~giant_python.spine.parallel.make_pool`); the images do not
+        depend on it. The files are handed to the workers as absolute
+        paths, so a relative folder means the same folder to them as here.
 
     Returns
     -------
@@ -268,37 +307,69 @@ def network_f0_stack(
         "discard_initial_s": float(discard_initial_s),
     }
     aligned = np.asarray(trial_map.aligned, bool)  # scans every map
-    for t, stem in enumerate(stems):
-        if progress is not None:
-            progress(t, n, stem)
-        if stem is None or not aligned[t]:
-            continue
-        bpath = baseline_file(baseline_dir, stem)
-        apath = Path(moco_dir) / f"{stem}{ALIGNMENT_SUFFIX}"
-        if not bpath.is_file() or not apath.is_file():
-            continue
-        keep = kept_frames(
-            read_rec_neg_err(apath),
-            align_hz,
-            trim_s,
-            motion_thresh,
-            discard_initial_s,
-        )
-        mean, used = baseline_trial_mean(bpath, keep)
-        images[t] = to_consensus(mean, trial_map, t, shape)
-        n_frames[t] = used
-        untrimmed[t] = used > 0 and trim_dropped(keep, n_trim)
-        inputs[t] = {
-            "baseline": file_identity(bpath),
-            "alignment": file_identity(apath),
-        }
-        if "checkpoint" not in attrs:
-            with h5py.File(bpath, "r") as f:
-                for key in ("checkpoint", "step", "precision"):
-                    if key in f.attrs:
-                        v = f.attrs[key]
-                        attrs[key] = v.item() if hasattr(v, "item") else v
+    settings = (align_hz, trim_s, motion_thresh, discard_initial_s)
+    files: dict = {}
+
+    def tasks():
+        """Each trial with a stem, a map and both files as a task, after
+        reporting the trial."""
+        for t, stem in enumerate(stems):
+            if progress is not None:
+                progress(t, n, stem)
+            if stem is None or not aligned[t]:
+                continue
+            bpath, apath = _trial_files(baseline_dir, moco_dir, stem)
+            if not bpath.is_file() or not apath.is_file():
+                continue
+            files[t] = (bpath, apath)
+            rows, cols = trial_map.grid_coords(t, tuple(shape))
+            yield (t, bpath, apath, settings, rows, cols, tuple(shape))
+
+    with closing(ordered_map(pool, _trial_image, tasks())) as done:
+        for t, image, used, keep in done:
+            bpath, apath = files.pop(t)
+            images[t] = image
+            n_frames[t] = used
+            untrimmed[t] = used > 0 and trim_dropped(keep, n_trim)
+            inputs[t] = {
+                "baseline": file_identity(bpath),
+                "alignment": file_identity(apath),
+            }
+            if "checkpoint" not in attrs:
+                _network_attrs(bpath, attrs)
     return F0Stack(images, n_frames, untrimmed, inputs, attrs)
+
+
+def _network_attrs(bpath, attrs: dict) -> None:
+    """Add a baseline file's network attributes (checkpoint, step,
+    precision) to ``attrs``."""
+    with h5py.File(bpath, "r") as f:
+        for key in ("checkpoint", "step", "precision"):
+            if key in f.attrs:
+                v = f.attrs[key]
+                attrs[key] = v.item() if hasattr(v, "item") else v
+
+
+def _trial_files(baseline_dir, moco_dir, stem: str) -> tuple[Path, Path]:
+    """A trial's baseline and alignment files, as absolute paths (resolved
+    against the current folder here, not in a worker that may have started
+    in another)."""
+    bpath = Path(baseline_file(baseline_dir, stem)).absolute()
+    apath = (Path(moco_dir) / f"{stem}{ALIGNMENT_SUFFIX}").absolute()
+    return bpath, apath
+
+
+def _trial_image(job) -> tuple[int, np.ndarray, int, np.ndarray]:
+    """One trial's F0 image in the consensus frame (a pool task): ``job`` is
+    ``(trial, baseline file, alignment file, (align_hz, trim_s,
+    motion_thresh, discard_initial_s), grid rows, grid cols, shape)``.
+    Returns the trial, the image (float32), the frames averaged and the
+    kept-frame flags."""
+    t, bpath, apath, settings, rows, cols, shape = job
+    keep = kept_frames(read_rec_neg_err(apath), *settings)
+    mean, used = baseline_trial_mean(bpath, keep)
+    image = interp2_linear(_canvas(mean, shape), rows, cols)
+    return t, image.astype(np.float32), used, keep
 
 
 def stack_key(*parts) -> str:

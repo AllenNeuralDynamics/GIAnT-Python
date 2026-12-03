@@ -332,7 +332,15 @@ def _run(args: list, log: Path, verbose: bool):
 
 
 def _predict_args(
-    exe, session, params, ckpt, baseline_dir, todo, device, out_frames
+    exe,
+    session,
+    params,
+    ckpt,
+    baseline_dir,
+    todo,
+    device,
+    out_frames,
+    fast: bool = True,
 ) -> list:
     """The ``predict-registered`` command line for the trial-paths
     ``todo`` (the run's trial preparation settings)."""
@@ -357,9 +365,12 @@ def _predict_args(
         repr(float(params.discard_initial_s)),
         "--device",
         device,
+        "--sd",
     ]
     if out_frames:
         args += ["--out_frames", str(int(out_frames))]
+    elif fast:
+        args.append("--fast")
     return args
 
 
@@ -374,6 +385,7 @@ def predict_baselines(
     verbose: bool = False,
     out_frames: Optional[int] = None,
     digests: bool = False,
+    fast: bool = True,
 ) -> dict:
     """Predict the missing baselines with ``slap2-f0 predict-registered``.
 
@@ -412,6 +424,11 @@ def predict_baselines(
         (:func:`write_baseline_record`), so that the records still identify
         them after the files are copied or moved (data assets). Costs one
         read of each file.
+    fast : bool
+        Pass ``--fast`` to ``predict-registered`` (streaming inference,
+        prefetch and chunked HDF5 reads; about three times faster, with
+        the same baselines to float16 rounding) when ``out_frames`` is not
+        given.
 
     Returns
     -------
@@ -451,7 +468,15 @@ def predict_baselines(
             digests=digests,
         )
     args = _predict_args(
-        exe, session, params, ckpt, baseline_dir, todo, device, out_frames
+        exe,
+        session,
+        params,
+        ckpt,
+        baseline_dir,
+        todo,
+        device,
+        out_frames,
+        fast=fast,
     )
     t0 = time.perf_counter()
     log = baseline_dir / "predict.log"

@@ -1,6 +1,7 @@
 """Tests of the per-trial F0 images (:mod:`giant_python.spine.images`)."""
 
 import warnings
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -63,6 +64,68 @@ def test_baseline_trial_mean_matches_numpy(tmp_path):
         expect = np.nanmean(frames[keep], axis=0)
     np.testing.assert_allclose(mean[1:, 1:], expect[1:, 1:], rtol=1e-6)
     assert np.isnan(mean[0, 0])
+
+
+def test_baseline_trial_mean_same_for_any_storage_chunks(tmp_path):
+    """Reading whole storage chunks gives the mean of the blockwise read
+    of an unchunked file, to the bit (storage chunks that are, and are
+    not, a multiple of the block)."""
+    rng = np.random.default_rng(2)
+    frames = (10 * rng.random((300, 5, 7))).astype(np.float16)
+    frames[40:60, 1, 1] = np.nan
+    keep = rng.random(300) > 0.3
+    keep[64:128] = False  # a block without kept frames
+    means = []
+    for depth in (None, 256, 100, 16):
+        path = tmp_path / f"b{depth}.h5"
+        with h5py.File(path, "w") as f:
+            f.create_dataset(
+                "baseline",
+                data=np.transpose(frames, (0, 2, 1)),
+                chunks=None if depth is None else (depth, 4, 3),
+                compression=None if depth is None else "gzip",
+            )
+        mean, n = baseline_trial_mean(path, keep)
+        assert n == keep.sum()
+        means.append(mean)
+    for mean in means[1:]:
+        np.testing.assert_array_equal(mean, means[0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        expect = np.nanmean(frames[keep].astype(np.float64), axis=0)
+    np.testing.assert_allclose(means[0], expect, rtol=1e-12)
+
+
+def test_baseline_trial_mean_reads_whole_storage_chunks(tmp_path, monkeypatch):
+    """Every read starts and ends on a storage-chunk boundary, also where
+    the chunks are not a multiple of the block that is summed: no
+    compressed chunk is read twice."""
+    frames = np.ones((300, 5, 7), np.float16)
+    keep = np.ones(300, bool)
+    real = h5py.Dataset.__getitem__
+    for depth in (256, 100, 16):
+        path = tmp_path / f"b{depth}.h5"
+        with h5py.File(path, "w") as f:
+            f.create_dataset(
+                "baseline",
+                data=np.transpose(frames, (0, 2, 1)),
+                chunks=(depth, 4, 3),
+                compression="gzip",
+            )
+        reads = []
+
+        def spy(ds, key):
+            """Record the frame ranges read from the dataset."""
+            if isinstance(key, slice):
+                reads.append((key.start, key.stop))
+            return real(ds, key)
+
+        monkeypatch.setattr(h5py.Dataset, "__getitem__", spy)
+        baseline_trial_mean(path, keep)
+        monkeypatch.setattr(h5py.Dataset, "__getitem__", real)
+        assert reads and reads[0][0] == 0 and reads[-1][1] == 300
+        for (a, b), (a2, _) in zip(reads, reads[1:] + [(300, None)]):
+            assert a % depth == 0 and b == a2
 
 
 def test_baseline_trial_mean_checks_frame_count(tmp_path):
@@ -196,3 +259,150 @@ def test_trim_dropped_flags_untrimmed_trials():
     keep = kept_frames(rne, 10.0, trim_s=1.0)  # 10 + 10 frames: nothing left
     assert keep.all() and trim_dropped(keep, 10)
     assert not trim_dropped(keep, 0)
+
+
+def test_network_f0_stack_is_the_same_with_a_pool(tmp_path):
+    """Trials averaged by a pool's workers (here threads; the readout uses
+    processes) give the stack made here, bit for bit, in order, with the
+    progress of every trial."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from giant_python.spine.parallel import LazyPool
+
+    s = syn.make_session(tmp_path)
+    affine = np.zeros((syn.N_TRIALS, 2, 3))
+    affine[:, :, :2] = np.eye(2)
+    affine[:, 0, 2] = [dr for dr, _ in syn.SHIFTS]
+    affine[:, 1, 2] = [dc for _, dc in syn.SHIFTS]
+    stems = [f"E1T{t + 1}DMD1" for t in range(syn.N_TRIALS)]
+    stems[1] = None
+    args = (s["baselines"], s["moco"], stems, TrialMap(affine))
+    ref = network_f0_stack(*args, (syn.H, syn.W), trim_s=0.1)
+    seen = []
+    with ThreadPoolExecutor(3) as pool:
+        got = network_f0_stack(
+            *args,
+            (syn.H, syn.W),
+            trim_s=0.1,
+            pool=pool,
+            progress=lambda t, n, stem: seen.append(t),
+        )
+    one = network_f0_stack(*args, (syn.H, syn.W), trim_s=0.1, pool=LazyPool(1))
+    for st in (got, one):
+        assert st.images.tobytes() == ref.images.tobytes()
+        np.testing.assert_array_equal(st.n_frames, ref.n_frames)
+        np.testing.assert_array_equal(st.untrimmed, ref.untrimmed)
+        assert st.inputs == ref.inputs and st.attrs == ref.attrs
+    assert seen == list(range(syn.N_TRIALS))
+
+
+def _stack_args(s, missing=1):
+    """network_f0_stack's first arguments for the synthetic session ``s``
+    (path 1, trial ``missing`` without a stem)."""
+    affine = np.zeros((syn.N_TRIALS, 2, 3))
+    affine[:, :, :2] = np.eye(2)
+    affine[:, 0, 2] = [dr for dr, _ in syn.SHIFTS]
+    affine[:, 1, 2] = [dc for _, dc in syn.SHIFTS]
+    stems = [f"E1T{t + 1}DMD1" for t in range(syn.N_TRIALS)]
+    if missing is not None:
+        stems[missing] = None
+    return s["baselines"], s["moco"], stems, TrialMap(affine)
+
+
+@pytest.mark.parametrize("one", ["none", "lazy"])
+def test_network_f0_stack_reports_each_trial_before_its_work(
+    tmp_path, monkeypatch, one
+):
+    """Without workers each trial is reported before its files are read
+    (as before the workers), the trials left out too, in order."""
+    from giant_python.spine import images
+    from giant_python.spine.parallel import LazyPool
+
+    s = syn.make_session(tmp_path)
+    events = []
+    read = images.read_rec_neg_err
+
+    def reading(path):
+        """Record the trial whose alignment file is read."""
+        events.append(("read", int(Path(path).name[3])))
+        return read(path)
+
+    monkeypatch.setattr(images, "read_rec_neg_err", reading)
+    network_f0_stack(
+        *_stack_args(s),
+        (syn.H, syn.W),
+        trim_s=0.1,
+        progress=lambda t, n, stem: events.append(("start", t + 1)),
+        pool=None if one == "none" else LazyPool(1),
+    )
+    want = []
+    for t in range(1, syn.N_TRIALS + 1):
+        want += [("start", t)] + ([("read", t)] if t != 2 else [])
+    assert events == want
+
+
+@pytest.mark.parametrize("one", ["none", "lazy"])
+def test_a_failing_first_trial_is_reported_and_stops_the_stack(
+    tmp_path, monkeypatch, one
+):
+    """A trial whose alignment file cannot be read has been reported, and
+    its error surfaces before the next trial is read."""
+    from giant_python.spine import images
+    from giant_python.spine.parallel import LazyPool
+
+    s = syn.make_session(tmp_path)
+    (Path(s["moco"]) / "E1T1DMD1_ALIGNMENTDATA.h5").write_bytes(b"not hdf5")
+    reads, seen = [], []
+    read = images.read_rec_neg_err
+
+    def reading(path):
+        """Record the alignment files read."""
+        reads.append(Path(path).name)
+        return read(path)
+
+    monkeypatch.setattr(images, "read_rec_neg_err", reading)
+    with pytest.raises(OSError):
+        network_f0_stack(
+            *_stack_args(s),
+            (syn.H, syn.W),
+            trim_s=0.1,
+            progress=lambda t, n, stem: seen.append(t),
+            pool=None if one == "none" else LazyPool(1),
+        )
+    assert seen == [0] and reads == ["E1T1DMD1_ALIGNMENTDATA.h5"]
+
+
+def test_to_consensus_checks_the_image_first():
+    """An unusable image is reported before an unusable map (as before the
+    grid positions were computed apart)."""
+    with pytest.raises(AttributeError, match="shape"):
+        to_consensus(None, None, 0, (4, 4))
+
+
+@pytest.mark.processes
+def test_workers_read_the_files_of_the_callers_folder(tmp_path, monkeypatch):
+    """Relative folders mean the caller's current folder to the workers
+    too, even when their pool was started from another folder."""
+    import os
+
+    from giant_python.spine.parallel import LazyPool
+
+    s = syn.make_session(tmp_path / "b")
+    (tmp_path / "a").mkdir()
+    ref = network_f0_stack(*_stack_args(s), (syn.H, syn.W), trim_s=0.1)
+    monkeypatch.chdir(tmp_path / "a")
+    pool = LazyPool(2)
+    try:
+        assert pool.submit(os.getcwd).result() == str(tmp_path / "a")
+        monkeypatch.chdir(tmp_path / "b")
+        rel = {k: os.path.relpath(s[k]) for k in ("baselines", "moco")}
+        got = network_f0_stack(
+            *_stack_args(dict(s, **rel)),
+            (syn.H, syn.W),
+            trim_s=0.1,
+            pool=pool,
+        )
+    finally:
+        pool.shutdown()
+    assert got.images.tobytes() == ref.images.tobytes()
+    assert got.inputs == ref.inputs and got.attrs == ref.attrs

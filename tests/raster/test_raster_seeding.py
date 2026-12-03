@@ -128,7 +128,7 @@ def test_seed_sources():
     )
     assert seed_sources(np.full((5, 5), np.nan), 3.0).shape == (0, 4)
     assert seed_sources(im, 8.0, np.ones(im.shape, bool)).shape == (0, 4)
-    with pytest.raises(NotImplementedError, match="WMF"):
+    with pytest.raises(ValueError, match="WMF needs aligned per-trial"):
         seed_sources(im, 8.0, method="wmf")
     with pytest.raises(ValueError, match="method"):
         seed_sources(im, 8.0, method="other")

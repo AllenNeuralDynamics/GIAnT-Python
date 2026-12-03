@@ -248,22 +248,41 @@ def read_alignment(path: Path, n_frames: int) -> dict:
     return out
 
 
-def read_varfac(path: Path, crop: tuple, mode: str) -> Optional[np.ndarray]:
-    """``slap2/varFacDS`` in the crop: per-pixel mean ``(rows, cols)`` or
-    every frame ``(frames, rows, cols)``; None without it."""
+def read_varfac(
+    path: Path,
+    crop: tuple,
+    mode: str,
+    discard: Optional[np.ndarray] = None,
+) -> Optional[np.ndarray]:
+    """``slap2/varFacDS`` in the crop: per-pixel mean ``(rows, cols)`` over
+    kept frames (when ``discard`` is given) or every frame ``(frames, rows,
+    cols)``; None without it."""
     r0, r1, c0, c1 = crop
     with h5py.File(path, "r") as f:
         if "slap2/varFacDS" not in f:
             return None
         ds = f["slap2/varFacDS"]  # (frames, cols, rows): MATLAB R x C x T
         if mode == "full":
-            return np.ascontiguousarray(
+            out = np.ascontiguousarray(
                 np.asarray(ds[:, c0:c1, r0:r1], np.float32).transpose(0, 2, 1)
             )
+            if discard is not None:
+                out[np.asarray(discard, bool)[: out.shape[0]]] = np.nan
+            return out
         tot = np.zeros((c1 - c0, r1 - r0))
         cnt = np.zeros((c1 - c0, r1 - r0))
+        disc = (
+            None
+            if discard is None
+            else np.asarray(discard, bool).ravel()[: ds.shape[0]]
+        )
         for a in range(0, ds.shape[0], 256):
-            blk = np.asarray(ds[a : a + 256, c0:c1, r0:r1], np.float64)
+            b = min(ds.shape[0], a + 256)
+            blk = np.asarray(ds[a:b, c0:c1, r0:r1], np.float64)
+            if disc is not None:
+                blk = blk[~disc[a:b]]
+            if blk.size == 0:
+                continue
             ok = np.isfinite(blk)
             tot += np.where(ok, blk, 0).sum(0)
             cnt += ok.sum(0)
@@ -651,7 +670,7 @@ def _arrays(job, stack, Y, H, x80, valid, crop, disc, pk) -> dict:
             np.uint8
         ),
     }
-    vf = read_varfac(job.alignment_file, crop, o.var_fac)
+    vf = read_varfac(job.alignment_file, crop, o.var_fac, disc)
     if vf is None:
         vf = np.ones((r1 - r0, c1 - c0), np.float32)
     out["varfac"] = vf

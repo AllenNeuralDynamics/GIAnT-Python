@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import re
 import time
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -76,6 +77,7 @@ from .solver_baseline import (
     fit_baseline,
     fit_network_gain,
     initial_baseline,
+    source_core_f0,
     source_f0,
     surround_operators,
 )
@@ -194,6 +196,12 @@ class SubproblemResult:
     f0_image : ndarray of shape (channels, pixels) or None
         Each pixel's final baseline averaged over the subproblem's
         ``f0_frames`` (None without them).
+    f0_core : ndarray of shape (channels, sources, frames) or None
+        Baseline of each source's core (the 3 x 3 pixels around its
+        footprint's peak pixel) in footprint units
+        (:func:`~giant_python.extraction.raster.solver_baseline.source_core_f0`):
+        dF over it is the core's dF/F, which does not depend on the
+        footprint's support. None in results written before it existed.
     """
 
     footprints: np.ndarray
@@ -204,23 +212,64 @@ class SubproblemResult:
     baseline: np.ndarray | None = None
     info: dict = field(default_factory=dict)
     f0_image: np.ndarray | None = None
+    f0_core: np.ndarray | None = None
 
 
-def estimate_photon_scale(y: np.ndarray, finv: np.ndarray) -> float:
+def estimate_photon_scale(
+    y: np.ndarray,
+    finv: np.ndarray,
+    q_spatial: np.ndarray | None = None,
+    *,
+    kernel_scale: float = 1.0,
+    deattenuate: bool = False,
+) -> float:
     """``extractTrial``'s photon scale for recordings without one.
 
     From the freshness-weighted variance and mean of each pixel of the
     activity channel (pixels x frames): the 10th percentile, over pixels
     of middling brightness, of the variance above that of dim pixels per
-    unit of mean.
+    unit of mean. When ``deattenuate`` is True (or ``q_spatial`` is given),
+    divides each observed pixel's squared fluctuations by
+    ``(finv / kernel_scale) * q_spatial`` so both subpixel bilinear
+    attenuation ``Q_r Q_c`` and exponential temporal-kernel calibration
+    ``kappa_dt = sum(w) / sum(w^2)`` are removed.
     """
     y = np.asarray(y, dtype=np.float64)
-    w = 1.0 / np.asarray(finv, dtype=np.float64)
-    w = np.where(np.isnan(y), 0.0, w)
-    y0 = np.where(np.isnan(y), 0.0, y)
+    finv_a = np.asarray(finv, dtype=np.float64)
+    fin_ok = np.isfinite(y) & np.isfinite(finv_a) & (finv_a > 0)
+    w = np.where(fin_ok, 1.0 / np.where(fin_ok, finv_a, 1.0), 0.0)
+    y0 = np.where(fin_ok, y, 0.0)
     wsum = w.sum(1)
-    mean = (w * y0).sum(1) / wsum
-    var = (w * (y0 - mean[:, None]) ** 2).sum(1) / wsum
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(wsum > 0, (w * y0).sum(1) / wsum, np.nan)
+    sq = np.where(fin_ok, (y0 - mean[:, None]) ** 2, 0.0)
+    if deattenuate or q_spatial is not None:
+        q = (
+            np.ones(y.shape[0], dtype=np.float64)
+            if q_spatial is None
+            else np.maximum(np.asarray(q_spatial, dtype=np.float64), 1e-6)
+        )
+        # Exclude filled frames (finv ~ 1000x median) and non-finite voxels
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            ref_f = np.nanpercentile(
+                np.where(fin_ok, finv_a, np.nan), 25, axis=1, keepdims=True
+            )
+        obs = fin_ok & (finv_a <= 50.0 * ref_f)
+        w_obs = np.where(obs, w, 0.0)
+        eff_mult = np.where(
+            obs, (finv_a / float(kernel_scale)) * q[:, None], 1.0
+        )
+        den_sum = w_obs.sum(1)
+        var = np.where(
+            den_sum > 0,
+            np.where(obs, w_obs * sq / eff_mult, 0.0).sum(1)
+            / np.maximum(den_sum, 1e-12),
+            np.nan,
+        )
+    else:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            var = (w * sq).sum(1) / wsum
     vb = matlab_prctile(var, 5)
     bright = (mean > matlab_prctile(mean, 40)) & (
         mean < matlab_prctile(mean, 90)
@@ -459,7 +508,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
             xi = bt.member(x, i, nsrc)
             hi = bt.member(h, i, npx, nsrc)
             _, noise, _ = activity_noise(
-                y1[i], finv[i], b_np[i], hi, xi, p.tau_frames
+                y1[i], finv[i], b_np[i], hi, xi, p.tau_frames, p.snr_mode
             )
             floor = compute_floor(xi, p.denoise_window, p.baseline_window)
             xt = np.fmax(0, xi - floor - noise[:, None])
@@ -505,7 +554,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     for i in range(bt.n):
         xi = bt.member(x, i, bt.n_src[i])
         _, _, snr[i] = activity_noise(
-            y1[i], finv[i], b_np[i], h_np[i], xi, p.tau_frames
+            y1[i], finv[i], b_np[i], h_np[i], xi, p.tau_frames, p.snr_mode
         )
         snr[i] = np.real(snr[i])
         ls1.append(_lstsq(h_np[i], y1[i] - b_np[i]))
@@ -546,6 +595,12 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 baseline=np.stack(base) if opt.keep_baseline else None,
                 info=info[i],
                 f0_image=_f0_image(base, subs[i].f0_frames),
+                f0_core=np.stack(
+                    [
+                        source_core_f0(h_np[i], bb, *subs[i].coords)
+                        for bb in base
+                    ]
+                ),
             )
         )
     return results
@@ -639,6 +694,10 @@ class TrialResult:
         kept frames: the mean over the subproblems that hold the pixel
         (NaN where none does); None when the subproblems have no F0
         images.
+    f0_core : ndarray of shape (channels, sources, frames) or None
+        Each source's core baseline in footprint units
+        (:attr:`SubproblemResult.f0_core`); None when a subproblem has
+        none (results written before it existed).
     """
 
     footprints: np.ndarray
@@ -647,6 +706,7 @@ class TrialResult:
     f0: np.ndarray
     snr: np.ndarray
     f0_image: np.ndarray | None = None
+    f0_core: np.ndarray | None = None
 
 
 def _check_placement(index, count: int, size: int, what: str) -> None:
@@ -666,6 +726,70 @@ def _check_placement(index, count: int, size: int, what: str) -> None:
         raise ValueError(f"a subproblem's {what} indices repeat")
 
 
+def check_result(
+    pixels, sources, shapes: dict, n_pixels: int, n_sources: int, want_ct
+) -> None:
+    """Reject a subproblem's result that :func:`assemble_results` cannot
+    put in place.
+
+    Parameters
+    ----------
+    pixels, sources : ndarray or None
+        The subproblem's placement.
+    shapes : dict
+        The shapes of the result's ``footprints``, ``events``, ``ls``,
+        ``f0`` and ``snr`` (the shapes only, so that a results file can be
+        checked without reading its traces), and optionally ``f0_core``
+        (missing or None: the result has none).
+    n_pixels, n_sources : int
+        The trial's pixels and sources.
+    want_ct : tuple
+        The trial's ``(channels, frames)``.
+
+    Raises
+    ------
+    ValueError
+        As :func:`assemble_results` does.
+    """
+    if pixels is None or sources is None:
+        raise ValueError(
+            "a subproblem needs its pixels and sources to be assembled"
+        )
+    _check_placement(pixels, shapes["footprints"][0], n_pixels, "pixels")
+    n_src = shapes["footprints"][1]
+    _check_placement(sources, n_src, n_sources, "sources")
+    want = (want_ct[0], n_src, want_ct[1])
+    for name in ("events", "ls", "f0", "f0_core"):
+        if shapes.get(name) is None and name == "f0_core":
+            continue
+        if shapes[name] != want:
+            raise ValueError(
+                f"a result's {name} are {shapes[name]}; the "
+                f"trial's channels and frames and its sources give {want}"
+            )
+    if shapes["snr"] != want[1:2]:
+        raise ValueError("a result needs one SNR per source")
+
+
+def check_f0_image(shape: tuple, n_ch: int, n_px: int) -> None:
+    """Reject a subproblem's F0 image of ``shape`` that is not its
+    channels by its pixels (as :func:`assemble_results` does)."""
+    if shape != (n_ch, n_px):
+        raise ValueError(
+            f"a result's f0_image is {shape}; its channels and "
+            f"pixels give {(n_ch, n_px)}"
+        )
+
+
+def check_discard(n_discard: int, n_frames: int) -> None:
+    """Reject a discard mask of ``n_discard`` frames for a trial of
+    ``n_frames`` (as :func:`process_result` does)."""
+    if n_discard != n_frames:
+        raise ValueError(
+            f"discard has {n_discard} frames; the trial has {n_frames}"
+        )
+
+
 def assemble_results(
     subs: list[Subproblem],
     results: list[SubproblemResult],
@@ -680,7 +804,8 @@ def assemble_results(
     least squares and F0 go back to movie units. The F0 images of
     subproblems that share a pixel are averaged (in network gain modes
     each has its own gain there); there is a trial F0 image only when
-    every subproblem has one.
+    every subproblem has one, and core baselines (``f0_core``) only when
+    every subproblem has them.
     """
     if len(subs) != len(results) or not results:
         raise ValueError(
@@ -693,38 +818,31 @@ def assemble_results(
     ev, ls, f0 = (np.full(shape, np.nan) for _ in range(3))
     snr = np.full(n_sources, np.nan)
     with_image = all(r.f0_image is not None for r in results)
+    with_core = all(r.f0_core is not None for r in results)
+    f0_core = np.full(shape, np.nan) if with_core else None
     img_sum = np.zeros((n_ch, n_pixels))
     img_n = np.zeros(n_pixels)
     for sb, r in zip(subs, results):
-        if sb.pixels is None or sb.sources is None:
-            raise ValueError(
-                "a subproblem needs its pixels and sources to be assembled"
-            )
-        _check_placement(sb.pixels, r.footprints.shape[0], n_pixels, "pixels")
-        _check_placement(
-            sb.sources, r.footprints.shape[1], n_sources, "sources"
+        shapes = {
+            name: getattr(r, name).shape
+            for name in ("footprints", "events", "ls", "f0")
+        }
+        shapes["snr"] = np.shape(r.snr)
+        if with_core:
+            shapes["f0_core"] = np.shape(r.f0_core)
+        check_result(
+            sb.pixels, sb.sources, shapes, n_pixels, n_sources, (n_ch, n_t)
         )
-        want = (n_ch, r.footprints.shape[1], n_t)
-        for name in ("events", "ls", "f0"):
-            if getattr(r, name).shape != want:
-                raise ValueError(
-                    f"a result's {name} are {getattr(r, name).shape}; the "
-                    f"trial's channels and frames and its sources give {want}"
-                )
-        if np.shape(r.snr) != want[1:2]:
-            raise ValueError("a result needs one SNR per source")
         h[np.ix_(sb.pixels, sb.sources)] = r.footprints
         ev[:, sb.sources] = r.events
         ls[:, sb.sources] = r.ls
         f0[:, sb.sources] = r.f0
+        if with_core:
+            f0_core[:, sb.sources] = r.f0_core
         snr[sb.sources] = r.snr
         if with_image:
             img = np.asarray(r.f0_image, dtype=np.float64)
-            if img.shape != (n_ch, r.footprints.shape[0]):
-                raise ValueError(
-                    f"a result's f0_image is {img.shape}; its channels and "
-                    f"pixels give {(n_ch, r.footprints.shape[0])}"
-                )
+            check_f0_image(img.shape, n_ch, r.footprints.shape[0])
             img_sum[:, sb.pixels] += img
             img_n[sb.pixels] += 1
     image = None
@@ -738,6 +856,7 @@ def assemble_results(
         f0=f0 * photon_scale,
         snr=snr,
         f0_image=image,
+        f0_core=None if f0_core is None else f0_core * photon_scale,
     )
 
 
@@ -755,6 +874,8 @@ class TrialActivity:
     snr : ndarray of shape (sources,)
     f0_image : ndarray of shape (channels, pixels) or None
         As :attr:`TrialResult.f0_image`.
+    f0_core : ndarray of shape (channels, sources, frames) or None
+        As :attr:`TrialResult.f0_core` (not blanked, as ``f0``).
     """
 
     footprints: np.ndarray
@@ -764,6 +885,7 @@ class TrialActivity:
     f0: np.ndarray
     snr: np.ndarray
     f0_image: np.ndarray | None = None
+    f0_core: np.ndarray | None = None
 
 
 def conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
@@ -787,11 +909,7 @@ def process_result(
     2's events keep their values here too, so that the outputs agree.
     """
     discard = np.asarray(discard, dtype=bool).ravel()
-    if discard.size != trial.events.shape[2]:
-        raise ValueError(
-            f"discard has {discard.size} frames; the trial has "
-            f"{trial.events.shape[2]}"
-        )
+    check_discard(discard.size, trial.events.shape[2])
     denoised = np.empty_like(trial.events)
     denoised[0] = conv_same(trial.events[0], params.k)
     for ch in range(1, trial.events.shape[0]):
@@ -808,4 +926,5 @@ def process_result(
         f0=trial.f0,
         snr=trial.snr,
         f0_image=trial.f0_image,
+        f0_core=trial.f0_core,
     )

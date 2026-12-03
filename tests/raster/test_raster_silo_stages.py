@@ -7,6 +7,7 @@ settings hashes, skipping, shards, assembly, summaries) is tested with the
 real plan stage, solver, kinetics test and writers.
 """
 
+import os
 from pathlib import Path
 
 import h5py
@@ -752,3 +753,412 @@ def test_pool_workers_are_spawned_with_their_thread_counts():
             "OPENBLAS_NUM_THREADS",
         ):
             assert pool.submit(os.getenv, name).result() == "2"
+
+
+def test_plan_pool_workers_let_idle_blas_threads_sleep():
+    """A pool made with blas_idle sets OpenBLAS's thread timeout in its
+    workers (not in this process, nor in other pools)."""
+    import os
+
+    from giant_python.pipeline.silo_session import BLAS_IDLE, make_pool
+
+    before = os.environ.get(BLAS_IDLE[0])
+    with make_pool(1, 2, blas_idle=True) as pool:
+        assert pool.submit(os.getenv, BLAS_IDLE[0]).result() == BLAS_IDLE[1]
+    assert os.environ.get(BLAS_IDLE[0]) == before
+    with make_pool(1, 2) as pool:
+        assert pool.submit(os.getenv, BLAS_IDLE[0]).result() == before
+
+
+def test_pool_workers_report_their_blas_threads(monkeypatch):
+    """Every worker of a pool from make_pool starts under its thread
+    variables, with its BLAS at that many threads, and with blas_idle
+    OpenBLAS's idle timeout; this process's environment is as before,
+    whether the timeout was set or not (starts 3 + 3 processes)."""
+    import os
+
+    from giant_python.parallel import THREAD_VARS
+    from giant_python.pipeline import silo_session
+
+    reports = []
+    real = silo_session.spawn_pool
+
+    def spawn(*args, **kw):
+        """spawn_pool, its workers' reports kept."""
+        pool, started = real(*args, **kw)
+        reports.append(started)
+        return pool, started
+
+    monkeypatch.setattr(silo_session, "spawn_pool", spawn)
+    name, value = silo_session.BLAS_IDLE
+    for before in ("28", None):
+        if before is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, before)
+        with silo_session.make_pool(3, 2, blas_idle=True):
+            pass
+        started = reports[-1]
+        assert len({w["pid"] for w in started}) == 3
+        for w in started:
+            assert w["env"][name] == value
+            assert all(w["env"][k] == "2" for k in THREAD_VARS)
+            if w["blas"] is not None:
+                assert set(w["blas"].values()) == {2}
+        assert os.environ.get(name) == before
+
+
+def _env_report(name):
+    """This worker's value of the variable ``name``."""
+    import os
+
+    return os.environ.get(name)
+
+
+def _failing_init():
+    """A worker initializer that fails."""
+    raise RuntimeError("no start")
+
+
+def test_pools_started_at_once_restore_the_environment():
+    """Two pools started from two threads at once each start with their
+    own value of a variable, and leave it unset here (starts 2 x 2
+    processes)."""
+    import os
+    import threading
+
+    from giant_python.parallel import spawn_pool
+
+    name = "GIANT_TEST_POOL_VAR"
+    assert name not in os.environ
+    out = {}
+
+    def start(value):
+        """Start a pool and ask its workers for the variable."""
+        pool, started = spawn_pool(2, {name: value})
+        with pool:
+            out[value] = [w["env"][name] for w in started] + [
+                pool.submit(_env_report, name).result() for _ in range(4)
+            ]
+
+    threads = [threading.Thread(target=start, args=(v,)) for v in "ab"]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert out == {"a": ["a"] * 6, "b": ["b"] * 6}
+    assert name not in os.environ
+
+
+def _all_ended(procs, seconds: float = 30.0) -> bool:
+    """Whether the processes end within ``seconds`` (a stopped pool's
+    workers end by themselves)."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not any(p.is_alive() for p in procs):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _slow_init():
+    """A worker initializer that takes far longer than the pool is given
+    (and than the test waits for the workers to end)."""
+    import time
+
+    time.sleep(600.0)
+
+
+@pytest.mark.parametrize(
+    "failure", ["initializer", "interrupt", "late", "manager"]
+)
+def test_failed_pool_start_leaves_no_process(monkeypatch, failure):
+    """A pool whose start fails (a worker's initializer raises), is
+    interrupted, takes longer than it is given (its workers still in their
+    initializer) or cannot start the thread that manages it leaves no
+    worker process behind, raises the first error and leaves the
+    environment as it was (starts 3 processes; 1 for the thread)."""
+    import concurrent.futures as cf
+    import os
+
+    from giant_python import parallel
+
+    name = "GIANT_TEST_POOL_VAR"
+    procs = []
+    real_wait = cf.wait
+
+    def wait(futures, *args, **kw):
+        """wait; the pool's workers kept (and the start interrupted)."""
+        if failure == "interrupt":
+            real_wait(futures, timeout=60)
+        procs.extend(mp.active_children())
+        if failure == "interrupt":
+            raise KeyboardInterrupt
+        return real_wait(futures, *args, **kw)
+
+    import multiprocessing as mp
+
+    def no_thread(self):
+        """The pool's managing thread cannot start (its first worker
+        process has been launched by then)."""
+        procs.extend(mp.active_children())
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(cf, "wait", wait)
+    if failure == "manager":
+        import concurrent.futures.process as cfp
+
+        monkeypatch.setattr(cfp._ExecutorManagerThread, "start", no_thread)
+    init = {"initializer": _failing_init, "late": _slow_init}.get(failure)
+    if failure == "late":
+        monkeypatch.setattr(parallel, "START_TIMEOUT", 0.2)
+    want = {
+        "initializer": Exception,
+        "interrupt": KeyboardInterrupt,
+        "late": RuntimeError,
+        "manager": RuntimeError,
+    }[failure]
+    with pytest.raises(want) as err:
+        parallel.spawn_pool(3, {name: "x"}, init)
+    if failure == "late":
+        assert "had not started" in str(err.value) or "did not all" in str(
+            err.value
+        )
+    if failure == "manager":
+        assert "can't start new thread" in str(err.value)
+    assert procs or failure == "initializer"
+    assert _all_ended(procs + mp.active_children())
+    assert name not in os.environ
+
+
+def _first_only_init(lock, how):
+    """A worker initializer that only the first worker passes (``wait``)
+    or stays in, deaf to SIGTERM (``deaf``); the others fail once the
+    first has had time to get there: they raise (``wait``) or end
+    abruptly (``deaf``)."""
+    import os
+    import signal
+    import time
+
+    if lock.acquire(block=False):
+        if how == "deaf":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            time.sleep(600.0)
+        return
+    time.sleep(1.5)
+    if how == "deaf":
+        os._exit(1)
+    raise RuntimeError("this worker's initializer fails")
+
+
+@pytest.mark.parametrize("how", ["wait", "deaf"])
+def test_failed_start_with_a_worker_still_there_ends(monkeypatch, how):
+    """One worker waits at the start barrier while another's initializer
+    fails, or stays in its initializer, ignoring SIGTERM, while another
+    ends abruptly: the start raises within its time (it waits neither for
+    the worker at the barrier, which the pool has ended, nor for the pool
+    to end the deaf one) and no process is left (starts 3 processes:
+    with a third worker the pool notices the one that ended)."""
+    import multiprocessing as mp
+    import os
+    import time
+    from concurrent.futures.process import BrokenProcessPool
+
+    from giant_python import parallel
+
+    name = "GIANT_TEST_POOL_VAR"
+    monkeypatch.setattr(parallel, "START_TIMEOUT", 6.0)
+    lock = mp.get_context("spawn").Lock()
+    t0 = time.monotonic()
+    # the pool's own error, well before the start's deadline (12 s)
+    with pytest.raises(BrokenProcessPool):
+        parallel.spawn_pool(3, {name: "x"}, _first_only_init, (lock, how))
+    assert time.monotonic() - t0 < 10
+    assert _all_ended(mp.active_children())
+    assert name not in os.environ
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_forked_child_gets_a_free_start_lock():
+    """A child forked while a pool is starting (the start lock held by
+    another thread) has a start lock of its own, not held."""
+    from giant_python import parallel
+
+    with parallel._START_LOCK:
+        pid = os.fork()
+        if pid == 0:  # the child: 0 if its lock is free
+            free = parallel._START_LOCK.acquire(timeout=5)
+            os._exit(0 if free else 1)
+        _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
+@pytest.mark.parametrize("bad", [0, -1, 2.5, True])
+def test_pool_size_must_be_a_positive_integer(bad):
+    """A pool of no, or not a whole number of, workers is refused before
+    anything starts."""
+    from giant_python import parallel
+    from giant_python.pipeline import silo_session
+
+    with pytest.raises(ValueError, match="workers"):
+        parallel.spawn_pool(bad, {})
+    with pytest.raises(ValueError, match="workers"):
+        silo_session.make_pool(bad, 1)
+
+
+def test_pool_starts_without_a_blas_report(monkeypatch):
+    """A worker whose BLAS thread counts cannot be read reports None and
+    the start goes on; a count threadpoolctl gives as None is "cannot be
+    told"."""
+    import sys
+    import threading
+    import types
+
+    from giant_python import parallel
+
+    def broken():
+        """A probe that fails."""
+        raise TypeError("no count")
+
+    monkeypatch.setattr(parallel, "_START_BARRIER", (threading.Barrier(1), 1))
+    monkeypatch.setattr(parallel, "blas_threads", broken)
+    assert parallel._pool_started(())["blas"] is None
+    monkeypatch.undo()
+    fake = types.ModuleType("threadpoolctl")
+    fake.threadpool_info = lambda: [
+        {"user_api": "blas", "filepath": "libx.so", "num_threads": None}
+    ]
+    monkeypatch.setitem(sys.modules, "threadpoolctl", fake)
+    assert parallel.blas_threads() is None
+
+
+def test_run_jobs_hands_its_pool_the_idle_setting(monkeypatch):
+    """run_jobs starts its pool with as many workers as there are jobs at
+    most, the threads and ``blas_idle`` it was given; one job or one
+    worker runs here, without a pool."""
+    import concurrent.futures as cf
+
+    from giant_python.pipeline import silo_session
+
+    calls = []
+
+    def make_pool(workers, threads, blas_idle=False):
+        """A pool of threads, what it was asked for recorded."""
+        calls.append((workers, threads, blas_idle))
+        return cf.ThreadPoolExecutor(workers)
+
+    monkeypatch.setattr(silo_session, "make_pool", make_pool)
+    run = silo_session.run_jobs
+    assert run(abs, [-1, -2, -3], 8, 5, blas_idle=True) == [1, 2, 3]
+    assert run(abs, [-1, -2], 2, 4) == [1, 2]
+    assert calls == [(3, 5, True), (2, 4, False)]
+    assert run(abs, [-1], 8, 5, blas_idle=True) == [1]
+    assert run(abs, [-1, -2], 1, 5, blas_idle=True) == [1, 2]
+    assert len(calls) == 2
+
+
+class _Here:
+    """An executor that runs each task here, at once."""
+
+    def submit(self, fn, *args):
+        """Run ``fn`` now."""
+        import concurrent.futures as cf
+
+        f = cf.Future()
+        try:
+            f.set_result(fn(*args))
+        except Exception as exc:
+            f.set_exception(exc)
+        return f
+
+    def shutdown(self, *args, **kw):
+        """Nothing to stop."""
+
+
+def _record_refits(monkeypatch):
+    """The workers each plan's patchwise alignment was given."""
+    from giant_python.extraction.raster import plan as plan_mod
+
+    refits = []
+    real = plan_mod.align_trials_patchwise
+
+    def align(*args, **kw):
+        """The alignment, its workers recorded."""
+        refits.append(kw.get("workers", 1))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(plan_mod, "align_trials_patchwise", align)
+    return refits
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_plan_stage_processes(tmp_path, fake, monkeypatch, workers):
+    """silo-plan: with one worker every path is planned and refit here;
+    with more, the plans' pool lets idle BLAS threads sleep and each
+    plan's patchwise alignment refits in up to 8 processes."""
+    import os
+
+    s = SiloSession.open(make_session(tmp_path))
+    silo.localize(s, PARAMS, EX)
+    calls = []
+    real = silo.run_jobs
+
+    def run_jobs(func, jobs, n, threads, blas_idle=False):
+        """run_jobs, recorded and run here."""
+        calls.append((n, blas_idle))
+        return real(func, jobs, 1, threads)
+
+    monkeypatch.setattr(silo, "run_jobs", run_jobs)
+    refits = _record_refits(monkeypatch)
+    ex = SiloExecution(workers=workers, solver_workers=1, solver_threads=1)
+    silo.plan(s, PARAMS, ex, seeds=_seeds(s, tmp_path))
+    threads = max(1, (os.cpu_count() or 1) // N_PATHS)
+    assert calls == [(min(workers, N_PATHS), True)]
+    assert refits == [1 if workers == 1 else min(8, threads)] * N_PATHS
+    # a single path is planned here: refit workers only when asked for
+    # (as the silo-plan command does)
+    del refits[:]
+    one = min(8, os.cpu_count() or 1)
+    ex.overwrite = True
+    silo.plan(s, PARAMS, ex, paths=[0], seeds=_seeds(s, tmp_path))
+    silo.plan(s, PARAMS, ex, [0], _seeds(s, tmp_path), workers_from_here=True)
+    assert refits == [1, 1 if workers == 1 else one]
+    planned = []
+    monkeypatch.setattr(silo, "plan", lambda *a, **kw: planned.append(kw))
+    assert main(["silo-plan", str(s.table_path)]) == 0
+    assert planned == [{"workers_from_here": True}]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_one_call_run_plan_processes(tmp_path, fake, monkeypatch, workers):
+    """giant silo: with one worker the paths are planned and refit here,
+    without pools; with more, the plans' pool lets idle BLAS threads sleep
+    (the localization pool does not) and each plan's patchwise alignment
+    refits in up to 8 processes."""
+    import os
+
+    pools = []
+
+    def make_pool(n, threads, blas_idle=False):
+        """A pool that runs here, recorded."""
+        pools.append((n, threads, blas_idle))
+        return _Here()
+
+    monkeypatch.setattr(silo, "make_pool", make_pool)
+    refits = _record_refits(monkeypatch)
+    s = SiloSession.open(make_session(tmp_path))
+    ex = SiloExecution(workers=workers, solver_workers=1, solver_threads=1)
+    timer = {}
+    done = silo._ready_paths(
+        s, PARAMS, ex, _seeds(s, tmp_path), None, timer, None, [], []
+    )
+    assert sorted(done) == list(range(N_PATHS))
+    threads = max(1, (os.cpu_count() or 1) // N_PATHS)
+    if workers == 1:
+        assert pools == [] and refits == [1] * N_PATHS
+    else:
+        assert [p[2] for p in pools] == [False, True]
+        assert pools[1][:2] == (N_PATHS, threads)
+        assert refits == [min(8, threads)] * N_PATHS

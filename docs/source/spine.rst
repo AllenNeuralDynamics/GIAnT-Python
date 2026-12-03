@@ -201,6 +201,36 @@ and the shared trend agree with ``spineTrends.m`` and
 Carlo error, except at splits within 3 trials of an end, where MATLAB's
 rounding decided whether a tie counted and its p could be far too small.
 
+Workers
+-------
+
+The network's per-trial F0 images (``readout`` and ``images``) and the
+trend tests' permutations (``readout``) are done in ``--workers`` worker
+processes (default: up to 8, one per CPU; at most 61 on Windows), one
+trial or one source per task, started with the BLAS/OpenMP thread
+variables at 1 (checked in every worker, with its OpenBLAS thread count
+where that can be read). The results do not depend on the number of
+workers. The workers are started only when
+there is work for them: a readout that reuses its cached images and runs
+no permutations (``--n-perm 0``) starts none. The F0 progress line of a
+trial is printed when the trial is handed to the workers, so with several
+workers it runs a few trials ahead of the images that are done. When a
+readout fails or is interrupted, the tasks not yet handed to the workers
+are cancelled and the readout does not wait for the workers; they end
+once the tasks they hold have ended (the one each is at, and up to one
+more than there are workers that were already queued for them), and the
+command exits when they have.
+
+The workers are spawned processes. From Python,
+:func:`~giant_python.spine.pipeline.make_spine_summary` starts them only
+when ``workers`` is given and more than 1 (the commands ask for the
+default number); a script that calls it so must do it under ``if __name__
+== "__main__":``, as each worker imports the script's module.
+``workers=1`` (``--workers 1``) runs everything in the calling process and
+starts nothing. So does any number of workers in a daemonic process, such
+as a ``multiprocessing.Pool`` worker, which cannot start processes, and,
+after a warning, where the workers cannot be started.
+
 The output
 ----------
 

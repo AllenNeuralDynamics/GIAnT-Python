@@ -22,9 +22,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import json
-import multiprocessing
 import os
-import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -32,6 +30,8 @@ from typing import Optional
 
 import h5py
 import numpy as np
+
+from ..parallel import BLAS_IDLE, THREAD_VARS, _mapped_paths, spawn_pool
 
 STAGE_VERSION = 3
 """Changes when a stage's outputs change for the same settings.
@@ -44,11 +44,7 @@ thread counts are the ones asked for (forked workers used all cores).
 NO_DATA = "none of the selected pixels has a sample"
 """The trial loader's error for a trial without data (the trial is skipped)."""
 
-_THREAD_VARS = (
-    "OMP_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-)
+_THREAD_VARS = THREAD_VARS
 
 
 def stage_hash(record: dict) -> str:
@@ -124,6 +120,73 @@ def attr(path: Path, name: str):
 # ---------------------------------------------------------------- pools
 
 
+_BLAS_SETTERS = tuple(
+    f"{prefix}openblas_set_num_threads{suffix}"
+    for prefix in ("", "scipy_")
+    for suffix in ("", "64_", "_64")
+)
+"""Names OpenBLAS builds give their thread-count setter (plain, and the
+prefixed and 64-bit-integer builds that numpy's and scipy's wheels ship)."""
+
+
+def _loaded_openblas() -> list:
+    """Paths of the OpenBLAS libraries loaded into this process (Linux:
+    from ``/proc/self/maps``; elsewhere none)."""
+    return [path for path in _mapped_paths() if "openblas" in path]
+
+
+def limit_blas_threads(threads: int) -> int:
+    """Limit the BLAS thread pools already loaded into this process.
+
+    ``OMP_NUM_THREADS`` and its relatives are read when a numerical
+    library loads, so setting them afterwards changes nothing: numpy's and
+    scipy's OpenBLAS keep one thread per core (up to 64 each). This sets
+    the count of the loaded libraries themselves: with ``threadpoolctl``
+    when it is installed (every BLAS and OpenMP runtime it knows), else
+    through the OpenBLAS libraries' own setter (Linux).
+
+    Returns
+    -------
+    int
+        The number of libraries limited (0: none found; the caller's
+        thread variables and torch's own count still apply).
+    """
+    try:
+        from threadpoolctl import threadpool_info, threadpool_limits
+    except ImportError:
+        pass
+    else:
+        threadpool_limits(limits=int(threads))
+        return len(threadpool_info())
+    import ctypes
+
+    done = 0
+    for path in _loaded_openblas():
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError:
+            continue
+        for name in _BLAS_SETTERS:
+            setter = getattr(lib, name, None)
+            if setter is not None:
+                setter(ctypes.c_int(int(threads)))
+                done += 1
+                break
+    return done
+
+
+def set_threads(threads: int) -> None:
+    """Give this process ``threads`` numerical threads: the thread
+    variables (for libraries not loaded yet and for child processes), the
+    BLAS libraries already loaded (:func:`limit_blas_threads`) and torch."""
+    for name in _THREAD_VARS:
+        os.environ[name] = str(threads)
+    limit_blas_threads(threads)
+    import torch
+
+    torch.set_num_threads(threads)
+
+
 def _worker_init(threads: int) -> None:
     """Set a pool worker's thread counts."""
     for name in _THREAD_VARS:
@@ -133,13 +196,9 @@ def _worker_init(threads: int) -> None:
     torch.set_num_threads(threads)
 
 
-def _warm(_):
-    """A first task, so that the pool starts all its workers at once."""
-    time.sleep(0.5)
-    return os.getpid()
-
-
-def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
+def make_pool(
+    workers: int, threads: int, blas_idle: bool = False
+) -> cf.ProcessPoolExecutor:
     """A process pool whose workers use ``threads`` threads each.
 
     The thread variables are set while the workers start, so that the
@@ -147,35 +206,37 @@ def make_pool(workers: int, threads: int) -> cf.ProcessPoolExecutor:
     on every platform: a forked worker (Linux's default) inherits the
     parent's numerical libraries already loaded with the parent's thread
     count (OpenBLAS: all cores), which the variables can no longer change.
+    With ``blas_idle`` OpenBLAS's idle threads sleep at once
+    (:data:`~giant_python.parallel.BLAS_IDLE`) rather than spin. All the
+    workers start before this returns, and a start that fails ends those
+    started (:func:`~giant_python.parallel.spawn_pool`).
     """
-    saved = {k: os.environ.get(k) for k in _THREAD_VARS}
-    for k in _THREAD_VARS:
-        os.environ[k] = str(threads)
-    try:
-        pool = cf.ProcessPoolExecutor(
-            max_workers=workers,
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=_worker_init,
-            initargs=(threads,),
-        )
-        list(pool.map(_warm, range(workers)))
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-    return pool
+    env = dict.fromkeys(_THREAD_VARS, str(threads))
+    if blas_idle:
+        env[BLAS_IDLE[0]] = BLAS_IDLE[1]
+    return spawn_pool(workers, env, _worker_init, (threads,))[0]
 
 
-def run_jobs(func, jobs: list, workers: int, threads: int) -> list:
-    """Run tasks in a process pool (or here, for one worker)."""
+def run_jobs(
+    func, jobs: list, workers: int, threads: int, blas_idle: bool = False
+) -> list:
+    """Run tasks in a process pool (or here, for one worker; ``blas_idle``:
+    see :func:`make_pool`)."""
     if not jobs:
         return []
     if workers <= 1 or len(jobs) == 1:
         return [func(j) for j in jobs]
-    with make_pool(min(workers, len(jobs)), threads) as pool:
+    with make_pool(min(workers, len(jobs)), threads, blas_idle) as pool:
         return list(pool.map(func, jobs))
+
+
+def pool_failure(affected: str) -> RuntimeError:
+    """Explain a broken pool without guessing which worker's task died."""
+    return RuntimeError(
+        f"a worker process ended without a result ({affected}): it was "
+        "probably killed for lack of memory; every worker holds one "
+        "trial, so run fewer of them"
+    )
 
 
 def _decode(value) -> str:

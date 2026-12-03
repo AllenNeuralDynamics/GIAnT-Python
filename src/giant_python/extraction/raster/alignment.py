@@ -45,12 +45,23 @@ MATLAB's arithmetic, with numpy's least-squares and linear solvers.
 
 from __future__ import annotations
 
+import warnings
+from contextlib import closing
 from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.ndimage as ndimage
 import scipy.sparse as sparse
 from scipy.spatial import cKDTree
+
+from ...parallel import (
+    BLAS_IDLE,
+    THREAD_VARS,
+    blas_threads,
+    check_workers,
+    spawn_pool,
+    stop_pool,
+)
 
 _EPS = float(np.finfo(np.float64).eps)
 
@@ -189,6 +200,46 @@ def interp2_cubic(im: np.ndarray, rows, cols) -> np.ndarray:
     """MATLAB ``interp2(im, cols, rows, 'cubic')`` at zero-based points (see
     :class:`CubicInterpolant`)."""
     return CubicInterpolant(im)(rows, cols)
+
+
+def _bilinear_bounds(
+    im: np.ndarray, rows: np.ndarray, cols: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Per-point ``(min, max)`` of the 2 x 2 bilinear corner stencil."""
+    h, w = im.shape
+    fin = np.isfinite(rows) & np.isfinite(cols)
+    r = np.clip(np.where(fin, rows, 0.0), 0.0, max(h - 1, 0))
+    c = np.clip(np.where(fin, cols, 0.0), 0.0, max(w - 1, 0))
+    r0 = np.floor(r).astype(np.intp)
+    c0 = np.floor(c).astype(np.intp)
+    r1 = np.minimum(r0 + 1, h - 1)
+    c1 = np.minimum(c0 + 1, w - 1)
+    corners = np.stack(
+        [im[r0, c0], im[r1, c0], im[r0, c1], im[r1, c1]], axis=0
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        lo, hi = np.nanmin(corners, axis=0), np.nanmax(corners, axis=0)
+    return np.where(fin, lo, np.nan), np.where(fin, hi, np.nan)
+
+
+def interp2_cubic_clamped(im: np.ndarray, rows, cols) -> np.ndarray:
+    """Keys' bicubic interpolation with non-negativity preservation (clamped
+    below at ``min(0, min_2x2)`` so non-negative images never ring negative
+    while subpixel peaks above the 2 x 2 corners are reconstructed), falling
+    back to :func:`interp2_linear` where cubic is NaN."""
+    im = np.asarray(im, dtype=np.float64)
+    r, c = np.broadcast_arrays(
+        np.asarray(rows, dtype=np.float64), np.asarray(cols, dtype=np.float64)
+    )
+    lin = interp2_linear(im, r, c)
+    if im.shape[0] < 3 or im.shape[1] < 3:
+        return lin
+    cub = interp2_cubic(im, r, c)
+    lo, _ = _bilinear_bounds(im, r, c)
+    ok = np.isfinite(cub) & np.isfinite(lo)
+    clamped = np.where(ok, np.maximum(cub, np.minimum(0.0, lo)), np.nan)
+    return np.where(np.isnan(clamped), lin, clamped)
 
 
 def matlab_gradient(im: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -704,9 +755,10 @@ def warp_trial_image(
     ndarray
         The resampled image, in the shape of ``im``.
     """
-    if method not in ("linear", "cubic"):
+    if method not in ("linear", "cubic", "cubic_clamped"):
         raise ValueError(
-            f"interpolation {method!r} is not 'linear' or 'cubic'"
+            f"interpolation {method!r} is not 'linear', 'cubic', or "
+            "'cubic_clamped'"
         )
     im = np.asarray(im, dtype=np.float64)
     r_t, c_t = (
@@ -715,6 +767,8 @@ def warp_trial_image(
 
     def one(plane):
         """One channel."""
+        if method == "cubic_clamped":
+            return interp2_cubic_clamped(plane, r_t, c_t)
         lin = interp2_linear(plane, r_t, c_t)
         if method == "linear":
             return lin
@@ -1464,6 +1518,7 @@ def align_trials_patchwise(
     patch_px: float = 1500,
     n_rounds: int = 3,
     patches: tuple[np.ndarray, np.ndarray] | None = None,
+    workers: int = 1,
 ) -> tuple[PatchwiseFit, AlignmentInfo]:
     """Align the trials with patchwise displacement fields, groupwise.
 
@@ -1497,6 +1552,12 @@ def align_trials_patchwise(
     patches : (ndarray, ndarray), optional
         ``(patch, nodes)`` to use instead of :func:`make_patches` (MATLAB's
         ``warp.patch`` and zero-based ``warp.nodes``, for parity tests).
+    workers : int
+        Worker processes that refit the trials of a round (each trial's
+        refit is independent of the others'; :class:`_TrialRefiner`), at
+        most one per 4 trials; 1: here, without child processes. The fit
+        does not depend on it: the workers start only when they compute
+        as here (else the trials are refit here).
 
     Returns
     -------
@@ -1505,6 +1566,7 @@ def align_trials_patchwise(
         no centres, and ``affine`` the starting maps.
     info : AlignmentInfo
     """
+    workers = check_workers(workers)
     m = np.asarray(mean_sum, dtype=np.float64)
     n_trials, h, w = m.shape
     tforms = np.array(tforms, dtype=np.float64).reshape(n_trials, 2, 3)
@@ -1533,25 +1595,17 @@ def align_trials_patchwise(
         disp[t] = a[:, :2] @ lay.nodes.T + a[:, 2:3] - lay.nodes.T
     disp0 = disp.copy()
     mean0 = disp[trials].mean(axis=0)
-    for _ in range(n_rounds):
-        template = lay.template(s, disp, trials)
-        for t in trials:
-            disp[t] = lay.refine(s[t], template, disp[t])
-        disp[trials] = disp[trials] - disp[trials].mean(axis=0) + mean0
-
-    # reliability: refit each half against the final template
-    bend = np.full((n_trials, 2, lay.k), np.nan)
-    for t in trials:
-        bend[t] = (lay.e_mat @ disp[t].T).T
-    bend_var = (bend[trials] ** 2).mean(axis=(0, 1))
-    if halves is None:
-        noise_var = np.full(lay.k, np.nan)
-        weight = np.ones(lay.k)
-    else:
-        noise_var = _halves_noise(lay, s, halves, disp, trials, mean0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            weight = np.maximum(0.0, 1 - noise_var / bend_var)
-        weight[~(bend_var > 0)] = 0.0
+    # a worker for every 4 trials at most: starting one costs about as
+    # much as refitting a few trials of a short session
+    workers = max(1, min(workers, trials.size // 4))
+    with _TrialRefiner(lay, workers) as refiner:
+        for _ in range(n_rounds):
+            template = lay.template(s, disp, trials)
+            disp[trials] = refiner.refine(s, template, disp, trials)
+            disp[trials] = disp[trials] - disp[trials].mean(axis=0) + mean0
+        bend, bend_var, noise_var, weight = _bends(
+            lay, s, halves, disp, trials, mean0, refiner
+        )
     for t in trials:
         disp[t] = disp[t] - (1 - weight) * bend[t]
 
@@ -1564,6 +1618,208 @@ def align_trials_patchwise(
     info.weight = weight
     _fit_quality(info, lay, s, disp, disp0, trials)
     return fit, info
+
+
+def _bends(lay, s, halves, disp, trials, mean0, refiner):
+    """Each trial's departures from the plane, per centre their variance
+    across the trials and their noise variance (from the halves; NaN
+    without), and the weight that keeps them (``align_trials_patchwise``'s
+    reliability step)."""
+    n_trials = disp.shape[0]
+
+    # reliability: refit each half against the final template
+    bend = np.full((n_trials, 2, lay.k), np.nan)
+    for t in trials:
+        bend[t] = (lay.e_mat @ disp[t].T).T
+    bend_var = (bend[trials] ** 2).mean(axis=(0, 1))
+    if halves is None:
+        noise_var = np.full(lay.k, np.nan)
+        weight = np.ones(lay.k)
+    else:
+        noise_var = _halves_noise(lay, s, halves, disp, trials, mean0, refiner)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            weight = np.maximum(0.0, 1 - noise_var / bend_var)
+        weight[~(bend_var > 0)] = 0.0
+    return bend, bend_var, noise_var, weight
+
+
+_REFINE_LAYOUT = None  # a refitting worker's field layout (_TrialRefiner)
+
+
+def _refiner_init(lay) -> None:
+    """Give a refitting worker the field layout."""
+    global _REFINE_LAYOUT
+    _REFINE_LAYOUT = lay
+
+
+def _refine_task(args) -> tuple:
+    """One trial's refit in a worker, ``(image, template, d, errors)``,
+    under the caller's numpy error handling ``errors`` (``np.geterr()``):
+    the refit displacements, the warnings it gave, and the exception it
+    ended with (None: none), which the caller raises after the warnings."""
+    s_t, template, d, errors = args
+    out = error = None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            with np.errstate(**errors):
+                out = _REFINE_LAYOUT.refine(s_t, template, d)
+        except Exception as exc:  # noqa: BLE001  (raised by the caller)
+            error = exc
+    return out, [(w.message, w.filename, w.lineno) for w in caught], error
+
+
+def _reissue(caught) -> None:
+    """Issue warnings given in a worker in this process, at the place they
+    were given, through this process's filters (shown once per place under
+    the default action, as when they are given here)."""
+    import sys
+
+    for message, filename, lineno in caught:
+        module = next(
+            (
+                m
+                for m in list(sys.modules.values())
+                if getattr(m, "__file__", None) == filename
+            ),
+            None,
+        )
+        warnings.warn_explicit(
+            message,
+            type(message),
+            filename,
+            lineno,
+            module=None if module is None else module.__name__,
+            registry=(
+                None
+                if module is None
+                else vars(module).setdefault("__warningregistry__", {})
+            ),
+        )
+
+
+class _TrialRefiner:
+    """Refits the trials of a round, here or in worker processes.
+
+    Each trial's refit (:meth:`_FieldLayout.refine`) depends only on its
+    image, the round's template, its own centre displacements and the
+    layout, so the trials can be refit at once. The workers start at the
+    first refit (none when nothing is refit) and are spawned, not forked
+    (a forked worker inherits this process's numerical libraries and their
+    threads), all with the number of threads this process's BLAS uses now:
+    a refit's last bits can depend on it (the split of a product between
+    threads). That number is read from the loaded libraries
+    (:func:`~giant_python.parallel.blas_threads`), and each worker's is
+    checked once it has started; when this process's cannot be read, its
+    libraries use different numbers, a worker's differs, this process is
+    daemonic, or the workers cannot be started (then with a warning), the
+    workers are stopped and the trials are refit here. Each refit runs
+    under this process's numpy error handling (``np.geterr()``; here, and
+    without starting workers, when that calls a function, writes to a log
+    object or prints), and the warnings it gives are issued here, before
+    the exception it ends with, if any. The workers' idle BLAS threads
+    sleep at once (:data:`~giant_python.parallel.BLAS_IDLE`), which
+    changes no result.
+
+    Each worker holds the layout (its field matrix: fit pixels x centres,
+    8 bytes each, and the pixels' coordinates) and, while it refits a
+    trial, that trial's image, the template and a gradient matrix of twice
+    the field matrix's size. Used as a context manager: the workers stop
+    at its end, at once if it ends with an exception.
+    """
+
+    def __init__(self, lay, workers: int = 1) -> None:
+        """The layout and the number of workers (1: no workers)."""
+        self.lay = lay
+        self.workers = workers
+        self.pool = None
+        self.started = None  # the workers' start reports (spawn_pool)
+        self.in_workers = 0  # trials refit in the workers
+        self._tried = workers <= 1
+
+    def __enter__(self):
+        """The refiner (its workers start at the first refit)."""
+        return self
+
+    def __exit__(self, exc_type, *_) -> None:
+        """Stop the workers (without waiting for them after an
+        exception: the refits they are at end by themselves)."""
+        if self.pool is not None:
+            if exc_type is None:
+                self.pool.shutdown()
+            else:
+                stop_pool(self.pool)
+            self.pool = None
+
+    def _start(self) -> None:
+        """Start the workers if they can compute as this process; if
+        they cannot be started (a caller whose main module the workers
+        cannot import, such as a script read from standard input, or no
+        more processes), warn, and the trials are refit here. A daemonic
+        process (a ``multiprocessing.Pool`` worker) may not have
+        children: none are started there. In a spawned process that is
+        still importing its main module (the worker of a script that
+        starts processes outside ``if __name__ == "__main__":``) the
+        standard library's error is raised as it is, so that such a
+        worker ends instead of running the caller's script again."""
+        import multiprocessing
+
+        self._tried = True
+        if multiprocessing.current_process().daemon:
+            return
+        try:
+            here = blas_threads()
+        except Exception:  # noqa: BLE001  (cannot be told)
+            here = None
+        counts = set(here.values()) if here else set()
+        if len(counts) != 1:
+            return
+        n = counts.pop()
+        env = dict.fromkeys(THREAD_VARS, str(n))
+        env[BLAS_IDLE[0]] = BLAS_IDLE[1]
+        try:
+            pool, started = spawn_pool(
+                self.workers, env, _refiner_init, (self.lay,)
+            )
+        except (OSError, RuntimeError) as exc:
+            if getattr(multiprocessing.current_process(), "_inheriting", 0):
+                raise
+            warnings.warn(
+                "the patchwise alignment's worker processes could not be "
+                f"started ({type(exc).__name__}: {exc}); the trials are "
+                "refit in this process",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            return
+        if all(w["blas"] and set(w["blas"].values()) == {n} for w in started):
+            self.pool, self.started = pool, started
+        else:
+            pool.shutdown()
+
+    def refine(self, s, template, disp, trials) -> np.ndarray:
+        """The refit displacements ``(len(trials), 2, K)`` of ``trials``,
+        from their images ``s[t]`` and displacements ``disp[t]``."""
+        errors = np.geterr()
+        # what numpy calls or prints on an error is called and printed
+        # here, in the order of the trials
+        here = bool({"call", "log", "print"} & set(errors.values()))
+        if not (here or self._tried):
+            self._start()
+        if here or self.pool is None:
+            out = [self.lay.refine(s[t], template, disp[t]) for t in trials]
+        else:
+            out = []
+            tasks = ((s[t], template, disp[t], errors) for t in trials)
+            # closed at an error: the refits still waiting are cancelled
+            with closing(self.pool.map(_refine_task, tasks)) as done:
+                for d, caught, error in done:
+                    _reissue(caught)
+                    if error is not None:
+                        raise error
+                    out.append(d)
+            self.in_workers += len(trials)
+        return np.array(out).reshape((len(trials),) + disp.shape[1:])
 
 
 def _field_planes(lay, disp: np.ndarray) -> np.ndarray:
@@ -1661,7 +1917,9 @@ class _FieldLayout:
         )
 
 
-def _halves_noise(lay, s, halves, disp, trials, mean0) -> np.ndarray:
+def _halves_noise(
+    lay, s, halves, disp, trials, mean0, refiner=None
+) -> np.ndarray:
     """Each centre's noise variance of its departure from the plane: the
     trials refit on each half against the final template; a quarter of the
     variance of the halves' difference (halves of equal size each have
@@ -1670,10 +1928,10 @@ def _halves_noise(lay, s, halves, disp, trials, mean0) -> np.ndarray:
     template = lay.template(s, disp, trials)
     n_trials = disp.shape[0]
     disp_h = np.full((2, n_trials, 2, lay.k), np.nan)
+    refiner = refiner or _TrialRefiner(lay, 1)
     for half in range(2):
         sh = _sqrt_nan(hv[:, half])
-        for t in trials:
-            disp_h[half, t] = lay.refine(sh[t], template, disp[t])
+        disp_h[half, trials] = refiner.refine(sh, template, disp, trials)
         disp_h[half, trials] += mean0 - disp_h[half, trials].mean(axis=0)
     d_bend = np.full((n_trials, 2, lay.k), np.nan)
     for t in trials:

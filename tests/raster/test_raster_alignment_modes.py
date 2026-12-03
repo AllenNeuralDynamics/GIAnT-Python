@@ -1,10 +1,15 @@
 """Tests of the affine and patchwise across-trial alignments (ports of
 GIAnT-MATLAB's ``TestTrialAlignment.m``) and of their helpers."""
 
+import multiprocessing
+import os
+import warnings
+from dataclasses import fields
+
 import numpy as np
 import pytest
 
-
+from giant_python.extraction.raster import alignment as alignment_mod
 from giant_python.extraction.raster.alignment import (
     CubicInterpolant,
     TrialWarp,
@@ -291,3 +296,417 @@ def test_too_few_trials_or_pixels_keep_the_start():
     assert fit.nodes.shape[0] == 0
     np.testing.assert_array_equal(fit.affine, a0)
     assert CubicInterpolant(m[0]).shape == (30, 40)
+
+
+@pytest.fixture
+def refiners(monkeypatch):
+    """The trial refiners the alignments make, recorded."""
+    made = []
+
+    class Recorded(alignment_mod._TrialRefiner):
+        """A refiner that is recorded."""
+
+        def __init__(self, *args, **kw):
+            """Record it."""
+            super().__init__(*args, **kw)
+            made.append(self)
+
+    monkeypatch.setattr(alignment_mod, "_TrialRefiner", Recorded)
+    return made
+
+
+def _blas_count():
+    """This process's BLAS thread count (skip where it cannot be read)."""
+    from giant_python.parallel import blas_threads
+
+    counts = blas_threads()
+    if counts is None or len(set(counts.values())) != 1:
+        pytest.skip("this process's BLAS thread count cannot be read")
+    return next(iter(counts.values()))
+
+
+def test_patchwise_refits_in_workers_are_the_same(
+    synthetic_neuron, refiners, monkeypatch
+):
+    """The trials refit by worker processes (each round's and the halves')
+    give every field of the fit and of its diagnostics made here, bit for
+    bit. The workers have this process's BLAS thread count, not the one
+    its environment names, and OpenBLAS's idle timeout, which this
+    process's environment keeps (starts 2 processes)."""
+    from giant_python.parallel import BLAS_IDLE
+
+    truth, scan, rng = synthetic_neuron
+    m, mh, _, a0 = trials(
+        truth, scan, True, np.random.default_rng(3), n_trials=8
+    )
+    here, info = align_trials_patchwise(m, a0, mh, 1500, n_rounds=1)
+    assert refiners[-1].started is None and refiners[-1].in_workers == 0
+    n = _blas_count()
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", str(1 if n != 1 else 2))
+    monkeypatch.setenv(BLAS_IDLE[0], "28")
+    there, info2 = align_trials_patchwise(
+        m, a0, mh, 1500, n_rounds=1, workers=2
+    )
+    r = refiners[-1]
+    fitted = np.isfinite(info.corr).sum()
+    assert fitted == 8
+    assert r.in_workers == 3 * fitted  # one round and two halves
+    pids = {w["pid"] for w in r.started}
+    assert len(pids) == 2 and os.getpid() not in pids
+    for w in r.started:
+        assert set(w["blas"].values()) == {n}
+        assert w["env"][BLAS_IDLE[0]] == BLAS_IDLE[1]
+    assert os.environ[BLAS_IDLE[0]] == "28"
+    assert r.pool is None  # stopped
+    for a, b in ((here, there), (info, info2)):
+        for f in fields(a):
+            x, y = getattr(a, f.name), getattr(b, f.name)
+            assert np.asarray(x).tobytes() == np.asarray(y).tobytes(), f.name
+
+
+def test_no_refit_workers_without_refits(synthetic_neuron, monkeypatch):
+    """Without rounds and halves nothing is refit, and no worker starts."""
+
+    def no_pool(*args, **kw):
+        """A pool must not start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(alignment_mod, "spawn_pool", no_pool)
+    truth, scan, rng = synthetic_neuron
+    m, _, _, a0 = trials(
+        truth, scan, True, np.random.default_rng(3), n_trials=8
+    )
+    fit, _ = align_trials_patchwise(m, a0, None, 1500, n_rounds=0, workers=2)
+    assert fit.nodes.shape[0] > 0
+
+
+@pytest.mark.parametrize("bad", [0, -1, 2.5, True, "2", None])
+def test_workers_must_be_a_positive_integer(bad):
+    """The patchwise alignment, the refinement and the plan refuse a
+    number of workers that is not a positive integer."""
+    from giant_python.extraction.raster.plan import (
+        plan_path,
+        refine_alignment,
+    )
+
+    m = np.zeros((2, 4, 4))
+    with pytest.raises(ValueError, match="workers"):
+        align_trials_patchwise(m, np.zeros((2, 2, 3)), workers=bad)
+    warp = TrialWarp.from_shifts(np.zeros((2, 2)))
+    with pytest.raises(ValueError, match="workers"):
+        refine_alignment(warp, m, np.arange(2), PlanParams(), workers=bad)
+    with pytest.raises(ValueError, match="workers"):
+        plan_path([None], workers=bad)
+    align_trials_patchwise(m, np.zeros((2, 2, 3)), workers=np.int64(3))
+
+
+def test_bend_variance_is_reduced_once(synthetic_neuron):
+    """The bends' variance across trials gives the reliability weight and
+    ``bend_sd``: one reduction, one overflow warning for huge maps."""
+    truth, scan, rng = synthetic_neuron
+    m, _, _, a0 = trials(
+        truth, scan, True, np.random.default_rng(3), n_trials=8
+    )
+    fit, _ = align_trials_patchwise(m, a0, None, 1500, n_rounds=0)
+    a1 = a0.copy()
+    a1[:, :, 2] += 1e200
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        align_trials_patchwise(
+            m, a1, None, 1500, n_rounds=0, patches=(fit.patch, fit.nodes)
+        )
+    overflow = [w for w in caught if "overflow" in str(w.message)]
+    assert len(overflow) == 1
+
+
+def test_trial_refiner_without_workers_refits_here():
+    """With one worker the refiner refits in this process, in the order of
+    the trials, as the layout's own refit."""
+    from giant_python.extraction.raster.alignment import _TrialRefiner
+
+    class Layout:
+        """A layout whose refit adds the trial's image mean."""
+
+        def refine(self, s_t, template, d):
+            """A refit."""
+            return d + s_t.mean() + template.sum()
+
+    s = np.arange(12.0).reshape(3, 2, 2)
+    disp = np.zeros((3, 2, 4))
+    with _TrialRefiner(Layout(), 1) as r:
+        assert r.pool is None
+        out = r.refine(s, np.ones(1), disp, np.array([2, 0]))
+    np.testing.assert_array_equal(out[:, 0, 0], [9.5 + 1, 1.5 + 1])
+
+
+class _SqrtLayout:
+    """A layout whose refit takes square roots of the trial's image (an
+    invalid value and a warning for a negative pixel) and a product."""
+
+    def refine(self, s_t, template, d):
+        """A refit."""
+        return d + np.sqrt(s_t).sum() + (s_t @ s_t.T).sum() * template.sum()
+
+
+def _refit(workers, s, errors="warn", layout=None):
+    """Refits of the trials ``s`` with :class:`_SqrtLayout` (or
+    ``layout``) and the refiner."""
+    disp = np.zeros((s.shape[0], 2, 3))
+    lay = _SqrtLayout() if layout is None else layout
+    with np.errstate(invalid=errors):
+        with alignment_mod._TrialRefiner(lay, workers) as r:
+            out = r.refine(s, np.ones(2), disp, np.arange(s.shape[0]))
+    return out, r
+
+
+class _WarnThenRaiseLayout:
+    """A layout whose refit warns and then fails."""
+
+    def refine(self, s_t, template, d):
+        """A refit that fails."""
+        warnings.warn("first", RuntimeWarning)
+        raise FloatingPointError("later")
+
+
+def test_refit_workers_give_their_warnings_before_their_exception():
+    """A refit that warns and then raises gives the warning and then the
+    exception, in a worker as here: with warnings as errors the warning is
+    what is raised (starts 2 processes, twice)."""
+    _blas_count()
+    s = np.ones((3, 2, 4))
+    lay = _WarnThenRaiseLayout()
+    for workers in (1, 2):
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter("always")
+            with pytest.raises(FloatingPointError, match="later"):
+                _refit(workers, s, layout=lay)
+        assert [str(w.message) for w in got] == ["first"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with pytest.raises(RuntimeWarning, match="first"):
+                _refit(workers, s, layout=lay)
+    assert _no_children()
+
+
+@pytest.mark.parametrize("where", ["probe", "start", "daemon"])
+def test_refits_stay_here_when_workers_cannot_start(monkeypatch, where):
+    """When this process's BLAS threads cannot be read (the probe fails),
+    the workers cannot be started (a broken pool, as from a script read
+    from standard input) or this process is daemonic (it may not have
+    children: no start is tried), the trials are refit here; a failed
+    start warns."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    starts = []
+
+    def probe():
+        """A probe that fails, or a readable thread count."""
+        if where == "probe":
+            raise OSError("no")
+        return {"lib": 2}
+
+    def start(*args, **kw):
+        """A start that fails."""
+        starts.append(args)
+        raise BrokenProcessPool("no")
+
+    if where == "daemon":
+        monkeypatch.setattr(multiprocessing.current_process(), "daemon", True)
+    monkeypatch.setattr(alignment_mod, "blas_threads", probe)
+    monkeypatch.setattr(alignment_mod, "spawn_pool", start)
+    s = np.arange(24.0).reshape(3, 2, 4) + 1
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        out, r = _refit(2, s)
+    told = [w for w in got if "could not be started" in str(w.message)]
+    assert len(starts) == len(told) == (where == "start")
+    assert r.pool is None and r.in_workers == 0
+    assert out.tobytes() == _refit(1, s)[0].tobytes()
+
+
+def test_unguarded_script_runs_once(tmp_path):
+    """A script that refits with workers at its top level, outside
+    ``if __name__ == "__main__":``, runs once: its workers, which import
+    the script again, end at their own attempt to start workers instead
+    of refitting here and running the rest of the script (starts a Python
+    process, which starts 2 more). The script's process is told that its
+    workers could not be started and refits in itself."""
+    import subprocess
+    import sys
+
+    import giant_python
+
+    script = tmp_path / "script.py"
+    done = tmp_path / "done.txt"
+    script.write_text(
+        "import warnings\n"
+        "import numpy as np\n"
+        "from giant_python.extraction.raster import alignment\n"
+        "class Layout:\n"
+        "    def refine(self, s_t, template, d):\n"
+        "        return d + s_t.sum()\n"
+        "alignment.blas_threads = lambda: {'lib': 2}\n"
+        "with warnings.catch_warnings(record=True) as got:\n"
+        "    warnings.simplefilter('always')\n"
+        "    with alignment._TrialRefiner(Layout(), 2) as r:\n"
+        "        out = r.refine(np.ones((8, 2, 4)), np.ones(2),\n"
+        "                       np.zeros((8, 2, 3)), np.arange(8))\n"
+        "told = sum('could not be started' in str(w.message) for w in got)\n"
+        f"with open({str(done)!r}, 'a') as f:\n"
+        "    f.write(f'{out.shape} {told}\\n')\n"
+    )
+    src = os.path.dirname(os.path.dirname(giant_python.__file__))
+    env = dict(os.environ, PYTHONPATH=src, OPENBLAS_NUM_THREADS="2")
+    run = subprocess.run(
+        [sys.executable, str(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    # once, in the script's own process, after its failed start
+    assert done.read_text().splitlines() == ["(8, 2, 3) 1"]
+
+
+def test_a_failed_refit_cancels_those_still_waiting():
+    """When a refit fails in a worker, the refiner closes the iterator of
+    the round's refits (which cancels those still waiting) before the
+    error is raised."""
+
+    class Pool:
+        """A pool whose first refit fails; whether its iterator was
+        closed, and how many results were taken."""
+
+        closed, taken = False, 0
+
+        def map(self, func, tasks):
+            """The first result with an error, then results for ever."""
+            try:
+                yield None, [], FloatingPointError("first")
+                while True:
+                    Pool.taken += 1
+                    yield None, [], None
+            finally:
+                Pool.closed = True
+
+        def shutdown(self, *args, **kw):
+            """Nothing to stop."""
+
+    r = alignment_mod._TrialRefiner(_SqrtLayout(), 2)
+    r._tried, r.pool = True, Pool()
+    s = np.ones((5, 2, 4))
+    with pytest.raises(FloatingPointError, match="first"):
+        r.refine(s, np.ones(2), np.zeros((5, 2, 3)), np.arange(5))
+    assert Pool.closed and Pool.taken == 0
+
+
+def test_refits_stay_here_when_numpy_calls_a_function(monkeypatch):
+    """Under ``np.errstate(invalid='call')`` no worker starts and the
+    function is called here; nor does one start under ``'print'``."""
+
+    def no_pool(*args, **kw):
+        """A pool must not start."""
+        raise AssertionError("a pool was started")
+
+    monkeypatch.setattr(alignment_mod, "spawn_pool", no_pool)
+    s = np.arange(24.0).reshape(3, 2, 4)
+    s[1, 0, 0] = -1.0
+    calls = []
+    old = np.seterrcall(lambda kind, flag: calls.append(kind))
+    try:
+        out, r = _refit(2, s, "call")
+    finally:
+        np.seterrcall(old)
+    assert calls and r.pool is None and r.in_workers == 0
+    assert out.tobytes() == _refit(1, s)[0].tobytes()
+    out, r = _refit(2, s, "print")
+    assert r.pool is None and r.in_workers == 0
+
+
+def test_refit_workers_keep_numpy_errors_and_warnings():
+    """Refits in workers raise under ``np.errstate(invalid='raise')`` as
+    here (and the workers end), and give their warnings here, at the same
+    places, through this process's filters (starts 2 processes, 3
+    times)."""
+    _blas_count()
+    s = np.arange(24.0).reshape(3, 2, 4)
+    s[1, 0, 0] = -1.0
+    caught = {}
+    for workers in (1, 2):
+        with warnings.catch_warnings(record=True) as got:
+            warnings.simplefilter("always")
+            out, r = _refit(workers, s)
+        caught[workers] = [
+            (type(w.message), str(w.message), w.filename, w.lineno)
+            for w in got
+        ]
+        if workers == 1:
+            here = out
+    assert r.in_workers == 3
+    assert caught[1] and caught[2] == caught[1]
+    assert out.tobytes() == here.tobytes()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(RuntimeWarning):
+            _refit(2, s)
+    with pytest.raises(FloatingPointError):
+        _refit(1, s, "raise")
+    with pytest.raises(FloatingPointError):
+        _refit(2, s, "raise")
+    assert _no_children()
+
+
+def _no_children(seconds: float = 30.0) -> bool:
+    """Whether this process's children end within ``seconds`` (a stopped
+    pool's workers end by themselves once their refits have)."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not multiprocessing.active_children():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_refit_workers_have_this_process_blas_threads(monkeypatch):
+    """The workers' BLAS has this process's thread count, whatever the
+    environment says; OpenBLAS's idle timeout is set in the workers only,
+    also when it was unset here (starts 2 processes)."""
+    from giant_python.parallel import BLAS_IDLE
+
+    n = _blas_count()
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", str(1 if n != 1 else 2))
+    monkeypatch.delenv(BLAS_IDLE[0], raising=False)
+    _, r = _refit(2, np.ones((8, 2, 4)))
+    assert r.in_workers == 8 and len(r.started) == 2
+    for w in r.started:
+        assert set(w["blas"].values()) == {n}
+        assert w["env"][BLAS_IDLE[0]] == BLAS_IDLE[1]
+        assert w["env"]["OPENBLAS_NUM_THREADS"] == str(n)
+    assert BLAS_IDLE[0] not in os.environ
+    assert os.environ["OPENBLAS_NUM_THREADS"] == str(1 if n != 1 else 2)
+
+
+@pytest.mark.parametrize(
+    "counts", [None, {"a": 2, "b": 3}, {"a": 999}], ids=str
+)
+def test_refits_stay_here_when_workers_cannot_match(monkeypatch, counts):
+    """No worker starts when this process's BLAS thread count cannot be
+    read or is not one number; workers whose count differs (999: more
+    than OpenBLAS takes) are stopped. The trials are then refit here
+    (999 starts 2 processes)."""
+    if counts is None or len(set(counts.values())) > 1:
+
+        def no_pool(*args, **kw):
+            """A pool must not start."""
+            raise AssertionError("a pool was started")
+
+        monkeypatch.setattr(alignment_mod, "spawn_pool", no_pool)
+    monkeypatch.setattr(alignment_mod, "blas_threads", lambda: counts)
+    s = np.arange(24.0).reshape(3, 2, 4)
+    out, r = _refit(2, s)
+    assert r.pool is None and r.started is None and r.in_workers == 0
+    assert out.tobytes() == _refit(1, s)[0].tobytes()
+    assert _no_children()

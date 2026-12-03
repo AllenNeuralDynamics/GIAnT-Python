@@ -8,8 +8,10 @@ same files: ``source_extraction/experiment_summary.h5``,
 ``source_extraction`` group, in MATLAB's schema (names, sizes as MATLAB's
 ``h5read`` sees them, classes, ``/row_major = 0``). MATLAB's algorithm is the
 default (moving-median localization, the fitted baseline,
-``getActImPeaks`` seeding, the kinetics test), with these differences: the
-trials are aligned with patchwise displacement fields
+``getActImPeaks`` seeding, the kinetics test). The alternative
+``peak_method='wmf'`` seeds sources from the aligned trial images with
+MATLAB's whitened matched filter. By default the trials are aligned with
+patchwise displacement fields
 (``inter_trial_alignment='patchwise'``, an option of GIAnT-MATLAB main whose
 default is ``'rigid'``); the solver's fits run to convergence, and by default
 the footprint fit holds its variance term at its start (the solver's
@@ -18,7 +20,14 @@ the seeding's Gaussian fits are local and converged, and a residual peak
 that ends within 1.5 pixels of another is rejected (``seed_fit='local'``,
 ``seed_merge_px=1.5``; ``'matlab'`` and ``0`` are MATLAB's); and the
 footprints' support is 5 x 5 pixels (``valid_kernel=5``; ``3`` is
-MATLAB's).
+MATLAB's); 200 Hz extraction uses the pooling-conserved exponential-kernel
+variance factor (``variance_mode='kernel'``; ``'freshness'`` is MATLAB's),
+WLS-projected trace noise accounting for spatial bilinear and short-lag
+temporal correlations (``snr_mode='projected'``; ``'diagonal'`` is
+MATLAB's), and non-negativity-clamped Keys' bicubic resampling when warping
+trial images and 80 Hz F0 baselines across trials
+(``warp_interp='cubic_clamped'``; ``'linear'`` is MATLAB's; see
+:doc:`variance_and_interpolation`).
 
 .. code-block:: bash
 
@@ -69,12 +78,25 @@ settings it sets, below), and ``trial_peaks``. They are added to the saved
 default run records
 ``footprintVariance = 'fixed'``, ``seedFit = 'local'`` and
 ``seedMergePx = 1.5`` (and MATLAB's own fields ``validKernel`` at 5 x 5
-and ``interTrialAlignment = 'patchwise'``), and a run with ``--set
-footprint_variance=model --set seed_fit=matlab --set seed_merge_px=0
+and ``interTrialAlignment = 'patchwise'``), and a run with ``--set footprint_variance=model --set seed_fit=matlab --set seed_merge_px=0
+--set variance_mode=freshness --set snr_mode=diagonal --set warp_interp=linear
 --valid-kernel 3 --alignment rigid`` has MATLAB's fields exactly.
 
-Two seeding options are not MATLAB's (both on by default since the user's
-decision of 2026-11-26):
+With ``--set peak_method=wmf``, the plan uses GIAnT-MATLAB's
+``findSourcesWMF`` when at least four valid trials have imaged activity
+pixels. It estimates a source shape and noise autocorrelation from the
+aligned activity images, then finds whitened matched-filter maxima above
+``wmf_peak_th`` (default 3). Nearby maxima need a dip of ``wmf_dip``
+(3) in the full image and of that value divided by √2 in both alternating
+trial halves. Residual peaks can add seeds when they reach the larger of
+``wmf_deblend_th`` (8) and ``wmf_peak_th`` and reproduce in both halves.
+Positive infinity skips the deblending fit.
+WMF accepts pixels missing from at most ``nan_thresh`` of valid trials and
+excludes somata. With fewer than four imaged valid trials, the plan uses
+``getactimpeaks`` and its configured Gaussian seed settings.
+
+Two Gaussian seeding options are not MATLAB's (both on by default since
+the user's decision of 2026-11-26):
 
 * ``seed_fit='local'`` runs the Gaussian fits of the seeding and of the
   per-trial peaks locally: each Gaussian only within 10 pixels of where it
@@ -151,8 +173,9 @@ are off with either baseline:
   3 x 3 neighbourhood of its pixel in the combined image, in the robust
   SDs the threshold counts
   (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
-  seeds are kept whatever their evidence. The null seed thresholds do not
-  count in those units: with them the test judges every source. ``min_source_event_rate`` is 2
+  seeds are kept whatever their evidence. With the null seed thresholds or
+  ``peak_method='wmf'``, the test judges every source, including on a path
+  that used the four-trial fallback. ``min_source_event_rate`` is 2
   by default with the network baseline (0, off, with the moving median);
   ``min_source_snr`` is off with both.
 
@@ -209,6 +232,88 @@ compare with MATLAB, and the saved ``params`` struct records
 outputs made with 3 before the default changed are redone); the stages
 after the plan refuse a plan or container made with another value.
 
+dF/F and the footprint's support
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A source's traces (``dF_ls``, ``dF_denoised``, ``events``) are in
+footprint units: its footprint ``h`` sums to 1, so a trace is the source's
+activity summed over its footprint. ``F0`` is the baseline ``B`` projected
+onto the footprint, ``(h . B) / (h . h)``, so ``dF / F0`` is
+``sum(h dF_px) / sum(h B)``, the pixels' dF/F weighted by the footprint
+and the baseline. Those weights reach as far as the footprint does: on a
+flat baseline ``F0`` is the baseline per pixel times the footprint's
+effective area ``1 / sum(h^2)``. The wider footprints of the 5 x 5 support
+raise ``F0`` by 12-24% on real recordings and the events, which gain the
+footprint's tails, by 7-11%, so ``dF / F0`` reads 5-8% lower than with
+3 x 3 (2-3% on the narrow injected sources of the GFP copy): a change of
+definition, not of the data.
+
+``F0_core`` (``sources/temporal/F0_core``, beside ``F0``; not in
+GIAnT-MATLAB's schema) is the baseline of the source's core, the 3 x 3
+pixels ``C`` around its footprint's peak pixel in each trial, in the same
+footprint units: ``sum_C B / sum_C h``. ``dF / F0_core`` is
+``sum_C (h dF) / sum_C B``: the flux of the source's activity in its core
+over the baseline there, which is the dF/F that a 3 x 3 region of interest
+centred on the source reads of the source's own activity. As long as the
+footprint has the right shape in its core, it does not depend on how far
+the footprint reaches. It divides any of the traces (``dF_ls / F0_core``,
+``dF_denoised / F0_core``) and is about 1.3-1.4 times ``dF / F0`` with
+5 x 5 footprints.
+
+The median over sources of the ratio 5 x 5 / 3 x 3 of each source's dF/F
+(GIAnT-Python#50; network baseline ``s6_ft`` or the fitted one, "median";
+the Code Ocean pairs also changed from rigid to patchwise alignment):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 16 16
+
+   * - runs
+     - ``dF / F0``
+     - ``dF / F0_core``
+   * - GFP copy, 120 injected sources, network / median
+     - 0.98 / 0.97
+     - 1.00 / 1.00
+   * - close pairs (1-6 px), network
+     - 0.98
+     - 1.00
+   * - 780125 copy, real sources, network / median
+     - 0.93 / 0.93
+     - 0.99 / 1.01
+   * - the same, injected sources
+     - 0.97 / 0.95
+     - 1.00 / 1.00
+   * - 878030, 885233, 780125 (Code Ocean), network
+     - 0.95, 0.95, 0.94
+     - 1.00, 1.00, 1.02
+   * - the same, median
+     - 0.95, 0.96, 0.93
+     - 1.03, 1.01, 1.02
+
+The other candidates were the peak pixel alone (1-3.5% high with 5 x 5),
+the 21 pixels within 2.25 px of the
+peak (up to 5% high) and the pixels where the footprint is at least half its
+peak (1-3% low, noisier, and its area follows the footprint's width). The
+3 x 3 core came closest to 1 (on the third of the 780125 copy's real
+sources with the lowest SNR it reads 3% low, ``dF / F0`` 8%); its F0
+varies across trials about as much as ``F0`` does, and the peak pixel's
+20-30% more than the core's. Against injected ground truth (the true footprint and the true
+baseline at each injected event's peak frame) every definition reads its
+own true value within a few percent for events of twice the standard size
+and more, with either support.
+
+Like any dF/F of a region of interest it depends on the point spread and
+the pixel grid (a source centred between pixels has a lower peak pixel).
+A close neighbour's activity is in its own trace, but its resting
+fluorescence is in the baseline of the core, as in ``F0``. Where the
+baseline takes up some of a source's activity (the network's baseline at
+sources closer than about 2 px), a small region is hit harder than the
+whole footprint: on 1 px pairs the core's dF/F reads 0.63 of the truth and
+``dF / F0`` 0.80. Results files written before ``F0_core`` existed have
+none, and summaries collected from them leave it out; solving such a run
+again adds it (remove its results files, ``<work>/results``, and run it
+again: the stages before the solve are current and are not redone).
+
 The F0 network's baseline
 -------------------------
 
@@ -217,11 +322,14 @@ extracts with the baselines of the F0 network (slap2-F0-network,
 ``slap2-f0 predict-registered``: one ``<trial>_BASELINE-80Hz.h5`` per
 registered trial-path, on its registered 80 Hz frame, in movie counts)
 instead of MATLAB's moving median and baseline fit. The current checkpoint,
-``s7_ft``, and the earlier ``s6_ft`` are public, as assets of
-slap2-F0-network's release ``s7_ft``
-(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft);
-``slap2-f0 checkpoint s7_ft`` downloads one once, checks its SHA-256 and
-prints its path. Both are built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz
+``s8_ft`` (https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s8_ft),
+and the earlier ``s7_ft`` and ``s6_ft``
+(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft)
+are public; ``slap2-f0 checkpoint s8_ft`` downloads one once, checks its
+SHA-256 and prints its path (``s8_ft`` reads each trial's
+``<stem>_REGSTATS-80Hz.h5``, written by ``giant register`` or
+``giant reg-stats``; ``s7_ft`` needs only the movie and alignment file).
+All three are built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz
 with a blind window of 8 frames on each side (``gap`` 8: the baseline at
 frame t never sees frames t - 8 to t + 8, 212.5 ms, at the pixel and at
 the pixels within 4 rows and columns, ``box_radius`` 4); with a slower
@@ -232,27 +340,23 @@ indicator the events outlast the window and leak into the baseline
 
    # baselines made beforehand (e.g. a GPU step of a pipeline)
    giant silo path/to/trial_table.h5 --baseline-dir path/to/baselines
-   # or predicted here for the trial-paths without one (needs slap2-f0)
-   giant silo path/to/trial_table.h5 --f0-ckpt "$(slap2-f0 checkpoint s7_ft)"
-   # or faster prediction first (about 3x: slap2-f0's --fast), then SILo
-   slap2-f0 predict-registered path/to/motion_correction --ckpt s7_ft \
-       --out path/to/baselines --fast --prefetch 2 --channel 1
+   # or predicted here for the trial-paths without one (needs slap2-f0;
+   # passes --sd and --fast automatically)
+   giant silo path/to/trial_table.h5 --f0-ckpt "$(slap2-f0 checkpoint s8_ft)"
+   # or predicted separately first (e.g. with --prefetch 2), then SILo
+   slap2-f0 predict-registered path/to/motion_correction --ckpt s8_ft \
+       --out path/to/baselines --sd --fast --prefetch 2 --channel 1
    giant silo path/to/trial_table.h5 --baseline-dir path/to/baselines
 
 ``--f0-ckpt`` runs ``slap2-f0 predict-registered`` (found on the PATH, or
 ``--f0-command``) once for every trial-path without a baseline file,
-with the run's ``activity_channel``, ``nan_thresh``, ``motion_thresh`` and
-``discard_initial_s``, on the GPU (``--f0-device cpu`` works, many times
-slower), into ``--baseline-dir`` or ``<work-dir>/baselines``. It does not
-pass slap2-f0's speed options (``--fast``, about three times faster with
-the same baselines to float16 rounding); to use them, predict beforehand
-as above, with ``--channel`` set to the run's ``activity_channel`` (the
-other preparation settings' defaults are SILo's), and give
-``--baseline-dir``.
-On a GPU that also drives a display, give ``--f0-out-frames 512`` (on an
-8 GB card): the default tile size fills the free memory, and Windows spills
-what does not fit into shared system memory instead of failing, which runs
-several times slower (the baselines are the same, to float16 rounding).
+with ``--sd``, ``--fast`` and the run's ``activity_channel``,
+``nan_thresh``, ``motion_thresh`` and ``discard_initial_s``, on the GPU
+(``--f0-device cpu`` works, many times slower), into ``--baseline-dir`` or
+``<work-dir>/baselines``. ``--fast`` streams each trial in bounded chunks
+(about three times faster, with the same baselines to float16 rounding);
+giving ``--f0-out-frames 512`` instead uses fixed-size tiles (for example
+on an 8 GB display GPU when running the tiled engine).
 GIAnT-Python does not import slap2-f0. Beside each file it predicts it
 writes a record (``<trial>_BASELINE-80Hz.json``: those settings, the movie,
 alignment and baseline files, the checkpoint's SHA-256 at prediction
@@ -496,6 +600,37 @@ trials as GIAnT-MATLAB main does:
   between the two halves of each trial (``alignTrialsPatchwise``). The
   default.
 
+With ``--workers 1`` the plan stage runs in the calling process and starts
+no child processes. With more, ``giant silo`` plans each path in a process
+of its own; ``silo-plan`` plans several paths in a pool of up to
+``--workers`` processes (so with fewer workers than paths a process plans
+more than one path) and a single path in the calling process (a Python
+call of ``silo.plan`` for a single path starts the refit processes below
+only with ``workers_from_here=True``, which ``giant silo-plan`` sets). The
+patchwise alignment then refits each round's trials, and the halves', in
+up to 8 more processes per path (at most one per 4 trials), each holding a
+copy of the field matrix (fit pixels x patches). They start only when they
+compute with the number of BLAS threads the planning process uses (read
+from its loaded OpenBLAS; else the trials are refit in the planning
+process, as they are, with a warning, when the processes cannot be
+started), so the plan is the same bit for bit. The planning processes and the refit processes let their idle
+OpenBLAS threads sleep (``OPENBLAS_THREAD_TIMEOUT=4``), which changes no
+result; for a plan in the calling process, set it in the environment.
+
+A registered image covers the bounding box of the imaged ROIs, so its
+start on the raster (``slap2/cropRow``, ``slap2/cropCol`` of the alignment
+file) moves when ROIs are added or deleted between the acquisitions of a
+session, and the same tissue then sits elsewhere in the later trials'
+images. The trials are therefore placed by their start, relative to the
+earliest of the path, for the template and the rigid alignment; when they
+image different areas (an offset, or images of different sizes), both use
+only the pixels that at least 90% of the kept trials imaged, so that areas
+imaged in some trials only do not set the shifts. The offset is part of
+each trial's map, and ``frame_info/trial_frame_offset`` (trials x 2, rows
+and columns) records it when it is not zero; the motion records leave it
+out, so that they do not jump where the ROIs changed. Sessions whose
+trials all start at the same place run as before.
+
 Trials that are aligned but not valid keep their shift. Every per-trial
 image, the extraction's sampling of each trial (each selected pixel at its
 own mapped position), the network baseline's mapping, the user ROIs (masks
@@ -546,10 +681,13 @@ how the work was split (with the same threads per process, precision and
 device). ``--containers`` and ``--results`` say where the containers are and
 where the results go.
 
-**collect**: the results files of each trial are assembled
-(``assembleResults``, ``processResult``), the kinetics test is run
-(``rejectFastSources``), and the summaries and the trial table's fields are
-written.
+**collect**: the kinetics test (``rejectFastSources``) is run on each
+trial's activity-channel least-squares traces, read from its results files
+without assembling the trial (placed, scaled and blanked as the assembly
+does; the files are checked as the assembly checks them, with the same
+errors); the summaries first read each trial's sizes the same way, then
+assemble the trials one at a time (``assembleResults``, ``processResult``)
+as they write them; last the trial table's fields are written.
 
 ``giant silo`` streams as MATLAB does: per path, each valid trial is loaded
 while the previous trial's subproblems are solved in a pool of
@@ -566,6 +704,80 @@ trials loaded and not yet handed to the solver (estimated from the bytes
 per line of the trials loaded so far; a trial holds about
 ``(channels + 1) * pixels * frames * 4`` bytes, twice while its subproblems
 are cut out). The loads and the results are the same as with one worker.
+
+Prepare and solve in several processes of one machine
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The streamed run uses a many-core workstation poorly: one process loads
+every trial and reads, hands out and writes every trial's subproblems, so
+most cores wait for it. Two options run the two stages as pools of
+processes instead; the files they write are the same (see below):
+
+* ``giant silo-prepare --prepare-workers N``
+  (``SiloExecution.prepare_workers``): N processes each load one trial at
+  a time and write its container. Each reads the path's plan (without its
+  per-trial image stacks) and the recording's layout once, and loads with
+  up to 4 threads.
+* ``giant silo-solve JOB --trial-workers M``
+  (``SiloExecution.trial_workers``): M processes each read one container,
+  solve its subproblems one after another with ``--solver-threads``
+  threads and write its results file. ``--solver-workers`` is not used
+  then. ``giant silo-dispatch --machines 1`` writes the one job file that
+  names every container.
+* ``giant silo --prepare-workers N --trial-workers M`` does both in one
+  call, after localization and planning: a container goes to a solver
+  process as soon as it is written and is removed once its results file
+  exists (``--save-subproblems DIR`` keeps the containers in ``DIR``). An
+  option left out takes the other's value. At most N + 2 M trial-paths are
+  between the start of their preparation and their results, so few
+  containers wait on disk. A run that stopped is taken up again like any
+  other: trial-paths with a current results file are neither prepared nor
+  solved again.
+
+The streamed run stays the default. The results do not depend on which
+way a session was run, as long as the solver processes have the same
+number of threads (``--solver-threads``, default 4): the solver's sums
+depend on its thread count in the last digits, and in a few percent of
+trials single events near the detection threshold then differ. One kind of
+dataset agrees to about 1e-15 relative rather than bit for bit: the
+SVD-denoised traces of user ROIs (``trial/roi_fsvd``, ``user_rois/Fsvd``).
+Their last bits depend on the number of BLAS threads of the process that
+loads the trial (all cores in the streamed run, up to 4 in a prepare
+process), as they already do between machines with different core counts.
+
+What to expect, measured on one workstation (64 cores, 128 threads, 498 GB
+of memory), every run alone on the machine with its inputs out of the file
+cache, each compared file by file with the streamed run:
+
+* The whole of ``giant silo`` (localization, plan, extraction, collect) on
+  24 trial-paths of 0.17 megapixel: 175 s streamed, 128 s with 12 prepare
+  and 12 trial workers (peak memory 18 GB and 37 GB). On 36 trial-paths of
+  0.46 megapixel with user ROIs: 1,278 s streamed, 595 s with 12 prepare and
+  18 trial workers (53 GB and 118 GB).
+* The extraction of 87 trial-paths of a 202-trial session: 14.6 s per
+  trial-path streamed (one loader, three solver workers); 4.4 s per
+  trial-path with 8 prepare and 20 trial workers (382 s, 101 GB). More
+  workers gave nothing: 16 and 20 took 399 s (115 GB), 12 and 24 took 383 s
+  (119 GB).
+* The stages alone on those 87 trial-paths: ``silo-prepare`` with 8, 16
+  and 24 workers took 201 s, 155 s and 144 s (80, 95 and 107 GB);
+  ``silo-solve`` with 12, 20 and 28 trial workers took 371 s, 280 s and
+  275 s (58, 72 and 88 GB); the default ``silo-solve`` (one process, three
+  solver workers) needs 13.6 s per trial-path.
+* That whole session in one call (202 trials, two paths, 389 trial-paths;
+  ``--workers 32 --prepare-workers 8 --trial-workers 20``): 40 minutes
+  (localization 4.3, plan 2.6, extraction 25.1, collect 8.0), 3.9 s per
+  trial-path in the extraction. The job's memory peak was 222 GB, counted
+  with the file cache it filled.
+
+On that machine the solver is limited by memory traffic rather than by
+cores, so beyond about 20 trial workers (of 4 threads) and about 16 prepare
+workers nothing is gained, and the two stages running at once share that
+limit: 8 prepare workers with 20 trial workers is a good start. Memory:
+every prepare process holds one loaded trial (4 to 10 GB each on that
+session) and every solver process one container (3 to 5 GB each); a worker
+that the system kills for lack of memory stops the run with a message
+that says so. On a machine with less memory, start with fewer workers.
 
 File contracts
 --------------
@@ -615,7 +827,7 @@ Differences from MATLAB
 * The patchwise alignment's patches are k-means clusters drawn with numpy's
   generator, not MATLAB's, so they differ from MATLAB's; given MATLAB's
   patches the fit agrees with MATLAB's to rounding (1e-12 px on 780125).
-* Not ported: WMF seeding, recordings other
+* Not ported: recordings other
   than SLAP2, the ROI-drawing GUI and the import of post-acquisition
   annotations (an existing ``annotations.h5`` is read).
 

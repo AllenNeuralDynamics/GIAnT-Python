@@ -187,6 +187,13 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
         help="Parallel trials on the CPU (default: 6).",
     )
     parser.add_argument(
+        "--gpu-workers",
+        type=int,
+        default=ExecutionOptions.gpu_workers,
+        help="Trials registered at once on one CUDA device, each in its "
+        "own process sharing the device's memory (default: 1).",
+    )
+    parser.add_argument(
         "--no-stats",
         dest="stats",
         action="store_false",
@@ -307,6 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_silo_commands(subparsers)
     add_spine_commands(subparsers)
     _add_view_command(subparsers)
+    _add_annotate_raster_command(subparsers)
     _add_export_f0_command(subparsers)
     _add_export_f0_injected_command(subparsers)
     _add_export_f0_layout_command(subparsers)
@@ -393,6 +401,26 @@ def _cmd_view(args: argparse.Namespace) -> int:
     return serve(args)
 
 
+def _add_annotate_raster_command(subparsers) -> None:
+    """``giant annotate-raster``: soma and plain ROIs of a raster session."""
+    from .annotator.server import add_arguments
+
+    annotate = subparsers.add_parser(
+        "annotate-raster",
+        help="Draw soma ROIs and plain ROIs of a registered raster session "
+        "in the browser, on images of the whole session; writes the "
+        "annotations.h5 that giant silo reads.",
+    )
+    add_arguments(annotate)
+
+
+def _cmd_annotate_raster(args: argparse.Namespace) -> int:
+    """Handle ``giant annotate-raster``."""
+    from .annotator.server import serve
+
+    return serve(args)
+
+
 def _options_from_args(
     args: argparse.Namespace,
 ) -> tuple[BandSiloParams, ExecutionOptions, AnnotationOptions]:
@@ -473,6 +501,7 @@ def _cmd_register(args: argparse.Namespace) -> int:
             max_workers=args.max_workers,
             verbose=args.verbose,
             device=args.device,
+            gpu_workers=args.gpu_workers,
         ),
         stats=args.stats,
     )
@@ -608,6 +637,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "annotate": _cmd_annotate,
         "extract": _cmd_extract,
         "view": _cmd_view,
+        "annotate-raster": _cmd_annotate_raster,
         "export-f0": _cmd_export_f0,
         "export-f0-injected": _cmd_export_f0_injected,
         "export-f0-layout": _cmd_export_f0_layout,

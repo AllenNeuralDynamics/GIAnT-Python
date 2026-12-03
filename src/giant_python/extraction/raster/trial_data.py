@@ -76,6 +76,11 @@ class TrialLoadParams:
         user-ROI denoising (``nanThresh``).
     block_frames : int
         Frames formed around one online offset (MATLAB's ``blocksize``).
+    variance_mode : {'freshness', 'kernel'}
+        Per-sample variance multiplier ``finv``: MATLAB's reciprocal summed
+        weights ``1 / sum(c * F1)`` (``'freshness'``), or the
+        pooling-conserved exponential-kernel variance factor
+        ``kappa_dt * sum(c * F2) / sum(c * F1)^2`` (``'kernel'``).
     """
 
     analyze_hz: float = 200.0
@@ -84,6 +89,15 @@ class TrialLoadParams:
     baseline_window_s: float = 4.0
     nan_thresh: float = 0.33
     block_frames: int = 600
+    variance_mode: str = "freshness"
+
+    def __post_init__(self) -> None:
+        """Validate ``variance_mode``."""
+        if self.variance_mode not in ("freshness", "kernel"):
+            raise ValueError(
+                "variance_mode must be 'freshness' or 'kernel', not "
+                f"{self.variance_mode!r}"
+            )
 
     @property
     def baseline_window_samps(self) -> float:
@@ -451,13 +465,51 @@ class RasterPixelFrames:
         inside = (r >= 0) & (r < n_rows) & (c >= 0) & (c < n_cols)
         return self._lut[np.where(inside, r * n_cols + c + 1, 0)]
 
-    def frames(self, times):
+    def _accum_shifted_w2(self, times, size, dev):
+        """Accumulate shifted ``num``, ``den``, and ``den2`` across groups."""
+        num = torch.zeros(size, dtype=torch.float64, device=dev)
+        den = torch.zeros_like(num)
+        den2 = torch.zeros(size[1:], dtype=torch.float64, device=dev)
+        for (dr, dc), sel, s_num, s_den, s_d2 in self.former.pixel_sums(
+            times, self.dt, self.channels, self.comp.displacement, True
+        ):
+            dest = self._landing(self.former.rows, self.former.cols, dr, dc)
+            keep = torch.from_numpy(np.flatnonzero(dest >= 0)).to(dev)
+            rows = torch.from_numpy(dest[dest >= 0]).to(dev)
+            cols = torch.from_numpy(sel).to(dev)
+            for total, part, ax in (
+                (num, s_num, 1),
+                (den, s_den, 1),
+                (den2, s_d2, 0),
+            ):
+                if keep.numel() < part.shape[ax]:
+                    part = part.index_select(ax, keep)
+                if sel.size < times.size:
+                    t_ax = ax + 1
+                    wide = torch.zeros(
+                        part.shape[:t_ax] + (times.size,),
+                        dtype=torch.float64,
+                        device=dev,
+                    )
+                    part = wide.index_copy_(t_ax, cols, part)
+                total.index_add_(ax, rows, part)
+        values = num.div_(den)
+        weight = den[0]
+        values[:, self.n_ids] = float("nan")
+        weight[self.n_ids] = float("nan")
+        den2[self.n_ids] = float("nan")
+        return values, weight, den2
+
+    def frames(self, times, return_w2: bool = False):
         """Frame values and weights at the wanted pixels.
 
         Parameters
         ----------
         times : array_like of int
             One-based line times, among those given at construction.
+        return_w2 : bool
+            Also return summed squared weights ``weight2`` ``(n_ids + 1,
+            frames)``.
 
         Returns
         -------
@@ -477,9 +529,10 @@ class RasterPixelFrames:
         size = (len(self.channels), self.n_ids + 1, times.size)
         if self.comp is None:
             # one group: each sampled pixel's sums go to its own row
-            ((_, _, s_num, s_den),) = f.pixel_sums(
-                times, self.dt, self.channels
+            (got,) = f.pixel_sums(
+                times, self.dt, self.channels, None, return_w2
             )
+            s_num, s_den = got[2], got[3]
             rows = torch.from_numpy(self._landing(f.rows, f.cols, 0, 0))
             rows = rows.to(dev)
             values = torch.full(
@@ -489,7 +542,14 @@ class RasterPixelFrames:
             values.index_copy_(1, rows, s_num.div_(s_den))
             weight.index_copy_(0, rows, s_den[0])
             weight[self.n_ids] = float("nan")
-            return values, weight
+            if not return_w2:
+                return values, weight
+            weight2 = torch.zeros(size[1:], dtype=torch.float64, device=dev)
+            weight2.index_copy_(0, rows, got[4])
+            weight2[self.n_ids] = float("nan")
+            return values, weight, weight2
+        if return_w2:
+            return self._accum_shifted_w2(times, size, dev)
         num = torch.zeros(size, dtype=torch.float64, device=dev)
         den = torch.zeros_like(num)
         for (dr, dc), sel, s_num, s_den in f.pixel_sums(
@@ -517,7 +577,36 @@ class RasterPixelFrames:
         return values, weight
 
 
-def _weighted_sum(values, weight, neighbours):
+def _kernel_scale(
+    dt: int, lines_per_cycle: int, exclusive: bool = True
+) -> float:
+    """Dense-line ``sum(w) / sum(w^2)`` scaling ``F2 / D^2`` to ``1 / D``."""
+    reach = max(3 * int(dt), int(lines_per_cycle)) - (1 if exclusive else 0)
+    u = np.arange(-reach, reach + 1, dtype=np.float64)
+    w = np.exp(-np.abs(u) / float(dt))
+    return float(w.sum() / (w * w).sum())
+
+
+def _freshness_scale(
+    dt: int, lines_per_cycle: int, exclusive: bool = True
+) -> float:
+    """Cycle-mean ``1 / mean(F2 / F1)`` scaling ``1 / D`` to ``F2 / D^2``."""
+    p = max(int(lines_per_cycle), 1)
+    reach = max(3 * int(dt), p) - (1 if exclusive else 0)
+    m_max = reach // p + 1
+    m = np.arange(-m_max, m_max + 1, dtype=np.float64)[:, None]
+    phi = np.arange(p, dtype=np.float64)[None, :]
+    u = np.abs(m * p + phi)
+    w = np.where(u <= reach, np.exp(-u / float(dt)), 0.0)
+    f1 = w.sum(0)
+    f2 = (w * w).sum(0)
+    ok = f1 > 0
+    return float(1.0 / np.mean(f2[ok] / f1[ok])) if ok.any() else 1.0
+
+
+def _weighted_sum(
+    values, weight, neighbours, weight2=None, kernel_scale: float = 1.0
+):
     """Weighted bilinear sums of frames at points.
 
     ``values`` is ``(channels, pixels, frames)`` and ``weight`` ``(pixels,
@@ -525,7 +614,9 @@ def _weighted_sum(values, weight, neighbours):
     row of ``values`` and ``weight`` that holds it for every point and
     frame, ``(points, frames)``, and its bilinear coefficient (broadcast to
     that shape). The coefficient times the neighbour's weight is its share;
-    the result is NaN where a neighbour is.
+    the result is NaN where a neighbour is. When ``weight2`` is given,
+    ``fq`` is ``kernel_scale * sum(c * weight2) / sum(c * weight)^2``
+    (pooling-conserved temporal kernel variance).
 
     Returns
     -------
@@ -533,16 +624,19 @@ def _weighted_sum(values, weight, neighbours):
         ``(channels, points, frames)`` values.
     fq : torch.Tensor
         ``(points, frames)`` variance multiplier: the reciprocal of the
-        summed shares (NaN where that is 0 or undefined).
+        summed shares, or the kernel-weighted factor (NaN where undefined).
     """
     n_f = values.shape[2]
     cols = torch.arange(n_f, device=values.device)[None, :]
-    num = den = None
+    num = den = num2 = None
     for k, (row, coef) in enumerate(neighbours):
         # torch.take walks the flattened array in order, which is several
         # times faster than gather along the first axis
         flat = row * n_f + cols
         wf = torch.take(weight, flat).mul_(coef)
+        if weight2 is not None:
+            w2f = torch.take(weight2, flat).mul_(coef)
+            num2 = w2f if num2 is None else num2.add_(w2f)
         if num is None:
             num = torch.empty(
                 (values.shape[0],) + tuple(flat.shape),
@@ -557,11 +651,26 @@ def _weighted_sum(values, weight, neighbours):
                 num[ch].add_(term)
         den = wf if den is None else den.add_(wf)
     num.div_(den)
+    if num2 is not None:
+        fq = num2.mul_(float(kernel_scale)).div_(den.mul(den))
+        fq.masked_fill_(~(den > 0), float("nan"))
+        return num, fq.masked_fill_(torch.isinf(fq), float("nan"))
     den.reciprocal_()
     return num, den.masked_fill_(torch.isinf(den), float("nan"))
 
 
-def _interpolate(values, weight, tpos, shape, r_d, c_d, m_r, m_c):
+def _interpolate(
+    values,
+    weight,
+    tpos,
+    shape,
+    r_d,
+    c_d,
+    m_r,
+    m_c,
+    weight2=None,
+    kernel_scale: float = 1.0,
+):
     """Bilinear interpolation of frames at moving points (``interpFrames``).
 
     Point ``q`` is read in frame ``f`` at row ``r_d[q] + m_r[f]`` and column
@@ -598,7 +707,7 @@ def _interpolate(values, weight, tpos, shape, r_d, c_d, m_r, m_c):
             ok = (rk >= 1) & (rk <= n1) & (ck >= 1) & (ck <= n2)
             yield tpos[(((rk - 1) * n2 + ck) * ok).long()], w
 
-    return _weighted_sum(values, weight, neighbours())
+    return _weighted_sum(values, weight, neighbours(), weight2, kernel_scale)
 
 
 class _WholePixels:
@@ -647,7 +756,9 @@ class _WholePixels:
         base = (r_i - 1 + pad) * self.width + (c_i - 1 + pad)
         self.base = torch.from_numpy(base).to(device)[:, None]
 
-    def interpolate(self, values, weight, m_r, m_c):
+    def interpolate(
+        self, values, weight, m_r, m_c, weight2=None, kernel_scale: float = 1.0
+    ):
         """:func:`_interpolate` for these points (equal to rounding).
 
         ``m_r`` and ``m_c`` are NumPy arrays of the frames' motion.
@@ -673,7 +784,7 @@ class _WholePixels:
             (self.table[self.base + off[k][None, :]], coef[k])
             for k in range(4)
         )
-        return _weighted_sum(values, weight, neighbours)
+        return _weighted_sum(values, weight, neighbours, weight2, kernel_scale)
 
 
 def _whole_pixel_frames(m_r: np.ndarray, m_c: np.ndarray) -> bool:
@@ -719,6 +830,7 @@ def frames_at(
     chunk: int = 128,
     band: int = 16,
     whole_pixels: bool = True,
+    variance_mode: str = "freshness",
 ):
     """Motion-corrected frames at points of the trimmed raster image.
 
@@ -797,13 +909,25 @@ def frames_at(
         and np.all(c_d == np.round(c_d))
     ):
         whole = _WholePixels(tpos, shape, r_d, c_d, m_r, m_c, dev)
+    use_w2 = variance_mode == "kernel"
+    k_scale = (
+        _kernel_scale(dt, layout.lines_per_cycle, exclusive=True)
+        if use_w2
+        else 1.0
+    )
     tpos = torch.from_numpy(tpos).to(dev)
     r_t, c_t = torch.from_numpy(r_d).to(dev), torch.from_numpy(c_d).to(dev)
     for a in range(0, times.size, chunk):
         part = slice(a, min(times.size, a + chunk))
-        values, weight = raw.frames(times[part])
+        if use_w2:
+            values, weight, weight2 = raw.frames(times[part], True)
+        else:
+            values, weight = raw.frames(times[part], False)
+            weight2 = None
         if whole is not None and _whole_pixel_frames(m_r[part], m_c[part]):
-            y, fq = whole.interpolate(values, weight, m_r[part], m_c[part])
+            y, fq = whole.interpolate(
+                values, weight, m_r[part], m_c[part], weight2, k_scale
+            )
         else:
             y, fq = _interpolate(
                 values,
@@ -814,6 +938,8 @@ def frames_at(
                 c_t,
                 torch.from_numpy(m_r[part]).to(dev),
                 torch.from_numpy(m_c[part]).to(dev),
+                weight2,
+                k_scale,
             )
         yield part, y, fq
 
@@ -905,6 +1031,33 @@ def _fit(a: np.ndarray, shape, fill) -> np.ndarray:
     r, c = min(shape[0], a.shape[0]), min(shape[1], a.shape[1])
     out[:r, :c] = a[:r, :c]
     return out
+
+
+def _mean_bilinear_q(
+    r_sel: np.ndarray,
+    c_sel: np.ndarray,
+    mot_r: np.ndarray,
+    mot_c: np.ndarray,
+    keep: np.ndarray,
+    block: int = 512,
+) -> np.ndarray:
+    """Mean 2-D bilinear variance attenuation ``Q(fr) Q(fc)`` per pixel."""
+    n_px = r_sel.size
+    if n_px == 0:
+        return np.zeros(0, dtype=np.float64)
+    mr = mot_r[keep] if keep.any() else mot_r
+    mc = mot_c[keep] if keep.any() else mot_c
+    if mr.size == 0:
+        return np.ones(n_px, dtype=np.float64)
+    acc = np.zeros(n_px, dtype=np.float64)
+    for a in range(0, mr.size, block):
+        b = min(mr.size, a + block)
+        fr = np.mod(r_sel[:, None] + mr[None, a:b], 1.0)
+        fc = np.mod(c_sel[:, None] + mc[None, a:b], 1.0)
+        qr = (1.0 - fr) ** 2 + fr * fr
+        qc = (1.0 - fc) ** 2 + fc * fc
+        acc += (qr * qc).sum(1)
+    return acc / float(mr.size)
 
 
 def _window_reach(window: float) -> tuple:
@@ -1104,6 +1257,71 @@ def finish_pixels(
         )
 
 
+def leading_svd(x: np.ndarray, k: int) -> tuple:
+    """The ``k`` leading singular triplets of ``x``.
+
+    ``numpy.linalg.svd`` computes every component, which for a soma ROI
+    (thousands of pixels by thousands of frames) takes seconds per call,
+    and :func:`nansvd` calls it up to ten times per ROI and channel while
+    using three components. Here the leading eigenvectors of the smaller
+    Gram matrix give the same components (to rounding, and up to their
+    signs, which the callers do not depend on). Where two of the ``k + 1``
+    leading singular values agree to 1e-7 of the largest, the data do not
+    determine how the components split between them, and an eigensolver may
+    split them otherwise than the SVD does; the full SVD is used then, as
+    for a component at the rounding level of the Gram matrix (a singular
+    value under 1e-7 of the largest) and for data that are not float64.
+    The Gram matrix squares the condition number: the reconstruction from
+    the ``k`` components agrees with the full SVD's to about 1e-15 of the
+    largest singular value for well-conditioned data and to about 1e-11
+    where the smallest of the ``k`` is 1e-6 of the largest.
+
+    Parameters
+    ----------
+    x : ndarray of shape (m, n)
+        Finite data (float64 for the Gram-matrix path; :func:`nansvd`
+        passes float64).
+    k : int
+        Components, 0 to ``min(m, n)``.
+
+    Returns
+    -------
+    u : ndarray of shape (m, k)
+    s : ndarray of shape (k,)
+        Descending.
+    vt : ndarray of shape (k, n)
+    """
+    m, n = x.shape
+    if (
+        k < 1
+        or k >= min(m, n)
+        or min(m, n) < 64
+        or np.asarray(x).dtype != np.float64
+    ):
+        # also data of lower precision: the Gram matrix squares the
+        # condition number, and the limits below are those of float64
+        u, s, vt = np.linalg.svd(x, full_matrices=False)
+        return u[:, :k], s[:k], vt[:k]
+    from scipy.linalg import eigh
+
+    small = x.T if m > n else x  # rows: the smaller side
+    r = small.shape[0]
+    # one component more than asked for, to see a tie at the last one
+    w, vec = eigh(small @ small.T, subset_by_index=[r - k - 1, r - 1])
+    s_more = np.sqrt(np.maximum(w[::-1], 0.0))
+    s, vec = s_more[:k], vec[:, ::-1][:, :k]
+    if not np.all(s > s[0] * 1e-7) or np.any(
+        s_more[:-1] - s_more[1:] <= s[0] * 1e-7
+    ):
+        # a component at the rounding level of the Gram matrix, which the
+        # eigenvectors do not resolve; or two (nearly) equal singular
+        # values, whose components the eigenvectors may split otherwise
+        u, s, vt = np.linalg.svd(x, full_matrices=False)
+        return u[:, :k], s[:k], vt[:k]
+    other = (vec.T @ small) / s[:, None]
+    return (other.T, s, vec.T) if m > n else (vec, s, other)
+
+
 def nansvd(
     d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac=0.3
 ):
@@ -1168,8 +1386,7 @@ def nansvd(
     k = min(num_comps, min(x.shape))
     for _ in range(max_iter):
         x[gaps] = estimate[gaps]
-        uu, ss, vt = np.linalg.svd(x, full_matrices=False)
-        uu, ss, vt = uu[:, :k], ss[:k], vt[:k]
+        uu, ss, vt = leading_svd(x, k)
         if not gaps.any():
             break  # nothing to fill: further iterations change nothing
         estimate = (uu * ss) @ vt
@@ -1267,6 +1484,8 @@ class TrialData:
     trial_rc: np.ndarray
     photon_scale: float
     timings: dict = field(default_factory=dict)
+    q_spatial: Optional[np.ndarray] = None
+    kernel_scale: float = 1.0
 
 
 class _Traces:
@@ -1622,6 +1841,7 @@ def load_trial(  # noqa: C901
             motion_c[fb] - d_b[1],
             comp_b,
             device,
+            variance_mode=p.variance_mode,
         ):
             fr = slice(fb[part][0], fb[part][-1] + 1)
             y[:, :, fr] = yq.index_select(1, q_sel).to(as_stored).cpu().numpy()
@@ -1643,6 +1863,10 @@ def load_trial(  # noqa: C901
 
     pixel_rc = np.stack([rows_s, cols_s], 1)
     r_t, c_t = warp(rows_s.astype(np.float64), cols_s.astype(np.float64))
+    q_idx = qpos[rows_s, cols_s]
+    q_sp = _mean_bilinear_q(
+        r_d[q_idx], c_d[q_idx], motion_r, motion_c, ~discard
+    )
     return TrialData(
         y=y,
         finv=finv,
@@ -1657,4 +1881,10 @@ def load_trial(  # noqa: C901
         trial_rc=np.stack([np.asarray(r_t), np.asarray(c_t)], 1),
         photon_scale=float(p.photon_scale),
         timings=timings,
+        q_spatial=q_sp,
+        kernel_scale=(
+            _kernel_scale(dtk, layout.lines_per_cycle, exclusive=True)
+            if p.variance_mode == "kernel"
+            else _freshness_scale(dtk, layout.lines_per_cycle, exclusive=True)
+        ),
     )

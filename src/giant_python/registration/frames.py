@@ -348,7 +348,14 @@ class PixelFormer(FrameFormer):
             flat, self._line_width, rounding_mode="floor"
         )
 
-    def pixel_sums(self, times, dt: int, channels=None, shift_fn=None):
+    def pixel_sums(
+        self,
+        times,
+        dt: int,
+        channels=None,
+        shift_fn=None,
+        return_w2: bool = False,
+    ):
         """Sums of frames, grouped by the displacement of their samples.
 
         Parameters
@@ -362,20 +369,24 @@ class PixelFormer(FrameFormer):
         shift_fn : callable, optional
             ``shift_fn(lines) -> (dr, dc)`` as for :meth:`shifted_sums`.
             Default: no displacement, one group of all frames.
+        return_w2 : bool
+            Also yield channel 0's summed squared kernel weights ``den2``
+            ``(pixels, frames)`` for pooling-conserved variance factors.
 
         Yields
         ------
-        (dr, dc), frames, num, den
+        (dr, dc), frames, num, den[, den2]
             The displacement, the indices of the frames with samples in the
             group, and the group's Num and Den ``(channels, pixels,
-            frames)`` at the pixels' own positions.
+            frames)`` at the pixels' own positions (plus ``den2`` when
+            ``return_w2`` is True).
         """
         times = np.asarray(times, dtype=np.int64).ravel()
         channels = self._channels(channels)
         local, w, lines, ok = self._tables(times, int(dt))
         if shift_fn is None:
-            num, den = self._pixel_accumulate(local, w, channels)
-            yield (0, 0), np.arange(times.size), num, den
+            got = self._pixel_accumulate(local, w, channels, return_w2)
+            yield (0, 0), np.arange(times.size), *got
             return
         dr, dc = shift_fn(lines)
         pairs = np.unique(np.stack([dr[ok], dc[ok]], 1), axis=0)
@@ -383,22 +394,34 @@ class PixelFormer(FrameFormer):
             group = ok & (dr == r) & (dc == c)
             sel = np.flatnonzero(group.any(axis=(1, 2)))
             wg = np.where(group[sel], w[sel], 0.0)
-            num, den = self._pixel_accumulate(local[sel], wg, channels)
-            yield (int(r), int(c)), sel, num, den
+            got = self._pixel_accumulate(local[sel], wg, channels, return_w2)
+            yield (int(r), int(c)), sel, *got
 
-    def _pixel_accumulate(self, local, w, channels):
+    def _pixel_accumulate(self, local, w, channels, return_w2: bool = False):
         """Num and Den ``(channels, pixels, frames)``, band by band."""
         size = (len(channels), self.n_pixels, local.shape[0])
         num = torch.zeros(size, dtype=torch.float64, device=self.device)
         den = torch.zeros_like(num)
+        den2 = (
+            torch.zeros(size[1:], dtype=torch.float64, device=self.device)
+            if return_w2
+            else None
+        )
         used = w > 0
         lo = np.where(used, local, np.iinfo(np.int64).max).min((1, 2))
         hi = np.where(used, local, -1).max((1, 2))
         for group in _bands(lo, hi, self.band):
             self._pixel_band(
-                local[group], w[group], used[group], channels, group, num, den
+                local[group],
+                w[group],
+                used[group],
+                channels,
+                group,
+                num,
+                den,
+                den2,
             )
-        return num, den
+        return (num, den, den2) if return_w2 else (num, den)
 
     def _to_pixels(self, sums: torch.Tensor, index: torch.Tensor):
         """Add rows of ``sums`` (places, frames) into their pixels."""
@@ -417,7 +440,9 @@ class PixelFormer(FrameFormer):
         else:
             total.index_add_(1, torch.from_numpy(group).to(self.device), part)
 
-    def _pixel_band(self, local, w, used, channels, group, num, den):
+    def _pixel_band(
+        self, local, w, used, channels, group, num, den, den2=None
+    ):
         """Add one band of frames' sums to ``num`` and ``den`` (in place)."""
         if not used.any() or self._slot_pix.numel() == 0:
             return
@@ -428,6 +453,7 @@ class PixelFormer(FrameFormer):
         fi, li, ki = np.nonzero(used)
         weights[li, local[fi, li, ki] - c0, fi] = w[fi, li, ki]
         wt = torch.from_numpy(weights).to(self.device)  # P, C, F
+        wt2 = wt * wt if den2 is not None else None
         slots = self._line_slots.clamp(min=0)
         den_valid = None  # the summed weights where every sample is valid
         for k, ch in enumerate(channels):
@@ -438,13 +464,24 @@ class PixelFormer(FrameFormer):
             self._add_frames(
                 num[k], group, self._to_pixels(s_num, self._flat_pix)
             )
-            if bool(valid.all()):
+            all_valid = bool(valid.all())
+            if all_valid:
                 if den_valid is None:
                     den_valid = self._to_pixels(
                         wt.sum(1)[self._slot_line], self._slot_pix
                     )
                 d = den_valid
             else:
-                s_den = torch.bmm(valid.to(torch.float64), wt)
+                v_f64 = valid.to(torch.float64)
+                s_den = torch.bmm(v_f64, wt)
                 d = self._to_pixels(s_den.reshape(-1, nf), self._flat_pix)
             self._add_frames(den[k], group, d)
+            if k == 0 and wt2 is not None:
+                if all_valid:
+                    d2 = self._to_pixels(
+                        wt2.sum(1)[self._slot_line], self._slot_pix
+                    )
+                else:
+                    s_d2 = torch.bmm(valid.to(torch.float64), wt2)
+                    d2 = self._to_pixels(s_d2.reshape(-1, nf), self._flat_pix)
+                self._add_frames(den2, group, d2)

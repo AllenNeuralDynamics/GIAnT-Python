@@ -25,6 +25,7 @@ from giant_python.extraction.raster import trial_data as trial_data_mod
 from giant_python.extraction.raster.baseline_map import (
     map_baseline,
     read_network_baseline,
+    read_network_sd,
     read_trial_baseline,
     subproblem_baseline,
 )
@@ -508,6 +509,8 @@ def test_predict_baselines(tmp_path, monkeypatch):
     assert args[args.index("--motion_thresh") + 1] == "1.5"
     assert args[args.index("--channel") + 1] == "1"
     assert args[args.index("--device") + 1] == "cpu"
+    assert "--sd" in args
+    assert "--fast" in args
     # nothing missing: nothing run
     calls.clear()
     assert (
@@ -852,6 +855,7 @@ def test_predict_units_may_be_a_generator(tmp_path, monkeypatch):
     assert rec["predicted"] == [[2, 2]]
     args = rec_args[-1]
     assert args[args.index("--out_frames") + 1] == "512"
+    assert "--fast" not in args
     assert _args("silo", "t.h5", "--f0-out-frames", "256").f0_out_frames == 256
 
 
@@ -1076,3 +1080,81 @@ def test_records_with_digests_identify_copied_files(tmp_path, monkeypatch):
             bdir3 / base.name, None, s.alignment(1, 1), NET
         )
     assert not silo_baseline.same_file(None, base)
+
+
+def test_localize_trial_reads_network_sd_when_present(tmp_path):
+    """localize_trial uses /sd from *_BASELINE-80Hz.h5 when present and
+    localization_sd=True, falls back when absent, and honours False."""
+    moco = tmp_path / "moco"
+    moco.mkdir()
+    bdir = tmp_path / "b"
+    bdir.mkdir()
+    n_t, h, w = 120, 16, 18
+    rng = np.random.default_rng(21)
+    base = np.full((n_t, h, w), 40.0, np.float32)
+    sd = np.full((n_t, h, w), 3.0, np.float32)
+    sd[:, :, w // 2 :] = 12.0
+    movie = (base + sd * rng.standard_normal(base.shape)).astype(np.float32)
+    movie[50:54, 8, 13] += 20.0
+    fn = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
+    with h5py.File(moco / fn, "w") as f:
+        f["data"] = movie.transpose(0, 2, 1)
+    with h5py.File(moco / "E1T1DMD1_ALIGNMENTDATA.h5", "w") as f:
+        f["alignHz"] = np.array([[80.0]])
+        f["recNegErr"] = np.zeros((1, n_t))
+    bfile = bdir / "E1T1DMD1_BASELINE-80Hz.h5"
+    with h5py.File(bfile, "w") as f:
+        f["baseline"] = base.transpose(0, 2, 1).astype(np.float16)
+
+    assert read_network_sd(bfile) is None
+    lp_on = SiloParams(baseline_source="network").localization_params(80.0)
+    lp_off = SiloParams(
+        baseline_source="network", localization_sd=False
+    ).localization_params(80.0)
+    loc_no_sd, _ = trial_mod.localize_trial(
+        moco, fn, 1, replace(lp_on, null="none"), baseline_dir=bdir
+    )
+    assert loc_no_sd.info["sd_source"] == "model"
+
+    with h5py.File(bfile, "a") as f:
+        f["sd"] = sd.transpose(0, 2, 1).astype(np.float16)
+    got_sd = read_network_sd(bfile)
+    assert got_sd.shape == (n_t, h, w)
+    loc_with_sd, _ = trial_mod.localize_trial(
+        moco, fn, 1, replace(lp_on, null="none"), baseline_dir=bdir
+    )
+    loc_disabled, _ = trial_mod.localize_trial(
+        moco, fn, 1, replace(lp_off, null="none"), baseline_dir=bdir
+    )
+    assert loc_with_sd.info["sd_source"] == "network"
+    assert loc_disabled.info["sd_source"] == "model"
+    assert not np.allclose(loc_with_sd.act_im, loc_disabled.act_im)
+
+    p_on = SiloParams(baseline_source="network")
+    p_off = SiloParams(baseline_source="network", localization_sd=False)
+    assert p_on.stage_settings("localize")["localization_sd"] is True
+    assert "localization_sd" not in p_off.stage_settings("localize")
+    assert "localization_sd" not in SiloParams().stage_settings("localize")
+    assert p_off.to_matlab(2, 80.0)["localizationSd"] == np.bool_(False)
+
+
+def test_solver_sd_is_off_by_default():
+    """The solver keeps its own variance model unless solver_sd is set:
+    the default leaves the prepare stage's settings and the saved params
+    as they were before the option existed, and switching it on is
+    recorded in both."""
+    p = SiloParams(baseline_source="network")
+    assert p.solver_sd is False
+    assert "solver_sd" not in p.stage_settings("prepare")
+    assert "solverSd" not in p.to_matlab(2, 80.0)
+    assert "solverSd" not in SiloParams().to_matlab(2, 80.0)
+    on = SiloParams(baseline_source="network", solver_sd=True)
+    settings = on.stage_settings("prepare")
+    assert settings["solver_sd"] is True
+    assert settings["motion_thresh"] == on.motion_thresh
+    assert settings["discard_initial_s"] == on.discard_initial_s
+    assert on.to_matlab(2, 80.0)["solverSd"] == np.bool_(True)
+    # with MATLAB's baseline fit the option changes nothing
+    assert "solver_sd" not in SiloParams(solver_sd=True).stage_settings(
+        "prepare"
+    )

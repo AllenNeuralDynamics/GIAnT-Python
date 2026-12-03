@@ -273,6 +273,71 @@ def test_tiff_and_hdf5_pixels_agree(tmp_path):
     assert _read_pixels(tif, 2, 1, rows, cols, n_frames=2).shape == (2, 5)
 
 
+@pytest.mark.parametrize(
+    "layout",
+    ["gzip, a page per chunk", "gzip, 4 pages per chunk", "contiguous"],
+)
+def test_hdf5_pixels_over_several_blocks(tmp_path, monkeypatch, layout):
+    """Frames read over several blocks, from one page per frame or from
+    the activity channel's page of several, are the frames' pixels. Only
+    the frames' own pages are read where each page is its own chunk (as
+    the registered movies are stored deflated); contiguous movies and
+    chunks of several pages are read in blocks of every page."""
+    from giant_python.pipeline import silo_spots
+
+    monkeypatch.setattr(silo_spots, "_BLOCK", 4)
+    rng = np.random.default_rng(7)
+    pages = rng.random((3 * 11, 5, 7)).astype(np.float32)
+    h5 = tmp_path / "m.h5"
+    opts = {
+        "gzip, a page per chunk": dict(chunks=(1, 5, 7), compression="gzip"),
+        "gzip, 4 pages per chunk": dict(chunks=(4, 5, 7), compression="gzip"),
+        "contiguous": {},
+    }[layout]
+    with h5py.File(h5, "w") as f:
+        f.create_dataset("data", data=pages, **opts)
+    single, blocks = [], []
+    read_direct, getitem = h5py.Dataset.read_direct, h5py.Dataset.__getitem__
+
+    def spy_direct(self, dest, source_sel=None, dest_sel=None):
+        """Record the pages read one at a time."""
+        assert source_sel.stop == source_sel.start + 1
+        single.append(source_sel.start)
+        return read_direct(self, dest, source_sel, dest_sel)
+
+    def spy_get(self, key):
+        """Record the blocks of pages read."""
+        blocks.append((key.start, key.stop))
+        return getitem(self, key)
+
+    monkeypatch.setattr(h5py.Dataset, "read_direct", spy_direct)
+    monkeypatch.setattr(h5py.Dataset, "__getitem__", spy_get)
+    rows = np.array([0, 3, 6, 7, -1])
+    cols = np.array([0, 4, 2, 1, 1])
+    inside = np.array([True, True, True, False, False])
+    for ppf, page0, n in ((3, 2, None), (3, 0, 9), (1, 0, 30)):
+        single.clear()
+        blocks.clear()
+        got = silo_spots._read_pixels(h5, ppf, page0, rows, cols, n)
+        frames = pages[page0::ppf][: (n or pages.shape[0] // ppf)]
+        assert got.shape == (frames.shape[0], 5)
+        np.testing.assert_array_equal(
+            got[:, inside], frames[:, cols[inside], rows[inside]]
+        )
+        assert np.isnan(got[:, ~inside]).all()
+        n_f = frames.shape[0]
+        if ppf > 1 and layout == "gzip, a page per chunk":
+            assert single == [page0 + k * ppf for k in range(n_f)]
+            assert not blocks
+        else:
+            step = 4 * ppf
+            assert not single
+            assert blocks == [
+                (a, min(a + step, n_f * ppf))
+                for a in range(0, n_f * ppf, step)
+            ]
+
+
 def test_missing_movies_warn():
     """Trials to test without a movie are named in a warning."""
     from giant_python.pipeline.silo_spots import _spot_events

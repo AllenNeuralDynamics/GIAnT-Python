@@ -333,16 +333,24 @@ class ExecutionOptions:
     device : str
         Torch device for registration: ``'auto'`` (CUDA when available),
         ``'cpu'``, ``'cuda'`` or ``'cuda:N'``. Band extraction ignores it.
+    gpu_workers : int
+        Trials registered at once on one CUDA device, each in its own
+        process (default 1). Each process keeps to an equal share of the
+        device's memory, and a trial that still runs out of it is
+        registered again alone. On a 48 GB card, 6 were 1.7 times as fast
+        as 1 on 20 s trials, with the same results.
     """
 
     max_workers: int = 6
     verbose: bool = False
     max_trials: Optional[int] = None
     device: str = "auto"
+    gpu_workers: int = 1
 
     def __post_init__(self) -> None:
         """Validate scheduling and debug limits."""
         _positive("max_workers", self.max_workers, integer=True)
+        _positive("gpu_workers", self.gpu_workers, integer=True)
         if self.max_trials is not None:
             _positive("max_trials", self.max_trials, integer=True)
         if not isinstance(self.verbose, bool):
@@ -607,6 +615,10 @@ class SiloParams:
         Threshold of the soft-threshold score, robust SDs.
     localization_peak_th : float or None
         Threshold of the per-trial peaks; None uses ``peak_th``.
+    localization_sd : bool
+        Use ``/sd`` from ``*_BASELINE-80Hz.h5`` (scaled by
+        ``sqrt(varFacDS_t / mean_t(varFacDS))``) in localization when
+        present (default True; False keeps the fitted ``Vk`` slope).
     localization_keep_null : bool or None
         Keep each trial's calibrated null images (the bootstrap null's
         activity images) in its localization file, for the null seed
@@ -630,8 +642,10 @@ class SiloParams:
         localize stage also stores each trial's half images.
     align_patch_px : int
         Imaged pixels per patch of the patchwise field (``alignPatchPx``).
-    peak_method : {'getactimpeaks'}
-        Seeding (``peakMethod``); WMF is not ported yet.
+    peak_method : {'getactimpeaks', 'wmf'}
+        Seed the combined activity image with Gaussian fits or the aligned
+        trials with a whitened matched filter (``peakMethod``). WMF falls
+        back to Gaussian seeding with fewer than four imaged valid trials.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence (``'local'``, the default: seconds per path
@@ -646,7 +660,7 @@ class SiloParams:
         from being seeded two or three times; 0 is MATLAB's rule only).
         None takes the plan stage's default.
     seed_acceptance : {'image', 'null', 'null_sd'}
-        How the plan's seed threshold is set: ``peak_th`` robust SDs of the
+        How the Gaussian seed threshold is set: ``peak_th`` robust SDs of the
         combined activity image ('image', MATLAB's); from the null of the
         combined image so that ``seed_false_per_field`` false seeds are
         expected per path ('null'; ``peak_th`` then sets only the per-trial
@@ -661,7 +675,9 @@ class SiloParams:
         MATLAB's (its 2 x 2 pixel mean, which drops sharp peaks) or its
         value on its own pixel ('pixel', not in MATLAB).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
-        ``wmfPeakth``, ``wmfDip``, ``wmfDeblendth`` (WMF only; recorded).
+        Minimum WMF peak, intervening dip and deblending residual peak in
+        robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Set
+        ``wmf_deblend_th`` to positive infinity to skip the fit.
     photon_scale : float
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
     lam : float
@@ -709,9 +725,8 @@ class SiloParams:
         + ``evidence_margin`` robust SDs (their seed height,
         :func:`~giant_python.extraction.raster.seeding.seed_heights`):
         stronger seeds are kept whatever their evidence. Default 2; None
-        judges every source, as do the null seed thresholds
-        (``seed_acceptance`` 'null' or 'null_sd', which do not count in
-        the combined image's robust SDs above ``peak_th``). Matters only
+        judges every source, as do WMF and the null seed thresholds
+        (``seed_acceptance`` 'null' or 'null_sd'). Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
     spot_min_events, spot_min_power, spot_compact_px
@@ -747,6 +762,27 @@ class SiloParams:
         user ROIs; ``drawUserRois``). ROIs are never drawn here: without a
         file the session has no user ROIs, as MATLAB's SILo without the
         GUI.
+    variance_mode : {'freshness', 'kernel'}
+        Per-sample variance multiplier ``finv`` in 200 Hz extraction:
+        pooling-conserved exponential-kernel variance ``F2 / D^2``
+        (``'kernel'``, the default) or MATLAB's ``1 / D`` (``'freshness'``).
+    snr_mode : {'diagonal', 'projected'}
+        Trace noise SD in ``activity_noise``: WLS-projected residuals
+        capturing spatial bilinear and short-lag temporal correlations
+        (``'projected'``, the default) or MATLAB's diagonal normal matrix
+        (``'diagonal'``).
+    warp_interp : {'linear', 'cubic', 'cubic_clamped'}
+        Spatial interpolation when warping trial images into the consensus
+        frame and mapping 80 Hz network baselines: monotonicity-clamped
+        Keys' bicubic (``'cubic_clamped'``, the default), unclamped
+        ``'cubic'``, or MATLAB's ``'linear'``.
+    solver_sd : bool
+        Scale ``finv`` by pooling-deattenuated network ``/sd`` when
+        extracting with a network baseline that has ``/sd``. Default
+        False: the solver's event penalty ``lam`` is tuned to its own
+        variance model in units of ``photon_scale``, and with the
+        network's larger variance on bright pixels it drops real events
+        there (see ``docs/source/variance_and_interpolation.rst``).
     """
 
     activity_channel: int = 1
@@ -776,6 +812,7 @@ class SiloParams:
     localization_score: str = "squared_maxima"
     localization_soft_th: float = 2.0
     localization_peak_th: Optional[float] = None
+    localization_sd: bool = True
     localization_keep_null: Optional[bool] = None
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
@@ -813,6 +850,10 @@ class SiloParams:
     min_frames: int = 100
     f0_im_trim_s: Optional[float] = 1.0
     user_rois: bool = True
+    variance_mode: str = "kernel"
+    snr_mode: str = "projected"
+    warp_interp: str = "cubic_clamped"
+    solver_sd: bool = False
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported."""
@@ -857,10 +898,14 @@ class SiloParams:
             "min_source_event_rate",
             "wmf_peak_th",
             "wmf_dip",
-            "wmf_deblend_th",
             "localization_soft_th",
         ):
             _nonnegative(name, getattr(self, name))
+        if self.wmf_deblend_th != math.inf:
+            _nonnegative("wmf_deblend_th", self.wmf_deblend_th)
+        object.__setattr__(self, "wmf_peak_th", float(self.wmf_peak_th))
+        object.__setattr__(self, "wmf_dip", float(self.wmf_dip))
+        object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
         if self.localization_peak_th is not None:
             _positive("localization_peak_th", self.localization_peak_th)
         if self.evidence_margin is not None:
@@ -872,10 +917,18 @@ class SiloParams:
             "trial_peaks",
             "spot_event_test",
             "user_rois",
+            "solver_sd",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
+        _choice("variance_mode", self.variance_mode, ("freshness", "kernel"))
+        _choice("snr_mode", self.snr_mode, ("diagonal", "projected"))
+        _choice(
+            "warp_interp",
+            self.warp_interp,
+            ("linear", "cubic", "cubic_clamped"),
+        )
         self._seed_defaults()
         self._check_f0_images()
         self._solver_defaults()
@@ -884,11 +937,6 @@ class SiloParams:
             self.inter_trial_alignment,
             ("rigid", "affine", "patchwise"),
         )
-        if self.peak_method != "getactimpeaks":
-            raise NotImplementedError(
-                f"peakMethod {self.peak_method!r} is not ported yet; only "
-                "'getactimpeaks'"
-            )
         if not self.nan_thresh <= 1:
             # a share of missing samples: above 1 pixels without any sample
             # would pass
@@ -933,7 +981,9 @@ class SiloParams:
     def _seed_defaults(self) -> None:
         """Take the seed fit's defaults from the plan stage (one default)."""
         from ..extraction.raster.plan import PlanParams
+        from ..extraction.raster.seeding import SEEDING_METHODS
 
+        _choice("peak_method", self.peak_method, SEEDING_METHODS)
         for name in ("seed_fit", "seed_merge_px"):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, getattr(PlanParams, name))
@@ -991,6 +1041,8 @@ class SiloParams:
             self.localization_baseline,
             ("median", "network"),
         )
+        if not isinstance(self.localization_sd, bool):
+            raise ValueError("localization_sd must be a bool")
         if (
             not self.localization_variance_floor
             and self.localization_baseline != "network"
@@ -1020,9 +1072,12 @@ class SiloParams:
     def evidence_judge_below(self) -> Optional[float]:
         """Seed height below which the evidence test judges a source
         (``peak_th + evidence_margin``); None judges every source: without
-        a margin, and with the null seed thresholds (their threshold and
-        scale are not the combined image's ``peak_th`` and robust SD)."""
-        if self.evidence_margin is None or self.seed_acceptance != "image":
+        a margin, with WMF, or with the null seed thresholds."""
+        if (
+            self.evidence_margin is None
+            or self.peak_method == "wmf"
+            or self.seed_acceptance != "image"
+        ):
             return None
         return float(self.peak_th) + float(self.evidence_margin)
 
@@ -1041,6 +1096,9 @@ class SiloParams:
             inter_trial_alignment=self.inter_trial_alignment,
             align_patch_px=float(self.align_patch_px),
             peak_method=self.peak_method,
+            wmf_peak_th=self.wmf_peak_th,
+            wmf_dip=self.wmf_dip,
+            wmf_deblend_th=self.wmf_deblend_th,
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
@@ -1051,6 +1109,7 @@ class SiloParams:
             d_xy=self.d_xy,
             sigma_px=self.sigma_px,
             valid_kernel=self.valid_kernel,
+            warp_interp=self.warp_interp,
         )
 
     def load_params(self):
@@ -1065,6 +1124,7 @@ class SiloParams:
             photon_scale=self.photon_scale,
             baseline_window_s=self.baseline_window_s,
             nan_thresh=self.nan_thresh,
+            variance_mode=self.variance_mode,
         )
 
     def solver_params(self):
@@ -1092,6 +1152,7 @@ class SiloParams:
             baseline_penalty=self.baseline_penalty,
             baseline_mode=self.baseline_mode,
             valid_kernel=self.valid_kernel,
+            snr_mode=self.snr_mode,
         )
 
     @property
@@ -1133,6 +1194,7 @@ class SiloParams:
             variance_floor=self.localization_variance_floor,
             score=self.localization_score,
             soft_th=self.localization_soft_th,
+            use_baseline_sd=self.localization_sd,
         )
 
     def stage_settings(self, stage: str) -> dict:
@@ -1158,6 +1220,24 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "plan" and self.peak_method == "wmf":
+            out.update(
+                wmf_peak_th=self.wmf_peak_th,
+                wmf_dip=self.wmf_dip,
+                wmf_deblend_th=self.wmf_deblend_th,
+            )
+        if stage == "localize" and self.localization_baseline == "network":
+            # before /sd was wired in, network localization behaved as
+            # localization_sd=False; median localization never reads /sd
+            if self.localization_sd:
+                out["localization_sd"] = True
+        if stage == "prepare" and self.baseline_mode != "fit":
+            if self.warp_interp != "linear":
+                out["warp_interp"] = self.warp_interp
+            if self.solver_sd:
+                out["solver_sd"] = True
+                out["motion_thresh"] = self.motion_thresh
+                out["discard_initial_s"] = self.discard_initial_s
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
@@ -1371,14 +1451,19 @@ _STAGE_FIELDS_ADDED = {
         "baseline_source": "median",
         # the zones that group sources
         "valid_kernel": 3,
+        "warp_interp": "linear",
     },
-    "prepare": {"baseline_source": "median"},
+    "prepare": {
+        "baseline_source": "median",
+        "variance_mode": "freshness",
+    },
     "solve": {
         "baseline_mode": "fit",
         "valid_kernel": 3,
         # per-trial F0 images (results files without them stay current
         # for runs that do not make them)
         "f0_im_trim_s": None,
+        "snr_mode": "diagonal",
     },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
@@ -1417,6 +1502,7 @@ _PYTHON_ONLY = {
     "localization_score": ("localizationScore", "squared_maxima"),
     "localization_soft_th": ("localizationSoftTh", 2.0),
     "localization_peak_th": ("localizationPeakth", None),
+    "localization_sd": ("localizationSd", True),
     "trial_peaks": ("trialPeaks", True),
     "baseline_knot_factor": ("baselineKnotFactor", 0.5),
     "baseline_penalty": ("baselinePenalty", 30.0),
@@ -1432,6 +1518,10 @@ _PYTHON_ONLY = {
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),
+    "variance_mode": ("varianceMode", "freshness"),
+    "snr_mode": ("snrMode", "diagonal"),
+    "warp_interp": ("warpInterp", "linear"),
+    "solver_sd": ("solverSd", False),
 }
 
 
@@ -1446,7 +1536,14 @@ class SiloExecution:
     ----------
     workers : int
         Processes that localize trials at once (each holds one registered
-        trial in memory: a few GB for a 30-s SLAP2 trial).
+        trial in memory: a few GB for a 30-s SLAP2 trial). 1 also keeps
+        the plan stage in this process, without child processes; with
+        more, ``silo.run_silo`` plans each path in a process of its own and
+        ``silo.plan`` plans the paths in up to this many processes (one
+        path: in this one), and each path's patchwise alignment refits
+        its trials in up to 8 more (``silo.refine_workers``; for a single
+        path planned by ``silo.plan`` only with its
+        ``workers_from_here``, which ``giant silo-plan`` sets).
     solver_workers : int
         Processes that solve subproblems at once.
     solver_threads : int
@@ -1482,9 +1579,29 @@ class SiloExecution:
         many GB (from the bytes per line of the extracted trials loaded so
         far; until one has been, and always when none waits, one trial
         loads at a time). None: no limit.
+    prepare_workers : int
+        Processes that prepare trials at once, each loading one trial at
+        a time with a few threads (:func:`~giant_python.pipeline.silo.
+        prepare_threads`). 0 (the default): the prepare stage loads its
+        trials one after another in the calling process. Each process
+        holds one trial while it loads it (several GB; the peak grows
+        with the selected pixels).
+    trial_workers : int
+        Processes that solve trials at once, each solving one trial's
+        subproblems one after another with ``solver_threads`` threads. 0
+        (the default): one trial at a time, its subproblems spread over
+        ``solver_workers`` processes. Each process holds one trial's
+        container.
 
-    The loader options come last, so that positional arguments keep
-    their earlier meaning.
+    ``giant silo`` runs the stages on this machine instead of streaming
+    when ``prepare_workers`` or ``trial_workers`` is above 0 (the one left
+    at 0 takes the other's value): trials are prepared ahead in
+    ``prepare_workers`` processes and solved in ``trial_workers``
+    processes as their containers arrive
+    (:func:`~giant_python.pipeline.silo.stream_local`).
+
+    The loader options and those after them come last, so that positional
+    arguments keep their earlier meaning.
     """
 
     workers: int = 6
@@ -1498,6 +1615,8 @@ class SiloExecution:
     verbose: bool = False
     load_workers: int = 4
     load_memory_gb: Optional[float] = None
+    prepare_workers: int = 0
+    trial_workers: int = 0
 
     def __post_init__(self) -> None:
         """Validate the options."""
@@ -1508,6 +1627,14 @@ class SiloExecution:
             "load_workers",
         ):
             _positive(name, getattr(self, name), integer=True)
+        for name in ("prepare_workers", "trial_workers"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Integral)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer")
         if self.load_memory_gb is not None:
             _positive("load_memory_gb", self.load_memory_gb)
         for name in ("device", "loader_device"):
@@ -1530,6 +1657,22 @@ class SiloExecution:
 
         return SolverOptions(
             device=self.device, dtype=self.dtype, batch_bytes=self.batch_bytes
+        )
+
+    @property
+    def local_stages(self) -> bool:
+        """Whether ``giant silo`` prepares and solves whole trials in
+        processes of this machine instead of streaming (``prepare_workers``
+        or ``trial_workers`` above 0)."""
+        return self.prepare_workers > 0 or self.trial_workers > 0
+
+    @property
+    def local_workers(self) -> tuple:
+        """``(prepare processes, solver processes)`` of the local staged
+        run: an option left at 0 takes the other's value."""
+        return (
+            self.prepare_workers or self.trial_workers,
+            self.trial_workers or self.prepare_workers,
         )
 
 
