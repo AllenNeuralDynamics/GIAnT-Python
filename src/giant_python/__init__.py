@@ -33,7 +33,7 @@ if TYPE_CHECKING:
         register_multiroi,
     )
 
-__version__ = "0.1.13"
+__version__ = "0.1.14"
 
 _MODEL_EXPORTS = {
     "AnnotationOptions",
