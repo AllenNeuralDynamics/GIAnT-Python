@@ -15,7 +15,8 @@ def _arrays(group):
     arrays = {k: d[()].T for k, d in group.items() if k != "_"}
     for key, shape in group.attrs.items():
         if key.endswith("_empty_size"):
-            arrays[key[: -len("_empty_size")]] = np.empty(tuple(shape))
+            dims = np.asarray(shape, dtype=np.intp).ravel()
+            arrays[key[: -len("_empty_size")]] = np.empty(tuple(dims))
     for key, a in arrays.items():
         if key in ("zT", "zA"):
             arrays[key] = np.moveaxis(a, -1, 0)
