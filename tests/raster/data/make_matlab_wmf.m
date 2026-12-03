@@ -1,6 +1,6 @@
 function make_matlab_wmf(outFile)
 % Reference inputs and outputs of GIAnT-MATLAB's findSourcesWMF for the Python port (2026-12-02).
-%   matlab -batch "addpath(genpath('/home/driessen2/slap2_processing/GIAnT-MATLAB/dependencies')); cd /home/driessen2/slap2_processing/wmf_port; make_matlab_wmf('fixtures/matlab_wmf_full.h5')"
+%   matlab -batch "addpath(genpath('<GIAnT-MATLAB>/dependencies')); cd <folder of this file>; make_matlab_wmf('matlab_wmf_full.h5')"
 % GIAnT-MATLAB is read-only: the function is run from an instrumented COPY (findSourcesWMF_dbg.m, written next to
 % this file from the original's text) that also returns its intermediate values; its results are checked here to be
 % those of the original. Every case is one HDF5 group:
