@@ -2,9 +2,8 @@
 
 Port of the seeding part of GIAnT-MATLAB's ``SILo.m`` (main at 5a0673b):
 
-1. seeds in the combined activity image (:func:`seed_sources`; the default
-   method is :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`,
-   and ``"wmf"`` is reserved for the port of ``findSourcesWMF``); the
+1. seeds in the combined activity image (:func:`seed_sources`, the default
+   :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks` path); the
    threshold counts in robust SDs of the image itself (MATLAB's), or, with
    ``acceptance="null"`` (not in MATLAB), is set from the null of the
    combined image so that it admits a chosen expected number of false seeds
@@ -15,6 +14,10 @@ Port of the seeding part of GIAnT-MATLAB's ``SILo.m`` (main at 5a0673b):
    (MATLAB's ``strel('disk', r)``, :func:`disk_strel`) within the pixels
    imaged in enough trials, and the pruning of sources that this clips
    (:func:`select_source_pixels`).
+
+For ``peak_method="wmf"``, the plan seeds the aligned per-trial images with
+:func:`~giant_python.extraction.raster.wmf.find_sources_wmf` before using
+the same source rounding, pixel selection and pruning.
 
 Positions are zero-based ``(row, col)`` in MATLAB's orientation. Pixel lists
 are linear indices in MATLAB's column-major order, ``row + col * rows``, so
@@ -186,7 +189,7 @@ def seed_heights(
     h, w = act.shape
     for i, (r, c) in enumerate(zip(np.ravel(rows), np.ravel(cols))):
         r, c = int(r), int(c)
-        win = act[max(r - 1, 0): r + 2, max(c - 1, 0): c + 2].ravel()
+        win = act[max(r - 1, 0) : r + 2, max(c - 1, 0) : c + 2].ravel()
         win = np.sort(win[np.isfinite(win)])
         if win.size:
             out[i] = (win[-2] if win.size > 1 else win[-1]) - mu
@@ -309,8 +312,9 @@ def seed_sources(
     min_peak_distance : int
         ``minPeakDistance``.
     method : str
-        ``"getactimpeaks"`` (maxima fitted with Gaussians). ``"wmf"``
-        (MATLAB's ``findSourcesWMF``) is not ported yet.
+        ``"getactimpeaks"`` (maxima fitted with Gaussians). WMF requires
+        the aligned trials, passed to
+        :func:`~giant_python.extraction.raster.wmf.find_sources_wmf`.
     fit : {'matlab', 'local'}
         The Gaussian fits (:func:`~giant_python.extraction.raster.peaks.
         get_act_im_peaks`): MATLAB's, or the faster local ones.
@@ -347,11 +351,12 @@ def seed_sources(
         raise ValueError(
             f"method must be one of {SEEDING_METHODS}, not {method!r}"
         )
-    _check_acceptance(acceptance, null_im)
     if method == "wmf":
-        raise NotImplementedError(
-            "WMF seeding (findSourcesWMF) is not ported yet"
+        raise ValueError(
+            "WMF needs aligned per-trial activity images; "
+            "use find_sources_wmf or plan_path"
         )
+    _check_acceptance(acceptance, null_im)
     act_im = np.asarray(act_im, dtype=np.float64)
     mask = None
     if soma_mask is not None and np.any(soma_mask):
