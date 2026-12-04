@@ -1,7 +1,7 @@
 """SiLo's subproblem solver: sources' footprints, activity and baseline.
 
-Port of ``extractSources`` in GIAnT-MATLAB's ``extractTrial.m`` (main
-5a0673b): starting footprints and baseline, then ``nmf_iter`` rounds of
+Port of extractSources in GIAnT-MATLAB's extractTrial.m (main
+5a0673b): starting footprints and baseline, then nmf_iter rounds of
 the activity fit, the baseline fit and the footprint fit, the debias
 refit of the events found, least squares, channel 2 on the same
 footprints, and each source's baseline F0.
@@ -12,49 +12,49 @@ It differs from MATLAB in two ways:
   caps; here the activity and footprint fits, which are convex, are
   solved to convergence
   (:mod:`~giant_python.extraction.raster.solver_fits`).
-  ``SolverOptions.max_iter`` and ``fit_max_iter`` cap them, for
+  SolverOptions.max_iter and fit_max_iter cap them, for
   diagnosing differences.
 - The footprint fit's variance term is held at its value at the fit's
-  start (``SolverParams.footprint_variance='fixed'``, the default). With
+  start (SolverParams.footprint_variance='fixed', the default). With
   MATLAB's loss, whose variance follows the model, the converged
   footprints are too spread out; MATLAB's early stop hides that.
-  ``footprint_variance='model'`` gives MATLAB's loss.
+  footprint_variance='model' gives MATLAB's loss.
 
-**The baseline** of the activity channel (``SolverParams.baseline_mode``;
-the variants of the SILo port's baseline test, WP6). ``b_ext`` is
-``Subproblem.baseline``, an external baseline (the F0 network's, mapped
+**The baseline** of the activity channel (SolverParams.baseline_mode;
+the variants of the SILo port's baseline test, WP6). b_ext is
+Subproblem.baseline, an external baseline (the F0 network's, mapped
 to the data by :mod:`~giant_python.extraction.raster.baseline_map`),
-bounded below by ``min_baseline``. The baseline enters every fit: the
+bounded below by min_baseline. The baseline enters every fit: the
 starting activity (least squares of the data minus the baseline), the
 first activity fit, the noise estimate that thresholds the activity for
 the baseline step and the footprint fit, then (after the baseline step)
 the footprint fit, the second activity fit, the debias refit, least
-squares and F0. With ``nmf_iter`` 2 the baseline step runs once, after
+squares and F0. With nmf_iter 2 the baseline step runs once, after
 the first activity fit.
 
 =================  ====  =========================  =======================
 mode               test  baseline of the first fit  baseline step
 =================  ====  =========================  =======================
-'fit' (default)    R0    ``splitFreq`` of the data  ``fitB``: surround and
+'fit' (default)    R0    splitFreq of the data  fitB: surround and
                                                     spline per pixel
-'fixed'            N0    ``b_ext``                  none: ``b_ext`` held
-'gain'             N1    ``b_ext``                  ``g_p b_ext``: one gain
+'fixed'            N0    b_ext                  none: b_ext held
+'gain'             N1    b_ext                  g_p b_ext: one gain
                                                     per pixel
-'gain_shared'      N2    ``b_ext``                  ``g_p b_ext c_t``: c
+'gain_shared'      N2    b_ext                  g_p b_ext c_t: c
                                                     from the pixels outside
                                                     the footprints
-'fit_from'         N3    ``b_ext``                  ``b_ext`` plus ``fitB``
+'fit_from'         N3    b_ext                  b_ext plus fitB
                                                     of the correction
 =================  ====  =========================  =======================
 
-In 'gain' and 'gain_shared' each pixel's gain is fitted as ``fitB`` fits
+In 'gain' and 'gain_shared' each pixel's gain is fitted as fitB fits
 its predictors, jointly with the pixel's sources' contributions (see
 :func:`~giant_python.extraction.raster.solver_baseline.fit_network_gain`).
-'fit_from' runs ``fitB`` on the data minus ``b_ext`` (surround predictors
+'fit_from' runs fitB on the data minus b_ext (surround predictors
 from its high-pass, the spline, the sources' contributions) and adds
-``b_ext`` back; its weights come from the baseline of the first fit,
-``b_ext``. Channel 2 keeps MATLAB's treatment in every mode (its
-``splitFreq`` baseline, held).
+b_ext back; its weights come from the baseline of the first fit,
+b_ext. Channel 2 keeps MATLAB's treatment in every mode (its
+splitFreq baseline, held).
 
 Subproblems with the same number of frames are fitted together, padded to
 a common size, on the CPU or a GPU.
@@ -81,7 +81,7 @@ from .solver_baseline import (
     source_f0,
     surround_operators,
 )
-from .solver_fits import TimeKernel, fit_activity, fit_footprints
+from .solver_fits import FitInfo, TimeKernel, fit_activity, fit_footprints
 from .solver_setup import (
     SolverParams,
     Subproblem,
@@ -92,9 +92,7 @@ from .solver_setup import (
 # events below this are dropped before the debias refit (MATLAB: 1e-1)
 _EVENT_FLOOR = 0.1
 # the fits that SolverOptions.fit_max_iter can name
-_FIT_NAME = re.compile(
-    r"(activity|footprints)[1-9]\d*|(activity|debias)_ch2|debias"
-)
+_FIT_NAME = re.compile(r"(activity|footprints)[1-9]\d*|(activity|debias)_ch2|debias")
 
 
 @dataclass(frozen=True)
@@ -145,11 +143,15 @@ class SolverOptions:
     keep_baseline: bool = False
 
     def __post_init__(self) -> None:
-        """Reject options the fits cannot run with."""
+        """Reject options the fits cannot run with.
+
+        Raises
+        ------
+        ValueError
+            If an option is out of range or fit_max_iter names no fit of the solver.
+        """
         if self.dtype not in ("float64", "float32"):
-            raise ValueError(
-                f"dtype must be 'float64' or 'float32', not {self.dtype!r}"
-            )
+            raise ValueError(f"dtype must be 'float64' or 'float32', not {self.dtype!r}")
         if self.max_iter < 0 or self.cg_iter < 1:
             raise ValueError("max_iter must be >= 0 and cg_iter >= 1")
         if self.ftol is not None and not self.ftol >= 0:
@@ -158,21 +160,23 @@ class SolverOptions:
             raise ValueError("batch_bytes must not be negative")
         for name, cap in self.fit_max_iter.items():
             if not _FIT_NAME.fullmatch(name):
-                raise ValueError(
-                    f"fit_max_iter names no fit of the solver: {name!r}"
-                )
+                raise ValueError(f"fit_max_iter names no fit of the solver: {name!r}")
             if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
-                raise ValueError(
-                    f"the cap of {name} must be a whole number >= 0"
-                )
+                raise ValueError(f"the cap of {name} must be a whole number >= 0")
 
     def fit_options(self, name: str) -> dict:
-        """Keyword arguments of the fit called ``name``."""
-        return dict(
-            max_iter=self.fit_max_iter.get(name, self.max_iter),
-            ftol=self.ftol,
-            cg_iter=self.cg_iter,
-        )
+        """Return the keyword arguments of the fit called name.
+
+        Returns
+        -------
+        dict
+            max_iter, ftol and cg_iter of the fit.
+        """
+        return {
+            "max_iter": self.fit_max_iter.get(name, self.max_iter),
+            "ftol": self.ftol,
+            "cg_iter": self.cg_iter,
+        }
 
 
 @dataclass
@@ -195,7 +199,7 @@ class SubproblemResult:
         Per fit: iterations, loss, convergence and seconds.
     f0_image : ndarray of shape (channels, pixels) or None
         Each pixel's final baseline averaged over the subproblem's
-        ``f0_frames`` (None without them).
+        f0_frames (None without them).
     f0_core : ndarray of shape (channels, sources, frames) or None
         Baseline of each source's core (the 3 x 3 pixels around its
         footprint's peak pixel) in footprint units
@@ -223,16 +227,22 @@ def estimate_photon_scale(
     kernel_scale: float = 1.0,
     deattenuate: bool = False,
 ) -> float:
-    """``extractTrial``'s photon scale for recordings without one.
+    """Estimate extractTrial's photon scale for recordings without one.
 
     From the freshness-weighted variance and mean of each pixel of the
     activity channel (pixels x frames): the 10th percentile, over pixels
     of middling brightness, of the variance above that of dim pixels per
-    unit of mean. When ``deattenuate`` is True (or ``q_spatial`` is given),
+    unit of mean. When deattenuate is True (or q_spatial is given),
     divides each observed pixel's squared fluctuations by
-    ``(finv / kernel_scale) * q_spatial`` so both subpixel bilinear
-    attenuation ``Q_r Q_c`` and exponential temporal-kernel calibration
-    ``kappa_dt = sum(w) / sum(w^2)`` are removed.
+    (finv / kernel_scale) * q_spatial so both subpixel bilinear
+    attenuation Q_r Q_c and exponential temporal-kernel calibration
+    kappa_dt = sum(w) / sum(w^2) are removed.
+
+    Returns
+    -------
+    float
+        The photon scale: the 10th percentile of the variance above that of dim pixels
+        per unit of mean.
     """
     y = np.asarray(y, dtype=np.float64)
     finv_a = np.asarray(finv, dtype=np.float64)
@@ -252,28 +262,21 @@ def estimate_photon_scale(
         # Exclude filled frames (finv ~ 1000x median) and non-finite voxels
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            ref_f = np.nanpercentile(
-                np.where(fin_ok, finv_a, np.nan), 25, axis=1, keepdims=True
-            )
+            ref_f = np.nanpercentile(np.where(fin_ok, finv_a, np.nan), 25, axis=1, keepdims=True)
         obs = fin_ok & (finv_a <= 50.0 * ref_f)
         w_obs = np.where(obs, w, 0.0)
-        eff_mult = np.where(
-            obs, (finv_a / float(kernel_scale)) * q[:, None], 1.0
-        )
+        eff_mult = np.where(obs, (finv_a / float(kernel_scale)) * q[:, None], 1.0)
         den_sum = w_obs.sum(1)
         var = np.where(
             den_sum > 0,
-            np.where(obs, w_obs * sq / eff_mult, 0.0).sum(1)
-            / np.maximum(den_sum, 1e-12),
+            np.where(obs, w_obs * sq / eff_mult, 0.0).sum(1) / np.maximum(den_sum, 1e-12),
             np.nan,
         )
     else:
         with np.errstate(invalid="ignore", divide="ignore"):
             var = (w * sq).sum(1) / wsum
     vb = matlab_prctile(var, 5)
-    bright = (mean > matlab_prctile(mean, 40)) & (
-        mean < matlab_prctile(mean, 90)
-    )
+    bright = (mean > matlab_prctile(mean, 40)) & (mean < matlab_prctile(mean, 90))
     return matlab_prctile((var[bright] - vb) / mean[bright], 10)
 
 
@@ -283,6 +286,12 @@ def _check_data(sub: Subproblem, mode: str = "fit") -> None:
     The trial loader fills missing samples and gives them a large variance
     multiplier, as MATLAB's does; a NaN that reaches the solver would
     spread through the loss even at zero weight.
+
+    Raises
+    ------
+    ValueError
+        If the subproblem has no source, its data or variance multiplier are not
+        finite (or the multiplier not positive), or mode needs a baseline it lacks.
     """
     if sub.n_sources == 0:
         raise ValueError("a subproblem has no source")
@@ -292,25 +301,28 @@ def _check_data(sub: Subproblem, mode: str = "fit") -> None:
             "samples and give them a large variance multiplier"
         )
     if not (np.isfinite(sub.finv).all() and (sub.finv > 0).all()):
-        raise ValueError(
-            "a subproblem's variance multiplier must be positive and finite"
-        )
+        raise ValueError("a subproblem's variance multiplier must be positive and finite")
     if mode != "fit" and sub.baseline is None:
         raise ValueError(
-            f"baseline_mode {mode!r} needs each subproblem's baseline "
-            "(Subproblem.baseline)"
+            f"baseline_mode {mode!r} needs each subproblem's baseline (Subproblem.baseline)"
         )
 
 
 def _lstsq(h: np.ndarray, r: np.ndarray) -> np.ndarray:
-    """MATLAB ``h \\ r`` for a tall full-rank h."""
+    r"""Solve MATLAB ``h \ r`` for a tall full-rank h.
+
+    Returns
+    -------
+    np.ndarray
+        The least-squares solution.
+    """
     return np.linalg.lstsq(h, r, rcond=None)[0]
 
 
 class _Batch:
     """Subproblems padded to a common size, as torch tensors."""
 
-    def __init__(self, subs, params: SolverParams, opt: SolverOptions):
+    def __init__(self, subs: list[Subproblem], params: SolverParams, opt: SolverOptions) -> None:
         """Sizes, the sources' mask and the weights 1 / F."""
         self.subs, self.params, self.opt = subs, params, opt
         self.n = len(subs)
@@ -320,21 +332,29 @@ class _Batch:
         self.n_src = [s.n_sources for s in subs]
         self.p_max, self.s_max = max(self.n_px), max(self.n_src)
         self.n_t = subs[0].n_frames
-        self.src_ok = torch.zeros(
-            (self.n, self.s_max, 1), dtype=torch.bool, device=self.dev
-        )
+        self.src_ok = torch.zeros((self.n, self.s_max, 1), dtype=torch.bool, device=self.dev)
         for i, n in enumerate(self.n_src):
             self.src_ok[i, :n] = True
-        self.w = self.pixels_frames(
-            [1.0 / np.asarray(s.finv, np.float64) for s in subs], 0.0
-        )
+        self.w = self.pixels_frames([1.0 / np.asarray(s.finv, np.float64) for s in subs], 0.0)
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
-        """An array on the fits' device, in their precision."""
+        """Put an array on the fits' device, in their precision.
+
+        Returns
+        -------
+        torch.Tensor
+            The array as a tensor.
+        """
         return torch.as_tensor(a, dtype=self.dt, device=self.dev)
 
-    def pixels_frames(self, arrays, fill: float) -> torch.Tensor:
-        """(batch, pixels, frames) from per-member pixels x frames."""
+    def pixels_frames(self, arrays: list[np.ndarray], fill: float) -> torch.Tensor:
+        """Pad per-member pixels x frames into (batch, pixels, frames).
+
+        Returns
+        -------
+        torch.Tensor
+            The padded tensor, fill where a member has no pixel.
+        """
         out = torch.full(
             (self.n, self.p_max, self.n_t),
             fill,
@@ -345,8 +365,16 @@ class _Batch:
             out[i, : a.shape[0]] = self.tensor(a)
         return out
 
-    def pixels_sources(self, arrays, dtype=None) -> torch.Tensor:
-        """(batch, pixels, sources) from per-member pixels x sources."""
+    def pixels_sources(
+        self, arrays: list[np.ndarray], dtype: torch.dtype | None = None
+    ) -> torch.Tensor:
+        """Pad per-member pixels x sources into (batch, pixels, sources).
+
+        Returns
+        -------
+        torch.Tensor
+            The padded tensor, zero where a member has no pixel or source.
+        """
         out = torch.zeros(
             (self.n, self.p_max, self.s_max),
             dtype=dtype or self.dt,
@@ -358,35 +386,60 @@ class _Batch:
             )
         return out
 
-    def sources_frames(self, arrays) -> torch.Tensor:
-        """(batch, sources, frames) from per-member sources x frames."""
-        out = torch.zeros(
-            (self.n, self.s_max, self.n_t), dtype=self.dt, device=self.dev
-        )
+    def sources_frames(self, arrays: list[np.ndarray]) -> torch.Tensor:
+        """Pad per-member sources x frames into (batch, sources, frames).
+
+        Returns
+        -------
+        torch.Tensor
+            The padded tensor, zero where a member has no source.
+        """
+        out = torch.zeros((self.n, self.s_max, self.n_t), dtype=self.dt, device=self.dev)
         for i, a in enumerate(arrays):
             out[i, : a.shape[0]] = self.tensor(a)
         return out
 
-    def member(self, t: torch.Tensor, i: int, rows: int, cols=None):
-        """Member i of a padded tensor, unpadded, as float64 numpy."""
+    def member(self, t: torch.Tensor, i: int, rows: int, cols: int | None = None) -> np.ndarray:
+        """Unpad member i of a padded tensor, as float64 numpy.
+
+        Returns
+        -------
+        np.ndarray
+            The member's first rows rows (and cols columns, if given).
+        """
         a = t[i, :rows] if cols is None else t[i, :rows, :cols]
         return a.detach().to("cpu", torch.float64).numpy()
 
 
-def _note(info, name, fit, seconds):
+def _note(info: list[dict], name: str, fit: FitInfo, seconds: float) -> None:
     """Record how a fit ended, per member."""
     for i, d in enumerate(info):
-        d[name] = dict(
-            iterations=int(fit.iterations[i]),
-            loss=float(fit.loss[i]),
-            optimality=float(fit.optimality[i]),
-            converged=bool(fit.converged[i]),
-            seconds=seconds / len(info),
-        )
+        d[name] = {
+            "iterations": int(fit.iterations[i]),
+            "loss": float(fit.loss[i]),
+            "optimality": float(fit.optimality[i]),
+            "converged": bool(fit.converged[i]),
+            "seconds": seconds / len(info),
+        }
 
 
-def _debias(bt, z, h, b, k, s, info, name):
-    """The debias refit: the events found, refitted without their L1."""
+def _debias(
+    bt: _Batch,
+    z: torch.Tensor,
+    h: torch.Tensor,
+    b: torch.Tensor,
+    k: torch.Tensor,
+    s: torch.Tensor,
+    info: list[dict],
+    name: str,
+) -> torch.Tensor:
+    """Refit the events found, without their L1 (the debias refit).
+
+    Returns
+    -------
+    torch.Tensor
+        The events, with those below the floor set to zero and the rest refitted.
+    """
     p = bt.params
     free = s >= _EVENT_FLOOR
     s = torch.where(free, s, torch.zeros_like(s))
@@ -412,11 +465,24 @@ def _debias(bt, z, h, b, k, s, info, name):
     return s
 
 
-def _baseline_step(b, b_ext, data, sel, p, operators, info):
-    """The baseline after an activity fit, by ``p.baseline_mode``.
+def _baseline_step(
+    b: np.ndarray,
+    b_ext: np.ndarray | None,
+    data: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    sel: np.ndarray,
+    p: SolverParams,
+    operators: list | None,
+    info: dict,
+) -> np.ndarray:
+    """Find the baseline after an activity fit, by p.baseline_mode.
 
-    ``data`` is ``(y, x_thr, h, finv)`` of one subproblem; ``b`` the
-    current baseline, ``b_ext`` the external one (None in 'fit').
+    data is (y, x_thr, h, finv) of one subproblem; b the
+    current baseline, b_ext the external one (None in 'fit').
+
+    Returns
+    -------
+    np.ndarray
+        The new baseline (pixels x frames).
     """
     y, xt, h, finv = data
     mode = p.baseline_mode
@@ -424,17 +490,28 @@ def _baseline_step(b, b_ext, data, sel, p, operators, info):
         return b
     if mode in ("fit", "fit_from"):
         offset = b_ext if mode == "fit_from" else None
-        return fit_baseline(
-            b, y, xt, h, finv, sel, p, operators, False, offset
-        )
+        return fit_baseline(b, y, xt, h, finv, sel, p, operators, False, offset)
     shared = mode == "gain_shared"
     b, step = fit_network_gain(b, b_ext, y, xt, h, finv, p, shared, sel)
     info["baseline_step"] = step
     return b
 
 
-def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
-    """``extractSources`` for subproblems with equal frames and channels."""
+def _solve_batch(
+    subs: list[Subproblem], params: SolverParams, opt: SolverOptions
+) -> list[SubproblemResult]:
+    """Run extractSources for subproblems with equal frames and channels.
+
+    Returns
+    -------
+    list of SubproblemResult
+        One result per subproblem, in order.
+
+    Raises
+    ------
+    ValueError
+        If a subproblem has other than one or two channels or data the fits cannot weigh.
+    """
     n_ch = subs[0].y.shape[0]
     if n_ch not in (1, 2):
         raise ValueError(
@@ -446,7 +523,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     for sb in subs:
         _check_data(sb, mode)
     bt = _Batch(subs, params, opt)
-    info = [dict() for _ in subs]
+    info = [{} for _ in subs]
     y1 = [np.asarray(s.y[0], np.float64) for s in subs]
     finv = [np.asarray(s.finv, np.float64) for s in subs]
     k = bt.tensor(p.k)
@@ -454,18 +531,12 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
 
     # starting values
     t0 = time.perf_counter()
-    init = [
-        initial_footprints(s.sel, s.sources_rc, p.sigma_px, p.valid_kernel)
-        for s in subs
-    ]
+    init = [initial_footprints(s.sel, s.sources_rc, p.sigma_px, p.valid_kernel) for s in subs]
     b_ext = None
     if mode == "fit":
         b_np = [initial_baseline(y, p) for y in y1]
     else:
-        b_ext = [
-            np.fmax(p.min_baseline, np.asarray(s.baseline, np.float64))
-            for s in subs
-        ]
+        b_ext = [np.fmax(p.min_baseline, np.asarray(s.baseline, np.float64)) for s in subs]
         b_np = [b.copy() for b in b_ext]
     k_peak = p.k[p.k.size // 2]
     s_np = []
@@ -484,8 +555,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     for i, gi in enumerate(g_np):
         g[i, : gi.shape[0], : gi.shape[0]] = bt.tensor(gi.toarray())
     operators = [
-        surround_operators(sb.sel, p) if mode in ("fit", "fit_from") else None
-        for sb in subs
+        surround_operators(sb.sel, p) if mode in ("fit", "fit_from") else None for sb in subs
     ]
     for d in info:
         d["init_seconds"] = (time.perf_counter() - t0) / bt.n
@@ -507,9 +577,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
             npx, nsrc = bt.n_px[i], bt.n_src[i]
             xi = bt.member(x, i, nsrc)
             hi = bt.member(h, i, npx, nsrc)
-            _, noise, _ = activity_noise(
-                y1[i], finv[i], b_np[i], hi, xi, p.tau_frames, p.snr_mode
-            )
+            _, noise, _ = activity_noise(y1[i], finv[i], b_np[i], hi, xi, p.tau_frames, p.snr_mode)
             floor = compute_floor(xi, p.denoise_window, p.baseline_window)
             xt = np.fmax(0, xi - floor - noise[:, None])
             b_np[i] = _baseline_step(
@@ -570,9 +638,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         t0 = time.perf_counter()
         free2 = bt.src_ok.expand_as(start)
         opts = opt.fit_options("activity_ch2")
-        s2, fit = fit_activity(
-            z2, h, b2, k2, bt.w, p.lam, start, free=free2, **opts
-        )
+        s2, fit = fit_activity(z2, h, b2, k2, bt.w, p.lam, start, free=free2, **opts)
         _note(info, "activity_ch2", fit, time.perf_counter() - t0)
         s2 = _debias(bt, z2, h, b2, k2, s2, info, "debias_ch2")
 
@@ -595,33 +661,37 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 baseline=np.stack(base) if opt.keep_baseline else None,
                 info=info[i],
                 f0_image=_f0_image(base, subs[i].f0_frames),
-                f0_core=np.stack(
-                    [
-                        source_core_f0(h_np[i], bb, *subs[i].coords)
-                        for bb in base
-                    ]
-                ),
+                f0_core=np.stack([source_core_f0(h_np[i], bb, *subs[i].coords) for bb in base]),
             )
         )
     return results
 
 
-def _f0_image(base: list, frames) -> np.ndarray | None:
-    """Each channel's final baseline (pixels x frames) averaged over
-    ``frames`` (channels x pixels); None without frames."""
+def _f0_image(base: list, frames: np.ndarray | None) -> np.ndarray | None:
+    """Average each channel's final baseline over frames.
+
+    Averages each channel's final baseline (pixels x frames) over
+    frames (channels x pixels); None without frames.
+
+    Returns
+    -------
+    np.ndarray or None
+        The channels x pixels image, NaN where no frame is kept; None if frames is None.
+
+    Raises
+    ------
+    ValueError
+        If frames does not have one entry per frame of the baseline.
+    """
     if frames is None:
         return None
     frames = np.asarray(frames, dtype=bool).ravel()
     n_t = np.asarray(base[0]).shape[1]
     if frames.size != n_t:
-        raise ValueError(
-            f"f0_frames has {frames.size} frames; the subproblem has {n_t}"
-        )
+        raise ValueError(f"f0_frames has {frames.size} frames; the subproblem has {n_t}")
     if not frames.any():
         return np.full((len(base), np.asarray(base[0]).shape[0]), np.nan)
-    return np.stack(
-        [np.asarray(b, dtype=np.float64)[:, frames].mean(axis=1) for b in base]
-    )
+    return np.stack([np.asarray(b, dtype=np.float64)[:, frames].mean(axis=1) for b in base])
 
 
 def solve_subproblems(
@@ -633,9 +703,14 @@ def solve_subproblems(
 
     Subproblems with the same number of frames and channels are padded to
     a common number of pixels and sources and fitted together, in batches
-    of at most ``options.batch_bytes`` of padded data, formed in order of
+    of at most options.batch_bytes of padded data, formed in order of
     size so that little is padded. Results agree with those of single
     solves within the fits' tolerance, not bit for bit.
+
+    Returns
+    -------
+    list of SubproblemResult
+        One result per subproblem, in the order of subs.
     """
     opt = options or SolverOptions()
     itemsize = 8 if opt.dtype == "float64" else 4
@@ -671,7 +746,13 @@ def solve_subproblem(
     params: SolverParams,
     options: SolverOptions | None = None,
 ) -> SubproblemResult:
-    """Solve one subproblem (MATLAB's ``extractSubproblem``)."""
+    """Solve one subproblem (MATLAB's extractSubproblem).
+
+    Returns
+    -------
+    SubproblemResult
+        The subproblem's result.
+    """
     return solve_subproblems([sub], params, options)[0]
 
 
@@ -680,7 +761,7 @@ class TrialResult:
     """A trial's sources, assembled from its subproblems.
 
     In movie units (the solver's outputs times the photon scale), as
-    MATLAB's ``assembleResults`` returns them. NaN where no subproblem
+    MATLAB's assembleResults returns them. NaN where no subproblem
     covers a pixel or source.
 
     Attributes
@@ -709,14 +790,17 @@ class TrialResult:
     f0_core: np.ndarray | None = None
 
 
-def _check_placement(index, count: int, size: int, what: str) -> None:
-    """Reject indices that would put results in the wrong place."""
+def _check_placement(index: np.ndarray, count: int, size: int, what: str) -> None:
+    """Reject indices that would put results in the wrong place.
+
+    Raises
+    ------
+    ValueError
+        If index does not hold count unique values in 0..size - 1.
+    """
     index = np.asarray(index)
     if index.shape != (count,):
-        raise ValueError(
-            f"a subproblem has {count} {what} and {index.size} indices "
-            "for them"
-        )
+        raise ValueError(f"a subproblem has {count} {what} and {index.size} indices for them")
     if index.size and (index.min() < 0 or index.max() >= size):
         raise ValueError(
             f"a subproblem's {what} indices must lie in 0..{size - 1}; "
@@ -727,24 +811,28 @@ def _check_placement(index, count: int, size: int, what: str) -> None:
 
 
 def check_result(
-    pixels, sources, shapes: dict, n_pixels: int, n_sources: int, want_ct
+    pixels: np.ndarray | None,
+    sources: np.ndarray | None,
+    shapes: dict,
+    n_pixels: int,
+    n_sources: int,
+    want_ct: tuple,
 ) -> None:
-    """Reject a subproblem's result that :func:`assemble_results` cannot
-    put in place.
+    """Reject a subproblem's result that :func:`assemble_results` cannot put in place.
 
     Parameters
     ----------
     pixels, sources : ndarray or None
         The subproblem's placement.
     shapes : dict
-        The shapes of the result's ``footprints``, ``events``, ``ls``,
-        ``f0`` and ``snr`` (the shapes only, so that a results file can be
-        checked without reading its traces), and optionally ``f0_core``
+        The shapes of the result's footprints, events, ls,
+        f0 and snr (the shapes only, so that a results file can be
+        checked without reading its traces), and optionally f0_core
         (missing or None: the result has none).
     n_pixels, n_sources : int
         The trial's pixels and sources.
     want_ct : tuple
-        The trial's ``(channels, frames)``.
+        The trial's (channels, frames).
 
     Raises
     ------
@@ -752,9 +840,7 @@ def check_result(
         As :func:`assemble_results` does.
     """
     if pixels is None or sources is None:
-        raise ValueError(
-            "a subproblem needs its pixels and sources to be assembled"
-        )
+        raise ValueError("a subproblem needs its pixels and sources to be assembled")
     _check_placement(pixels, shapes["footprints"][0], n_pixels, "pixels")
     n_src = shapes["footprints"][1]
     _check_placement(sources, n_src, n_sources, "sources")
@@ -772,22 +858,33 @@ def check_result(
 
 
 def check_f0_image(shape: tuple, n_ch: int, n_px: int) -> None:
-    """Reject a subproblem's F0 image of ``shape`` that is not its
-    channels by its pixels (as :func:`assemble_results` does)."""
+    """Reject a subproblem's F0 image of shape that is not its channels by its pixels.
+
+    As :func:`assemble_results` does.
+
+    Raises
+    ------
+    ValueError
+        If shape is not (n_ch, n_px).
+    """
     if shape != (n_ch, n_px):
         raise ValueError(
-            f"a result's f0_image is {shape}; its channels and "
-            f"pixels give {(n_ch, n_px)}"
+            f"a result's f0_image is {shape}; its channels and pixels give {(n_ch, n_px)}"
         )
 
 
 def check_discard(n_discard: int, n_frames: int) -> None:
-    """Reject a discard mask of ``n_discard`` frames for a trial of
-    ``n_frames`` (as :func:`process_result` does)."""
+    """Reject a discard mask of n_discard frames for a trial of n_frames.
+
+    As :func:`process_result` does.
+
+    Raises
+    ------
+    ValueError
+        If n_discard is not n_frames.
+    """
     if n_discard != n_frames:
-        raise ValueError(
-            f"discard has {n_discard} frames; the trial has {n_frames}"
-        )
+        raise ValueError(f"discard has {n_discard} frames; the trial has {n_frames}")
 
 
 def assemble_results(
@@ -797,15 +894,25 @@ def assemble_results(
     n_sources: int,
     photon_scale: float,
 ) -> TrialResult:
-    """Put a trial's subproblem results together (``assembleResults``).
+    """Put a trial's subproblem results together (assembleResults).
 
-    Each subproblem's ``pixels`` and ``sources`` say where its footprints
+    Each subproblem's pixels and sources say where its footprints
     and traces go. Footprints and SNR do not depend on the scale; events,
     least squares and F0 go back to movie units. The F0 images of
     subproblems that share a pixel are averaged (in network gain modes
     each has its own gain there); there is a trial F0 image only when
-    every subproblem has one, and core baselines (``f0_core``) only when
+    every subproblem has one, and core baselines (f0_core) only when
     every subproblem has them.
+
+    Returns
+    -------
+    TrialResult
+        The trial's footprints, events, least squares, F0 and SNR, in movie units.
+
+    Raises
+    ------
+    ValueError
+        If the subproblems and results do not pair up, or a result cannot be placed.
     """
     if len(subs) != len(results) or not results:
         raise ValueError(
@@ -823,16 +930,11 @@ def assemble_results(
     img_sum = np.zeros((n_ch, n_pixels))
     img_n = np.zeros(n_pixels)
     for sb, r in zip(subs, results):
-        shapes = {
-            name: getattr(r, name).shape
-            for name in ("footprints", "events", "ls", "f0")
-        }
+        shapes = {name: getattr(r, name).shape for name in ("footprints", "events", "ls", "f0")}
         shapes["snr"] = np.shape(r.snr)
         if with_core:
             shapes["f0_core"] = np.shape(r.f0_core)
-        check_result(
-            sb.pixels, sb.sources, shapes, n_pixels, n_sources, (n_ch, n_t)
-        )
+        check_result(sb.pixels, sb.sources, shapes, n_pixels, n_sources, (n_ch, n_t))
         h[np.ix_(sb.pixels, sb.sources)] = r.footprints
         ev[:, sb.sources] = r.events
         ls[:, sb.sources] = r.ls
@@ -862,7 +964,7 @@ def assemble_results(
 
 @dataclass
 class TrialActivity:
-    """A trial's outputs as SILo stores them (MATLAB's ``processResult``).
+    """A trial's outputs as SILo stores them (MATLAB's processResult).
 
     Attributes
     ----------
@@ -875,7 +977,7 @@ class TrialActivity:
     f0_image : ndarray of shape (channels, pixels) or None
         As :attr:`TrialResult.f0_image`.
     f0_core : ndarray of shape (channels, sources, frames) or None
-        As :attr:`TrialResult.f0_core` (not blanked, as ``f0``).
+        As :attr:`TrialResult.f0_core` (not blanked, as f0).
     """
 
     footprints: np.ndarray
@@ -889,7 +991,13 @@ class TrialActivity:
 
 
 def conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
-    """MATLAB ``convn(x, k, 'same')`` along the last axis (k of odd length)."""
+    """Apply MATLAB convn(x, k, 'same') along the last axis (k of odd length).
+
+    Returns
+    -------
+    np.ndarray
+        The convolution, of the shape of x.
+    """
     x = np.asarray(x, dtype=np.float64)
     c, n = len(k) // 2, x.shape[-1]
     rows = x.reshape(-1, n)
@@ -897,16 +1005,19 @@ def conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
     return out.reshape(x.shape)
 
 
-def process_result(
-    trial: TrialResult, params: SolverParams, discard: np.ndarray
-) -> TrialActivity:
-    """A trial's activity traces (``processResult``).
+def process_result(trial: TrialResult, params: SolverParams, discard: np.ndarray) -> TrialActivity:
+    """Compute a trial's activity traces (processResult).
 
     The denoised activity is the events convolved with the kernel (channel
     2 with its own); events, denoised activity and least squares are NaN
     at the discarded frames. MATLAB blanks the events with
-    ``events(:, discard) = nan``, which reaches channel 1 only; channel
+    events(:, discard) = nan, which reaches channel 1 only; channel
     2's events keep their values here too, so that the outputs agree.
+
+    Returns
+    -------
+    TrialActivity
+        The trial's outputs as SILo stores them.
     """
     discard = np.asarray(discard, dtype=bool).ravel()
     check_discard(discard.size, trial.events.shape[2])
