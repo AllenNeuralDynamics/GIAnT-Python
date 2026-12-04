@@ -89,7 +89,7 @@ def test_register_trial_recovers_motion(recording, tmp_path, monkeypatch):
     """Recovered motion follows the known motion (up to a constant)."""
     layout, truth = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
-    params = multiroi.MultiRoiRegistrationParams(maxshift=6)
+    params = multiroi.MultiRoiRegistrationParams(maxshift=6, compensate_online=False)
     n_lines = 9000
     res = multiroi.register_trial(
         layout.files[0],
@@ -230,7 +230,7 @@ def test_frame_without_samples_is_missing(
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     params = multiroi.MultiRoiRegistrationParams(
-        maxshift=5, save_tif=False, schedule=schedule
+        maxshift=5, save_tif=False, schedule=schedule, compensate_online=False
     )
     dt = (1 / layout.line_period_s) / params.align_hz
     init, ds = multiroi.frame_times(1, 3000, dt, params.init_frames)
@@ -296,7 +296,7 @@ def test_trial_without_samples_at_its_start_or_at_all(
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     params = multiroi.MultiRoiRegistrationParams(
-        maxshift=5, save_tif=False, schedule=schedule
+        maxshift=5, save_tif=False, schedule=schedule, compensate_online=False
     )
     args = (layout.files[0], 1, 3000)
     lay, former, init, ds, dt = multiroi.open_trial(

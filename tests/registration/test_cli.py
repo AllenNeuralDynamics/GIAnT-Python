@@ -167,3 +167,39 @@ def test_trials_short_of_device_memory_are_registered_again(
     out = register._retry_alone(jobs, results)
     assert again == [("oom", None, None), ("nostats", None, None)]
     assert [r["failed"] for r in out] == [False, False, False, True, False]
+
+
+@pytest.mark.parametrize(
+    "flags,compensate",
+    [([], True), (["--compensate-online"], True), (["--no-compensate-online"], False)],
+)
+def test_register_online_compensation(monkeypatch, flags, compensate):
+    """Registration undoes the online motion correction unless ``--no-compensate-online``."""
+    from types import SimpleNamespace
+
+    from giant_python.io import trial_table
+    from giant_python.pipeline import register
+
+    seen = {}
+
+    def fake(table, params, **kwargs):
+        """A registration that records its parameters and writes nothing."""
+        seen["params"] = params
+        return {
+            "registration_failed": np.array([[False]]),
+            "fn_reg_ds": np.array([["a"]], dtype=object),
+            "fn_adata": np.array([["a"]], dtype=object),
+            "align_params": {},
+        }
+
+    monkeypatch.setattr(register, "register_multiroi", fake)
+    table = SimpleNamespace(filename=np.array([["x"]], dtype=object))
+    monkeypatch.setattr(trial_table, "read_trial_table", lambda path: table)
+    assert cli.main(["register", "trial_table.h5", *flags]) == 0
+    assert seen["params"].compensate_online is compensate
+
+
+def test_register_compensation_flags_exclusive():
+    """``--compensate-online`` and ``--no-compensate-online`` cannot be combined."""
+    with pytest.raises(SystemExit):
+        cli.main(["register", "trial_table.h5", "--compensate-online", "--no-compensate-online"])
