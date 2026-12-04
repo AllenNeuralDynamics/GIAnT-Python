@@ -30,7 +30,8 @@ reaches (:func:`_noise_penalty`). Use it with
 ``activity_variance='fixed'``, which holds the variance of the activity
 fits as the debias refit and the footprint fit do; with the variance
 following the model the statistic carries the squared residual, and its
-noise cannot be read from below the median. Channel 2 keeps ``lam``.
+noise cannot be read from below the median. The debias refit keeps the
+share ``phi`` of the same penalty. Channel 2 keeps ``lam``.
 
 **The baseline** of the activity channel (``SolverParams.baseline_mode``;
 the variants of the SILo port's baseline test, WP6). ``b_ext`` is
@@ -403,9 +404,16 @@ def _note(info, name, fit, seconds):
         )
 
 
-def _debias(bt, z, h, b, k, s, info, name):
-    """The debias refit: the events found, refitted without their L1."""
+def _debias(bt, z, h, b, k, s, info, name, lam=None):
+    """The debias refit: the events found, refitted without their L1.
+
+    With ``SolverParams.phi`` above 0 the refit keeps that share of the
+    penalty of the fit that found the events: ``lam``, a float or one
+    value per source (``SolverParams.lam`` when not given).
+    """
     p = bt.params
+    # without a share kept, the scalar 0 as before
+    kept = (p.lam if lam is None else lam) * p.phi if p.phi > 0 else 0.0
     free = s >= _EVENT_FLOOR
     s = torch.where(free, s, torch.zeros_like(s))
     if not bool(free.any()):
@@ -420,7 +428,7 @@ def _debias(bt, z, h, b, k, s, info, name):
         b,
         k,
         bt.w,
-        p.lam * p.phi,
+        kept,
         s,
         s0=s0,
         free=free,
@@ -704,7 +712,9 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         h, hs = h / norm, hs / norm
         s = s * norm.transpose(1, 2)
 
-    s = _debias(bt, z, h, b, k, s, info, "debias")
+    # the share phi of the last activity fit's penalty (per source with
+    # lam_z)
+    s = _debias(bt, z, h, b, k, s, info, "debias", lam)
     x = kern.conv(s)
 
     results = []

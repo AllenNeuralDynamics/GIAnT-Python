@@ -268,6 +268,20 @@ def test_calibrated_penalty_is_stricter_with_a_higher_threshold(sub):
         assert np.corrcoef(x_low, x_ref)[0, 1] > 0.75
 
 
+def test_debias_keeps_a_share_of_the_calibrated_penalty(sub):
+    """With ``phi`` above 0 the debias refit of channel 1 keeps that
+    share of each source's calibrated penalty, not of ``lam``: ``lam``
+    changes channel 2 only, and the share kept lowers the amplitudes."""
+    kept = replace(CALIBRATED, phi=0.5)
+    a = solve_subproblem(sub, kept, SolverOptions())
+    b = solve_subproblem(sub, replace(kept, lam=5.0), SolverOptions())
+    np.testing.assert_array_equal(a.events[0], b.events[0])
+    np.testing.assert_array_equal(a.footprints, b.footprints)
+    assert not np.array_equal(a.events[1], b.events[1])
+    free = solve_subproblem(sub, CALIBRATED, SolverOptions())
+    assert 0 < a.events[0].sum() < free.events[0].sum()
+
+
 def test_settings_are_checked_and_reach_the_solver():
     """The three settings are off by default, are validated, reach the
     solver's parameters and count in the solve stage only when set."""

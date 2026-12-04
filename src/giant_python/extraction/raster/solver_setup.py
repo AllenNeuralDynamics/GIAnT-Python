@@ -177,7 +177,8 @@ class SolverParams:
         in the first fit and at the previous fit's model + 1 afterwards
         (``'fixed'``).
     phi : float
-        Share of ``lam`` kept in the debias refit.
+        Share of the event penalty kept in the debias refit: of ``lam``,
+        or with ``lam_z`` of each source's calibrated penalty.
     nmf_iter : int
         Outer iterations (activity, baseline, footprints).
     photon_scale : float or None

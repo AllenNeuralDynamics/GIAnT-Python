@@ -698,7 +698,8 @@ class SiloParams:
         MATLAB's) or held fixed, as the debias refit and the footprint
         fit hold theirs.
     phi : float
-        Share of ``lam`` kept in the debias refit (``phi``).
+        Share of the event penalty kept in the debias refit (``phi``): of
+        ``lam``, or with ``lam_z`` of each source's calibrated penalty.
     nmf_iter : int
         Outer iterations of the solver (``nmfIter``).
     min_baseline : float
