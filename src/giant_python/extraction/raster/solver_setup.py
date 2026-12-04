@@ -72,7 +72,15 @@ _POSITIVE = (
     "baseline_knot_factor",
 )
 _POSITIVE_IF_GIVEN = ("tau_full", "photon_scale")
-_NOT_NEGATIVE = ("lam", "phi", "baseline_penalty")
+_NOT_NEGATIVE = ("lam", "lam_z", "phi", "baseline_penalty")
+
+
+def _check_lam_shape(lam_shape) -> None:
+    """Reject an unknown tail shape of the calibrated event penalty."""
+    if lam_shape not in ("gamma", "normal"):
+        raise ValueError(
+            f"lam_shape must be 'gamma' or 'normal', not {lam_shape!r}"
+        )
 
 
 def _check_numbers(params) -> None:
@@ -141,6 +149,23 @@ class SolverParams:
         Lower bound of the baseline, in normalized units.
     lam : float
         L1 penalty on the events (``params.lambda``).
+    lam_z : float
+        Calibrated event penalty: above 0, each source's penalty in each
+        subproblem is the median of its fit statistic plus ``lam_z``
+        normal-equivalent SDs of the statistic's noise, read below the
+        median (``solver._noise_penalty``); ``lam`` is then used only for
+        channel 2. 0 (the default) keeps ``lam`` for every source. Meant
+        for ``activity_variance='fixed'``.
+    lam_shape : {'gamma', 'normal'}
+        With ``lam_z``: the threshold at the tail probability of ``lam_z``
+        normal SDs of a gamma distribution fitted below the median
+        (``'gamma'``, the default; allows for the skew of photon counts),
+        or the median plus ``lam_z`` SDs (``'normal'``).
+    activity_variance : {'model', 'fixed'}
+        Variance term of the activity fits: the model's, ``T + 1``
+        (``'model'``, the default, MATLAB's), or held at the baseline + 1
+        in the first fit and at the previous fit's model + 1 afterwards
+        (``'fixed'``).
     phi : float
         Share of ``lam`` kept in the debias refit.
     nmf_iter : int
@@ -210,6 +235,9 @@ class SolverParams:
     denoise_window_s: float = 0.2
     min_baseline: float = 0.01
     lam: float = 0.9
+    lam_z: float = 0.0
+    lam_shape: str = "gamma"
+    activity_variance: str = "model"
     phi: float = 0.0
     nmf_iter: int = 2
     photon_scale: float | None = 25.0
@@ -225,12 +253,17 @@ class SolverParams:
 
     def __post_init__(self) -> None:
         """Reject values the solver cannot run with."""
-        for name in ("debias_variance", "footprint_variance"):
+        for name in (
+            "debias_variance",
+            "footprint_variance",
+            "activity_variance",
+        ):
             if getattr(self, name) not in ("fixed", "model"):
                 raise ValueError(
                     f"{name} must be 'fixed' or 'model', not "
                     f"{getattr(self, name)!r}"
                 )
+        _check_lam_shape(self.lam_shape)
         if self.snr_mode not in ("diagonal", "projected"):
             raise ValueError(
                 "snr_mode must be 'diagonal' or 'projected', not "
