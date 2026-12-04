@@ -15,7 +15,10 @@ from giant_python.extraction.raster.solver import (
     conv_same,
     solve_subproblem,
 )
-from giant_python.extraction.raster.solver_fits import ActivityProblem
+from giant_python.extraction.raster.solver_fits import (
+    ActivityProblem,
+    fit_activity,
+)
 from giant_python.extraction.raster.solver_setup import (
     LAM_Z_MAX,
     SolverParams,
@@ -78,6 +81,33 @@ def test_a_penalty_per_source_equals_the_scalar_when_constant():
         (lam * s).sum((-2, -1)).numpy(),
         rtol=1e-12,
     )
+
+
+def test_a_penalty_tensor_takes_the_datas_precision(sub):
+    """A penalty per source of another precision than the data is cast to
+    the data's (a double one would promote the gradient and the step of
+    a single-precision fit, which then fails); the calibrated penalty
+    solves a subproblem in single precision as in double."""
+    double, s = _problem(0.0)
+    z, h, b, w = (t.float() for t in (double.z, double.h, double.b, double.w))
+    k = torch.tensor([0.0, 0.0, 0.5, 0.3, 0.2])
+    lam = torch.tensor([[[0.2], [1.5]]], dtype=torch.float64)
+    _, g = ActivityProblem(z, h, b, k, w, lam).value_grad(s.float())
+    _, g_single = ActivityProblem(z, h, b, k, w, lam.float()).value_grad(
+        s.float()
+    )
+    assert g.dtype == torch.float32
+    np.testing.assert_array_equal(g.numpy(), g_single.numpy())
+    found, _ = fit_activity(z, h, b, k, w, lam, s.float())
+    assert found.dtype == torch.float32 and bool(torch.isfinite(found).all())
+    in_double = solve_subproblem(sub, CALIBRATED, SolverOptions())
+    in_single = solve_subproblem(
+        sub, CALIBRATED, SolverOptions(dtype="float32")
+    )
+    for j in range(sub.n_sources):
+        x_double = conv_same(in_double.events[0, j], PARAMS.k)
+        x_single = conv_same(in_single.events[0, j], PARAMS.k)
+        assert np.corrcoef(x_double, x_single)[0, 1] > 0.999
 
 
 def test_gamma_factor_follows_the_skew():

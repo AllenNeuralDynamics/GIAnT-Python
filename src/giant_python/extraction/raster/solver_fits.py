@@ -396,7 +396,13 @@ class ActivityProblem:
         """Keep the data and find the source pairs that overlap."""
         self.z, self.h, self.b, self.w = z, h, b, w
         self.ht = h.transpose(1, 2).contiguous()
-        self.lam = lam if torch.is_tensor(lam) else float(lam)
+        # a penalty per source in the data's type and on its device (one
+        # of another type would promote the gradient and the step)
+        self.lam = (
+            lam.to(dtype=z.dtype, device=z.device)
+            if torch.is_tensor(lam)
+            else float(lam)
+        )
         self.s0 = s0
         self.kernel = TimeKernel(k)
         self.kernel_sq = TimeKernel(k * k)
