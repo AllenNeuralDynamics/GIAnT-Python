@@ -74,6 +74,11 @@ _POSITIVE = (
 _POSITIVE_IF_GIVEN = ("tau_full", "photon_scale")
 _NOT_NEGATIVE = ("lam", "lam_z", "phi", "baseline_penalty")
 
+LAM_Z_MAX = 37.0
+"""Largest ``SolverParams.lam_z``: the tail probability of more normal SDs
+(5.7e-300 at 37) is not representable, and a threshold that cannot be
+computed would fall back to ``lam``."""
+
 
 def _check_lam_shape(lam_shape) -> None:
     """Reject an unknown tail shape of the calibrated event penalty."""
@@ -94,6 +99,11 @@ def _check_numbers(params) -> None:
         v = getattr(params, name)
         if not (v >= 0 and math.isfinite(v)):
             raise ValueError(f"{name} must not be negative")
+    if params.lam_z > LAM_Z_MAX:
+        raise ValueError(
+            f"lam_z must be at most {LAM_Z_MAX:g} (the tail probability "
+            f"of more normal SDs is not representable), not {params.lam_z!r}"
+        )
 
 
 def f0_image_frames(discard, trim_s: float, analyze_hz: float) -> np.ndarray:
@@ -155,7 +165,7 @@ class SolverParams:
         normal-equivalent SDs of the statistic's noise, read below the
         median (``solver._noise_penalty``); ``lam`` is then used only for
         channel 2. 0 (the default) keeps ``lam`` for every source. Meant
-        for ``activity_variance='fixed'``.
+        for ``activity_variance='fixed'``. At most ``LAM_Z_MAX`` (37).
     lam_shape : {'gamma', 'normal'}
         With ``lam_z``: the threshold at the tail probability of ``lam_z``
         normal SDs of a gamma distribution fitted below the median

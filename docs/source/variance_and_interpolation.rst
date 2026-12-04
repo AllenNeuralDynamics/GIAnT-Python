@@ -252,7 +252,12 @@ ones keep.
 that source's own statistic
 (:func:`~giant_python.extraction.raster.solver._noise_penalty`). Activity only
 raises :math:`u`, so its noise is read below its median: the median, the SD of
-the values below it and their third moment.
+the values below it and their third moment, over the source's frames with
+data. Those are the frames in which the weight that reaches the source's
+statistic through footprint and kernel is above half that of a frame with
+data (its 90th percentile over the frames): samples filled in for discarded
+frames, or for pixels that motion took out of the field, have next to no
+weight, and a statistic made of them has next to no noise.
 
 * ``lam_shape='gamma'`` (the default) places the threshold at the quantile of
   a shifted gamma distribution with those lower moments, at the upper tail
@@ -271,7 +276,8 @@ the values below it and their third moment.
   default.
 
 ``giant silo ... --set lam_z=1.5 --set activity_variance=fixed`` switches it
-on; ``lam`` then applies to channel 2 only.
+on; ``lam`` then applies to channel 2 only. ``lam_z`` may be at most 37, the
+largest number of normal SDs whose tail probability is representable.
 
 Measured on eight injected-event sets from four recordings (four designs on
 GFP recording 847983, sensor recording 780125 in two sets of trials, sensor

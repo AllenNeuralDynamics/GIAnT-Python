@@ -17,6 +17,7 @@ from giant_python.extraction.raster.solver import (
 )
 from giant_python.extraction.raster.solver_fits import ActivityProblem
 from giant_python.extraction.raster.solver_setup import (
+    LAM_Z_MAX,
     SolverParams,
     Subproblem,
 )
@@ -100,6 +101,21 @@ def test_gamma_factor_follows_the_skew():
     assert med + f * sd == pytest.approx(np.quantile(x, 0.97725), rel=0.02)
 
 
+def test_gamma_factor_rises_with_the_threshold():
+    """The factor is finite and rises with ``lam_z`` up to the limit: it
+    comes from the upper tail probability itself, since one minus it
+    rounds to 1 from 8.3 SDs on. Above the limit there is no threshold."""
+    m3 = np.array([1.2, 1.44, 2.0 * np.sqrt(2.0 / np.pi)])
+    last = np.zeros(3)
+    for lam_z in (2.0, 6.0, 8.0, 8.3, 9.0, 20.0, LAM_Z_MAX):
+        f = solver._gamma_factor(m3, lam_z)
+        assert np.all(np.isfinite(f)) and np.all(f > last)
+        assert f[-1] == pytest.approx(lam_z)
+        last = f
+    with pytest.raises(ValueError, match="lam_z"):
+        solver._gamma_factor(m3, 40.0)
+
+
 def test_noise_penalty_is_per_source_and_follows_the_noise(sub):
     """The penalty is one value per source, above the statistic's median
     by its noise; data with twice the noise give about twice the SD."""
@@ -125,6 +141,70 @@ def test_noise_penalty_is_per_source_and_follows_the_noise(sub):
     assert one.shape == (sub.n_sources,)
     assert np.all(one > 0) and np.all(np.isfinite(one))
     np.testing.assert_allclose(two / one, 2.0, rtol=0.15)
+
+
+def _two_far_sources(n_t=3000, gap_from=None):
+    """Noise at two sources whose footprints share no pixel, around a
+    level just above the baseline (the statistic's median is positive, as
+    with activity). From frame ``gap_from`` on, the second source's
+    pixels are missing (filled with the baseline, 1000 times the variance
+    multiplier), as when motion takes them out of the field."""
+    sel = np.ones((11, 30), dtype=bool)
+    rc = np.array([[5, 6], [5, 23]])
+    h = solver.initial_footprints(
+        sel, rc, CALIBRATED.sigma_px, CALIBRATED.valid_kernel
+    )[1]
+    assert not ((h[:, 0] > 0) & (h[:, 1] > 0)).any()
+    base = np.full((sel.sum(), n_t), 2.0)
+    noise = np.random.default_rng(3).standard_normal(base.shape)
+    data = base + 0.05 + 0.5 * noise
+    finv = np.ones_like(base)
+    if gap_from is not None:
+        gone = h[:, 1] > 0
+        data[gone, gap_from:] = base[gone, gap_from:]
+        finv[gone, gap_from:] = 1000.0
+    return Subproblem(y=data[None], finv=finv, sel=sel, sources_rc=rc), h, base
+
+
+def _penalties(params, n_t=3000, gap_from=None):
+    """The two sources' penalties (:func:`_two_far_sources`)."""
+    member, h, base = _two_far_sources(n_t, gap_from)
+    bt = solver._Batch([member], params, SolverOptions())
+    z = bt.pixels_frames([member.y[0]], 0.0)
+    b = bt.pixels_frames([base], 1.0)
+    lam = solver._noise_penalty(
+        bt, z, bt.pixels_sources([h]), b, bt.tensor(params.k), b + 1
+    )
+    return lam.numpy().ravel()
+
+
+@pytest.mark.parametrize("lam_shape", ["normal", "gamma"])
+@pytest.mark.parametrize("gap_from", [1800, 900])
+def test_noise_is_read_in_each_sources_own_frames(lam_shape, gap_from):
+    """A source whose pixels are missing in part of the trial (40%, 70%)
+    has its noise read in its frames with data: its penalty stays that
+    of the whole trial, and the other source's is untouched. (The filled
+    frames' statistic is next to zero, below the median of the frames
+    with data; counted in, it would pull median and SD down.)"""
+    params = replace(CALIBRATED, lam_shape=lam_shape)
+    whole = _penalties(params)
+    part = _penalties(params, gap_from=gap_from)
+    assert part[0] == pytest.approx(whole[0], rel=1e-9)
+    assert part[1] == pytest.approx(whole[1], rel=0.1)
+
+
+def test_a_larger_threshold_is_stricter_up_to_the_limit():
+    """The penalty rises with ``lam_z`` for both shapes, also where the
+    cumulative normal probability rounds to 1; no source falls back to
+    ``lam``."""
+    for lam_shape in ("normal", "gamma"):
+        last = np.zeros(2)
+        for lam_z in (1.5, 3.0, 9.0, LAM_Z_MAX):
+            params = replace(CALIBRATED, lam_shape=lam_shape, lam_z=lam_z)
+            lam = _penalties(params, n_t=1000)
+            assert np.all(np.isfinite(lam)) and np.all(lam > last)
+            assert np.all(lam != params.lam)
+            last = lam
 
 
 def test_padded_sources_keep_lam(sub):
@@ -210,8 +290,13 @@ def test_settings_are_checked_and_reach_the_solver():
         "gamma",
         "fixed",
     )
+    assert SiloParams(lam_z=LAM_Z_MAX).solver_params().lam_z == LAM_Z_MAX
     for bad in (
         dict(lam_z=-1.0),
+        # no tail probability to place the threshold at
+        dict(lam_z=LAM_Z_MAX + 0.5),
+        dict(lam_z=float("inf")),
+        dict(lam_z=float("nan")),
         dict(lam_shape="poisson"),
         dict(activity_variance="held"),
     ):

@@ -686,8 +686,8 @@ class SiloParams:
         Calibrated event penalty: above 0, each source's penalty is set
         from the noise of its own fit statistic, at ``lam_z``
         normal-equivalent SDs above its median, in place of ``lam``
-        (which channel 2 keeps). 0 (the default) keeps ``lam``. Use it
-        with ``activity_variance='fixed'`` (see
+        (which channel 2 keeps). 0 (the default) keeps ``lam``; at most
+        37. Use it with ``activity_variance='fixed'`` (see
         ``docs/source/variance_and_interpolation.rst``).
     lam_shape : {'gamma', 'normal'}
         Tail of the statistic's noise that ``lam_z`` assumes: a gamma

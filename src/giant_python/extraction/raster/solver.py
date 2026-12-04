@@ -100,6 +100,7 @@ from .solver_fits import (
     fit_footprints,
 )
 from .solver_setup import (
+    LAM_Z_MAX,
     SolverParams,
     Subproblem,
     conv_operator,
@@ -476,22 +477,37 @@ def _gamma_factor(m3: np.ndarray, lam_z: float) -> np.ndarray:
     Returns
     -------
     ndarray of the shape of ``m3``
+
+    Raises
+    ------
+    ValueError
+        If the tail probability of ``lam_z`` normal SDs is not
+        representable (``lam_z`` above ``solver_setup.LAM_Z_MAX``).
     """
     if lam_z not in _GAMMA_FACTORS:
         from scipy import stats
 
         p_lo = (np.arange(4000) + 0.5) / 8000.0
-        tail = stats.norm.cdf(lam_z)
+        # the upper tail itself: one minus it rounds to 1 from 8.3 SDs
+        # on, where the quantile is infinite
+        tail = stats.norm.sf(lam_z)
         rows = []
         for shape in np.exp(np.linspace(np.log(0.5), np.log(3000.0), 200)):
             g = stats.gamma(shape)
             m = g.ppf(0.5)
             lo = m - g.ppf(p_lo)
             sd = np.sqrt(np.mean(lo**2))
-            rows.append((np.mean(lo**3) / sd**3, (g.ppf(tail) - m) / sd))
+            rows.append((np.mean(lo**3) / sd**3, (g.isf(tail) - m) / sd))
         # the family ends at the normal distribution
         rows.append((_NORMAL_M3, float(lam_z)))
-        _GAMMA_FACTORS[lam_z] = np.array(rows)
+        tab = np.array(rows)
+        if not (tail > 0 and np.isfinite(tab).all()):
+            raise ValueError(
+                f"lam_z = {lam_z!r} has no gamma threshold: the tail "
+                "probability of that many normal SDs is not representable "
+                f"(lam_z may be at most {LAM_Z_MAX:g})"
+            )
+        _GAMMA_FACTORS[lam_z] = tab
     tab = _GAMMA_FACTORS[lam_z]
     return np.interp(np.asarray(m3, np.float64), tab[:, 0], tab[:, 1])
 
@@ -504,12 +520,22 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
     exceeds the penalty: the residual projected through footprint and
     kernel with the loss's weights. Activity only raises ``u``, so its
     noise is read below its median: the median, the SD of the values
-    below it and their third moment, over the frames with data. The
-    penalty is the median plus ``SolverParams.lam_z`` SDs
+    below it and their third moment, over the source's frames with data.
+    The penalty is the median plus ``SolverParams.lam_z`` SDs
     (``lam_shape='normal'``), or plus the factor of a gamma distribution
     with the same lower moments at the tail probability of ``lam_z``
     normal SDs (``'gamma'``, :func:`_gamma_factor`), which allows for the
     skew of photon counts.
+
+    A source's frames with data are those in which the weight that
+    reaches its statistic, summed over footprint and kernel as the
+    statistic's variance sums it (both squared), is above half that of
+    a frame with data: its 90th percentile over the frames, so that a
+    source missing in most of the trial is still read where it has data.
+    Filled samples (discarded frames, pixels that motion took out of the
+    field) have next to no weight, so a statistic made of them has next
+    to no noise; counted in, it would pull median and SD down. (A source
+    with data in less than a tenth of the frames is not told apart.)
 
     Parameters
     ----------
@@ -530,11 +556,16 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
     """
     p = bt.params
     zero = torch.zeros((bt.n, bt.s_max, bt.n_t), dtype=bt.dt, device=bt.dev)
-    _, grad = ActivityProblem(z, h, b, k, bt.w, 0.0, s0).value_grad(zero)
+    problem = ActivityProblem(z, h, b, k, bt.w, 0.0, s0)
+    _, grad = problem.value_grad(zero)
     u = -grad
-    # frames with data: frames filled in for motion have next to no weight
-    fw = bt.w.sum(1, keepdim=True)
-    keep = fw > 0.5 * fw.median(dim=-1, keepdim=True).values
+    # each source's frames with data, from its own pixels and the frames
+    # its kernel reaches: filled samples have next to no weight. A frame
+    # with data has the weight of the 90th percentile (the source may be
+    # missing in most of the trial)
+    cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ bt.w)
+    full = cover.kthvalue(max(1, round(0.9 * bt.n_t)), dim=-1, keepdim=True)
+    keep = cover > 0.5 * full.values
     un = torch.where(keep, u, torch.full_like(u, float("nan")))
     med = un.nanmedian(dim=-1, keepdim=True).values
     below = (un < med) & keep
