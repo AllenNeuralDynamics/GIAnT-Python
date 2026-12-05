@@ -683,8 +683,24 @@ class SiloParams:
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
     lam : float
         L1 penalty of the activity fit (``lambda``).
+    lam_z : float
+        Calibrated event penalty: above 0, each source's penalty is set
+        from the noise of its own fit statistic, at ``lam_z``
+        normal-equivalent SDs above its median, in place of ``lam``
+        (which channel 2 keeps). 0 (the default) keeps ``lam``; at most
+        37. Use it with ``activity_variance='fixed'`` (see
+        ``docs/source/variance_and_interpolation.rst``).
+    lam_shape : {'gamma', 'normal'}
+        Tail of the statistic's noise that ``lam_z`` assumes: a gamma
+        distribution fitted below the median (the default) or a normal
+        one.
+    activity_variance : {'model', 'fixed'}
+        Variance term of the activity fits: the model's (the default,
+        MATLAB's) or held fixed, as the debias refit and the footprint
+        fit hold theirs.
     phi : float
-        Share of ``lam`` kept in the debias refit (``phi``).
+        Share of the event penalty kept in the debias refit (``phi``): of
+        ``lam``, or with ``lam_z`` of each source's calibrated penalty.
     nmf_iter : int
         Outer iterations of the solver (``nmfIter``).
     min_baseline : float
@@ -829,6 +845,9 @@ class SiloParams:
     wmf_deblend_th: float = 8.0
     photon_scale: float = 25.0
     lam: float = 0.9
+    lam_z: float = 0.0
+    lam_shape: str = "gamma"
+    activity_variance: str = "model"
     phi: float = 0.0
     nmf_iter: int = 2
     min_baseline: float = 0.01
@@ -892,6 +911,7 @@ class SiloParams:
         for name in (
             "discard_initial_s",
             "lam",
+            "lam_z",
             "phi",
             "baseline_penalty",
             "min_kinetic_score",
@@ -925,6 +945,10 @@ class SiloParams:
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
         _choice("variance_mode", self.variance_mode, ("freshness", "kernel"))
         _choice("snr_mode", self.snr_mode, ("diagonal", "projected"))
+        _choice("lam_shape", self.lam_shape, ("gamma", "normal"))
+        _choice(
+            "activity_variance", self.activity_variance, ("model", "fixed")
+        )
         _choice(
             "warp_interp",
             self.warp_interp,
@@ -1144,6 +1168,9 @@ class SiloParams:
             denoise_window_s=self.denoise_window_s,
             min_baseline=self.min_baseline,
             lam=self.lam,
+            lam_z=self.lam_z,
+            lam_shape=self.lam_shape,
+            activity_variance=self.activity_variance,
             phi=self.phi,
             nmf_iter=self.nmf_iter,
             photon_scale=self.photon_scale,
@@ -1465,6 +1492,10 @@ _STAGE_FIELDS_ADDED = {
         # for runs that do not make them)
         "f0_im_trim_s": None,
         "snr_mode": "diagonal",
+        # the calibrated event penalty and the activity fit's variance
+        "lam_z": 0.0,
+        "lam_shape": "gamma",
+        "activity_variance": "model",
     },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
@@ -1523,6 +1554,9 @@ _PYTHON_ONLY = {
     "snr_mode": ("snrMode", "diagonal"),
     "warp_interp": ("warpInterp", "linear"),
     "solver_sd": ("solverSd", False),
+    "lam_z": ("lamZ", 0.0),
+    "lam_shape": ("lamShape", "gamma"),
+    "activity_variance": ("activityVariance", "model"),
 }
 
 

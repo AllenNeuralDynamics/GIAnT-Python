@@ -20,6 +20,19 @@ It differs from MATLAB in two ways:
   footprints are too spread out; MATLAB's early stop hides that.
   ``footprint_variance='model'`` gives MATLAB's loss.
 
+**The event penalty.** The activity fit keeps an event of a source at a
+frame only where the residual, projected through footprint and kernel
+with the loss's weights, exceeds the L1 penalty. By default the penalty
+is ``SolverParams.lam`` for every source. With ``SolverParams.lam_z``
+above 0 it is set per source and subproblem from the noise of that
+source's own statistic, read below its median, where activity never
+reaches (:func:`_noise_penalty`). Use it with
+``activity_variance='fixed'``, which holds the variance of the activity
+fits as the debias refit and the footprint fit do; with the variance
+following the model the statistic carries the squared residual, and its
+noise cannot be read from below the median. The debias refit keeps the
+share ``phi`` of the same penalty. Channel 2 keeps ``lam``.
+
 **The baseline** of the activity channel (``SolverParams.baseline_mode``;
 the variants of the SILo port's baseline test, WP6). ``b_ext`` is
 ``Subproblem.baseline``, an external baseline (the F0 network's, mapped
@@ -81,8 +94,14 @@ from .solver_baseline import (
     source_f0,
     surround_operators,
 )
-from .solver_fits import TimeKernel, fit_activity, fit_footprints
+from .solver_fits import (
+    ActivityProblem,
+    TimeKernel,
+    fit_activity,
+    fit_footprints,
+)
 from .solver_setup import (
+    LAM_Z_MAX,
     SolverParams,
     Subproblem,
     conv_operator,
@@ -385,9 +404,16 @@ def _note(info, name, fit, seconds):
         )
 
 
-def _debias(bt, z, h, b, k, s, info, name):
-    """The debias refit: the events found, refitted without their L1."""
+def _debias(bt, z, h, b, k, s, info, name, lam=None):
+    """The debias refit: the events found, refitted without their L1.
+
+    With ``SolverParams.phi`` above 0 the refit keeps that share of the
+    penalty of the fit that found the events: ``lam``, a float or one
+    value per source (``SolverParams.lam`` when not given).
+    """
     p = bt.params
+    # without a share kept, the scalar 0 as before
+    kept = (p.lam if lam is None else lam) * p.phi if p.phi > 0 else 0.0
     free = s >= _EVENT_FLOOR
     s = torch.where(free, s, torch.zeros_like(s))
     if not bool(free.any()):
@@ -402,7 +428,7 @@ def _debias(bt, z, h, b, k, s, info, name):
         b,
         k,
         bt.w,
-        p.lam * p.phi,
+        kept,
         s,
         s0=s0,
         free=free,
@@ -431,6 +457,141 @@ def _baseline_step(b, b_ext, data, sel, p, operators, info):
     b, step = fit_network_gain(b, b_ext, y, xt, h, finv, p, shared, sel)
     info["baseline_step"] = step
     return b
+
+
+_GAMMA_FACTORS: dict = {}
+"""Tables of :func:`_gamma_factor`, one per ``lam_z``."""
+
+_NORMAL_M3 = 2.0 * np.sqrt(2.0 / np.pi)
+"""Third absolute moment of a standard normal variable: the lower third
+moment, over the lower SD cubed, of a statistic without skew."""
+
+
+def _gamma_factor(m3: np.ndarray, lam_z: float) -> np.ndarray:
+    """Threshold above the median, in lower SDs, from the lower skew.
+
+    For a shifted gamma distribution with the given third moment below
+    its median (over its SD below the median, cubed): the quantile at
+    the upper tail probability of ``lam_z`` normal SDs, minus the median,
+    over the SD below the median. A statistic without skew (``m3`` at or
+    above the normal value, 1.596) gives ``lam_z``; one skewed to the
+    right (smaller ``m3``) gives more.
+
+    Parameters
+    ----------
+    m3 : ndarray
+    lam_z : float
+
+    Returns
+    -------
+    ndarray of the shape of ``m3``
+
+    Raises
+    ------
+    ValueError
+        If the tail probability of ``lam_z`` normal SDs is not
+        representable (``lam_z`` above ``solver_setup.LAM_Z_MAX``).
+    """
+    if lam_z not in _GAMMA_FACTORS:
+        from scipy import stats
+
+        p_lo = (np.arange(4000) + 0.5) / 8000.0
+        # the upper tail itself: one minus it rounds to 1 from 8.3 SDs
+        # on, where the quantile is infinite
+        tail = stats.norm.sf(lam_z)
+        rows = []
+        for shape in np.exp(np.linspace(np.log(0.5), np.log(3000.0), 200)):
+            g = stats.gamma(shape)
+            m = g.ppf(0.5)
+            lo = m - g.ppf(p_lo)
+            sd = np.sqrt(np.mean(lo**2))
+            rows.append((np.mean(lo**3) / sd**3, (g.isf(tail) - m) / sd))
+        # the family ends at the normal distribution
+        rows.append((_NORMAL_M3, float(lam_z)))
+        tab = np.array(rows)
+        if not (tail > 0 and np.isfinite(tab).all()):
+            raise ValueError(
+                f"lam_z = {lam_z!r} has no gamma threshold: the tail "
+                "probability of that many normal SDs is not representable "
+                f"(lam_z may be at most {LAM_Z_MAX:g})"
+            )
+        _GAMMA_FACTORS[lam_z] = tab
+    tab = _GAMMA_FACTORS[lam_z]
+    return np.interp(np.asarray(m3, np.float64), tab[:, 0], tab[:, 1])
+
+
+def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
+    """The event penalty of each source, from the noise of its statistic.
+
+    The activity fit keeps an event of source ``i`` at frame ``t`` only
+    where ``u_i(t)``, minus the gradient of the data term at ``S = 0``,
+    exceeds the penalty: the residual projected through footprint and
+    kernel with the loss's weights. Activity only raises ``u``, so its
+    noise is read below its median: the median, the SD of the values
+    below it and their third moment, over the source's frames with data.
+    The penalty is the median plus ``SolverParams.lam_z`` SDs
+    (``lam_shape='normal'``), or plus the factor of a gamma distribution
+    with the same lower moments at the tail probability of ``lam_z``
+    normal SDs (``'gamma'``, :func:`_gamma_factor`), which allows for the
+    skew of photon counts.
+
+    A source's frames with data are those in which the weight that
+    reaches its statistic, summed over footprint and kernel as the
+    statistic's variance sums it (both squared), is above half that of
+    a frame with data: its 90th percentile over the frames, so that a
+    source missing in most of the trial is still read where it has data.
+    Filled samples (discarded frames, pixels that motion took out of the
+    field) have next to no weight, so a statistic made of them has next
+    to no noise; counted in, it would pull median and SD down. (A source
+    with data in less than a tenth of the frames is not told apart.)
+
+    Parameters
+    ----------
+    bt : _Batch
+    z, b : Tensor of shape (batch, pixels, frames)
+        Data and baseline.
+    h : Tensor of shape (batch, pixels, sources)
+    k : Tensor
+        Temporal kernel.
+    s0 : Tensor of shape (batch, pixels, frames), optional
+        Fixed variance term of the fit (``activity_variance='fixed'``).
+
+    Returns
+    -------
+    Tensor of shape (batch, sources, 1)
+        ``SolverParams.lam`` for padded sources and for sources whose
+        statistic gives no positive, finite penalty.
+    """
+    p = bt.params
+    zero = torch.zeros((bt.n, bt.s_max, bt.n_t), dtype=bt.dt, device=bt.dev)
+    problem = ActivityProblem(z, h, b, k, bt.w, 0.0, s0)
+    _, grad = problem.value_grad(zero)
+    u = -grad
+    # each source's frames with data, from its own pixels and the frames
+    # its kernel reaches: filled samples have next to no weight. A frame
+    # with data has the weight of the 90th percentile (the source may be
+    # missing in most of the trial)
+    cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ bt.w)
+    full = cover.kthvalue(max(1, round(0.9 * bt.n_t)), dim=-1, keepdim=True)
+    keep = cover > 0.5 * full.values
+    un = torch.where(keep, u, torch.full_like(u, float("nan")))
+    med = un.nanmedian(dim=-1, keepdim=True).values
+    below = (un < med) & keep
+    dev = torch.where(below, un - med, torch.zeros_like(un))
+    n_below = below.sum(-1, keepdim=True).clamp_min(1)
+    sd = torch.sqrt((dev * dev).sum(-1, keepdim=True) / n_below)
+    factor = torch.full_like(med, p.lam_z)
+    if p.lam_shape == "gamma":
+        m3 = -(dev * dev * dev).sum(-1, keepdim=True) / n_below
+        m3 = m3 / sd.clamp_min(1e-300) ** 3
+        factor = torch.as_tensor(
+            _gamma_factor(m3.cpu().numpy(), p.lam_z),
+            dtype=med.dtype,
+            device=med.device,
+        )
+    lam = med + factor * sd
+    ok = bt.src_ok & torch.isfinite(lam) & (lam > 0)
+    return torch.where(ok, lam, torch.full_like(lam, p.lam))
 
 
 def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
@@ -496,7 +657,17 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         free = bt.src_ok.expand_as(s)
         name = f"activity{outer}"
         opts = opt.fit_options(name)
-        s, fit = fit_activity(z, h, b, k, bt.w, p.lam, s, free=free, **opts)
+        s0a = None
+        if p.activity_variance == "fixed":
+            # the variance held at the baseline (first fit) or at the
+            # previous fit's model, so the loss is quadratic in T
+            s0a = b + 1 if outer == 1 else h @ kern.conv(s) + b + 1
+        lam = p.lam
+        if p.lam_z > 0:
+            lam = _noise_penalty(bt, z, h, b, k, s0a)
+        s, fit = fit_activity(
+            z, h, b, k, bt.w, lam, s, s0=s0a, free=free, **opts
+        )
         _note(info, name, fit, time.perf_counter() - t0)
         x = kern.conv(s)
         if outer == p.nmf_iter:
@@ -541,7 +712,9 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         h, hs = h / norm, hs / norm
         s = s * norm.transpose(1, 2)
 
-    s = _debias(bt, z, h, b, k, s, info, "debias")
+    # the share phi of the last activity fit's penalty (per source with
+    # lam_z)
+    s = _debias(bt, z, h, b, k, s, info, "debias", lam)
     x = kern.conv(s)
 
     results = []

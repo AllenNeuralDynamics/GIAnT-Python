@@ -234,3 +234,71 @@ half-pixel weights :math:`(-\tfrac{1}{16}, \tfrac{9}{16}, \tfrac{9}{16}, -\tfrac
   pulses, a :math:`4\times 4` stencil hits unlit DMD mask borders on most
   dendrites, and bilinear's :math:`2\times 2` stencil keeps noise correlations
   strictly nearest-neighbour.
+
+A calibrated event penalty (``lam_z``, off by default)
+-------------------------------------------------------
+
+The activity fit keeps an event of a source at a frame only where a
+statistic :math:`u`, the residual projected through footprint and kernel with
+the loss's weights (minus the gradient of the data term at zero activity),
+exceeds the L1 penalty. With one penalty ``lam`` for every source, the
+threshold differs between sources in units of the statistic's own noise: on
+sensor recording 780125 the default ``lam = 0.9`` lies 2.0 to 2.6 noise SDs
+above the median for sources of intermediate brightness, 3.7 to 5.4 for the
+dimmest and 4.5 for the brightest, so bright sources lose events that dimmer
+ones keep.
+
+``lam_z > 0`` sets the penalty per source and subproblem from the noise of
+that source's own statistic
+(:func:`~giant_python.extraction.raster.solver._noise_penalty`). Activity only
+raises :math:`u`, so its noise is read below its median: the median, the SD of
+the values below it and their third moment, over the source's frames with
+data. Those are the frames in which the weight that reaches the source's
+statistic through footprint and kernel is above half that of a frame with
+data (its 90th percentile over the frames): samples filled in for discarded
+frames, or for pixels that motion took out of the field, have next to no
+weight, and a statistic made of them has next to no noise.
+
+* ``lam_shape='gamma'`` (the default) places the threshold at the quantile of
+  a shifted gamma distribution with those lower moments, at the upper tail
+  probability of ``lam_z`` normal SDs. The statistic sums few photons at dim
+  sources and is skewed to the right; on GFP without events its 99th
+  percentile lies 2.7 (bright) to 4.5 (dim) lower SDs above the median, where
+  a normal distribution has 2.3, and the gamma fit predicts 3.0 to 4.3.
+  ``lam_shape='normal'`` uses the median plus ``lam_z`` SDs.
+* ``activity_variance='fixed'`` holds the variance of the activity fits at
+  the baseline + 1 in the first fit and at the previous fit's model + 1
+  afterwards, as the debias refit and the footprint fit hold theirs. Use it
+  with ``lam_z``: with the model's variance :math:`T + 1` the squared residual
+  enters :math:`u`, its noise is far more skewed (99th percentile 3.5 to 6.3
+  SDs above the median) and cannot be predicted from below the median. On its
+  own, with ``lam = 0.9``, the fixed variance is far stricter than the
+  default.
+
+``giant silo ... --set lam_z=1.5 --set activity_variance=fixed`` switches it
+on; ``lam`` then applies to channel 2 only. ``lam_z`` may be at most 37, the
+largest number of normal SDs whose tail probability is representable.
+
+Measured on eight injected-event sets from four recordings (four designs on
+GFP recording 847983, sensor recording 780125 in two sets of trials, sensor
+recording 885233, and one recording of an external rig), false events per
+source per minute, as the range over the sets of the median of a brightness
+group:
+
+==========================  =======================  ===================
+baseline of the source      ``lam = 0.9`` (default)  ``lam_z = 1.5``
+==========================  =======================  ===================
+below 450 counts            75 to 195                120 to 144
+450 to 1,500                164 to 209               122 to 154
+above 1,500                 31 to 97                 134 to 158
+all sources                 89 to 189                122 to 145
+==========================  =======================  ===================
+
+With ``lam_z = 2`` the rate is 46 to 56 for all sources. At ``lam_z = 1.5``
+dim and intermediate sources recover the same share of the injected events as
+with the default (within 0.07), and bright sources recover more (events of
+1.5 to 2.5 times the unit size: 0.53 to 0.68 with the default, 0.67 to 0.86).
+At equal false-event rates the two recover about the same; the small events
+of the nine brightest sources of 780125 are recovered 0.06 less. The fixed
+variance was examined on injected events only, three of the four recordings
+come from one rig, and the brightest group holds 3 to 9 sources per set.

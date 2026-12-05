@@ -386,17 +386,23 @@ class ActivityProblem:
         Footprints.
     k : Tensor of shape (length,)
         Temporal kernel.
-    lam : float
-        L1 penalty on the events.
+    lam : float or Tensor of shape (batch, sources, 1)
+        L1 penalty on the events: one for all, or one per source.
     s0 : Tensor of shape (batch, pixels, frames), optional
         Fixed variance term.
     """
 
-    def __init__(self, z, h, b, k, w, lam: float, s0=None) -> None:
+    def __init__(self, z, h, b, k, w, lam, s0=None) -> None:
         """Keep the data and find the source pairs that overlap."""
         self.z, self.h, self.b, self.w = z, h, b, w
         self.ht = h.transpose(1, 2).contiguous()
-        self.lam = float(lam)
+        # a penalty per source in the data's type and on its device (one
+        # of another type would promote the gradient and the step)
+        self.lam = (
+            lam.to(dtype=z.dtype, device=z.device)
+            if torch.is_tensor(lam)
+            else float(lam)
+        )
         self.s0 = s0
         self.kernel = TimeKernel(k)
         self.kernel_sq = TimeKernel(k * k)
@@ -434,10 +440,16 @@ class ActivityProblem:
         torch.matmul(self.h, x, out=t).add_(self.b)
         return self._work.loss(self.z, t, order)
 
+    def _penalty(self, s: torch.Tensor) -> torch.Tensor:
+        """The L1 term at S, per batch member."""
+        if torch.is_tensor(self.lam):
+            return (self.lam * s).sum((-2, -1), dtype=torch.float64)
+        return self.lam * s.sum((-2, -1), dtype=torch.float64)
+
     def value(self, s: torch.Tensor) -> torch.Tensor:
         """The loss at S, per batch member."""
         f, _, _ = self._loss(s, 0)
-        return f + self.lam * s.sum((-2, -1), dtype=torch.float64)
+        return f + self._penalty(s)
 
     def value_grad(self, s: torch.Tensor):
         """Loss and gradient at S; keeps the curvature for the products."""
@@ -448,7 +460,7 @@ class ActivityProblem:
             self.q = self.hht @ c
             self._tail = None
         grad = self.kernel.conv_adj(self.ht @ g) + self.lam
-        return f + self.lam * s.sum((-2, -1), dtype=torch.float64), grad
+        return f + self._penalty(s), grad
 
     def hess_mult(self, v: torch.Tensor) -> torch.Tensor:
         """Hessian product at the point of the last :meth:`value_grad`."""
@@ -934,7 +946,7 @@ def projected_newton(  # noqa: C901
 
 
 def fit_activity(
-    z, h, b, k, w, lam: float, s_start, *, s0=None, free=None, **options
+    z, h, b, k, w, lam, s_start, *, s0=None, free=None, **options
 ) -> tuple[torch.Tensor, FitInfo]:
     """Fit the events S >= 0 (MATLAB's ``fitS``), to convergence.
 
@@ -945,8 +957,8 @@ def fit_activity(
     h : Tensor of shape (batch, pixels, sources)
     k : Tensor
         Temporal kernel.
-    lam : float
-        L1 penalty.
+    lam : float or Tensor of shape (batch, sources, 1)
+        L1 penalty, one for all or one per source.
     s_start : Tensor of shape (batch, sources, frames)
         Start (projected to >= 0).
     s0 : Tensor, optional
