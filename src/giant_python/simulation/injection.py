@@ -108,7 +108,8 @@ SAMPLE_MAX = 32767
 """Largest raw sample (int16)."""
 
 TRUTH_FORMAT = "giant_python.simulation.injection/1"
-"""``format`` attribute of truth files."""
+"""``format`` attribute of truth files. Additions that readers of the format
+can pass over (such as ``trace_frames_own``) keep it; readers look for them."""
 
 TRUTH_NAME = "injection_truth.h5"
 """Name of the truth file in the output folder."""
@@ -198,7 +199,12 @@ class InjectionSettings:
     frame_traces : bool
         Also give each source's noiseless trace in ``analyze_hz`` frames at
         its peak pixel (formed as SILo forms frames; a render of every
-        trial).
+        trial): of the whole injection (``trace_frames``, with close
+        neighbours' events) and of the source's events alone
+        (``trace_frames_own``). Sources that reach each other's peak pixel
+        (footprint radius plus the trial's :func:`own_trace_reach`) are
+        rendered in separate classes (:func:`own_trace_classes`): one more
+        render per class beyond the first, none when no source does.
     device : str
         Where frames are formed for calibration and frame traces
         (``'auto'``: CUDA when available).
@@ -1354,7 +1360,13 @@ class InjectionStats:
     seconds : float
         Wall time of the injection.
     render_seconds : float
-        Wall time of the frame traces.
+        Wall time of the frame traces (with each source's own).
+    own_renders : int
+        Renders the sources' own frame traces took beyond the whole
+        model's (:func:`source_frames`).
+    own_reach_px : float
+        Reach of a pixel's samples the own traces' classes were formed with
+        (:func:`own_trace_reach`; NaN without frame traces).
     """
 
     expected_photons: float = 0.0
@@ -1367,6 +1379,8 @@ class InjectionStats:
     reachable_slots: int = 0
     seconds: float = 0.0
     render_seconds: float = 0.0
+    own_renders: int = 0
+    own_reach_px: float = float("nan")
 
 
 def _file_spans(layout: RasterLayout, c0: int, c1: int):
@@ -1766,39 +1780,100 @@ def expected_frames(
     ndarray of float
         ``(n, frames)`` in raw counts (NaN where a pixel has no data).
     """
+    return expected_frames_of(
+        layout,
+        alignment,
+        [model],
+        frame_lines,
+        [pixels_rc],
+        shift_rc,
+        hz,
+        channel,
+        device,
+    )[0]
+
+
+def expected_frames_of(
+    layout: RasterLayout,
+    alignment: Alignment,
+    models: Sequence[SampleModel],
+    frame_lines: np.ndarray,
+    pixels_rc: Sequence[np.ndarray],
+    shift_rc,
+    hz: float,
+    channel: int = 0,
+    device: str = "cpu",
+) -> List[np.ndarray]:
+    """:func:`expected_frames` of several models in one pass.
+
+    Each model is formed into frames as its own channel, with the same
+    invalid samples and channel 0's freshness, so a model's frames do not
+    depend on the others rendered with it; the recording is read and the
+    frame tables are built once.
+
+    Parameters
+    ----------
+    models : sequence of SampleModel
+        What is injected, one model per channel.
+    pixels_rc : sequence of ndarray of int
+        Per model, the ``(n, 2)`` path-frame pixels to return.
+    layout, alignment, frame_lines, shift_rc, hz, channel, device
+        As for :func:`expected_frames`.
+
+    Returns
+    -------
+    list of ndarray
+        Per model, ``(n, frames)`` in raw counts (NaN where a pixel has no
+        data).
+    """
     from .render import iter_registered_frames
 
+    if len(models) != len(pixels_rc):
+        raise ValueError("one pixel list per model is needed")
     frame_lines = np.asarray(frame_lines, dtype=np.int64)
     p = layout.lines_per_cycle
     dt = int(math.ceil((1.0 / layout.line_period_s) / hz))
     reach = max(3 * dt, p)
     c0 = max(0, (int(frame_lines.min()) - reach - 1) // p)
     c1 = min(layout.num_cycles, (int(frame_lines.max()) + reach - 1) // p + 1)
-    # channel 0 sets the freshness; the injected channel goes last
-    n_ch = 1 if channel == 0 else 2
+    # channel 0 sets the freshness; the models go after it (model 0 is
+    # channel 0 itself when the injected channel is 0)
+    lead = 0 if channel == 0 else 1
+    n_ch = lead + len(models)
     samples = np.zeros((n_ch, layout.slot_line.size, c1 - c0), np.float32)
-    for a in range(c0, c1, 256):
-        cyc = np.arange(a, min(c1, a + 256))
-        samples[-1][model.slots[:, None], (cyc - c0)[None, :]] = (
-            model.expected(cyc).T
-        )
+    for m, model in enumerate(models):
+        for a in range(c0, c1, 256):
+            cyc = np.arange(a, min(c1, a + 256))
+            samples[lead + m][model.slots[:, None], (cyc - c0)[None, :]] = (
+                model.expected(cyc).T
+            )
     # as extraction reads them: samples behind the DMD curtain are invalid
     orig = read_raster_samples(layout, (c0, c1), mask_unlit=True)
-    samples[-1][orig[channel] == INVALID_SAMPLE] = INVALID_SAMPLE
+    samples[lead:, orig[channel] == INVALID_SAMPLE] = INVALID_SAMPLE
     samples[0][orig[0] == INVALID_SAMPLE] = INVALID_SAMPLE
     del orig
     # whole pixels of the shift index the trial grid; the rest is rendered
     whole = np.rint(np.asarray(shift_rc, dtype=np.float64))
     part = np.asarray(shift_rc, dtype=np.float64) - whole
-    pix = np.asarray(pixels_rc, dtype=np.int64).reshape(-1, 2)
-    pix = pix + whole.astype(np.int64)
     h, w = alignment.shape
-    inside = (
-        (pix[:, 0] >= 0) & (pix[:, 0] < h) & (pix[:, 1] >= 0) & (pix[:, 1] < w)
-    )
-    pr = np.clip(pix[:, 0], 0, h - 1)
-    pc = np.clip(pix[:, 1], 0, w - 1)
-    out = np.full((pix.shape[0], frame_lines.size), np.nan)
+    picks = []
+    for pixels in pixels_rc:
+        pix = np.asarray(pixels, dtype=np.int64).reshape(-1, 2)
+        pix = pix + whole.astype(np.int64)
+        inside = (
+            (pix[:, 0] >= 0)
+            & (pix[:, 0] < h)
+            & (pix[:, 1] >= 0)
+            & (pix[:, 1] < w)
+        )
+        picks.append(
+            (
+                inside,
+                np.clip(pix[:, 0], 0, h - 1),
+                np.clip(pix[:, 1], 0, w - 1),
+            )
+        )
+    out = [np.full((pk[1].size, frame_lines.size), np.nan) for pk in picks]
     for idx, frames, _ in iter_registered_frames(
         layout,
         samples,
@@ -1811,9 +1886,21 @@ def expected_frames(
         part,
         exclusive=True,
     ):
-        out[:, idx] = frames[-1][:, pr, pc].T.cpu().numpy()
-    out[~inside] = np.nan
+        for m, (_, pr, pc) in enumerate(picks):
+            out[m][:, idx] = frames[lead + m][:, pr, pc].T.cpu().numpy()
+    for o, (inside, _, _) in zip(out, picks):
+        o[~inside] = np.nan
     return out
+
+
+def _colour(near: np.ndarray) -> np.ndarray:
+    """Greedy colouring: the smallest class no earlier near source has."""
+    n = near.shape[0]
+    cls = np.full(n, -1)
+    for j in range(n):
+        taken = set(cls[near[j] & (cls >= 0)])
+        cls[j] = next(c for c in range(n) if c not in taken)
+    return cls
 
 
 def overlap_classes(positions: np.ndarray, footprints: Sequence) -> np.ndarray:
@@ -1830,12 +1917,234 @@ def overlap_classes(positions: np.ndarray, footprints: Sequence) -> np.ndarray:
     pos = np.asarray(positions, dtype=np.float64).reshape(-1, 2)
     radius = np.array([fp.radius for fp in footprints], dtype=np.float64)
     dist = np.hypot(*(pos[:, None, :] - pos[None, :, :]).transpose(2, 0, 1))
-    near = dist < radius[:, None] + radius[None, :]
-    cls = np.full(pos.shape[0], -1)
-    for j in range(pos.shape[0]):
-        taken = set(cls[near[j] & (cls >= 0)])
-        cls[j] = next(c for c in range(pos.shape[0]) if c not in taken)
-    return cls
+    return _colour(dist < radius[:, None] + radius[None, :])
+
+
+def own_trace_reach(
+    layout: RasterLayout,
+    alignment: Alignment,
+    geometry: TrialGeometry,
+    frame_lines: np.ndarray,
+    hz: float,
+) -> float:
+    """How far from a pixel the samples that make its noiseless frames lie.
+
+    A sample on line ``l`` lies at its DMD pixel plus ``shift(l)``
+    (:func:`trial_geometry`): its line's whole-pixel online offset when
+    compensated, less the continuous motion ``M(l)``. A frame at line ``t``
+    moves its samples by the same online offsets and by ``M(t)``
+    (:func:`~giant_python.simulation.render.frame_motion`), so a sample
+    lands ``M(t) - M(l)`` from its model position; bilinear resampling then
+    reads up to a pixel away along each axis. The reach is therefore
+    ``sqrt(2)`` plus the largest change of the continuous motion between a
+    frame's time and a line of the trial within its kernel (``max(3 dt,
+    P)`` lines), taken along each axis.
+
+    Parameters
+    ----------
+    layout, alignment : RasterLayout, Alignment
+        The recording and its registration of the trial.
+    geometry : TrialGeometry
+        The trial's lines (only lines inside it carry injected samples).
+    frame_lines : ndarray of int
+        One-based frame times.
+    hz : float
+        Frame rate that sets the kernel.
+
+    Returns
+    -------
+    float
+        Pixels; on 847983 (compensated) 2.8-4.2 px, on fast-moving trials of
+        780125 and 885233 up to 7.5 and 9.2 px.
+    """
+    fl = np.asarray(frame_lines, dtype=np.int64).ravel()
+    lo, hi = geometry.first_line, geometry.last_line
+    if fl.size == 0 or hi < lo:
+        return math.sqrt(2.0)
+    p = layout.lines_per_cycle
+    reach = max(3 * int(math.ceil((1.0 / layout.line_period_s) / hz)), p)
+    m = motion_at(alignment, np.arange(lo, hi + 1))
+    at = motion_at(alignment, fl)
+    # the extremes over each frame's kernel window cut to the trial's lines:
+    # padding with the trial's first and last values adds no new extreme (a
+    # frame outside the trial gets its nearest end's window, which holds its
+    # own)
+    centre = np.clip(fl - lo, 0, m.shape[1] - 1)
+    dev = []
+    for axis in range(2):
+        top = ndimage.maximum_filter1d(m[axis], 2 * reach + 1, mode="nearest")
+        bot = ndimage.minimum_filter1d(m[axis], 2 * reach + 1, mode="nearest")
+        dev.append(np.maximum(top[centre] - at[axis], at[axis] - bot[centre]))
+    return float(math.sqrt(2.0) + np.max(np.hypot(dev[0], dev[1])))
+
+
+RENDER_PASS_BYTES = 2**30
+"""Most bytes of model samples formed into frames together (one model per
+channel) in one pass over a trial's samples."""
+
+
+def own_trace_classes(
+    positions: np.ndarray,
+    footprints: Sequence,
+    reach_px: float,
+    pixels_rc: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Classes of sources whose own frame traces can be rendered together.
+
+    A footprint is zero beyond its radius, so source ``j`` adds nothing to
+    the frames at source ``i``'s pixel when that pixel is at least
+    ``radius_j + reach_px`` from it. Sources ``i`` and ``j`` share a class
+    only when this holds both ways (greedy colouring); the frames of a model
+    holding one class's sources are then, at each of their pixels, that
+    source's alone.
+
+    Parameters
+    ----------
+    positions : ndarray
+        ``(sources, 2)``, in the frame of ``pixels_rc``.
+    footprints : sequence
+        One footprint per source.
+    reach_px : float
+        How far from a pixel the samples that make its frames lie
+        (:func:`own_trace_reach`).
+    pixels_rc : ndarray, optional
+        ``(sources, 2)`` pixel of each source (default: its peak pixel,
+        :func:`peak_pixels`).
+
+    Returns
+    -------
+    ndarray of int
+        Class of each source, from 0 (all 0 when no source reaches another's
+        pixel).
+    """
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, 2)
+    radius = np.array([fp.radius for fp in footprints], dtype=np.float64)
+    if pixels_rc is None:
+        pixels_rc = peak_pixels(pos, footprints)
+    peak = np.asarray(pixels_rc, dtype=np.float64).reshape(-1, 2)
+    # dist[i, j]: from source i's peak pixel to source j's position
+    dist = np.hypot(*(peak[:, None, :] - pos[None, :, :]).transpose(2, 0, 1))
+    near = dist < radius[None, :] + float(reach_px)
+    near = near | near.T
+    np.fill_diagonal(near, False)
+    return _colour(near)
+
+
+def source_frames(
+    layout: RasterLayout,
+    alignment: Alignment,
+    model: SampleModel,
+    frame_lines: np.ndarray,
+    pixels_rc: np.ndarray,
+    shift_rc,
+    hz: float,
+    channel: int = 0,
+    device: str = "cpu",
+    own: bool = True,
+    reach_px: Optional[float] = None,
+) -> Tuple[np.ndarray, Optional[np.ndarray], int, float]:
+    """Noiseless frames at each source's pixel: of the model, and its own.
+
+    Parameters
+    ----------
+    model : SampleModel
+        Every source of a trial.
+    pixels_rc : ndarray of int
+        ``(sources, 2)``: each source's pixel (path frame), usually its peak
+        pixel (:func:`peak_pixels`).
+    own : bool
+        Also form each source's frames from a model holding only that
+        source's events.
+    layout, alignment, frame_lines, shift_rc, hz, channel, device
+        As for :func:`expected_frames`.
+    reach_px : float, optional
+        Reach of a pixel's samples (default: the trial's,
+        :func:`own_trace_reach`).
+
+    Returns
+    -------
+    frames : ndarray
+        ``(sources, frames)``: the whole model's frames at each pixel (with
+        its neighbours' events), raw counts.
+    own_frames : ndarray or None
+        ``(sources, frames)``: each source's frames without the other
+        sources (``own``).
+    extra_renders : int
+        Renders beyond the whole model's one (0 without ``own``).
+    reach_px : float
+        The reach the classes were formed with (NaN without ``own``).
+
+    Notes
+    -----
+    Sources that cannot reach each other's pixel share a render
+    (:func:`own_trace_classes`). With one class the model is that render
+    and ``own_frames`` equals ``frames``. With several, only the classes
+    are rendered and ``frames`` is the sum of their frames at each pixel:
+    frames are linear in the samples (the kernel average and the resampling
+    weigh the same valid samples in every render), so this equals the whole
+    model's render up to rounding, at ``classes - 1`` renders more.
+    """
+    pix = np.asarray(pixels_rc, dtype=np.int64).reshape(-1, 2)
+    cls = np.zeros(pix.shape[0], np.int64)
+    reach = float("nan")
+    if own:
+        reach = (
+            own_trace_reach(layout, alignment, model.geometry, frame_lines, hz)
+            if reach_px is None
+            else float(reach_px)
+        )
+        # in the path frame, where the pixels are
+        cls = own_trace_classes(
+            model.positions - np.asarray(shift_rc, dtype=np.float64),
+            model.footprints,
+            reach,
+            pix,
+        )
+    n_cls = int(cls.max()) + 1 if cls.size else 1
+    if n_cls == 1:
+        models = [model]
+    else:
+        models = []
+        for c in range(n_cls):
+            idx = np.flatnonzero(cls == c)
+            models.append(
+                SampleModel(
+                    model.layout,
+                    model.geometry,
+                    model.positions[idx],
+                    [model.footprints[i] for i in idx],
+                    model.traces[idx],
+                    model.photon_scale,
+                )
+            )
+    # one model's samples: float32 (slots, cycles) of the frames' kernels
+    p = layout.lines_per_cycle
+    kernel = max(3 * int(math.ceil((1.0 / layout.line_period_s) / hz)), p)
+    span = int(np.ptp(frame_lines)) + 2 * kernel
+    n_bytes = 4 * layout.slot_line.size * (span // p + 2)
+    per_pass = max(1, RENDER_PASS_BYTES // n_bytes)
+    out = []
+    for a in range(0, len(models), per_pass):
+        group = models[a : a + per_pass]
+        out += expected_frames_of(
+            layout,
+            alignment,
+            group,
+            frame_lines,
+            [pix] * len(group),
+            shift_rc,
+            hz,
+            channel,
+            device,
+        )
+    if n_cls == 1:
+        frames = out[0]
+        return frames, (frames.copy() if own else None), 0, reach
+    frames = np.sum(out, axis=0)
+    alone = np.full_like(frames, np.nan)
+    for c, f in enumerate(out):
+        alone[cls == c] = f[cls == c]
+    return frames, alone, n_cls - 1, reach
 
 
 def calibrate_frame_peaks(
@@ -2023,7 +2332,7 @@ def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
     }
     if s.frame_traces:
         t0 = time.perf_counter()
-        frames = expected_frames(
+        frames, own, stats.own_renders, stats.own_reach_px = source_frames(
             layout,
             align,
             model,
@@ -2040,12 +2349,15 @@ def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
         )
         for a, b in ctx["neighbours"](t):
             # kernels reading another injected trial's samples
-            frames[:, (fl + reach >= a) & (fl - reach <= b)] = np.nan
+            near = (fl + reach >= a) & (fl - reach <= b)
+            frames[:, near] = np.nan
+            own[:, near] = np.nan
         detail["trace_frames"] = (frames / s.photon_scale).astype(np.float32)
+        detail["trace_frames_own"] = (own / s.photon_scale).astype(np.float32)
         stats.render_seconds = time.perf_counter() - t0
     log.info(
         "path %d trial %d: %d events, %.0f photons expected, %d drawn, "
-        "%.1f s (+ %.1f s frames)",
+        "%.1f s (+ %.1f s frames, %d own-trace renders)",
         dmd,
         t + 1,
         len(ev),
@@ -2053,6 +2365,7 @@ def _inject_trial(ctx: dict, k: int, t: int) -> Tuple[dict, Events]:
         stats.drawn_photons,
         stats.seconds,
         stats.render_seconds,
+        stats.own_renders,
     )
     return detail, ev
 
@@ -2439,7 +2752,10 @@ def write_truth(
             "frame), as GIAnT's refit test counts it; the tissue amplitude "
             "injected is size / frame_peak. trace: sum of size x time course "
             "at the frame lines (peaks = sizes); trace_frames: the noiseless "
-            "analyze_hz frames at the peak pixel. Lines are one-based, line l "
+            "analyze_hz frames at the peak pixel (of every source, so a close "
+            "neighbour's events are in it); trace_frames_own (when present): "
+            "the same frames of the source's own events only. Lines are "
+            "one-based, line l "
             "at (l - 1) * line_period_s after the recording's first line; "
             "onset_s is from the trial's first_line."
         )
@@ -2523,9 +2839,13 @@ def write_truth(
                 h.attrs["stats"] = json.dumps(asdict(t["stats"]))
                 h.create_dataset("positions_rc", data=t["positions"])
                 h.create_dataset("frame_lines", data=t["frame_lines"])
-                for key in ("trace", "trace_frames"):
+                for key in ("trace", "trace_frames", "trace_frames_own"):
                     if key in t:
                         h.create_dataset(key, data=t[key], compression="gzip")
+                if "trace_frames_own" in t:
+                    h["trace_frames_own"].attrs["reach_px"] = t[
+                        "stats"
+                    ].own_reach_px
                 h.create_dataset("shift_range", data=t["shift_range"])
 
 
@@ -2548,7 +2868,9 @@ def read_truth(path: Union[str, Path]) -> dict:
         (``positions_rc`` in the trial's registered frame, ``frame_lines``
         at ``analyze_hz``, ``trace`` and ``trace_frames`` sources x frames
         (``trace_frames`` NaN where a frame's kernel reads another injected
-        trial of the same file), ``stats`` and the trial's lines; after
+        trial of the same file), in newer files also ``trace_frames_own``
+        (each source's frames without the other sources' events, same NaN;
+        older files lack it), ``stats`` and the trial's lines; after
         :func:`record_copy_registration` also ``copy_shift_rc`` and
         ``positions_copy_rc``).
     """

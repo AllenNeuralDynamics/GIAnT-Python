@@ -175,7 +175,8 @@ class MultiRoiRegistrationParams:
     compensate_online : bool
         Undo the online motion correction line by line, so that frames
         spanning a change of the DMD offset are not blurred
-        (compensateOnline).
+        (compensateOnline). On by default for SLAP2 since 2026-12-04;
+        ``False`` is GIAnT-MATLAB's default (for comparisons with it).
     init_frames : int
         Frames matched pairwise for the initial template (MATLAB: 40).
     init_search : int
@@ -218,7 +219,7 @@ class MultiRoiRegistrationParams:
     ref_stack_template: bool = False
     is_revolt: bool = False
     include_integration_rois: bool = False
-    compensate_online: bool = False
+    compensate_online: bool = True
     init_frames: int = 40
     init_search: int = 3
     min_samples: int = 15

@@ -267,7 +267,7 @@ def test_registration_leaves_out_the_strip(
     motion (with the dark samples, which move with the offsets, it is off by
     0.2-0.5 px rms in this recording)."""
     layout, _, seen = curtain_recording
-    params = multiroi.MultiRoiRegistrationParams(maxshift=6)
+    params = multiroi.MultiRoiRegistrationParams(maxshift=6, compensate_online=False)
     out = {}
     for name, lay in (("curtain", layout), ("plain", plain(layout))):
         monkeypatch.setattr(

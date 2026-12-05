@@ -157,11 +157,21 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
         help="Save registered movies as deflated HDF5 (the default).",
     )
     parser.set_defaults(save_tif=defaults.save_tif)
-    parser.add_argument(
+    comp = parser.add_mutually_exclusive_group()
+    comp.add_argument(
         "--compensate-online",
+        dest="compensate_online",
         action="store_true",
-        help="Undo the online motion correction line by line.",
+        help="Undo the online motion correction line by line (the default).",
     )
+    comp.add_argument(
+        "--no-compensate-online",
+        dest="compensate_online",
+        action="store_false",
+        help="Keep the online motion correction in the registration's "
+        "motion, as GIAnT-MATLAB does by default.",
+    )
+    parser.set_defaults(compensate_online=defaults.compensate_online)
     parser.add_argument(
         "--schedule",
         choices=("sequential", "grow"),
