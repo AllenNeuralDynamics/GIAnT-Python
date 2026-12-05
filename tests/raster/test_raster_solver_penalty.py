@@ -818,3 +818,17 @@ def test_jobs_written_before_the_penalty_settings_keep_lam():
     # and before valid_kernel existed: MATLAB's 3 x 3
     del old["valid_kernel"]
     assert job_params({"params": old}).valid_kernel == 3
+    # and before GIAnT-Python#89: the diagonal SNR (which the solver
+    # uses), the freshness variance and the linear warp
+    for name in ("snr_mode", "variance_mode", "warp_interp"):
+        del old[name]
+    p = job_params({"params": old})
+    assert (p.snr_mode, p.variance_mode, p.warp_interp) == (
+        "diagonal",
+        "freshness",
+        "linear",
+    )
+    assert p.solver_params().snr_mode == "diagonal"
+    # a job that holds them keeps its own
+    kept = job_params({"params": {**old, "snr_mode": "projected"}})
+    assert kept.snr_mode == "projected"

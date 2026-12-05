@@ -689,6 +689,12 @@ _JOB_LEGACY = {
     "lam_z": 0.0,
     "lam_level": "measured",
     "activity_variance": "model",
+    # and before GIAnT-Python#89 (2026-12-01) for the SNR of the diagonal
+    # noise model, which the solver's footprint step thresholds with, on
+    # containers prepared with the freshness variance and the linear warp
+    "snr_mode": "diagonal",
+    "variance_mode": "freshness",
+    "warp_interp": "linear",
 }
 """The settings a job file written before they existed was made with
 (:func:`job_params`); a job written since stores every field."""
@@ -700,9 +706,10 @@ def job_params(job: dict) -> SiloParams:
     ``dispatch`` stores every field of the run's ``SiloParams`` with its
     resolved value. A field missing from a job file that an earlier
     version wrote takes the value that reproduces what the job was made
-    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support and the fixed
-    event penalty ``lam``), not today's default; the values the job holds
-    always win.
+    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
+    event penalty ``lam``, and the diagonal SNR, freshness variance and
+    linear warp from before GIAnT-Python#89), not today's default; the
+    values the job holds always win.
 
     Parameters
     ----------
