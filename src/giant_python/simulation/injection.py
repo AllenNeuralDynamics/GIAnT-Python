@@ -1915,11 +1915,13 @@ def overlap_classes(positions: np.ndarray, footprints: Sequence) -> np.ndarray:
     return _colour(dist < radius[:, None] + radius[None, :])
 
 
-OWN_REACH_PX = 3.0
+OWN_REACH_PX = 4.0
 """How far from a pixel the model positions of the samples that make its
 noiseless frame value may lie: bilinear resampling (up to a pixel along each
 axis), the online offsets' rounding to whole pixels when compensated, and
-motion within a frame's kernel."""
+motion within a frame's kernel. On 847983 (compensated, 4.6 x 10.8 px of
+motion in a trial) a source's frames were non-zero up to 2.8 px beyond its
+footprint's radius."""
 
 RENDER_PASS_BYTES = 2**30
 """Most bytes of model samples formed into frames together (one model per

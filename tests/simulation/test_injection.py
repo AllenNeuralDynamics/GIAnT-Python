@@ -1410,18 +1410,17 @@ def test_own_trace_classes_keep_neighbours_apart():
     """Sources share a class only when neither reaches the other's peak
     pixel (radius + reach); without such neighbours there is one class."""
     fp = inj.GaussianFootprint(1.33)  # radius 5.32 px
-    pos = np.array([[16.0, 20.0], [16.0, 22.0], [10.0, 33.0], [7.4, 20.0]])
+    pos = np.array([[16.0, 20.0], [16.0, 22.0], [10.0, 33.0], [6.4, 20.0]])
     np.testing.assert_array_equal(
         inj.own_trace_classes(pos, [fp] * 4), [0, 1, 0, 0]
     )
-    # 8.6 px from source 0's peak pixel and 9 px from its own to source 0:
-    # beyond 5.32 + 3, so not near it;
-    # with more reach it is
+    # 9.6 px from source 0's peak pixel and 10 px from its own to source 0:
+    # beyond 5.32 + 4, so not near it; with more reach it is
     np.testing.assert_array_equal(
         inj.own_trace_classes(pos[[0, 3]], [fp] * 2), [0, 0]
     )
     np.testing.assert_array_equal(
-        inj.own_trace_classes(pos[[0, 3]], [fp] * 2, reach_px=3.5), [0, 1]
+        inj.own_trace_classes(pos[[0, 3]], [fp] * 2, reach_px=4.5), [0, 1]
     )
     # pixels other than the peak pixels can be given
     np.testing.assert_array_equal(
