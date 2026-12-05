@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+import warnings
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict
 from pathlib import Path
@@ -181,6 +182,52 @@ def solve_science(params: SiloParams) -> str:
     return stage_hash({"solve": params.stage_settings("solve")})
 
 
+def penalty_level(params: SiloParams, slope, extracted=True) -> str:
+    """Which SD the trial's sources' event penalty used.
+
+    Parameters
+    ----------
+    params : SiloParams
+    slope : float or None
+        The trial's slope of the network's noise law
+        (``Container.noise_slope``).
+    extracted : bool
+        Whether the trial's subproblems were solved.
+
+    Returns
+    -------
+    str
+        'none' (no calibrated penalty: ``lam_z`` 0, or the trial was not
+        extracted), 'law' (the SD predicted from the noise law) or
+        'measured' (the SD measured below the median: asked for, or 'law'
+        asked for and the trial has no usable slope).
+    """
+    from ..extraction.raster.solver_setup import usable_noise_slope
+
+    if not params.lam_z > 0 or not extracted:
+        return "none"
+    if params.uses_noise_law and usable_noise_slope(slope) is not None:
+        return "law"
+    return "measured"
+
+
+def _warn_no_slope(src: dict, cparams: dict) -> None:
+    """Warn that a trial asked for the noise law has no slope of it, with
+    the reason prepare recorded (``noise_law`` of the baseline's
+    identity) when there is one."""
+    law = (cparams.get("baseline") or {}).get("noise_law") or {}
+    reason = f": {law['reason']}" if law.get("reason") else ""
+    warnings.warn(
+        f"path {src.get('path', '?')}, trial {src.get('trial', '?')}: "
+        "lam_level='law', but the trial has no slope of the network's "
+        f"noise law{reason} (its baseline file has no /sd, its alignment "
+        "file has no varFacDS, no pixel gave one, or the solver does not "
+        "use the network's baseline); its sources' penalty uses the "
+        "measured SD",
+        stacklevel=3,
+    )
+
+
 def results_attrs(
     container,
     name: str,
@@ -199,8 +246,14 @@ def results_attrs(
     (:func:`solve_science`) and ``plan_hash`` (the plan the container was
     made from), which the collect stage checks, and, when the solver used
     the container's network baseline (a ``baseline_mode`` other than
-    'fit'), ``network_baseline`` (JSON: its identity).
+    'fit'), ``network_baseline`` (JSON: its identity). ``lam_level``
+    names the SD the sources' event penalty used (:func:`penalty_level`)
+    and ``noise_slope`` is the trial's slope of the network's noise law
+    (NaN without one). When the noise law was asked for and the trial has
+    no slope, a warning says so (its sources use the measured SD).
     """
+    from ..extraction.raster.solver_setup import usable_noise_slope
+
     src = getattr(container, "source", {}) or {}
     cparams = getattr(container, "params", {}) or {}
     plan_hash = cparams.get("plan", "")
@@ -210,6 +263,13 @@ def results_attrs(
         extra["network_baseline"] = json.dumps(
             cparams["baseline"], sort_keys=True
         )
+    slope = None
+    if params.baseline_mode != "fit":
+        # the subproblems get the container's slope with its baseline
+        slope = usable_noise_slope(getattr(container, "noise_slope", None))
+    level = penalty_level(params, slope, extracted)
+    if params.uses_noise_law and extracted and slope is None:
+        _warn_no_slope(src, cparams)
     return {
         "settings_hash": h,
         "solve_settings": solve_settings(params, options),
@@ -225,6 +285,8 @@ def results_attrs(
         "photon_scale": float(container.photon_scale),
         "extracted": int(extracted),
         "span": np.asarray(span, np.int64),
+        "lam_level": level,
+        "noise_slope": float("nan") if slope is None else slope,
         **extra,
     }
 
@@ -615,6 +677,52 @@ def _n_sub(entries: list, name: str) -> int:
     return 0
 
 
+_JOB_LEGACY = {
+    # job files written before valid_kernel existed were made for MATLAB's
+    # 3 x 3 support (their containers record none, which means 3), not for
+    # today's default
+    "valid_kernel": 3,
+    # and before the calibrated penalty's settings existed for the fixed
+    # penalty lam (before GIAnT-Python#112 none of the three; from #112
+    # until the noise law, lam_z and activity_variance without lam_level,
+    # which then was the measured SD), not for today's network defaults
+    "lam_z": 0.0,
+    "lam_level": "measured",
+    "activity_variance": "model",
+    # and before GIAnT-Python#89 (2026-12-01) for the SNR of the diagonal
+    # noise model, which the solver's footprint step thresholds with, on
+    # containers prepared with the freshness variance and the linear warp
+    "snr_mode": "diagonal",
+    "variance_mode": "freshness",
+    "warp_interp": "linear",
+}
+"""The settings a job file written before they existed was made with
+(:func:`job_params`); a job written since stores every field."""
+
+
+def job_params(job: dict) -> SiloParams:
+    """The scientific settings of a job (its ``params``).
+
+    ``dispatch`` stores every field of the run's ``SiloParams`` with its
+    resolved value. A field missing from a job file that an earlier
+    version wrote takes the value that reproduces what the job was made
+    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
+    event penalty ``lam``, and the diagonal SNR, freshness variance and
+    linear warp from before GIAnT-Python#89), not today's default; the
+    values the job holds always win.
+
+    Parameters
+    ----------
+    job : dict
+        A job (:func:`read_job`).
+
+    Returns
+    -------
+    SiloParams
+    """
+    return SiloParams(**{**_JOB_LEGACY, **job["params"]})
+
+
 def read_job(path) -> dict:
     """Read and check a job file."""
     job = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -661,10 +769,7 @@ def solve_job(
     containers_dir = Path(containers_dir or root / "containers")
     results_dir = Path(results_dir or root / "results")
     ex = execution or SiloExecution()
-    # job files written before valid_kernel existed were made for MATLAB's
-    # 3 x 3 support (their containers record none, which means 3), not for
-    # today's default
-    params = SiloParams(**{"valid_kernel": 3, **job["params"]})
+    params = job_params(job)
     options = SolverOptions(**job["solver"])
     t0 = time.perf_counter()
     done = {}

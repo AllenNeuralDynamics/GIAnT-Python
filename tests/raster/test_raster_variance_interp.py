@@ -1,10 +1,13 @@
 """Tests for pooling-conserved kernel variance, projected SNR, clamped bicubic
-resampling, pooling-deattenuated solver /sd, and discard-masked varFacDS."""
+resampling, pooling-deattenuated solver /sd, the network's noise law, and
+discard-masked varFacDS."""
 
+import json
 from types import SimpleNamespace
 
 import h5py
 import numpy as np
+import pytest
 
 from giant_python.export.f0_training import read_varfac
 from giant_python.extraction.raster.alignment import (
@@ -16,8 +19,11 @@ from giant_python.extraction.raster.alignment import (
 )
 from giant_python.extraction.raster.baseline_map import (
     apply_trial_sd_finv,
+    noise_law_slope,
     read_trial_baseline,
     sample_spatial,
+    trial_noise_slope,
+    trial_sd_scale,
 )
 from giant_python.extraction.raster.solver import estimate_photon_scale
 from giant_python.extraction.raster.solver_baseline import activity_noise
@@ -497,6 +503,110 @@ def test_apply_trial_sd_finv_and_discard_masked_read_varfac(tmp_path):
     np.testing.assert_allclose(
         trial_spike.finv[0] / trial_spike.finv[0, 0], [1.0, 2.0, 1.5]
     )
+
+
+def test_noise_law_slope_of_a_trial_shares_the_sd_factor(tmp_path):
+    """The noise law's slope is fitted to the factor apply_trial_sd_finv
+    scales finv by (trial_sd_scale) times b + 1, against the pixels' mean
+    baseline: with the network's variance proportional to the baseline
+    it is the variance per unit of baseline over the pooling factors.
+    It leaves finv alone and records its fit; without /sd (or pixels)
+    there is none."""
+    rng = np.random.default_rng(5)
+    n80, rows, cols = 40, 30, 40
+
+    def alignment(name, varfac):
+        """An alignment file, with varFacDS 1.5 or without it."""
+        path = tmp_path / name
+        with h5py.File(path, "w") as f:
+            f["alignHz"] = np.array([[80.0]])
+            f["recNegErr"] = np.full((1, n80), -0.5)
+            f["DSframes"] = np.arange(1, n80 * 10 + 1, 10, dtype=np.float64)
+            f["motionDSr"] = np.full(n80, 0.25)  # q80 = 0.625
+            f["motionDSc"] = np.zeros(n80)
+            if varfac:
+                f["slap2/varFacDS"] = np.full((n80, cols, rows), 1.5, "f4")
+        return path
+
+    adata = alignment("E1T1DMD1_ALIGNMENTDATA.h5", True)
+    base = 25.0 * np.exp(rng.uniform(0.0, np.log(40.0), (rows, cols)))
+    b_arr = np.broadcast_to(base.T[None], (n80, cols, rows))
+    base_h5 = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
+    with h5py.File(base_h5, "w") as f:
+        f["baseline"] = b_arr.astype(np.float16)
+        # variance 0.9 per unit of baseline, in the data's units
+        f["sd"] = np.sqrt(0.9 * 25.0 * b_arr).astype(np.float16)
+    r, c = np.mgrid[:rows, :cols]
+    rc = np.column_stack([r.ravel(), c.ravel()]).astype(float)
+    lines = np.arange(1, n80 * 10 + 1, 10.0)
+    tb = read_trial_baseline(base_h5, rc, lines, 25.0)
+    # median 2: the factor is made with varFacDS (1.5), not with finv
+    finv0 = np.tile([1.0, 2.0, 3.0], (rc.shape[0], 1))
+    trial = SimpleNamespace(trial_rc=rc, photon_scale=25.0, finv=finv0.copy())
+    out = trial_sd_scale(trial, base_h5, adata, tb)
+    scale, b_mean, good, from_file = out
+    assert from_file
+    slope = trial_noise_slope(trial, base_h5, adata, tb)
+    np.testing.assert_array_equal(trial.finv, finv0)
+    expect = noise_law_slope(b_mean[good], (scale * (b_mean + 1.0))[good])
+    assert expect[1] == "bins"
+    assert (slope, tb.identity["noise_law"]["method"]) == expect
+    assert tb.noise_slope == slope == tb.identity["noise_law"]["slope"]
+    assert tb.identity["noise_law"]["pixels"] == good.sum() == rc.shape[0]
+    assert tb.identity["noise_law"]["reason"] is None
+    assert "has_sd" not in tb.identity
+    json.dumps(tb.identity)
+    kappa80 = 1.0 / (2.0 * (1.0 - np.exp(-3.0)))
+    assert slope == pytest.approx(0.9 / (0.625 * 1.5 * kappa80), rel=0.01)
+    # solver_sd scales finv by the same factor
+    assert apply_trial_sd_finv(trial, base_h5, adata, tb)
+    np.testing.assert_array_equal(trial.finv, finv0 * scale[:, None])
+
+    # without varFacDS the median of finv stands in for it: solver_sd
+    # scales by that factor as before, but there is no slope
+    no_vf = alignment("E1T3DMD1_ALIGNMENTDATA.h5", False)
+    trial.finv = finv0.copy()
+    stand_in = trial_sd_scale(trial, base_h5, no_vf, tb)
+    assert not stand_in.varfac_from_file
+    np.testing.assert_allclose(stand_in.scale, scale * 1.5 / 2.0, 1e-12)
+    no_law = read_trial_baseline(base_h5, rc, lines, 25.0)
+    assert trial_noise_slope(trial, base_h5, no_vf, no_law) is None
+    assert no_law.noise_slope is None
+    assert no_law.identity["noise_law"] == {
+        "slope": None,
+        "method": None,
+        "pixels": 0,
+        "reason": "no varFacDS",
+    }
+    json.dumps(no_law.identity)
+    np.testing.assert_array_equal(trial.finv, finv0)
+    assert apply_trial_sd_finv(trial, base_h5, no_vf, no_law)
+    np.testing.assert_array_equal(trial.finv, finv0 * stand_in.scale[:, None])
+    assert no_law.identity["has_sd"] is True
+
+    # no /sd, no pixels: no slope
+    bare_h5 = tmp_path / "E1T2DMD1_BASELINE-80Hz.h5"
+    with h5py.File(bare_h5, "w") as f:
+        f["baseline"] = b_arr.astype(np.float16)
+    bare = read_trial_baseline(bare_h5, rc, lines, 25.0)
+    trial.finv = finv0.copy()
+    assert trial_sd_scale(trial, bare_h5, adata, bare) is None
+    assert trial_noise_slope(trial, bare_h5, adata, bare) is None
+    assert bare.noise_slope is None
+    assert bare.identity["noise_law"] == {
+        "slope": None,
+        "method": None,
+        "pixels": 0,
+        "reason": "no /sd",
+    }
+    assert not apply_trial_sd_finv(trial, bare_h5, adata, bare)
+    np.testing.assert_array_equal(trial.finv, finv0)
+    empty = SimpleNamespace(
+        trial_rc=np.zeros((0, 2)), photon_scale=25.0, finv=np.zeros((0, 3))
+    )
+    assert trial_sd_scale(empty, base_h5, adata, tb) is None
+    assert trial_noise_slope(empty, base_h5, adata, bare) is None
+    assert bare.identity["noise_law"]["reason"] == "no pixels"
 
 
 def test_shorth_center_exact_m_window_and_final_window():

@@ -384,7 +384,22 @@ setting                       ``'median'``     ``'network'``
 ``peak_th``                   3                3
 ``min_source_event_rate``     0                2
 ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
+``lam_z``                     0                1.5
+``lam_level``                 ``'measured'``   ``'law'``
 ============================  ===============  ======================
+
+``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` above 0,
+``'model'`` (MATLAB's) otherwise. With the network's baseline the solver's
+event penalty is therefore the calibrated one (since 2026-12-05): each
+source's median fit statistic plus 1.5 normal-equivalent SDs, the SD
+predicted from the network's noise law (the slope of its variance against
+the baseline, fitted per trial from the baseline file's ``/sd`` against the
+registration's ``varFacDS``) instead of the fixed ``lam``; trials whose
+baseline file has no ``/sd``, or whose alignment file has no ``varFacDS``,
+use the SD measured below the median, with a warning. ``--set lam_z=0``
+restores the fixed
+penalty ``lam`` (the setting for comparisons with GIAnT-MATLAB). See "A
+calibrated event penalty" in :doc:`variance_and_interpolation`.
 
 The localization settings are those recommended for the network's baseline
 (slap2-F0-network#6: no surround, the bootstrap null, the variance floor
@@ -405,6 +420,9 @@ registered frame (the across-trial map the data are read through), divided
 by ``photonScale``, kept at the registration's frames in the container's
 ``/baseline``; each subproblem's baseline is interpolated from it to the
 extraction's frames (:mod:`~giant_python.extraction.raster.baseline_map`).
+With the noise law's penalty it also fits the trial's slope of the law and
+stores it with the baseline (``noise_slope``), which every subproblem of
+the trial gets.
 Pixels without a network value start from MATLAB's ``splitFreq`` baseline.
 A container's settings hash covers its baseline file, so new baselines
 redo the containers made from them. ``experiment_summary.h5`` records

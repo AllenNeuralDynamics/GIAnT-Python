@@ -44,6 +44,13 @@ same in two steps: :func:`read_trial_baseline` (space and units, stored in
 the container at the registration's frames) and :func:`subproblem_baseline`
 (time and the fallback, per subproblem).
 
+The baseline file's ``/sd`` (the network's noise SD) serves the solver in
+two optional ways: :func:`apply_trial_sd_finv` scales the variance
+multiplier by it (``solver_sd``), and :func:`trial_noise_slope` fits the
+slope of the network's variance against the baseline in the trial, the
+level from which the calibrated event penalty predicts its noise
+(``lam_level='law'``); both from :func:`trial_sd_scale`.
+
 What the mapping cannot carry (measured by the WP6 test of the SILo port):
 brightness changes shared across pixels that are faster than the 80 Hz
 frames resolve, the slight blur of interpolating the registered movie once
@@ -54,6 +61,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import h5py
 import numpy as np
@@ -467,13 +475,20 @@ class TrialBaseline:
         Share of each pixel's bilinear weight on pixels with a value.
     identity : dict
         The baseline file (name, size, modification time) and its record of
-        the network (checkpoint, step, gain, ...).
+        the network (checkpoint, step, gain, ...); with the noise law, its
+        fit (``noise_law``: slope, method, pixels, and the reason when
+        there is no slope; see :func:`trial_noise_slope`).
+    noise_slope : float or None
+        The slope of the network's noise law in the trial
+        (:func:`trial_noise_slope`), when it was computed and gave one;
+        None otherwise.
     """
 
     values: np.ndarray
     lines: np.ndarray
     weight: np.ndarray
     identity: dict
+    noise_slope: float | None = None
 
 
 def _attr_value(v):
@@ -672,7 +687,31 @@ def _alignment_pooling_stats(
     return keep80, max(q80, 0.25), kappa80, vf_box
 
 
-def apply_trial_sd_finv(
+class TrialSdScale(NamedTuple):
+    """The factor of :func:`trial_sd_scale` and what it was made of.
+
+    Attributes
+    ----------
+    scale : ndarray of shape (pixels,)
+        The factor, after the fill and the clipping.
+    b_mean : ndarray of shape (pixels,)
+        The pixel's mean network baseline over the kept frames.
+    good : ndarray of bool, shape (pixels,)
+        Whether the pixel's own factor was finite and positive.
+    varfac_from_file : bool
+        Whether the variance multiplier came from the alignment file's
+        ``varFacDS``. Without it, the per-pixel median of ``trial.finv``
+        stands in, which the samples filled in for discarded or missing
+        frames (with a very large multiplier) can dominate.
+    """
+
+    scale: np.ndarray
+    b_mean: np.ndarray
+    good: np.ndarray
+    varfac_from_file: bool
+
+
+def trial_sd_scale(
     trial,
     base_path,
     alignment_path,
@@ -682,16 +721,50 @@ def apply_trial_sd_finv(
     spatial_interp: str = "linear",
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
-) -> bool:
-    """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
-    relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present."""
+) -> TrialSdScale | None:
+    """The network's variance per pixel over the solver's variance model.
+
+    The pooling-deattenuated network ``/sd`` squared (in units of
+    ``photon_scale``, averaged over the frames the trial keeps) over
+    ``(b + 1) * varFacDS * kappa80``, ``b`` the pixel's mean network
+    baseline over those frames: the factor by which
+    :func:`apply_trial_sd_finv` scales ``trial.finv``, and the data of
+    the noise law's slope (:func:`trial_noise_slope`). Factors that are
+    not finite and positive (``good`` False) are filled with the median
+    of the others, and all are clipped to 0.05 to 20 times it. Without
+    ``/slap2/varFacDS`` in the alignment file the per-pixel median of
+    ``trial.finv`` stands in for it (``varfac_from_file`` False).
+
+    Parameters
+    ----------
+    trial : TrialData
+        The loaded trial (``trial_rc``, ``photon_scale``, ``finv``).
+    base_path : str or Path
+        The trial's ``*_BASELINE-80Hz.h5``.
+    alignment_path : str or Path
+        The trial's alignment file (discarded frames, motion,
+        ``varFacDS``).
+    tb : TrialBaseline
+        The network's baseline at the trial's pixels.
+    min_weight, spatial_interp
+        Sampling of ``/sd`` at the pixels (:func:`sample_spatial`).
+    motion_thresh, discard_initial_s : float
+        The frames the trial discards (they are left out of the means).
+
+    Returns
+    -------
+    TrialSdScale or None
+        ``(scale, b_mean, good, varfac_from_file)``. None when the trial
+        has no pixels, the file has no ``/sd`` or no pixel gives a
+        factor.
+    """
     base_path = Path(base_path)
     n_px = trial.trial_rc.shape[0]
     if n_px == 0:
-        return False
+        return None
     with h5py.File(base_path, "r") as f:
         if "sd" not in f:
-            return False
+            return None
         n_t, n_c, n_r = f["sd"].shape
     lo = np.floor(trial.trial_rc.min(0)).astype(np.int64) - 1
     hi = np.floor(trial.trial_rc.max(0)).astype(np.int64) + 2
@@ -740,9 +813,201 @@ def apply_trial_sd_finv(
         scale = np.where(denom > 0, var_pool / denom, np.nan)
     good = np.isfinite(scale) & (scale > 0)
     if not good.any():
-        return False
+        return None
     fill = float(np.median(scale[good]))
     scale = np.where(good, np.clip(scale, 0.05 * fill, 20.0 * fill), fill)
-    trial.finv = (trial.finv * scale[:, None]).astype(trial.finv.dtype)
+    return TrialSdScale(scale, b_mean, good, vf_box is not None)
+
+
+def apply_trial_sd_finv(
+    trial,
+    base_path,
+    alignment_path,
+    tb: TrialBaseline,
+    *,
+    min_weight: float = MIN_WEIGHT,
+    spatial_interp: str = "linear",
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
+) -> bool:
+    """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
+    relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present
+    (the factor of :func:`trial_sd_scale`; ``solver_sd``).
+
+    Returns
+    -------
+    bool
+        Whether ``finv`` was scaled (``tb.identity['has_sd']`` is then
+        set).
+    """
+    out = trial_sd_scale(
+        trial,
+        base_path,
+        alignment_path,
+        tb,
+        min_weight=min_weight,
+        spatial_interp=spatial_interp,
+        motion_thresh=motion_thresh,
+        discard_initial_s=discard_initial_s,
+    )
+    if out is None:
+        return False
+    # with varFacDS or its stand-in from finv alike (solver_sd as before)
+    trial.finv = (trial.finv * out.scale[:, None]).astype(trial.finv.dtype)
     tb.identity["has_sd"] = True
     return True
+
+
+NOISE_LAW_MIN_BINS = 3
+"""Least number of baseline bins the noise law's slope is fitted to
+(:func:`noise_law_slope`); with fewer, the median ratio is used."""
+
+NOISE_LAW_BIN_PIXELS = 50
+"""Least number of pixels of a bin of :func:`noise_law_slope`."""
+
+
+def noise_law_slope(b, y) -> tuple[float, str] | None:
+    """The slope of the network's variance against the baseline.
+
+    The network's variance at a pixel (``y``, in the data's units: the
+    factor of :func:`trial_sd_scale` times ``b + 1``) grows with its
+    baseline ``b``, close to ``y = a b + c`` with a small ``c``. Pixels
+    with finite values and positive ``b`` and ``y`` are binned in 14
+    bins equally spaced in ``log b`` between its 1st and 99th
+    percentiles; for the bins with at least ``NOISE_LAW_BIN_PIXELS``
+    pixels, ``(a, c)`` is fitted to the bins' medians of ``b`` and ``y``
+    by least squares in ``log(a b + c)`` (``a`` in 0.01 to 100, ``c`` in
+    1e-6 to 10, starting from 5 and 0.05). With fewer than
+    ``NOISE_LAW_MIN_BINS`` such bins the slope is the median of ``y / b``
+    instead.
+
+    Parameters
+    ----------
+    b, y : array_like of shape (pixels,)
+        Mean baseline and the network's variance per pixel.
+
+    Returns
+    -------
+    (float, str) or None
+        The slope ``a`` and how it was found ('bins' or 'ratio'); None
+        when no pixel is usable or the ratio is not a finite positive
+        number.
+    """
+    from scipy.optimize import least_squares
+
+    b = np.asarray(b, dtype=np.float64).ravel()
+    y = np.asarray(y, dtype=np.float64).ravel()
+    if b.shape != y.shape:
+        raise ValueError(f"b has {b.size} pixels and y {y.size}")
+    fin = np.isfinite(b) & np.isfinite(y) & (b > 0) & (y > 0)
+    b, y = b[fin], y[fin]
+    if b.size == 0:
+        return None
+    edges = np.exp(
+        np.linspace(
+            np.log(np.percentile(b, 1)), np.log(np.percentile(b, 99)), 15
+        )
+    )
+    bins = []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        inside = (b >= lo) & (b < hi)
+        if inside.sum() >= NOISE_LAW_BIN_PIXELS:
+            bins.append((np.median(b[inside]), np.median(y[inside])))
+    if len(bins) >= NOISE_LAW_MIN_BINS:
+        bins = np.array(bins)
+        fit = least_squares(
+            lambda p: np.log(p[0] * bins[:, 0] + p[1]) - np.log(bins[:, 1]),
+            [5.0, 0.05],
+            bounds=([0.01, 1e-6], [100, 10]),
+        )
+        return float(fit.x[0]), "bins"
+    ratio = float(np.median(y / b))
+    if np.isfinite(ratio) and ratio > 0:
+        return ratio, "ratio"
+    return None
+
+
+def trial_noise_slope(
+    trial,
+    base_path,
+    alignment_path,
+    tb: TrialBaseline,
+    *,
+    min_weight: float = MIN_WEIGHT,
+    spatial_interp: str = "linear",
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
+) -> float | None:
+    """The slope of the network's noise law in a loaded trial.
+
+    The network's variance per pixel (:func:`trial_sd_scale`'s factor
+    times ``b + 1``, in the data's units) against the pixel's mean
+    baseline ``b``, over the pixels whose own factor is finite and
+    positive, fitted by :func:`noise_law_slope`. The calibrated event
+    penalty with ``lam_level='law'`` predicts the noise of its fit
+    statistic from it (``Subproblem.noise_slope``). ``trial.finv`` is
+    not changed. The factor must have been made with the alignment
+    file's ``varFacDS`` (the law was validated so): the stand-in that
+    :func:`trial_sd_scale` takes without it, the median of
+    ``trial.finv``, is the fill value at pixels missing in most frames,
+    and the slope would come out far too low. Without ``varFacDS`` there
+    is no slope.
+
+    The result is recorded in ``tb.noise_slope`` and in
+    ``tb.identity['noise_law']``: ``slope`` (or None), ``method``
+    ('bins', 'ratio' or None), ``pixels`` (the pixels fitted) and
+    ``reason`` (None with a slope, otherwise why there is none: 'no
+    pixels', 'no /sd', 'no pixel gives a factor', 'no varFacDS' or 'no
+    usable pixel').
+
+    Parameters
+    ----------
+    trial, base_path, alignment_path, tb, min_weight, spatial_interp,
+    motion_thresh, discard_initial_s
+        As for :func:`trial_sd_scale`.
+
+    Returns
+    -------
+    float or None
+        The slope; None (with the reason recorded) when the file has no
+        ``/sd``, the alignment file no ``varFacDS``, or no pixel gives a
+        value.
+    """
+    out = trial_sd_scale(
+        trial,
+        base_path,
+        alignment_path,
+        tb,
+        min_weight=min_weight,
+        spatial_interp=spatial_interp,
+        motion_thresh=motion_thresh,
+        discard_initial_s=discard_initial_s,
+    )
+    record = {"slope": None, "method": None, "pixels": 0, "reason": None}
+    if out is None:
+        record["reason"] = _no_factor_reason(trial, base_path)
+    elif not out.varfac_from_file:
+        record["reason"] = "no varFacDS"
+    else:
+        b = out.b_mean[out.good]
+        y = (out.scale * (out.b_mean + 1.0))[out.good]
+        usable = np.isfinite(b) & np.isfinite(y) & (b > 0) & (y > 0)
+        record["pixels"] = int(usable.sum())
+        fit = noise_law_slope(b, y)
+        if fit is None:
+            record["reason"] = "no usable pixel"
+        else:
+            record["slope"], record["method"] = float(fit[0]), fit[1]
+    tb.identity["noise_law"] = record
+    tb.noise_slope = record["slope"]
+    return tb.noise_slope
+
+
+def _no_factor_reason(trial, base_path) -> str:
+    """Why :func:`trial_sd_scale` gave no factor for a trial."""
+    if trial.trial_rc.shape[0] == 0:
+        return "no pixels"
+    with h5py.File(base_path, "r") as f:
+        if "sd" not in f:
+            return "no /sd"
+    return "no pixel gives a factor"

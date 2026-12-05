@@ -43,10 +43,16 @@ File layout (HDF5, row-major, zero-based indices; lines are one-based)::
 
 ``/baseline`` has the attributes ``filled`` (0 while empty) and, when
 filled, ``identity`` (JSON: the baseline file and the network's record,
-:class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`). A
-subproblem's baseline is interpolated from it to the extraction's frames
+:class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`) and,
+when prepare computed one, ``noise_slope`` (float: the slope of the
+network's noise law in the trial,
+:func:`~giant_python.extraction.raster.baseline_map.trial_noise_slope`,
+for the calibrated penalty's ``lam_level='law'``; a container without it
+has no slope). A subproblem's baseline is interpolated from it to the
+extraction's frames
 (:func:`~giant_python.extraction.raster.baseline_map.subproblem_baseline`)
-when it is read for a solver mode that uses it.
+when it is read for a solver mode that uses it, and it gets the slope
+then (``Subproblem.noise_slope``).
 """
 
 from __future__ import annotations
@@ -166,6 +172,9 @@ class Container:
         Lines of the registered frames (when filled).
     baseline_identity : dict
         The baseline file and the network's record (when filled).
+    noise_slope : float or None
+        The slope of the network's noise law in the trial, when prepare
+        computed one (``/baseline``'s ``noise_slope``).
     """
 
     y: Optional[np.ndarray]
@@ -193,6 +202,7 @@ class Container:
     baseline_values: Optional[np.ndarray] = None
     baseline_lines: Optional[np.ndarray] = None
     baseline_identity: dict = field(default_factory=dict)
+    noise_slope: Optional[float] = None
 
     @property
     def n_subproblems(self) -> int:
@@ -208,7 +218,8 @@ class Container:
         solver_params : SolverParams, optional
             The solver's parameters. When their ``baseline_mode`` uses an
             external baseline, the subproblem gets the network's
-            (:func:`~.baseline_map.subproblem_baseline`).
+            (:func:`~.baseline_map.subproblem_baseline`) and the slope of
+            its noise law (:attr:`noise_slope`).
 
         Raises
         ------
@@ -223,7 +234,7 @@ class Container:
             raise ValueError("the container was read without its data")
         _check_index(k, self.n_subproblems)
         pix = self.subproblem_pixels[k]
-        baseline = None
+        baseline = slope = None
         if _uses_baseline(solver_params):
             if self.baseline_values is None:
                 raise ValueError(_NO_BASELINE)
@@ -234,6 +245,7 @@ class Container:
                 self.y[0, pix],
                 solver_params,
             )
+            slope = self.noise_slope
         return _subproblem(
             self.y[:, pix],
             self.finv[pix],
@@ -243,6 +255,7 @@ class Container:
             self.subproblem_sources[k],
             self.crops[k],
             baseline,
+            slope,
         )
 
 
@@ -275,7 +288,15 @@ def crop_of(pixel_rc: np.ndarray) -> np.ndarray:
 
 
 def _subproblem(
-    y, finv, pixel_rc, sources_rc, pixels, sources, crop, baseline=None
+    y,
+    finv,
+    pixel_rc,
+    sources_rc,
+    pixels,
+    sources,
+    crop,
+    baseline=None,
+    noise_slope=None,
 ):
     """Assemble a :class:`Subproblem` from its rows and index lists."""
     row0, col0, rows, cols = (int(v) for v in crop)
@@ -291,7 +312,15 @@ def _subproblem(
         row0=row0,
         col0=col0,
         baseline=baseline,
+        noise_slope=noise_slope,
     )
+
+
+def _read_slope(g) -> Optional[float]:
+    """The noise law's slope of a filled ``/baseline`` group, or None."""
+    if not g.attrs["filled"] or "noise_slope" not in g.attrs:
+        return None
+    return float(g.attrs["noise_slope"])
 
 
 def _index_list(values, k: int, what: str) -> np.ndarray:
@@ -392,7 +421,8 @@ def write_container(
     baseline : TrialBaseline, optional
         The network's baseline at the trial's pixels
         (:func:`~.baseline_map.read_trial_baseline`), written to
-        ``/baseline``.
+        ``/baseline``, with the slope of the noise law when it has one
+        (``TrialBaseline.noise_slope``).
 
     Returns
     -------
@@ -521,6 +551,9 @@ def _write_baseline(g, baseline: TrialBaseline) -> None:
     g.attrs["identity"] = json.dumps(
         _jsonable(baseline.identity), sort_keys=True
     )
+    slope = getattr(baseline, "noise_slope", None)
+    if slope is not None:
+        g.attrs["noise_slope"] = float(slope)
 
 
 def _check_format(f) -> None:
@@ -597,6 +630,7 @@ def read_container(path, data: bool = True) -> Container:
                 if filled and "identity" in g.attrs
                 else {}
             ),
+            noise_slope=_read_slope(g),
         )
 
 
@@ -648,7 +682,7 @@ def read_subproblem(
     pix = sub["pixel_index"][p0:p1].astype(np.int64)
     rc = _read_rows(f["pixels/consensus_rc"], pix).astype(np.int64)
     y = _read_rows(f["data/y"], pix)
-    baseline = None
+    baseline = slope = None
     if _uses_baseline(solver_params):
         g = f["baseline"]
         if not g.attrs["filled"]:
@@ -660,6 +694,7 @@ def read_subproblem(
             y[0],
             solver_params,
         )
+        slope = _read_slope(g)
     return _subproblem(
         y,
         _read_rows(f["data/finv"], pix),
@@ -669,4 +704,5 @@ def read_subproblem(
         sub["source_index"][s0:s1].astype(np.int64),
         sub["crop"][k],
         baseline,
+        slope,
     )

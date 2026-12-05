@@ -70,6 +70,7 @@ _POSITIVE = (
     "denoise_window_s",
     "min_baseline",
     "baseline_knot_factor",
+    "law_correlation",
 )
 _POSITIVE_IF_GIVEN = ("tau_full", "photon_scale")
 _NOT_NEGATIVE = ("lam", "lam_z", "phi", "baseline_penalty")
@@ -79,6 +80,17 @@ LAM_Z_MAX = 37.0
 (5.7e-300 at 37) is not representable, and a threshold that cannot be
 computed would fall back to ``lam``."""
 
+LAM_LEVELS = ("measured", "law")
+"""Where the calibrated penalty takes the SD of the fit statistic from
+(``SolverParams.lam_level``)."""
+
+LAW_CORRELATION = 2.15
+"""Default ``SolverParams.law_correlation``: the measured variance of the
+fit statistic over the variance that the network's noise law predicts for
+independent samples, where the only activity is injected (GFP and sensor
+recordings of two rigs); the correlation between neighbouring pixels and
+frames that the independent-sample prediction leaves out."""
+
 
 def _check_lam_shape(lam_shape) -> None:
     """Reject an unknown tail shape of the calibrated event penalty."""
@@ -86,6 +98,49 @@ def _check_lam_shape(lam_shape) -> None:
         raise ValueError(
             f"lam_shape must be 'gamma' or 'normal', not {lam_shape!r}"
         )
+
+
+def _check_lam_level(params) -> None:
+    """Reject an unknown level of the calibrated penalty, and the noise
+    law without the fixed variance term it is computed from."""
+    if params.lam_level not in LAM_LEVELS:
+        raise ValueError(
+            f"lam_level must be one of {LAM_LEVELS}, not "
+            f"{params.lam_level!r}"
+        )
+    if (
+        params.lam_z > 0
+        and params.lam_level == "law"
+        and params.activity_variance != "fixed"
+    ):
+        raise ValueError(
+            "lam_level='law' predicts the fit statistic's noise from the "
+            "activity fit's fixed variance term: it needs "
+            "activity_variance='fixed' (or lam_level='measured', or lam_z=0)"
+        )
+
+
+def usable_noise_slope(value) -> float | None:
+    """A slope of the network's noise law as the solver uses it.
+
+    Parameters
+    ----------
+    value : float or None
+        ``Subproblem.noise_slope`` or a stored slope.
+
+    Returns
+    -------
+    float or None
+        The slope when it is a finite positive number; None otherwise
+        (the subproblem's penalty then uses the measured SD).
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        a = float(value)
+    except (TypeError, ValueError):
+        return None
+    return a if math.isfinite(a) and a > 0 else None
 
 
 def _check_numbers(params) -> None:
@@ -162,8 +217,8 @@ class SolverParams:
     lam_z : float
         Calibrated event penalty: above 0, each source's penalty in each
         subproblem is the median of its fit statistic plus ``lam_z``
-        normal-equivalent SDs of the statistic's noise, read below the
-        median (``solver._noise_penalty``); ``lam`` is then used only for
+        normal-equivalent SDs of the statistic's noise
+        (``solver._noise_penalty``); ``lam`` is then used only for
         channel 2. 0 (the default) keeps ``lam`` for every source. Meant
         for ``activity_variance='fixed'``. At most ``LAM_Z_MAX`` (37).
     lam_shape : {'gamma', 'normal'}
@@ -171,6 +226,22 @@ class SolverParams:
         normal SDs of a gamma distribution fitted below the median
         (``'gamma'``, the default; allows for the skew of photon counts),
         or the median plus ``lam_z`` SDs (``'normal'``).
+    lam_level : {'measured', 'law'}
+        With ``lam_z``: where the statistic's SD comes from. 'measured'
+        (the default) reads it below the statistic's median, per source;
+        it takes in the source's own activity, which makes the penalty too
+        strict at active sources. 'law' predicts it from the F0 network's
+        noise law (``Subproblem.noise_slope``, the slope of the network's
+        variance against the baseline in the trial) and the fit's fixed
+        variance term, for every subproblem that has a finite positive
+        slope; the others use the measured SD. Needs
+        ``activity_variance='fixed'``.
+    law_correlation : float
+        With ``lam_level='law'``: the variance of the statistic over the
+        law's prediction for independent samples (the correlation between
+        neighbouring pixels and frames that the prediction leaves out;
+        ``LAW_CORRELATION``, 2.15, measured on injected events in GFP and
+        sensor recordings of two rigs). Positive.
     activity_variance : {'model', 'fixed'}
         Variance term of the activity fits: the model's, ``T + 1``
         (``'model'``, the default, MATLAB's), or held at the baseline + 1
@@ -248,6 +319,8 @@ class SolverParams:
     lam: float = 0.9
     lam_z: float = 0.0
     lam_shape: str = "gamma"
+    lam_level: str = "measured"
+    law_correlation: float = LAW_CORRELATION
     activity_variance: str = "model"
     phi: float = 0.0
     nmf_iter: int = 2
@@ -297,6 +370,7 @@ class SolverParams:
         if self.nmf_iter < 1:
             raise ValueError(f"nmf_iter must be >= 1, not {self.nmf_iter}")
         _check_numbers(self)
+        _check_lam_level(self)
         if self.lp_factor < 2:
             # splitFreq takes a low order statistic over this many pages
             raise ValueError(
@@ -399,6 +473,13 @@ class Subproblem:
         Frames over which the solver averages each pixel's final baseline
         (``SubproblemResult.f0_image``; :func:`f0_image_frames`); None: no
         F0 image.
+    noise_slope : float or None
+        The slope of the F0 network's noise law in the subproblem's trial
+        (:func:`~giant_python.extraction.raster.baseline_map.
+        trial_noise_slope`): the network's variance per unit of baseline,
+        in the data's units. The calibrated penalty uses it with
+        ``SolverParams.lam_level='law'`` when it is a finite positive
+        number (:func:`usable_noise_slope`); None: the measured SD.
     """
 
     y: np.ndarray
@@ -411,6 +492,7 @@ class Subproblem:
     col0: int = 0
     baseline: np.ndarray | None = None
     f0_frames: np.ndarray | None = None
+    noise_slope: float | None = None
     _coords: tuple | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:

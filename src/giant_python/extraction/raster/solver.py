@@ -25,13 +25,16 @@ frame only where the residual, projected through footprint and kernel
 with the loss's weights, exceeds the L1 penalty. By default the penalty
 is ``SolverParams.lam`` for every source. With ``SolverParams.lam_z``
 above 0 it is set per source and subproblem from the noise of that
-source's own statistic, read below its median, where activity never
-reaches (:func:`_noise_penalty`). Use it with
-``activity_variance='fixed'``, which holds the variance of the activity
-fits as the debias refit and the footprint fit do; with the variance
-following the model the statistic carries the squared residual, and its
-noise cannot be read from below the median. The debias refit keeps the
-share ``phi`` of the same penalty. Channel 2 keeps ``lam``.
+source's own statistic (:func:`_noise_penalty`): its median plus
+``lam_z`` normal-equivalent SDs, the SD read below the median, where
+activity never reaches (``lam_level='measured'``), or predicted from the
+F0 network's noise law (``lam_level='law'``, for subproblems with
+``Subproblem.noise_slope``). Use it with ``activity_variance='fixed'``,
+which holds the variance of the activity fits as the debias refit and the
+footprint fit do; with the variance following the model the statistic
+carries the squared residual, and its noise cannot be read from below the
+median. The debias refit keeps the share ``phi`` of the same penalty.
+Channel 2 keeps ``lam``.
 
 **The baseline** of the activity channel (``SolverParams.baseline_mode``;
 the variants of the SILo port's baseline test, WP6). ``b_ext`` is
@@ -75,6 +78,7 @@ a common size, on the CPU or a GPU.
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 import warnings
@@ -106,6 +110,7 @@ from .solver_setup import (
     Subproblem,
     conv_operator,
     initial_footprints,
+    usable_noise_slope,
 )
 
 # events below this are dropped before the debias refit (MATLAB: 1e-1)
@@ -520,6 +525,125 @@ def _gamma_factor(m3: np.ndarray, lam_z: float) -> np.ndarray:
     return np.interp(np.asarray(m3, np.float64), tab[:, 0], tab[:, 1])
 
 
+@functools.lru_cache(maxsize=1)
+def _gamma_skew_table() -> np.ndarray:
+    """The table of :func:`_gamma_skew`: per gamma shape, the lower third
+    moment over the lower SD cubed, and the whole variance over the
+    variance below the median; it ends at the normal distribution."""
+    from scipy import stats
+
+    p_lo = (np.arange(4000) + 0.5) / 8000.0
+    rows = []
+    for shape in np.exp(np.linspace(np.log(0.5), np.log(3000.0), 200)):
+        g = stats.gamma(shape)
+        lo = g.ppf(0.5) - g.ppf(p_lo)
+        v_lo = np.mean(lo**2)
+        # the variance of a gamma variable of unit scale is its shape
+        rows.append((np.mean(lo**3) / v_lo**1.5, shape / v_lo))
+    rows.append((_NORMAL_M3, 1.0))
+    return np.array(rows)
+
+
+def _gamma_skew(m3: np.ndarray) -> np.ndarray:
+    """Whole variance over the variance below the median, from the skew.
+
+    For the gamma distribution with the given third moment below its
+    median (over its SD below the median, cubed), as :func:`_gamma_factor`
+    reads it: its variance over the mean square of its values below the
+    median, about the median. 1 for a statistic without skew (``m3`` at
+    or above the normal value); more for one skewed to the right.
+
+    Parameters
+    ----------
+    m3 : ndarray
+
+    Returns
+    -------
+    ndarray of the shape of ``m3``
+    """
+    tab = _gamma_skew_table()
+    return np.interp(np.asarray(m3, np.float64), tab[:, 0], tab[:, 1])
+
+
+def _law_penalty(bt, problem, h, s0, below, med, factor, m3, measured):
+    """The penalty with the statistic's SD from the network's noise law.
+
+    The network's variance is proportional to the signal, ``a T finv``
+    with ``a`` the slope of its noise law in the trial
+    (``Subproblem.noise_slope``) and ``T`` the prediction in units of
+    ``photon_scale``. For independent samples of that variance the
+    statistic ``u`` of a source has the variance ``a X1`` with
+
+        X1 = 4 kernel_sq.conv_adj((h h)^T (w (s0 - 1) / s0^2)),
+
+    ``s0`` the fit's fixed variance term (``s0 - 1`` its prediction:
+    the baseline in the first fit, the previous fit's model afterwards).
+    Neighbouring pixels and frames are correlated, so the variance is
+    ``SolverParams.law_correlation`` times that. ``X1`` is averaged over
+    the source's frames below the median of ``u`` (those the measured
+    SD is read in), and the variance turned into one below the median
+    by the gamma distribution of the statistic's lower skew
+    (:func:`_gamma_skew`; 1 with ``lam_shape='normal'``):
+
+        SD_law^2 = law_correlation * a * mean(X1 below) / skew
+
+    and the penalty is ``med + factor * SD_law``, median and factor as
+    measured.
+
+    Parameters
+    ----------
+    bt : _Batch
+    problem : ActivityProblem
+        The fit at zero activity, with ``s0``.
+    h : Tensor of shape (batch, pixels, sources)
+    s0 : Tensor of shape (batch, pixels, frames)
+    below : Tensor of bool, shape (batch, sources, frames)
+        Each source's frames with data below its median.
+    med, factor : Tensor of shape (batch, sources, 1)
+        The statistic's median and the threshold in SDs.
+    m3 : Tensor of shape (batch, sources, 1) or None
+        The lower skew (None with ``lam_shape='normal'``).
+    measured : Tensor of shape (batch, sources, 1)
+        The penalty with the measured SD, kept for the members without a
+        usable slope.
+
+    Returns
+    -------
+    Tensor of shape (batch, sources, 1)
+    """
+    p = bt.params
+    if s0 is None:
+        raise ValueError(
+            "lam_level='law' needs the fit's fixed variance term "
+            "(activity_variance='fixed')"
+        )
+    slopes = [
+        usable_noise_slope(getattr(sb, "noise_slope", None)) for sb in bt.subs
+    ]
+    if all(a is None for a in slopes):
+        return measured
+    # the level of the variance, law_correlation times the slope (nan for
+    # the members without a slope)
+    level = torch.tensor(
+        [[[np.nan if a is None else p.law_correlation * a]] for a in slopes],
+        dtype=bt.dt,
+        device=bt.dev,
+    )
+    skew = torch.ones_like(med)
+    if m3 is not None:
+        skew = torch.as_tensor(
+            _gamma_skew(m3.cpu().numpy()), dtype=med.dtype, device=med.device
+        )
+    x1 = 4.0 * problem.kernel_sq.conv_adj(
+        (h * h).transpose(1, 2) @ (bt.w * (s0 - 1) / (s0 * s0))
+    ).clamp_min(0)
+    n_below = below.sum(-1, keepdim=True).clamp_min(1)
+    x1_below = torch.where(below, x1, torch.zeros_like(x1))
+    x1_mean = x1_below.sum(-1, keepdim=True) / n_below
+    law = med + factor * torch.sqrt(level * x1_mean / skew)
+    return torch.where(torch.isfinite(level), law, measured)
+
+
 def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
     """The event penalty of each source, from the noise of its statistic.
 
@@ -534,6 +658,13 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
     with the same lower moments at the tail probability of ``lam_z``
     normal SDs (``'gamma'``, :func:`_gamma_factor`), which allows for the
     skew of photon counts.
+
+    The SD is the one measured below the median
+    (``SolverParams.lam_level='measured'``), which takes in some of the
+    source's own activity, or, with ``lam_level='law'``, the one that the
+    F0 network's noise law predicts (:func:`_law_penalty`) for each
+    member with a finite positive ``Subproblem.noise_slope``; members
+    without one keep the measured SD.
 
     A source's frames with data are those in which the weight that
     reaches its statistic, summed over footprint and kernel as the
@@ -554,7 +685,8 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
     k : Tensor
         Temporal kernel.
     s0 : Tensor of shape (batch, pixels, frames), optional
-        Fixed variance term of the fit (``activity_variance='fixed'``).
+        Fixed variance term of the fit (``activity_variance='fixed'``;
+        needed with ``lam_level='law'``).
 
     Returns
     -------
@@ -581,6 +713,7 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
     n_below = below.sum(-1, keepdim=True).clamp_min(1)
     sd = torch.sqrt((dev * dev).sum(-1, keepdim=True) / n_below)
     factor = torch.full_like(med, p.lam_z)
+    m3 = None
     if p.lam_shape == "gamma":
         m3 = -(dev * dev * dev).sum(-1, keepdim=True) / n_below
         m3 = m3 / sd.clamp_min(1e-300) ** 3
@@ -590,6 +723,8 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
             device=med.device,
         )
     lam = med + factor * sd
+    if p.lam_level == "law":
+        lam = _law_penalty(bt, problem, h, s0, below, med, factor, m3, lam)
     ok = bt.src_ok & torch.isfinite(lam) & (lam > 0)
     return torch.where(ok, lam, torch.full_like(lam, p.lam))
 

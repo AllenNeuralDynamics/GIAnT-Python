@@ -18,7 +18,12 @@ File layout (HDF5, row-major, zero-based indices)::
                             container_hash, path,
                             trial (both one-based), n_subproblems (of the
                             container), n_pixels, n_sources, photon_scale,
-                            extracted (0 for a trial too short to extract)
+                            extracted (0 for a trial too short to extract),
+                            lam_level (the SD the sources' event penalty
+                            used: 'law', 'measured' or 'none') and
+                            noise_slope (the trial's slope of the network's
+                            noise law, NaN without one), in files written
+                            since they existed
     /trial/frame_lines      (frames,) one-based lines
     /trial/discard          (frames,) uint8
     /trial/global_f         (channels, frames), file channel order
