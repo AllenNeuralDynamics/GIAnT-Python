@@ -913,6 +913,7 @@ def test_command_line(online, registered, tmp_path, monkeypatch, capsys):
     assert not p["trials_detail"][2]["compensated"]
     np.testing.assert_array_equal(p["frame_peak"], [1.0])
     assert "trace_frames" not in p["trials_detail"][2]
+    assert "trace_frames_own" not in p["trials_detail"][2]
 
 
 def test_cuda_render_matches_cpu(online, registered):
@@ -1224,9 +1225,10 @@ def test_trace_frames_skip_kernels_reaching_a_neighbour_trial(injected):
     near1 = t1["frame_lines"] + reach >= 4801
     near2 = t2["frame_lines"] - reach <= 4800
     assert near1.any() and near2.any()
-    assert np.isnan(t1["trace_frames"][:, near1]).all()
-    assert np.isnan(t2["trace_frames"][:, near2]).all()
-    assert np.isfinite(t1["trace_frames"][:, ~near1]).mean() > 0.9
+    for key in ("trace_frames", "trace_frames_own"):
+        assert np.isnan(t1[key][:, near1]).all()
+        assert np.isnan(t2[key][:, near2]).all()
+        assert np.isfinite(t1[key][:, ~near1]).mean() > 0.9
 
 
 def test_relative_registration_folder_is_stored_absolute(
@@ -1402,3 +1404,129 @@ def test_silo_frames_leave_out_the_kernels_edge(online, registered):
         want[exclusive] = np.concatenate(out)
     np.testing.assert_allclose(got[0], want[True], rtol=1e-6)
     assert np.max(np.abs(want[True] - want[False])) > 1e-6
+
+
+def test_own_trace_classes_keep_neighbours_apart():
+    """Sources share a class only when neither reaches the other's peak
+    pixel (radius + reach); without such neighbours there is one class."""
+    fp = inj.GaussianFootprint(1.33)  # radius 5.32 px
+    pos = np.array([[16.0, 20.0], [16.0, 22.0], [10.0, 33.0], [7.4, 20.0]])
+    np.testing.assert_array_equal(
+        inj.own_trace_classes(pos, [fp] * 4), [0, 1, 0, 0]
+    )
+    # 8.6 px from source 0's peak pixel and 9 px from its own to source 0:
+    # beyond 5.32 + 3, so not near it;
+    # with more reach it is
+    np.testing.assert_array_equal(
+        inj.own_trace_classes(pos[[0, 3]], [fp] * 2), [0, 0]
+    )
+    np.testing.assert_array_equal(
+        inj.own_trace_classes(pos[[0, 3]], [fp] * 2, reach_px=3.5), [0, 1]
+    )
+    # pixels other than the peak pixels can be given
+    np.testing.assert_array_equal(
+        inj.own_trace_classes(
+            pos[[0, 2]], [fp] * 2, pixels_rc=np.array([[16, 20], [12, 27]])
+        ),
+        [0, 1],
+    )
+
+
+def test_own_frames_leave_out_a_close_neighbour(online, registered):
+    """Two sources 2 px apart: each one's own frames hold none of the
+    other's events (they equal a render of that source alone), while the
+    whole model's frames at its peak pixel do; an isolated source's own
+    frames are the whole model's. The whole model's frames are the sum of
+    the classes' renders; with a single class they are the model's render
+    itself."""
+    layout, _, _ = online
+    moco = Path(registered[True]).parent / "motion_correction"
+    al = inj.read_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5")
+    lines = (1, 4800)
+    geo = inj.trial_geometry(layout, al, lines)
+    s = inj.InjectionSettings(tau_s=0.012)
+    pos = np.array([[16.0, 20.0], [16.0, 22.0], [10.0, 33.0]])
+    fps = [inj.GaussianFootprint(1.33)] * 3
+    # sources 0 and 1 at different times, source 2 at both
+    ev = inj.Events(
+        np.array([0, 0, 1, 1, 2, 2]),
+        np.ones(6, np.int64),
+        np.array([600.0, 2600.0, 1600.0, 3600.0, 1000.0, 3000.0]),
+        np.zeros(6, np.int64),
+        np.array([4.0, 2.0, 8.0, 4.0, 4.0, 4.0]),
+    )
+    tr = inj.event_traces(ev, 3, lines, layout.line_period_s, s)
+    model = inj.SampleModel(layout, geo, pos, fps, tr, 25.0)
+    fl = np.arange(100, 4700, 8)
+    pix = inj.peak_pixels(pos, fps)
+    shift = (0.0, 0.0)
+    frames, own, extra = inj.source_frames(
+        layout, al, model, fl, pix, shift, 200.0
+    )
+    assert extra == 1  # classes {0, 2} and {1}
+    whole = inj.expected_frames(layout, al, model, fl, pix, shift, 200.0)
+    np.testing.assert_allclose(frames, whole, rtol=1e-5, atol=1e-3)
+
+    def alone(j):
+        """Frames of a model holding only source j."""
+        m = inj.SampleModel(layout, geo, pos[[j]], fps[:1], tr[[j]], 25.0)
+        return inj.expected_frames(layout, al, m, fl, pix[[j]], shift, 200.0)
+
+    for j in range(3):
+        np.testing.assert_allclose(own[j], alone(j)[0], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(own[2], frames[2], rtol=1e-6, atol=1e-6)
+    # while source 1 is active and source 0 is not (both events' kernels)
+    tail = s.tau_s * 14 / layout.line_period_s + 24
+    busy1 = ((fl > 1600) & (fl < 1600 + tail)) | (
+        (fl > 3600) & (fl < 3600 + tail)
+    )
+    assert np.isfinite(own[0, busy1]).mean() > 0.9
+    assert np.nanmax(np.abs(own[0, busy1])) == 0.0
+    assert np.nanmax(frames[0, busy1]) > 0.2 * np.nanmax(frames[1, busy1])
+    # one class: the model's own render, unchanged
+    two = inj.SampleModel(layout, geo, pos[[0, 2]], fps[:2], tr[[0, 2]], 25.0)
+    f2, own2, extra2 = inj.source_frames(
+        layout, al, two, fl, pix[[0, 2]], shift, 200.0
+    )
+    assert extra2 == 0
+    np.testing.assert_array_equal(
+        f2,
+        inj.expected_frames(layout, al, two, fl, pix[[0, 2]], shift, 200.0),
+    )
+    np.testing.assert_array_equal(own2, f2)
+    f3, none, extra3 = inj.source_frames(
+        layout, al, model, fl, pix, shift, 200.0, own=False
+    )
+    assert none is None and extra3 == 0
+    np.testing.assert_array_equal(f3, whole)
+
+
+def test_truth_holds_each_sources_own_frames(injected):
+    """The truth's own frame traces: one per source and frame, with the
+    whole model's NaN. These sources are rendered in two classes, but no
+    footprint reaches the other sources' peak pixels (6.7 px and more
+    apart, radius 5.32 px), so they equal the whole model's frames, which
+    are the classes' sum; the render count is recorded."""
+    out, _, _ = injected
+    p = inj.read_truth(out / inj.TRUTH_NAME)["paths"][1]
+    # sources 1 and 2 are 6.7 px apart, 0 and 2 8.1 px: classes {0, 1}, {2}
+    np.testing.assert_array_equal(
+        inj.own_trace_classes(
+            p["positions_rc"], [inj.GaussianFootprint(1.33)] * 3
+        ),
+        [0, 0, 1],
+    )
+    with h5py.File(out / inj.TRUTH_NAME) as f:
+        assert f["path1/trials_detail/T1/trace_frames_own"].attrs[
+            "reach_px"
+        ] == pytest.approx(inj.OWN_REACH_PX)
+        assert f.attrs["format"] == inj.TRUTH_FORMAT
+    for t in (1, 2):
+        d = p["trials_detail"][t]
+        tf, own = d["trace_frames"], d["trace_frames_own"]
+        assert own.shape == tf.shape and own.dtype == np.float32
+        np.testing.assert_array_equal(np.isnan(own), np.isnan(tf))
+        ok = np.isfinite(tf)
+        assert tf[ok].max() > 4.0  # events of size 4 and 8
+        np.testing.assert_allclose(own[ok], tf[ok], rtol=1e-5, atol=1e-5)
+        assert d["stats"]["own_renders"] == 1
