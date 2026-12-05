@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+import warnings
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict
 from pathlib import Path
@@ -181,6 +182,35 @@ def solve_science(params: SiloParams) -> str:
     return stage_hash({"solve": params.stage_settings("solve")})
 
 
+def penalty_level(params: SiloParams, slope, extracted=True) -> str:
+    """Which SD the trial's sources' event penalty used.
+
+    Parameters
+    ----------
+    params : SiloParams
+    slope : float or None
+        The trial's slope of the network's noise law
+        (``Container.noise_slope``).
+    extracted : bool
+        Whether the trial's subproblems were solved.
+
+    Returns
+    -------
+    str
+        'none' (no calibrated penalty: ``lam_z`` 0, or the trial was not
+        extracted), 'law' (the SD predicted from the noise law) or
+        'measured' (the SD measured below the median: asked for, or 'law'
+        asked for and the trial has no usable slope).
+    """
+    from ..extraction.raster.solver_setup import usable_noise_slope
+
+    if not params.lam_z > 0 or not extracted:
+        return "none"
+    if params.uses_noise_law and usable_noise_slope(slope) is not None:
+        return "law"
+    return "measured"
+
+
 def results_attrs(
     container,
     name: str,
@@ -199,8 +229,14 @@ def results_attrs(
     (:func:`solve_science`) and ``plan_hash`` (the plan the container was
     made from), which the collect stage checks, and, when the solver used
     the container's network baseline (a ``baseline_mode`` other than
-    'fit'), ``network_baseline`` (JSON: its identity).
+    'fit'), ``network_baseline`` (JSON: its identity). ``lam_level``
+    names the SD the sources' event penalty used (:func:`penalty_level`)
+    and ``noise_slope`` is the trial's slope of the network's noise law
+    (NaN without one). When the noise law was asked for and the trial has
+    no slope, a warning says so (its sources use the measured SD).
     """
+    from ..extraction.raster.solver_setup import usable_noise_slope
+
     src = getattr(container, "source", {}) or {}
     cparams = getattr(container, "params", {}) or {}
     plan_hash = cparams.get("plan", "")
@@ -209,6 +245,20 @@ def results_attrs(
         # only a baseline the solver used ('fit' ignores the container's)
         extra["network_baseline"] = json.dumps(
             cparams["baseline"], sort_keys=True
+        )
+    slope = None
+    if params.baseline_mode != "fit":
+        # the subproblems get the container's slope with its baseline
+        slope = usable_noise_slope(getattr(container, "noise_slope", None))
+    level = penalty_level(params, slope, extracted)
+    if params.uses_noise_law and extracted and slope is None:
+        warnings.warn(
+            f"path {src.get('path', '?')}, trial {src.get('trial', '?')}: "
+            "lam_level='law', but the trial has no slope of the network's "
+            "noise law (its baseline file has no /sd, no pixel gave one, "
+            "or the solver does not use the network's baseline); its "
+            "sources' penalty uses the measured SD",
+            stacklevel=2,
         )
     return {
         "settings_hash": h,
@@ -225,6 +275,8 @@ def results_attrs(
         "photon_scale": float(container.photon_scale),
         "extracted": int(extracted),
         "span": np.asarray(span, np.int64),
+        "lam_level": level,
+        "noise_slope": float("nan") if slope is None else slope,
         **extra,
     }
 

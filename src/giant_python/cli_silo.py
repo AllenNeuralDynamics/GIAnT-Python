@@ -105,7 +105,9 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         help="Baseline of the run (SiloParams.baseline_source): MATLAB's "
         "moving median and baseline fit, or the F0 network's baselines "
         "(no surround, bootstrap null, min-source-event-rate 2 for seeds "
-        "below peak-th + 2, network baseline times one gain per pixel). "
+        "below peak-th + 2, network baseline times one gain per pixel, "
+        "calibrated event penalty lam_z 1.5 with the noise law's SD; "
+        "--set lam_z=0 gives the fixed penalty lam). "
         "Default: network with --baseline-dir or --f0-ckpt, median "
         "otherwise.",
     )

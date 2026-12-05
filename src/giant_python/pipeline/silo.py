@@ -970,11 +970,16 @@ def load_trial_baseline(
 
     :func:`~giant_python.extraction.raster.baseline_map.read_trial_baseline`,
     with the checkpoint's identity and the prediction's settings added from
-    the file's record (when it was predicted here).
+    the file's record (when it was predicted here). When the solver's
+    penalty uses the network's noise law (``params.uses_noise_law``), the
+    trial's slope of the law
+    (:func:`~giant_python.extraction.raster.baseline_map.trial_noise_slope`,
+    ``TrialBaseline.noise_slope``) is computed too.
     """
     from ..extraction.raster.baseline_map import (
         apply_trial_sd_finv,
         read_trial_baseline,
+        trial_noise_slope,
     )
     from .silo_baseline import check_baseline_record
 
@@ -989,6 +994,17 @@ def load_trial_baseline(
         trial.photon_scale,
         spatial_interp=params.warp_interp,
     )
+    if params.uses_noise_law and params.baseline_mode != "fit":
+        # from the unscaled finv (solver_sd is not allowed with it)
+        trial_noise_slope(
+            trial,
+            base,
+            adata,
+            tb,
+            spatial_interp=params.warp_interp,
+            motion_thresh=params.motion_thresh,
+            discard_initial_s=params.discard_initial_s,
+        )
     if params.solver_sd and params.baseline_mode != "fit":
         apply_trial_sd_finv(
             trial,
@@ -1013,8 +1029,9 @@ def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
 
     With a solver mode that uses an external baseline, each gets the
     network's (``baseline``, a
-    :class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`):
-    the same arrays as a container of the trial gives
+    :class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`)
+    and the slope of its noise law (``TrialBaseline.noise_slope``): the
+    same as a container of the trial gives
     (:meth:`~giant_python.extraction.raster.container.Container.subproblem`).
     """
     from ..extraction.raster.baseline_map import subproblem_baseline
@@ -1027,7 +1044,7 @@ def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
             "needs the network's baseline"
         )
     values = np.asarray(baseline.values, dtype=np.float32)
-    return [
+    subs = [
         g.subproblem(
             trial.y,
             trial.finv,
@@ -1041,6 +1058,10 @@ def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
         )
         for g in plan.groups
     ]
+    slope = getattr(baseline, "noise_slope", None)
+    for sub in subs:
+        sub.noise_slope = slope
+    return subs
 
 
 def _path_plan(session: SiloSession, params: SiloParams, plans: dict, d):
@@ -1389,6 +1410,7 @@ class _ContainerView:
     t: int
     plan_hash: str = ""
     baseline: Optional[dict] = None
+    noise_slope: Optional[float] = None
 
     @property
     def pixel_rc(self):
@@ -1760,6 +1782,7 @@ def stream(  # noqa: C901
                         u.t,
                         ph,
                         None if tb is None else tb.identity,
+                        None if tb is None else tb.noise_slope,
                     ),
                     session.container_file(u.d, u.t).name,
                     u.chash,

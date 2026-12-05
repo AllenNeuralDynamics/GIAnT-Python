@@ -198,9 +198,11 @@ Where ``1 / D_t`` introduces bias—and how GIAnT-Python corrects each stage
      sources) it found 37%, against 98% without the option. At pixels with
      activity the network's variance also takes in part of the events' own
      variance (20% higher where injected events raise the mean by 7%), which
-     adds to the effect. A penalty tuned to the network's
-     variance has not been tested; ``--set solver_sd=true`` switches the
-     scaling on.
+     adds to the effect. The calibrated penalty's noise law (below) takes
+     the level of the network's variance into the penalty instead, without
+     scaling ``finv``; it cannot be combined with ``solver_sd``, so
+     ``--set solver_sd=true`` needs ``lam_z=0`` or ``lam_level=measured``
+     with the network baseline.
 
 Where cubic interpolation helps—and where bilinear must stay
 ------------------------------------------------------------
@@ -235,8 +237,17 @@ half-pixel weights :math:`(-\tfrac{1}{16}, \tfrac{9}{16}, \tfrac{9}{16}, -\tfrac
   dendrites, and bilinear's :math:`2\times 2` stencil keeps noise correlations
   strictly nearest-neighbour.
 
-A calibrated event penalty (``lam_z``, off by default)
--------------------------------------------------------
+A calibrated event penalty (``lam_z``; on with the network baseline)
+--------------------------------------------------------------------
+
+With the network baseline (``baseline_source='network'``) the calibrated
+penalty is on by default since 2026-12-05: ``lam_z = 1.5``, its SD
+predicted from the network's noise law (``lam_level='law'``, below) and the
+activity fit's variance held (``activity_variance='fixed'``). ``lam_z=0``
+restores the fixed penalty ``lam`` (and, left unset, ``activity_variance``
+then returns to ``'model'``); comparisons with GIAnT-MATLAB should set
+``lam_z=0``. With MATLAB's baseline (``baseline_source='median'``) the
+penalty stays ``lam`` unless ``lam_z`` is set.
 
 The activity fit keeps an event of a source at a frame only where a
 statistic :math:`u`, the residual projected through footprint and kernel with
@@ -253,9 +264,11 @@ that source's own statistic
 (:func:`~giant_python.extraction.raster.solver._noise_penalty`). Activity only
 raises :math:`u`, so its noise is read below its median: the median, the SD of
 the values below it and their third moment, over the source's frames with
-data. Those are the frames in which the weight that reaches the source's
-statistic through footprint and kernel is above half that of a frame with
-data (its 90th percentile over the frames): samples filled in for discarded
+data (``lam_level='measured'``; the noise law's SD replaces the measured one
+with ``lam_level='law'``, below). Those are the frames in which the weight
+that reaches the source's statistic through footprint and kernel is above
+half that of a frame with data (its 90th percentile over the frames):
+samples filled in for discarded
 frames, or for pixels that motion took out of the field, have next to no
 weight, and a statistic made of them has next to no noise.
 
@@ -275,18 +288,89 @@ weight, and a statistic made of them has next to no noise.
   own, with ``lam = 0.9``, the fixed variance is far stricter than the
   default.
 
-``giant silo ... --set lam_z=1.5 --set activity_variance=fixed`` switches it
-on; ``lam`` then applies to channel 2 only. ``lam_z`` may be at most 37, the
-largest number of normal SDs whose tail probability is representable.
+With MATLAB's baseline, ``giant silo ... --set lam_z=1.5`` switches it on
+(``activity_variance`` then defaults to ``'fixed'``); ``lam`` then applies to
+channel 2 only. ``lam_z`` may be at most 37, the largest number of normal SDs
+whose tail probability is representable.
 
-Measured on eight injected-event sets from four recordings (four designs on
-GFP recording 847983, sensor recording 780125 in two sets of trials, sensor
-recording 885233, and one recording of an external rig), false events per
-source per minute, as the range over the sets of the median of a brightness
-group:
+The SD from the network's noise law (``lam_level='law'``)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The SD measured below the median takes in the source's own activity (small
+events and their tails reach below the median), so the measured penalty is
+too strict at active sources. ``lam_level='law'`` predicts the SD instead,
+from the F0 network's noise law and the fit's own prediction:
+
+* **The law.** The network's variance (``/sd`` of its baseline files) grows
+  in proportion to the baseline. When a trial is prepared (and in the
+  streamed run, when it is loaded) its variance per pixel, in units of
+  ``photon_scale`` (the factor of ``solver_sd``,
+  :func:`~giant_python.extraction.raster.baseline_map.trial_sd_scale`, times
+  :math:`b + 1`), is fitted against the pixel's mean baseline :math:`b` over
+  the frames the trial keeps
+  (:func:`~giant_python.extraction.raster.baseline_map.trial_noise_slope`):
+  medians in 14 bins of :math:`\log b` between its 1st and 99th percentiles,
+  bins of at least 50 pixels, least squares in :math:`\log(a b + c)`. The
+  slope :math:`a` is the trial's level of the law; with fewer than three such
+  bins it is the median of the ratio. It is stored in the container with the
+  baseline (``/baseline`` attribute ``noise_slope``) and reaches every
+  subproblem of the trial (``Subproblem.noise_slope``).
+* **The prediction.** For independent samples whose variance is
+  :math:`a\,T\,\operatorname{finv}`, :math:`T = s_0 - 1` the fit's prediction
+  (the baseline in the first activity fit, the previous fit's model
+  afterwards), the statistic of a source has the variance :math:`a X_1` with
+
+  .. math::
+
+     X_1 = 4\,\mathcal{K}_2^{*}\!\left[(h \circ h)^{\top}
+           \frac{w\,(s_0 - 1)}{s_0^{2}}\right],
+
+  :math:`h` the footprint, :math:`w = 1/\operatorname{finv}` and
+  :math:`\mathcal{K}_2^{*}` the adjoint of convolution with the squared
+  kernel. Neighbouring pixels and frames are correlated, which the
+  independent-sample prediction leaves out; the measured variance is
+  ``law_correlation`` :math:`\kappa = 2.15` times the prediction where the
+  only activity is injected (GFP and sensor recordings of two rigs). The SD
+  is
+
+  .. math::
+
+     \mathrm{SD}_{\mathrm{law}}^{2} = \frac{\kappa\, a\,
+        \overline{X_1}}{\mathrm{skew}},
+
+  :math:`\overline{X_1}` the mean of :math:`X_1` over the source's frames
+  below the median of :math:`u` (those the measured SD is read in), and
+  skew the whole variance over the variance below the median of the gamma
+  distribution with the statistic's lower skew (1 with
+  ``lam_shape='normal'``). The penalty is the median plus the same factor as
+  before times :math:`\mathrm{SD}_{\mathrm{law}}`.
+* **Fallback.** A trial without a slope (its baseline file has no ``/sd``,
+  no pixel gives a value, or the solver does not read the network's baseline,
+  ``baseline_mode='fit'``) uses the measured SD, with a warning per trial.
+  Each results file records the level its sources used (attribute
+  ``lam_level``: ``'law'``, ``'measured'`` or ``'none'``) and the slope
+  (``noise_slope``, NaN without one); the baseline's identity in the summary
+  holds the fit (``noise_law``: slope, method, pixels).
+
+The law needs the fixed variance term (``activity_variance='fixed'``) and the
+unscaled ``finv``, so it cannot be combined with ``activity_variance='model'``
+or ``solver_sd``. ``law_correlation`` sets :math:`\kappa`.
+
+On injected ground truth from four recordings and two rigs, the law's SD is
+within 2% of the measured SD at sources whose only activity is injected.
+False events per source per minute were 136 to 142 with the law's penalty at
+``lam_z = 1.5`` against 149 to 158 with the fixed penalty (``lam_z = 0``,
+``lam = 0.9``), and bright sources (F0 above 1,500) recovered 0.80 of the
+events of 1.5 to 2 unit sizes against 0.53 to 0.64.
+
+The measured level (``lam_level='measured'``), measured on eight
+injected-event sets from four recordings (four designs on GFP recording
+847983, sensor recording 780125 in two sets of trials, sensor recording
+885233, and one recording of an external rig): false events per source per
+minute, as the range over the sets of the median of a brightness group:
 
 ==========================  =======================  ===================
-baseline of the source      ``lam = 0.9`` (default)  ``lam_z = 1.5``
+baseline of the source      ``lam = 0.9`` (fixed)    ``lam_z = 1.5``
 ==========================  =======================  ===================
 below 450 counts            75 to 195                120 to 144
 450 to 1,500                164 to 209               122 to 154
@@ -296,8 +380,8 @@ all sources                 89 to 189                122 to 145
 
 With ``lam_z = 2`` the rate is 46 to 56 for all sources. At ``lam_z = 1.5``
 dim and intermediate sources recover the same share of the injected events as
-with the default (within 0.07), and bright sources recover more (events of
-1.5 to 2.5 times the unit size: 0.53 to 0.68 with the default, 0.67 to 0.86).
+with ``lam`` (within 0.07), and bright sources recover more (events of
+1.5 to 2.5 times the unit size: 0.53 to 0.68 with ``lam``, 0.67 to 0.86).
 At equal false-event rates the two recover about the same; the small events
 of the nine brightest sources of 780125 are recovered 0.06 less. The fixed
 variance was examined on injected events only, three of the four recordings

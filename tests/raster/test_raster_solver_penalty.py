@@ -1,7 +1,12 @@
-"""Tests of the calibrated event penalty (``lam_z``) and of the activity
-fit with its variance held (``activity_variance='fixed'``)."""
+"""Tests of the calibrated event penalty (``lam_z``), of the activity fit
+with its variance held (``activity_variance='fixed'``), and of the
+penalty's SD predicted from the F0 network's noise law
+(``lam_level='law'``)."""
 
-from dataclasses import replace
+import json
+import warnings
+from argparse import Namespace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import h5py
@@ -9,7 +14,9 @@ import numpy as np
 import pytest
 import torch
 
+from giant_python.cli_silo import params_from_args
 from giant_python.extraction.raster import solver
+from giant_python.extraction.raster.baseline_map import noise_law_slope
 from giant_python.extraction.raster.solver import (
     SolverOptions,
     conv_same,
@@ -21,14 +28,18 @@ from giant_python.extraction.raster.solver_fits import (
 )
 from giant_python.extraction.raster.solver_setup import (
     LAM_Z_MAX,
+    LAW_CORRELATION,
     SolverParams,
     Subproblem,
+    usable_noise_slope,
 )
 from giant_python.models.params import SiloParams
+from giant_python.pipeline.silo_solve import penalty_level, results_attrs
 
 SUBPROBLEM = Path(__file__).parent / "data" / "matlab_solver_subproblem.h5"
 PARAMS = SolverParams(valid_kernel=3)
 CALIBRATED = replace(PARAMS, lam_z=2.0, activity_variance="fixed")
+LAW = replace(CALIBRATED, lam_z=1.5, lam_level="law")
 
 
 @pytest.fixture(scope="module")
@@ -313,8 +324,9 @@ def test_debias_keeps_a_share_of_the_calibrated_penalty(sub):
 
 
 def test_settings_are_checked_and_reach_the_solver():
-    """The three settings are off by default, are validated, reach the
-    solver's parameters and count in the solve stage only when set."""
+    """The three settings are off by default (with MATLAB's baseline), are
+    validated, reach the solver's parameters and count in the solve stage
+    only when set."""
     p = SiloParams()
     assert (p.lam_z, p.lam_shape, p.activity_variance) == (
         0.0,
@@ -348,3 +360,415 @@ def test_settings_are_checked_and_reach_the_solver():
             SiloParams(**bad)
         with pytest.raises(ValueError):
             SolverParams(**bad)
+
+
+# --------------------------------------------- the SD from the noise law
+
+
+def test_noise_law_slope_from_bins_from_the_ratio_or_none():
+    """Variance proportional to the baseline gives its slope from the
+    binned medians; too few pixels for three bins give the median ratio;
+    no usable pixel gives None."""
+    rng = np.random.default_rng(4)
+    b = np.exp(rng.uniform(np.log(0.5), np.log(60.0), 5000))
+    y = 3.2 * b * np.exp(0.05 * rng.standard_normal(b.size))
+    slope, method = noise_law_slope(b, y)
+    assert method == "bins" and slope == pytest.approx(3.2, rel=0.02)
+    # a floor is the intercept, not the slope
+    assert noise_law_slope(b, 3.2 * b + 0.05)[0] == pytest.approx(3.2, 1e-3)
+    # pixels that are not finite or not positive are left out
+    more_b = np.concatenate([b, [np.nan, 0.0, -1.0, 5.0, 5.0]])
+    more_y = np.concatenate([y, [1.0, 1.0, 1.0, np.inf, -2.0]])
+    assert noise_law_slope(more_b, more_y) == (slope, method)
+    few_b, few_y = b[:120], y[:120]
+    assert noise_law_slope(few_b, few_y) == (
+        np.median(few_y / few_b),
+        "ratio",
+    )
+    for none_b, none_y in (
+        ([], []),
+        ([np.nan, np.inf], [1.0, 1.0]),
+        ([0.0, -2.0], [1.0, 1.0]),
+        ([1.0, 2.0], [0.0, -1.0]),
+    ):
+        assert noise_law_slope(none_b, none_y) is None
+    with pytest.raises(ValueError):
+        noise_law_slope([1.0, 2.0], [1.0])
+
+
+def test_usable_slopes_are_finite_and_positive():
+    """Only a finite positive slope is used; anything else means the
+    measured SD."""
+    assert usable_noise_slope(0.8) == 0.8
+    assert usable_noise_slope(np.float32(2.0)) == 2.0
+    for bad in (None, 0.0, -1.0, np.nan, np.inf, True, "x"):
+        assert usable_noise_slope(bad) is None
+
+
+def test_gamma_skew_is_the_whole_over_the_lower_variance():
+    """Without skew the statistic has as much variance below its median
+    as in all; a gamma sample's lower skew gives back its variance over
+    its variance below the median (about the median)."""
+    normal = 2.0 * np.sqrt(2.0 / np.pi)
+    np.testing.assert_allclose(
+        solver._gamma_skew(np.array([normal, 1.8])), 1.0
+    )
+    rng = np.random.default_rng(2)
+    for shape in (2.0, 8.0, 40.0):
+        x = rng.gamma(shape, size=400_000)
+        med = np.median(x)
+        lo = med - x[x < med]
+        v_lo = np.mean(lo**2)
+        m3 = np.mean(lo**3) / v_lo**1.5
+        assert solver._gamma_skew(np.array([m3]))[0] == pytest.approx(
+            np.var(x) / v_lo, rel=0.03
+        )
+    skew = solver._gamma_skew(np.array([1.2, 1.37, 1.44, 1.51, normal]))
+    assert np.all(np.diff(skew) < 0) and skew[0] > 1.5
+
+
+def _sloped(sub, slope):
+    """The subproblem with a slope of the noise law."""
+    return replace(sub, noise_slope=slope)
+
+
+def _inputs(members, params):
+    """Batch, data, footprints, baseline and kernel of members at their
+    starting footprints and baseline."""
+    bt = solver._Batch(members, params, SolverOptions())
+    h = bt.pixels_sources(
+        [
+            solver.initial_footprints(
+                m.sel, m.sources_rc, params.sigma_px, params.valid_kernel
+            )[1]
+            for m in members
+        ]
+    )
+    ys = [np.asarray(m.y[0], np.float64) for m in members]
+    z = bt.pixels_frames(ys, 0.0)
+    b = bt.pixels_frames([solver.initial_baseline(y, params) for y in ys], 1)
+    return bt, z, h, b, bt.tensor(params.k)
+
+
+def _member_penalties(members, params):
+    """``_noise_penalty`` of members, with the fixed variance of the first
+    activity fit (the baseline + 1)."""
+    bt, z, h, b, k = _inputs(members, params)
+    return solver._noise_penalty(bt, z, h, b, k, b + 1).numpy()
+
+
+def _law_by_hand(sub, params, slope):
+    """The law's penalty of each source of one subproblem, computed here:
+    the statistic from the activity problem, the rest with numpy."""
+    bt, z, h, b, k = _inputs([sub], params)
+    s0 = b + 1
+    zero = torch.zeros((1, sub.n_sources, sub.n_frames), dtype=torch.float64)
+    _, grad = ActivityProblem(z, h, b, k, bt.w, 0.0, s0).value_grad(zero)
+    u = -grad[0].numpy()
+    hh, w, s0 = h[0].numpy() ** 2, bt.w[0].numpy(), s0[0].numpy()
+    k2 = np.asarray(params.k) ** 2
+
+    def adj(x):
+        """The adjoint of the 'same' convolution with k^2."""
+        return conv_same(x, k2[::-1])
+
+    n_t = sub.n_frames
+    cover = adj(hh.T @ w)
+    full = np.sort(cover, axis=1)[:, max(1, round(0.9 * n_t)) - 1]
+    keep = cover > 0.5 * full[:, None]
+    x1 = np.maximum(4.0 * adj(hh.T @ (w * (s0 - 1) / s0**2)), 0.0)
+    out = []
+    for i in range(sub.n_sources):
+        kept = np.sort(u[i, keep[i]])
+        med = kept[(kept.size - 1) // 2]  # torch's median: the lower one
+        below = keep[i] & (u[i] < med)
+        dev = u[i, below] - med
+        m3 = np.array([-np.mean(dev**3) / np.mean(dev**2) ** 1.5])
+        factor, skew = params.lam_z, 1.0
+        if params.lam_shape == "gamma":
+            factor = solver._gamma_factor(m3, params.lam_z)[0]
+            skew = solver._gamma_skew(m3)[0]
+        var = params.law_correlation * slope * x1[i, below].mean() / skew
+        out.append(med + factor * np.sqrt(var))
+    return np.array(out)
+
+
+@pytest.mark.parametrize("lam_shape", ["gamma", "normal"])
+def test_law_penalty_is_the_formula(sub, lam_shape):
+    """With a slope the penalty is the median plus the factor times the
+    SD the noise law predicts (law_correlation x slope x the mean of X1
+    below the median, over the skew), as computed independently here;
+    it scales with the square root of the slope and the constant."""
+    params = replace(LAW, lam_shape=lam_shape)
+    got = _member_penalties([_sloped(sub, 0.9)], params)[0, :, 0]
+    np.testing.assert_allclose(got, _law_by_hand(sub, params, 0.9), 1e-10)
+    stricter = _member_penalties([_sloped(sub, 3.6)], params)[0, :, 0]
+    same = _member_penalties(
+        [_sloped(sub, 1.8)], replace(params, law_correlation=4.3)
+    )[0, :, 0]
+    np.testing.assert_allclose(stricter, same, rtol=1e-12)
+    assert np.all(stricter > got)
+
+
+def test_members_without_a_slope_keep_the_measured_penalty(sub):
+    """In one batch, a member with a slope gets the law's penalty and one
+    without keeps the measured one, bit for bit."""
+    members = [_sloped(sub, 0.9), _sloped(sub, None)]
+    mixed = _member_penalties(members, LAW)
+    measured = _member_penalties(members, replace(LAW, lam_level="measured"))
+    np.testing.assert_array_equal(mixed[1], measured[1])
+    np.testing.assert_allclose(
+        mixed[0, :, 0], _law_by_hand(sub, LAW, 0.9), rtol=1e-10
+    )
+    assert not np.allclose(mixed[0], measured[0])
+    # the law needs the fit's fixed variance term
+    bt, z, h, b, k = _inputs(members, LAW)
+    with pytest.raises(ValueError, match="activity_variance"):
+        solver._noise_penalty(bt, z, h, b, k, None)
+
+
+def test_measured_level_is_unchanged_bit_for_bit(sub):
+    """'measured' ignores the slopes, and 'law' without any slope is the
+    measured penalty: the same penalties and solves, bit for bit."""
+    measured = replace(LAW, lam_level="measured")
+    ref = _member_penalties([sub], measured)
+    a = solve_subproblem(sub, measured, SolverOptions())
+    for member, params in ((_sloped(sub, 0.9), measured), (sub, LAW)):
+        np.testing.assert_array_equal(_member_penalties([member], params), ref)
+        r = solve_subproblem(member, params, SolverOptions())
+        np.testing.assert_array_equal(r.events, a.events)
+        np.testing.assert_array_equal(r.footprints, a.footprints)
+
+
+def test_law_penalty_solves_and_follows_the_slope(sub):
+    """The law's penalty solves the subproblem; a larger slope (more
+    predicted noise) keeps fewer events."""
+    low = solve_subproblem(_sloped(sub, 0.3), LAW, SolverOptions())
+    high = solve_subproblem(_sloped(sub, 3.0), LAW, SolverOptions())
+    measured = solve_subproblem(
+        sub, replace(LAW, lam_level="measured"), SolverOptions()
+    )
+    for r in (low, high):
+        assert r.events.min() >= 0 and np.all(np.isfinite(r.events))
+        np.testing.assert_allclose(r.footprints.sum(0), 1.0, atol=1e-12)
+        assert not np.array_equal(r.events, measured.events)
+    n_low = (low.events[0] > 0).sum(1)
+    n_high = (high.events[0] > 0).sum(1)
+    assert np.all(n_high <= n_low) and np.any(n_high < n_low)
+
+
+def test_penalty_defaults_follow_the_baseline_source():
+    """With MATLAB's baseline the penalty is lam; with the network's the
+    calibrated penalty at lam_z 1.5 with the noise law's SD, and the
+    activity fit's variance held; explicit values win."""
+    m, n = SiloParams(), SiloParams(baseline_source="network")
+    assert (m.lam_z, m.lam_level, m.activity_variance) == (
+        0.0,
+        "measured",
+        "model",
+    )
+    assert (n.lam_z, n.lam_level, n.activity_variance) == (
+        1.5,
+        "law",
+        "fixed",
+    )
+    assert not m.uses_noise_law and n.uses_noise_law
+    assert n.law_correlation == LAW_CORRELATION == 2.15
+    assert SolverParams.law_correlation == LAW_CORRELATION
+    sp = n.solver_params()
+    assert (sp.lam_z, sp.lam_level, sp.law_correlation) == (1.5, "law", 2.15)
+    assert sp.activity_variance == "fixed"
+    # lam_z=0 restores the fixed penalty (the solver as before)
+    off = SiloParams(baseline_source="network", lam_z=0.0)
+    assert (off.lam_z, off.activity_variance) == (0.0, "model")
+    assert not off.uses_noise_law
+    assert replace(off.solver_params(), lam_level="measured") == replace(
+        sp, lam_z=0.0, lam_level="measured", activity_variance="model"
+    )
+    measured = SiloParams(baseline_source="network", lam_level="measured")
+    assert measured.activity_variance == "fixed"
+    assert not measured.uses_noise_law
+    # as before the noise law, the measured level may take the model's
+    # variance
+    held = replace(measured, activity_variance="model")
+    assert held.solver_params().activity_variance == "model"
+    on = SiloParams(lam_z=1.5, lam_level="law")
+    assert on.uses_noise_law and on.activity_variance == "fixed"
+    other = SiloParams(baseline_source="network", law_correlation=2.5)
+    assert other.solver_params().law_correlation == 2.5
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(lam_level="network"),
+        dict(baseline_source="network", lam_level="other"),
+        dict(law_correlation=0.0),
+        dict(law_correlation=-1.0),
+        dict(law_correlation=float("nan")),
+        dict(law_correlation=float("inf")),
+        dict(law_correlation=True),
+        # the noise law needs the fixed variance term
+        dict(baseline_source="network", activity_variance="model"),
+        dict(lam_z=1.5, lam_level="law", activity_variance="model"),
+        # and the unscaled finv
+        dict(baseline_source="network", solver_sd=True),
+        dict(lam_z=1.5, lam_level="law", solver_sd=True),
+    ],
+)
+def test_penalty_settings_are_checked(bad):
+    """Unknown levels, a constant that is not a positive finite number,
+    and the noise law with the model's variance or with solver_sd are
+    rejected."""
+    with pytest.raises(ValueError):
+        SiloParams(**bad)
+
+
+def test_solver_params_check_the_level():
+    """The solver's type rejects an unknown level, a bad constant and the
+    noise law with the model's variance (only where it is used)."""
+    for bad in (
+        dict(lam_level="other"),
+        dict(law_correlation=0.0),
+        dict(law_correlation=float("nan")),
+        dict(lam_z=1.5, lam_level="law"),
+    ):
+        with pytest.raises(ValueError):
+            SolverParams(**bad)
+    with pytest.raises(ValueError, match="activity_variance='fixed'"):
+        SolverParams(lam_z=1.5, lam_level="law", activity_variance="model")
+    SolverParams(lam_level="law")
+    SolverParams(lam_z=1.5, lam_level="law", activity_variance="fixed")
+    for ok in (
+        dict(baseline_source="network", solver_sd=True, lam_z=0.0),
+        dict(baseline_source="network", solver_sd=True, lam_level="measured"),
+    ):
+        SiloParams(**ok)
+
+
+def test_penalty_settings_enter_the_stages_they_change():
+    """The solve stage counts the level and its constant only with the
+    noise law (results of the measured level stay current); prepare
+    counts the law, which stores each trial's slope in its container,
+    with the frames it is averaged over; localization, plan and collect
+    stay valid when only the penalty changes."""
+    m, n = SiloParams(), SiloParams(baseline_source="network")
+    off = SiloParams(baseline_source="network", lam_z=0.0)
+    penalty = {"lam_z", "lam_level", "law_correlation", "activity_variance"}
+    for stage in ("localize", "plan", "prepare", "solve", "collect"):
+        assert not penalty & set(m.stage_settings(stage))
+    assert not penalty & set(off.stage_settings("solve"))
+    assert not {"lam_level", "motion_thresh"} & set(
+        off.stage_settings("prepare")
+    )
+    solve = n.stage_settings("solve")
+    assert {k: solve[k] for k in penalty} == {
+        "lam_z": 1.5,
+        "lam_level": "law",
+        "law_correlation": 2.15,
+        "activity_variance": "fixed",
+    }
+    prep = n.stage_settings("prepare")
+    assert prep["lam_level"] == "law"
+    assert prep["motion_thresh"] == n.motion_thresh
+    assert prep["discard_initial_s"] == n.discard_initial_s
+    measured = replace(n, lam_level="measured")
+    changed = (
+        off,
+        measured,
+        replace(n, law_correlation=3.0),
+        replace(n, lam_z=2.0),
+    )
+    for other in changed:
+        for stage in ("localize", "plan", "collect"):
+            assert other.stage_settings(stage) == n.stage_settings(stage)
+        assert other.stage_settings("solve") != solve
+    for other in changed[2:]:  # the containers' slope is the same
+        assert other.stage_settings("prepare") == prep
+    assert measured.stage_settings("prepare") != prep
+    assert replace(n, motion_thresh=3.0).stage_settings("prepare") != prep
+    # the measured level has the calibrated penalty's solve settings of
+    # GIAnT-Python#112
+    m112 = SiloParams(lam_z=1.5, activity_variance="fixed")
+    added = set(m112.stage_settings("solve")) - set(m.stage_settings("solve"))
+    assert added == {"lam_z", "activity_variance"}
+    assert "lam_level" not in measured.stage_settings("solve")
+    # MATLAB's baseline fit in the solver reads no baseline file: no slope
+    assert "lam_level" not in replace(n, baseline_mode="fit").stage_settings(
+        "prepare"
+    )
+
+
+def test_penalty_settings_are_saved_and_set():
+    """The saved params struct records the penalty's settings where they
+    change the algorithm; saved params and the CLI's --set give the same
+    settings back."""
+    keys = {"lamZ", "lamLevel", "lawCorrelation", "activityVariance"}
+    m, n = SiloParams(), SiloParams(baseline_source="network")
+    off = SiloParams(baseline_source="network", lam_z=0.0)
+    assert not keys & set(m.to_matlab(2, 80.0))
+    assert not keys & set(off.to_matlab(2, 80.0))
+    pn = n.to_matlab(2, 80.0)
+    assert (pn["lamZ"], pn["lamLevel"], pn["activityVariance"]) == (
+        1.5,
+        "law",
+        "fixed",
+    )
+    assert "lawCorrelation" not in pn
+    other = SiloParams(baseline_source="network", law_correlation=2.5)
+    assert other.to_matlab(2, 80.0)["lawCorrelation"] == 2.5
+    measured = replace(other, lam_level="measured")
+    pm = measured.to_matlab(2, 80.0)
+    assert pm["lamZ"] == 1.5 and not {"lamLevel", "lawCorrelation"} & set(pm)
+    for p in (m, n, off, other, measured):
+        assert SiloParams(**asdict(p)) == p
+        assert SiloParams(**json.loads(json.dumps(asdict(p)))) == p
+    p = params_from_args(
+        Namespace(
+            set=[
+                "baseline_source=network",
+                "lam_level=measured",
+                "law_correlation=2.5",
+            ]
+        )
+    )
+    assert (p.lam_z, p.lam_level, p.law_correlation) == (1.5, "measured", 2.5)
+    p = params_from_args(Namespace(set=["baseline_source=network", "lam_z=0"]))
+    assert p.activity_variance == "model" and not p.uses_noise_law
+
+
+def test_results_record_the_level_and_warn_without_a_slope():
+    """A results file names the level its sources' penalty used and the
+    trial's slope; the noise law asked for without a slope warns once
+    and uses the measured SD."""
+    from types import SimpleNamespace
+
+    net = SiloParams(baseline_source="network")
+    assert penalty_level(net, 0.8) == "law"
+    assert penalty_level(net, None) == "measured"
+    assert penalty_level(net, 0.8, extracted=False) == "none"
+    assert penalty_level(replace(net, lam_level="measured"), 0.8) == (
+        "measured"
+    )
+    assert penalty_level(SiloParams(), 0.8) == "none"
+    assert penalty_level(SiloParams(lam_z=1.5), 0.8) == "measured"
+    c = SimpleNamespace(
+        source={"path": 1, "trial": 2},
+        params={"plan": "p"},
+        pixel_rc=np.zeros((3, 2)),
+        sources_rc=np.zeros((1, 2)),
+        photon_scale=25.0,
+        noise_slope=0.8,
+    )
+    args = ("c.h5", "h", (0, 1), 1, True, "r")
+    opt = SolverOptions()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        attrs = results_attrs(c, *args, net, opt)
+        assert attrs["lam_level"] == "law" and attrs["noise_slope"] == 0.8
+        median = results_attrs(c, *args, SiloParams(), opt)
+        assert median["lam_level"] == "none"
+    c.noise_slope = None
+    with pytest.warns(UserWarning, match="path 1, trial 2.*measured SD"):
+        attrs = results_attrs(c, *args, net, opt)
+    assert attrs["lam_level"] == "measured" and np.isnan(attrs["noise_slope"])

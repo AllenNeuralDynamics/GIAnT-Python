@@ -255,6 +255,135 @@ def test_container_holds_the_baseline(tmp_path):
         read_container(bare).subproblem(0, sp)
 
 
+def test_container_holds_the_noise_slope(tmp_path):
+    """A container stores the trial's slope of the noise law with its
+    baseline; its subproblems get it back, from memory or the file, for a
+    mode that uses the baseline; a baseline without a slope gives none."""
+    trial = fake_load(
+        "x_DMD1-TRIAL000001.dat",
+        1,
+        2000,
+        None,
+        np.ones((H, W), bool),
+        None,
+        None,
+        None,
+    )
+    path = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
+    with h5py.File(path, "w") as f:
+        f["baseline"] = _baseline_stack(0, 0, 6).transpose(0, 2, 1)
+    ds_lines = np.linspace(1, FRAMES[0] * 8, 6)
+    tb = read_trial_baseline(path, trial.trial_rc, ds_lines, 25.0)
+    assert tb.noise_slope is None
+    tb.noise_slope = 0.8125
+    n_px = trial.y.shape[1]
+    groups = [np.arange(0, 50), np.arange(40, n_px)]
+    sources = np.array([[5, 1], [10, 10]])
+
+    def container(name):
+        """The trial's container with ``tb``."""
+        return write_container(
+            tmp_path / name,
+            trial,
+            sources,
+            groups,
+            [[0], [1]],
+            (H, W),
+            baseline=tb,
+        )
+
+    out = container("c.h5")
+    sp = SolverParams(baseline_mode="gain")
+    for data in (True, False):
+        assert read_container(out, data=data).noise_slope == 0.8125
+    c = read_container(out)
+    for k in range(len(groups)):
+        assert c.subproblem(k, sp).noise_slope == 0.8125
+        assert read_subproblem(out, k, sp).noise_slope == 0.8125
+        # MATLAB's fit reads no baseline, and no slope
+        assert c.subproblem(k).noise_slope is None
+        assert read_subproblem(out, k, SolverParams()).noise_slope is None
+    tb.noise_slope = None
+    none = container("none.h5")
+    assert read_container(none).noise_slope is None
+    assert read_subproblem(none, 0, sp).noise_slope is None
+    assert read_container(none).subproblem(1, sp).noise_slope is None
+
+
+def _add_sd(folder: Path, a: float = 0.9) -> None:
+    """Give the baseline files ``/sd``: the network's variance in movie
+    counts ``a * 25 * baseline`` (proportional to the baseline, as the
+    network's noise law)."""
+    for f in sorted(folder.glob("*_BASELINE-80Hz.h5")):
+        with h5py.File(f, "a") as h:
+            base = h["baseline"][()].astype(np.float32)
+            h["sd"] = np.sqrt(a * 25.0 * base).astype(np.float16)
+
+
+def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
+    """With baseline files that have /sd and the network's defaults,
+    prepare stores each trial's slope of the noise law in its container,
+    the solve stage hands it to the subproblems, and the streamed run,
+    which computes it from the loaded trial, gives the same slopes and
+    results; the results files say that the law was used, and with which
+    slope; the law changes the solve."""
+    table = make_session(tmp_path / "streamed")
+    bdir = write_baselines(tmp_path / "streamed", tmp_path / "baselines")
+    _add_sd(bdir)
+    s = SiloSession.open(make_session(tmp_path / "staged"))
+    silo.localize(s, NET, EX, baseline_dir=bdir)
+    silo.plan(s, NET, EX, seeds=_seeds(s, tmp_path))
+    silo.prepare(s, NET, EX, baseline_dir=bdir)
+    for job in silo_solve.dispatch(s, NET, 1, EX):
+        silo_solve.solve_job(job, execution=EX)
+    staged = _all_results(s)
+    slopes = {}
+    for d in range(N_PATHS):
+        for t in range(N_TRIALS):
+            c = read_container(s.container_file(d, t), data=False)
+            assert c.noise_slope > 0
+            assert c.params["baseline"]["noise_law"]["slope"] == c.noise_slope
+            slopes[(d + 1, t + 1)] = c.noise_slope
+            with h5py.File(s.results_file(d, t), "r") as h:
+                assert h.attrs["noise_slope"] == c.noise_slope
+                level = "law" if h.attrs["extracted"] else "none"
+                assert h.attrs["lam_level"] == level
+    assert len(set(slopes.values())) > 1  # one per trial-path
+    c = read_container(s.container_file(0, 0))
+    sub = c.subproblem(0, NET.solver_params())
+    assert sub.noise_slope == slopes[(1, 1)]
+
+    silo.run_silo(
+        table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir
+    )
+    s2 = SiloSession.open(table)
+    streamed = _all_results(s2)
+    assert streamed.keys() == staged.keys()
+    for key in staged:
+        for name, value in staged[key].items():
+            np.testing.assert_array_equal(value, streamed[key][name])
+    for (d, t), slope in slopes.items():
+        with h5py.File(s2.results_file(d - 1, t - 1), "r") as h:
+            assert h.attrs["noise_slope"] == slope
+
+    # the measured SD solves the same container otherwise
+    out = tmp_path / "measured.h5"
+    silo_solve.solve_container(
+        s.container_file(0, 0),
+        out,
+        replace(NET, lam_level="measured"),
+        EX.solver_options(),
+    )
+    with h5py.File(out, "r") as h:
+        assert h.attrs["lam_level"] == "measured"
+    measured = stages._data(out)
+    law = stages._data(s.results_file(0, 0))
+    assert any(
+        not np.array_equal(measured[k]["events"], law[k]["events"])
+        for k in law
+    )
+
+
 def test_network_streamed_and_staged_runs_agree(tmp_path, fake):
     """With the network's baseline (N1), the streamed run, one job and
     three jobs give the same results and summaries; the summaries record
@@ -620,6 +749,8 @@ def test_source_alone_redoes_plan_and_containers(tmp_path, fake):
     """baseline_source enters the plan and prepare hashes (when it is not
     MATLAB's): changing it alone redoes those stages rather than reusing
     files that the next stage would refuse."""
+    # the network's defaults set one by one (the calibrated penalty with
+    # the noise law since 2026-12-05)
     alt = SiloParams(
         baseline_source="median",
         localization_baseline="network",
@@ -629,6 +760,8 @@ def test_source_alone_redoes_plan_and_containers(tmp_path, fake):
         baseline_mode="gain",
         min_kinetic_score=0.0,
         min_source_event_rate=2.0,
+        lam_z=1.5,
+        lam_level="law",
     )
     for stage in ("localize", "solve", "collect"):
         assert alt.stage_settings(stage) == NET.stage_settings(stage)
@@ -1148,7 +1281,10 @@ def test_solver_sd_is_off_by_default():
     assert "solver_sd" not in p.stage_settings("prepare")
     assert "solverSd" not in p.to_matlab(2, 80.0)
     assert "solverSd" not in SiloParams().to_matlab(2, 80.0)
-    on = SiloParams(baseline_source="network", solver_sd=True)
+    # the network's default penalty (the noise law) assumes finv unscaled
+    with pytest.raises(ValueError, match="solver_sd"):
+        SiloParams(baseline_source="network", solver_sd=True)
+    on = SiloParams(baseline_source="network", solver_sd=True, lam_z=0.0)
     settings = on.stage_settings("prepare")
     assert settings["solver_sd"] is True
     assert settings["motion_thresh"] == on.motion_thresh

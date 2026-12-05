@@ -521,7 +521,12 @@ class SiloParams:
     ``peak_th``                   3                3
     ``min_source_event_rate``     0                2
     ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
+    ``lam_z``                     0                1.5
+    ``lam_level``                 ``'measured'``   ``'law'``
     ============================  ===============  =====================
+
+    ``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` when
+    it is above 0, ``'model'`` (MATLAB's) otherwise.
 
     ``'median'`` is MATLAB's SILo. ``'network'`` uses the F0 network's
     baselines (``slap2-f0 predict-registered``): localization with the
@@ -534,7 +539,13 @@ class SiloParams:
     and
     extraction with the network's baseline times one gain per pixel (N1),
     the variant that the baseline test of the SILo port (WP6) found within
-    tolerance of refitting the baseline from the network's.
+    tolerance of refitting the baseline from the network's, and with the
+    calibrated event penalty at ``lam_z`` 1.5, its SD predicted from the
+    network's noise law (``lam_level='law'``; since 2026-12-05;
+    ``lam_z=0`` gives the fixed penalty ``lam`` as before, and is the
+    setting for comparisons with MATLAB). The object holds the resolved
+    values, so ``dataclasses.replace`` keeps them: set ``lam_z=0`` and
+    ``activity_variance='model'`` together when replacing.
 
     Attributes
     ----------
@@ -683,21 +694,43 @@ class SiloParams:
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
     lam : float
         L1 penalty of the activity fit (``lambda``).
-    lam_z : float
+    lam_z : float or None
         Calibrated event penalty: above 0, each source's penalty is set
         from the noise of its own fit statistic, at ``lam_z``
         normal-equivalent SDs above its median, in place of ``lam``
-        (which channel 2 keeps). 0 (the default) keeps ``lam``; at most
-        37. Use it with ``activity_variance='fixed'`` (see
-        ``docs/source/variance_and_interpolation.rst``).
+        (which channel 2 keeps). 0 keeps ``lam`` (MATLAB's penalty); at
+        most 37. Meant for ``activity_variance='fixed'``, its default when
+        ``lam_z`` is above 0 (see
+        ``docs/source/variance_and_interpolation.rst``). None takes the
+        default of ``baseline_source`` (0, or 1.5 with the network).
     lam_shape : {'gamma', 'normal'}
         Tail of the statistic's noise that ``lam_z`` assumes: a gamma
         distribution fitted below the median (the default) or a normal
         one.
-    activity_variance : {'model', 'fixed'}
-        Variance term of the activity fits: the model's (the default,
-        MATLAB's) or held fixed, as the debias refit and the footprint
-        fit hold theirs.
+    lam_level : {'measured', 'law'} or None
+        With ``lam_z`` above 0: where the SD of the statistic comes from.
+        'measured' reads it below the statistic's median, per source (it
+        takes in the source's own activity); 'law' predicts it from the
+        F0 network's noise law (the slope of the network's variance
+        against the baseline in each trial, computed from the baseline
+        file's ``/sd`` when the trial is prepared) for every trial that
+        has a slope, and uses the measured SD in the others (with a
+        warning; so do all trials with ``baseline_mode='fit'``, which
+        reads no baseline file). 'law' needs
+        ``activity_variance='fixed'`` and cannot be combined with
+        ``solver_sd``. None takes the default of ``baseline_source``
+        ('measured', or 'law' with the network). Not a MATLAB option.
+    law_correlation : float
+        With ``lam_level='law'``: the variance of the statistic over the
+        noise law's prediction for independent samples (the correlation
+        between neighbouring pixels and frames that the prediction
+        leaves out). Default 2.15, measured where the only activity is
+        injected, on GFP and sensor recordings of two rigs.
+    activity_variance : {'model', 'fixed'} or None
+        Variance term of the activity fits: the model's (MATLAB's) or held
+        fixed, as the debias refit and the footprint fit hold theirs. None
+        takes 'fixed' when the resolved ``lam_z`` is above 0 and 'model'
+        otherwise.
     phi : float
         Share of the event penalty kept in the debias refit (``phi``): of
         ``lam``, or with ``lam_z`` of each source's calibrated penalty.
@@ -799,7 +832,9 @@ class SiloParams:
         False: the solver's event penalty ``lam`` is tuned to its own
         variance model in units of ``photon_scale``, and with the
         network's larger variance on bright pixels it drops real events
-        there (see ``docs/source/variance_and_interpolation.rst``).
+        there (see ``docs/source/variance_and_interpolation.rst``). Not
+        with ``lam_level='law'`` and ``lam_z`` above 0 (the noise law is
+        measured against the unscaled ``finv``).
     """
 
     activity_channel: int = 1
@@ -845,9 +880,11 @@ class SiloParams:
     wmf_deblend_th: float = 8.0
     photon_scale: float = 25.0
     lam: float = 0.9
-    lam_z: float = 0.0
+    lam_z: Optional[float] = None
     lam_shape: str = "gamma"
-    activity_variance: str = "model"
+    lam_level: Optional[str] = None
+    law_correlation: float = 2.15
+    activity_variance: Optional[str] = None
     phi: float = 0.0
     nmf_iter: int = 2
     min_baseline: float = 0.01
@@ -947,9 +984,6 @@ class SiloParams:
         _choice("snr_mode", self.snr_mode, ("diagonal", "projected"))
         _choice("lam_shape", self.lam_shape, ("gamma", "normal"))
         _choice(
-            "activity_variance", self.activity_variance, ("model", "fixed")
-        )
-        _choice(
             "warp_interp",
             self.warp_interp,
             ("linear", "cubic", "cubic_clamped"),
@@ -1048,7 +1082,9 @@ class SiloParams:
             )
 
     def _solver_defaults(self) -> None:
-        """Take the footprint fit's default from the solver (one default)."""
+        """Take the footprint fit's default from the solver (one default)
+        and the activity fit's variance from the event penalty; check the
+        penalty's settings that the solver's type cannot."""
         if self.footprint_variance is None:
             from ..extraction.raster.solver_setup import SolverParams
 
@@ -1058,6 +1094,25 @@ class SiloParams:
         _choice(
             "footprint_variance", self.footprint_variance, ("model", "fixed")
         )
+        _choice("lam_level", self.lam_level, ("measured", "law"))
+        _positive("law_correlation", self.law_correlation)
+        if self.activity_variance is None:
+            # the calibrated penalty is read with the variance held
+            object.__setattr__(
+                self,
+                "activity_variance",
+                "fixed" if self.lam_z > 0 else "model",
+            )
+        _choice(
+            "activity_variance", self.activity_variance, ("model", "fixed")
+        )
+        if self.solver_sd and self.uses_noise_law:
+            raise ValueError(
+                "solver_sd scales the solver's variance by the network's, "
+                "and lam_level='law' (with lam_z above 0) predicts the "
+                "penalty from the unscaled variance: set solver_sd=False, "
+                "lam_level='measured' or lam_z=0"
+            )
 
     def _check_localization(self) -> None:
         """Checks of the localization options that their type cannot do."""
@@ -1086,6 +1141,13 @@ class SiloParams:
             raise ValueError(
                 "localization_null_seed must be a nonnegative integer"
             )
+
+    @property
+    def uses_noise_law(self) -> bool:
+        """Whether the solver's penalty uses the network's noise law
+        (``lam_z`` above 0 and ``lam_level='law'``): prepare then computes
+        each trial's slope (with the network's baseline in the solver)."""
+        return self.lam_z > 0 and self.lam_level == "law"
 
     @property
     def evidence_test(self) -> bool:
@@ -1170,6 +1232,8 @@ class SiloParams:
             lam=self.lam,
             lam_z=self.lam_z,
             lam_shape=self.lam_shape,
+            lam_level=self.lam_level,
+            law_correlation=self.law_correlation,
             activity_variance=self.activity_variance,
             phi=self.phi,
             nmf_iter=self.nmf_iter,
@@ -1260,16 +1324,35 @@ class SiloParams:
             if self.localization_sd:
                 out["localization_sd"] = True
         if stage == "prepare" and self.baseline_mode != "fit":
-            if self.warp_interp != "linear":
-                out["warp_interp"] = self.warp_interp
-            if self.solver_sd:
-                out["solver_sd"] = True
-                out["motion_thresh"] = self.motion_thresh
-                out["discard_initial_s"] = self.discard_initial_s
+            out.update(self._network_prepare_settings())
+        if stage == "solve" and self.uses_noise_law:
+            # the level and its constant count only where they are used,
+            # so that results of the measured level stay current
+            out["lam_level"] = "law"
+            out["law_correlation"] = self.law_correlation
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
             out["evidence_margin"] = self.evidence_margin
+        return out
+
+    def _network_prepare_settings(self) -> dict:
+        """The prepare stage's settings of mapping the network's baseline
+        (with a solver mode that reads it), each counted only where it
+        changes the containers."""
+        out = {}
+        if self.warp_interp != "linear":
+            out["warp_interp"] = self.warp_interp
+        if self.solver_sd or self.uses_noise_law:
+            # both average the network's variance over the frames the
+            # trial keeps
+            out["motion_thresh"] = self.motion_thresh
+            out["discard_initial_s"] = self.discard_initial_s
+        if self.solver_sd:
+            out["solver_sd"] = True
+        if self.uses_noise_law:
+            # the container holds the noise law's slope
+            out["lam_level"] = "law"
         return out
 
     def to_matlab(
@@ -1376,7 +1459,7 @@ class SiloParams:
             out["evidenceMargin"] = float(np.inf if margin is None else margin)
         for name, (key, matlab) in _PYTHON_ONLY.items():
             value = getattr(self, name)
-            if value == matlab:
+            if value == matlab or not self._in_effect(name):
                 continue
             if isinstance(value, bool):
                 out[key] = np.bool_(value)
@@ -1385,6 +1468,16 @@ class SiloParams:
             else:
                 out[key] = float(value)
         return out
+
+    def _in_effect(self, name: str) -> bool:
+        """Whether a setting changes the algorithm: the penalty's level
+        only with ``lam_z`` above 0, its constant only with the noise
+        law; every other setting always."""
+        if name == "lam_level":
+            return self.lam_z > 0
+        if name == "law_correlation":
+            return self.uses_noise_law
+        return True
 
 
 _STAGE_FIELDS = {
@@ -1510,6 +1603,8 @@ BASELINE_SOURCE_DEFAULTS = {
         "peak_th": 3.0,
         "min_source_event_rate": 0.0,
         "baseline_mode": "fit",
+        "lam_z": 0.0,
+        "lam_level": "measured",
     },
     "network": {
         "localization_baseline": "network",
@@ -1518,6 +1613,9 @@ BASELINE_SOURCE_DEFAULTS = {
         "peak_th": 3.0,
         "min_source_event_rate": 2.0,
         "baseline_mode": "gain",
+        # the calibrated penalty with the network's noise law (2026-12-05)
+        "lam_z": 1.5,
+        "lam_level": "law",
     },
 }
 
@@ -1557,6 +1655,9 @@ _PYTHON_ONLY = {
     "lam_z": ("lamZ", 0.0),
     "lam_shape": ("lamShape", "gamma"),
     "activity_variance": ("activityVariance", "model"),
+    # recorded only where they change the penalty (SiloParams._in_effect)
+    "lam_level": ("lamLevel", "measured"),
+    "law_correlation": ("lawCorrelation", 2.15),
 }
 
 
