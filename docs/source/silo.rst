@@ -393,9 +393,11 @@ setting                       ``'median'``     ``'network'``
 event penalty is therefore the calibrated one (since 2026-12-05): each
 source's median fit statistic plus 1.5 normal-equivalent SDs, the SD
 predicted from the network's noise law (the slope of its variance against
-the baseline, fitted per trial from the baseline file's ``/sd``) instead of
-the fixed ``lam``; trials whose file has no ``/sd`` use the SD measured
-below the median, with a warning. ``--set lam_z=0`` restores the fixed
+the baseline, fitted per trial from the baseline file's ``/sd`` against the
+registration's ``varFacDS``) instead of the fixed ``lam``; trials whose
+baseline file has no ``/sd``, or whose alignment file has no ``varFacDS``,
+use the SD measured below the median, with a warning. ``--set lam_z=0``
+restores the fixed
 penalty ``lam`` (the setting for comparisons with GIAnT-MATLAB). See "A
 calibrated event penalty" in :doc:`variance_and_interpolation`.
 

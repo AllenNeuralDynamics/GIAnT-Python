@@ -312,9 +312,15 @@ from the F0 network's noise law and the fit's own prediction:
   medians in 14 bins of :math:`\log b` between its 1st and 99th percentiles,
   bins of at least 50 pixels, least squares in :math:`\log(a b + c)`. The
   slope :math:`a` is the trial's level of the law; with fewer than three such
-  bins it is the median of the ratio. It is stored in the container with the
-  baseline (``/baseline`` attribute ``noise_slope``) and reaches every
-  subproblem of the trial (``Subproblem.noise_slope``).
+  bins it is the median of the ratio. The factor is taken against the
+  registration's ``varFacDS`` (the alignment file's ``/slap2/varFacDS``), as
+  the law was validated; the stand-in that ``solver_sd`` uses without it,
+  each pixel's median variance multiplier, is the fill value of the
+  discarded or missing frames at pixels missing in most frames and would
+  make the slope far too low, so a trial without ``varFacDS`` has no slope.
+  The slope is stored in the container with the baseline (``/baseline``
+  attribute ``noise_slope``) and reaches every subproblem of the trial
+  (``Subproblem.noise_slope``).
 * **The prediction.** For independent samples whose variance is
   :math:`a\,T\,\operatorname{finv}`, :math:`T = s_0 - 1` the fit's prediction
   (the baseline in the first activity fit, the previous fit's model
@@ -345,12 +351,14 @@ from the F0 network's noise law and the fit's own prediction:
   ``lam_shape='normal'``). The penalty is the median plus the same factor as
   before times :math:`\mathrm{SD}_{\mathrm{law}}`.
 * **Fallback.** A trial without a slope (its baseline file has no ``/sd``,
-  no pixel gives a value, or the solver does not read the network's baseline,
-  ``baseline_mode='fit'``) uses the measured SD, with a warning per trial.
-  Each results file records the level its sources used (attribute
-  ``lam_level``: ``'law'``, ``'measured'`` or ``'none'``) and the slope
-  (``noise_slope``, NaN without one); the baseline's identity in the summary
-  holds the fit (``noise_law``: slope, method, pixels).
+  its alignment file has no ``varFacDS``, no pixel gives a value, or the
+  solver does not read the network's baseline, ``baseline_mode='fit'``) uses
+  the measured SD, with a warning per trial that names the reason when
+  prepare recorded one. Each results file records the level its sources used
+  (attribute ``lam_level``: ``'law'``, ``'measured'`` or ``'none'``) and the
+  slope (``noise_slope``, NaN without one); the baseline's identity in the
+  summary holds the fit (``noise_law``: slope, method, pixels, and the
+  ``reason`` when there is no slope).
 
 The law needs the fixed variance term (``activity_variance='fixed'``) and the
 unscaled ``finv``, so it cannot be combined with ``activity_variance='model'``

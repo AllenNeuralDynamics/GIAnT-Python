@@ -772,3 +772,49 @@ def test_results_record_the_level_and_warn_without_a_slope():
     with pytest.warns(UserWarning, match="path 1, trial 2.*measured SD"):
         attrs = results_attrs(c, *args, net, opt)
     assert attrs["lam_level"] == "measured" and np.isnan(attrs["noise_slope"])
+    # the reason prepare recorded is named
+    c.params["baseline"] = {"noise_law": {"reason": "no varFacDS"}}
+    with pytest.warns(UserWarning, match="noise law: no varFacDS"):
+        results_attrs(c, *args, net, opt)
+
+
+def test_jobs_written_before_the_penalty_settings_keep_lam():
+    """A job file written before the penalty's settings existed loads with
+    the fixed penalty it was made for, also with the network's baseline;
+    one from GIAnT-Python#112 (lam_z and activity_variance, no lam_level)
+    with the measured SD; a job written now with its own settings."""
+    from giant_python.pipeline.silo_solve import job_params
+
+    net = SiloParams(baseline_source="network")
+    old = asdict(net)
+    for name in ("lam_z", "lam_level", "law_correlation", "activity_variance"):
+        del old[name]
+    p = job_params({"params": old})
+    assert (p.lam_z, p.lam_level, p.activity_variance) == (
+        0.0,
+        "measured",
+        "model",
+    )
+    assert not p.uses_noise_law
+    assert p == replace(
+        net, lam_z=0.0, lam_level="measured", activity_variance="model"
+    )
+    calpen = {**old, "lam_z": 1.5, "activity_variance": "fixed"}
+    p = job_params({"params": calpen})
+    assert (p.lam_z, p.lam_level, p.activity_variance) == (
+        1.5,
+        "measured",
+        "fixed",
+    )
+    # written by this version: every field stored, nothing migrated
+    for params in (net, SiloParams(), SiloParams(lam_z=2.0)):
+        stored = json.loads(json.dumps(asdict(params)))
+        assert None not in (
+            stored["lam_z"],
+            stored["lam_level"],
+            stored["activity_variance"],
+        )
+        assert job_params({"params": stored}) == params
+    # and before valid_kernel existed: MATLAB's 3 x 3
+    del old["valid_kernel"]
+    assert job_params({"params": old}).valid_kernel == 3

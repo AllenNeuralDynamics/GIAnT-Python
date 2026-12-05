@@ -713,8 +713,9 @@ class SiloParams:
         takes in the source's own activity); 'law' predicts it from the
         F0 network's noise law (the slope of the network's variance
         against the baseline in each trial, computed from the baseline
-        file's ``/sd`` when the trial is prepared) for every trial that
-        has a slope, and uses the measured SD in the others (with a
+        file's ``/sd`` and the alignment file's ``varFacDS`` when the
+        trial is prepared) for every trial that has a slope, and uses the
+        measured SD in the others (with a
         warning; so do all trials with ``baseline_mode='fit'``, which
         reads no baseline file). 'law' needs
         ``activity_variance='fixed'`` and cannot be combined with

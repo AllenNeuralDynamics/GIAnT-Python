@@ -320,22 +320,50 @@ def _add_sd(folder: Path, a: float = 0.9) -> None:
             h["sd"] = np.sqrt(a * 25.0 * base).astype(np.float16)
 
 
+def _add_varfac(root: Path) -> Path:
+    """Give a session's alignment files ``/slap2/varFacDS`` (frame, col,
+    row), the variance multiplier the noise law is measured against; the
+    same values in every session."""
+    for d in range(N_PATHS):
+        for t in range(N_TRIALS):
+            f = root / "motion_correction" / f"E1T{t + 1}DMD{d + 1}"
+            with h5py.File(f"{f}_ALIGNMENTDATA.h5", "a") as h:
+                n = np.asarray(h["DSframes"]).size
+                rng = np.random.default_rng(10 * d + t)
+                vf = 1.0 + 0.5 * rng.random((n, W, H))
+                h["slap2"].create_dataset("varFacDS", data=vf.astype("f4"))
+    return root / "trial_table.h5"
+
+
 def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
-    """With baseline files that have /sd and the network's defaults,
-    prepare stores each trial's slope of the noise law in its container,
-    the solve stage hands it to the subproblems, and the streamed run,
-    which computes it from the loaded trial, gives the same slopes and
-    results; the results files say that the law was used, and with which
-    slope; the law changes the solve."""
-    table = make_session(tmp_path / "streamed")
+    """With baseline files that have /sd, alignment files with varFacDS
+    and the network's defaults, prepare stores each trial's slope of the
+    noise law in its container, the solve stage hands it to the
+    subproblems, and the streamed run, which computes it from the loaded
+    trial, gives the same slopes and results; the results files say that
+    the law was used, and with which slope; the law changes the solve.
+    The job file stores the resolved settings (the legacy defaults of
+    job_params never apply to it)."""
+    table = _add_varfac(make_session(tmp_path / "streamed").parent)
     bdir = write_baselines(tmp_path / "streamed", tmp_path / "baselines")
     _add_sd(bdir)
-    s = SiloSession.open(make_session(tmp_path / "staged"))
+    s = SiloSession.open(_add_varfac(make_session(tmp_path / "staged").parent))
     silo.localize(s, NET, EX, baseline_dir=bdir)
     silo.plan(s, NET, EX, seeds=_seeds(s, tmp_path))
     silo.prepare(s, NET, EX, baseline_dir=bdir)
-    for job in silo_solve.dispatch(s, NET, 1, EX):
-        silo_solve.solve_job(job, execution=EX)
+    for path in silo_solve.dispatch(s, NET, 1, EX):
+        job = silo_solve.read_job(path)
+        stored = {
+            k: job["params"][k]
+            for k in ("lam_z", "lam_level", "activity_variance")
+        }
+        assert stored == {
+            "lam_z": 1.5,
+            "lam_level": "law",
+            "activity_variance": "fixed",
+        }
+        assert silo_solve.job_params(job) == NET
+        silo_solve.solve_job(path, execution=EX)
     staged = _all_results(s)
     slopes = {}
     for d in range(N_PATHS):
