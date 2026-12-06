@@ -245,6 +245,32 @@ def trial_null_seed(base: int, d: int, t: int, draws: int = 1) -> int:
     return int(base) + width * (1 + int(t) + 100000 * int(d))
 
 
+def maxima_record_path(localize_file) -> Path:
+    """The censor's record of a localization file's strong maxima
+    (``<file stem>_maxima.npz`` beside it)."""
+    out = Path(localize_file)
+    return out.with_name(out.stem + "_maxima.npz")
+
+
+def write_maxima_record(localize_file, censor_state) -> None:
+    """Write the censor's record beside a localization file (a temporary
+    file, then renamed, so a reader never sees a part of it), or remove a
+    record an earlier run left there when ``censor_state`` is None."""
+    path = maxima_record_path(localize_file)
+    if censor_state is None:
+        path.unlink(missing_ok=True)
+        return
+    from ..extraction.raster.censor import record_arrays
+
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        with open(tmp, "wb") as fh:
+            np.savez_compressed(fh, **record_arrays(censor_state))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _localize_job(job: dict) -> dict:
     """Localize one trial-path and write its file (a pool task)."""
     from ..extraction.raster.peaks import get_act_im_peaks
@@ -288,6 +314,9 @@ def _localize_job(job: dict) -> dict:
     null_im = None
     if p.localization_keep_null:
         null_im = loc.info.get("null", {}).get("null_im")
+    # the censor's record first, so that a published localization file
+    # (whose settings hash marks it current) always has its record
+    write_maxima_record(job["out"], loc.info.get("censor"))
     write_localization(
         job["out"],
         trial.mean_im,
@@ -299,14 +328,6 @@ def _localize_job(job: dict) -> dict:
         trial.half_ims,
         null_im,
     )
-    if "censor" in loc.info:  # the record of the strong maxima (prototype)
-        from ..extraction.raster.censor import record_arrays
-
-        out = Path(job["out"])
-        np.savez_compressed(
-            out.with_name(out.stem + "_maxima.npz"),
-            **record_arrays(loc.info["censor"]),
-        )
     return {
         "unit": job["unit"],
         "seconds": time.perf_counter() - t0,
@@ -403,6 +424,11 @@ def localize_jobs(
             # the patchwise alignment needs the half images, which files
             # localized for another alignment lack
             and (not _needs_halves(params) or _has_halves(out))
+            # a censored localization needs its record of maxima
+            and (
+                params.localization_censor == "none"
+                or maxima_record_path(out).exists()
+            )
         ):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)

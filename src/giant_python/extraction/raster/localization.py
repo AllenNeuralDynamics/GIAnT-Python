@@ -226,7 +226,12 @@ class RasterLocalizationParams:
             raise ValueError("censor needs the squared-maxima score")
         if not 0 < self.censor_level < 1:
             raise ValueError("censor_level must lie between 0 and 1")
-        for name in ("censor_u", "censor_wide_u", "censor_sharp"):
+        for name in (
+            "censor_u",
+            "censor_wide_u",
+            "censor_sharp",
+            "censor_decay",
+        ):
             if not np.isfinite(getattr(self, name)):
                 raise ValueError(f"{name} must be a finite number")
         if (

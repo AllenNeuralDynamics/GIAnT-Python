@@ -109,3 +109,47 @@ def test_silo_params_reject_bad_censor_settings():
     ):
         with pytest.raises(ValueError):
             SiloParams(baseline_source="network", **bad)
+
+
+def test_params_reject_non_finite_censor_thresholds():
+    """A NaN decay threshold would censor every sharp maximum."""
+    with pytest.raises(ValueError):
+        RasterLocalizationParams(censor="narrow", censor_decay=float("nan"))
+
+
+def test_threshold_file_contents_enter_the_stage_settings(tmp_path):
+    """With file thresholds, editing the file changes the localize
+    stage's settings, so its outputs are redone."""
+    from giant_python.models.params import SiloParams
+
+    f = tmp_path / "thr.json"
+    f.write_text('{"u_edges": [4, 1e9], "m_major": [1.5]}')
+    p = SiloParams(
+        baseline_source="network",
+        localization_censor="wide",
+        localization_censor_calibration="file",
+        localization_censor_thresholds=str(f),
+    )
+    first = p.stage_settings("localize")
+    assert "localization_censor_thresholds_sha256" in first
+    f.write_text('{"u_edges": [4, 1e9], "m_major": [1.6]}')
+    assert p.stage_settings("localize") != first
+
+
+def test_maxima_record_written_whole_and_removed_when_absent(tmp_path):
+    """The record replaces any earlier one in one step and is removed when
+    a localization has none, so it never describes another run."""
+    from giant_python.pipeline.silo import (
+        maxima_record_path,
+        write_maxima_record,
+    )
+
+    loc = tmp_path / "path1_trial0001.h5"
+    state = {"u": np.array([8.0], np.float32), "sd_u": 1.0, "counts": {}}
+    write_maxima_record(loc, state)
+    rec = maxima_record_path(loc)
+    assert rec.name == "path1_trial0001_maxima.npz"
+    assert np.load(rec)["u"].tolist() == [8.0]
+    assert not list(tmp_path.glob("*.partial"))
+    write_maxima_record(loc, None)
+    assert not rec.exists()

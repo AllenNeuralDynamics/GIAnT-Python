@@ -1161,6 +1161,14 @@ class SiloParams:
             )
         self._check_censor()
 
+    def _censor_reads_file(self) -> bool:
+        """Whether the localization's wide rule takes its thresholds from
+        ``localization_censor_thresholds``."""
+        return (
+            self.localization_censor in ("wide", "both")
+            and self.localization_censor_calibration == "file"
+        )
+
     def _check_censor(self) -> None:
         """Checks of the localization's shape censor (the rest are made by
         ``RasterLocalizationParams`` when a stage uses them)."""
@@ -1365,6 +1373,12 @@ class SiloParams:
                 wmf_dip=self.wmf_dip,
                 wmf_deblend_th=self.wmf_deblend_th,
             )
+        if stage == "localize" and self._censor_reads_file():
+            # the thresholds' file by its contents, so that editing it in
+            # place redoes the localization
+            out["localization_censor_thresholds_sha256"] = _sha256_file(
+                self.localization_censor_thresholds
+            )
         if stage == "localize" and self.localization_baseline == "network":
             # before /sd was wired in, network localization behaved as
             # localization_sd=False; median localization never reads /sd
@@ -1525,6 +1539,17 @@ class SiloParams:
         if name == "law_correlation":
             return self.uses_noise_law
         return True
+
+
+def _sha256_file(path) -> str:
+    """SHA-256 of a file's contents (hex)."""
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 _STAGE_FIELDS = {
