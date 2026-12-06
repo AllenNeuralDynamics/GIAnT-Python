@@ -658,7 +658,15 @@ def activity_score_tiled(
             raise ValueError("the censor needs the Z-score's scale")
         # the Z-scored movie before the filters (the filter in time runs in
         # place): one more copy of the valid pixels while this pass runs
-        y_raw = y.copy()
+        if censor.get("role") == "null":
+            # the null's draws reuse one buffer (freed after the null)
+            buf = censor.get("_buffer")
+            if buf is None or buf.shape != y.shape or buf.dtype != y.dtype:
+                buf = censor["_buffer"] = np.empty_like(y)
+            np.copyto(buf, y)
+            y_raw = buf
+        else:
+            y_raw = y.copy()
         found, pool = [], []
     temporal_filter(y, tau)
     y[nan_v] = 0
@@ -1088,6 +1096,7 @@ def localize_sources(  # noqa: C901
             return _left_out(shape[1:], find_peaks, exc)
         del imb, vf, vf_raw, net_var, nv_arg, std
         if null_censor is not None:
+            null_censor.pop("_buffer", None)
             censor["null"] = null_censor.get("counts", {})
     if censor is not None:
         info["censor"] = censor

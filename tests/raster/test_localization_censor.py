@@ -397,3 +397,37 @@ def test_self_calibration_censors_joint_events_among_point_events():
     pc = [code(*e) for e in points]
     assert len(joints) >= 5 and all(c == 2 for c in jc)
     assert np.mean([c == 2 for c in pc if c >= 0]) < 0.2
+
+
+def test_self_thresholds_without_mad_use_the_sd():
+    """Moments with no MAD (most equal) take their SD as the spread, not
+    the strength scale's fallback of 1 px, which would switch the rule
+    off in that bin."""
+    from giant_python.extraction.raster.censor import self_thresholds
+
+    p = RasterLocalizationParams(censor="wide", censor_level=0.1)
+    m = np.r_[np.full(40, 1.4), np.full(10, 1.6)]
+    thr, _ = self_thresholds(np.full(50, 10.0), m, p, np.array([4.0, np.inf]))
+    assert 1.4 < thr[0] < 1.4 + 1.3 * np.std(m)
+
+
+def test_null_draws_reuse_one_buffer(tmp_path):
+    """The null's passes copy the movie into one buffer kept in its censor
+    state, instead of a new copy per draw."""
+    from giant_python.extraction.raster.censor import null_state
+    from giant_python.extraction.raster.localization import (
+        activity_score_tiled,
+    )
+
+    y, valid = _events_movie(np.random.default_rng(8))
+    _, _, st, p = _censored("both", tmp_path, y, valid)
+    ns = null_state(st)
+    nan_v = np.zeros(y.shape, bool)
+    for k in range(2):
+        activity_score_tiled(
+            y.copy(), nan_v, valid, p, censor=ns, scale=np.ones_like(y)
+        )
+        if k == 0:
+            first = ns["_buffer"]
+    assert ns["_buffer"] is first
+    assert ns["counts"]["draws"] == 2

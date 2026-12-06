@@ -249,7 +249,13 @@ def self_thresholds(u, m_major, params, edges):
         m = m_major[(k == b) & np.isfinite(m_major)]
         count[b] = m.size
         if m.size >= _CENSOR_MIN_BIN:
-            thr[b] = float(np.median(m)) + z * robust_sd(m)
+            # robust_sd's fallback (1, for the strength scale) would switch
+            # the rule off in a bin whose moments have no MAD: use their SD
+            med = float(np.median(m))
+            spread = 1.4826 * float(np.median(np.abs(m - med)))
+            if not spread > 0:
+                spread = float(np.std(m))
+            thr[b] = med + z * spread
     have = np.flatnonzero(np.isfinite(thr))
     if have.size == 0:
         return np.full(nb, np.inf), count
