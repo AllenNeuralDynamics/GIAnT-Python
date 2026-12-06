@@ -252,7 +252,9 @@ no events and isolated sources in groups of 12 or more were unchanged
 within 2 points of recovery. It lost recovery of small events in the
 brightest groups of 2-6 isolated sources (by 0.1-0.3) and gave up 45% of
 the strong events of sources wider than the PSF (sigma 2 px), which stayed
-seeded. Localization takes about a fifth longer.
+seeded. Localization takes about a fifth longer, and while it scores a
+trial or one of its null movies it holds one more copy of the Z-scored
+movie at the valid pixels (the statistics need it before the filters).
 
 Footprint support
 ~~~~~~~~~~~~~~~~~

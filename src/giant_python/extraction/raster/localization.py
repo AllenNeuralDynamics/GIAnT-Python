@@ -224,22 +224,29 @@ class RasterLocalizationParams:
             return
         if self.score != "squared_maxima":
             raise ValueError("censor needs the squared-maxima score")
-        if not 0 < self.censor_level < 1:
-            raise ValueError("censor_level must lie between 0 and 1")
-        for name in (
-            "censor_u",
-            "censor_wide_u",
-            "censor_sharp",
-            "censor_decay",
-        ):
-            if not np.isfinite(getattr(self, name)):
-                raise ValueError(f"{name} must be a finite number")
+        self._check_censor_bounds()
         if (
             self.censor_calibration == "file"
             and self.censor in ("wide", "both")
             and not self.censor_thresholds
         ):
             raise ValueError("censor_calibration 'file' needs a file")
+
+    def _check_censor_bounds(self) -> None:
+        """Bounds that keep the censor's rules to the tails they are meant
+        for: the wide rule gives up at most half the point events, the cuts
+        are positive strengths, the narrow rule's thresholds are a
+        sharpness and a decay ratio."""
+        if not 0 < self.censor_level <= 0.5:
+            raise ValueError("censor_level must lie in (0, 0.5]")
+        for name in ("censor_u", "censor_wide_u"):
+            v = getattr(self, name)
+            if not (np.isfinite(v) and v > 0):
+                raise ValueError(f"{name} must be a positive number")
+        if not (np.isfinite(self.censor_sharp) and self.censor_sharp >= 0):
+            raise ValueError("censor_sharp must be a number >= 0")
+        if not 0 <= self.censor_decay <= 1:
+            raise ValueError("censor_decay must lie in [0, 1]")
 
     @property
     def tau_frames(self) -> float:
@@ -649,7 +656,9 @@ def activity_score_tiled(
     if use_censor:
         if scale is None:
             raise ValueError("the censor needs the Z-score's scale")
-        y_raw = y.copy()  # the Z-scored movie before the filters
+        # the Z-scored movie before the filters (the filter in time runs in
+        # place): one more copy of the valid pixels while this pass runs
+        y_raw = y.copy()
         found, pool = [], []
     temporal_filter(y, tau)
     y[nan_v] = 0

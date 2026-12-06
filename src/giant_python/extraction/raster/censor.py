@@ -361,13 +361,13 @@ def model_thresholds(
 
 def file_thresholds(path: str, edges):
     """Thresholds from a JSON file: ``u_edges`` (strictly increasing) and
-    ``m_major`` per bin (one fewer; nonnegative, ``inf`` for none).
+    ``m_major`` per bin (one fewer; positive, ``inf`` for none).
 
     Raises
     ------
     ValueError
         If the arrays are not one-dimensional, their sizes do not match,
-        the edges do not increase or a threshold is NaN or negative.
+        the edges do not increase or a threshold is NaN or not positive.
     """
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
@@ -382,12 +382,12 @@ def file_thresholds(path: str, edges):
         or np.isnan(e[-1])
         or not np.all(np.diff(e) > 0)
         or np.isnan(t).any()
-        or (t < 0).any()
+        or (t <= 0).any()
     )
     if bad:
         raise ValueError(
             f"{path}: needs u_edges (strictly increasing, one more entry "
-            "than m_major) and nonnegative m_major thresholds"
+            "than m_major) and positive m_major thresholds"
         )
     return e, t
 

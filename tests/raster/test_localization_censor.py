@@ -112,9 +112,18 @@ def test_silo_params_reject_bad_censor_settings():
 
 
 def test_params_reject_non_finite_censor_thresholds():
-    """A NaN decay threshold would censor every sharp maximum."""
-    with pytest.raises(ValueError):
-        RasterLocalizationParams(censor="narrow", censor_decay=float("nan"))
+    """A NaN decay threshold would censor every sharp maximum; settings
+    that would censor most maxima are refused too."""
+    for bad in (
+        dict(censor_decay=float("nan")),
+        dict(censor_decay=1.5),
+        dict(censor_level=0.9),
+        dict(censor_u=0.0),
+        dict(censor_wide_u=-1.0),
+        dict(censor_sharp=-0.1),
+    ):
+        with pytest.raises(ValueError):
+            RasterLocalizationParams(censor="both", **bad)
 
 
 def test_threshold_file_contents_enter_the_stage_settings(tmp_path):
@@ -295,6 +304,7 @@ def test_threshold_files_are_checked(tmp_path):
         '{"u_edges": [8, 4, 1e9], "m_major": [1.5, 1.4]}',
         '{"u_edges": [4, 1e9], "m_major": [NaN]}',
         '{"u_edges": [4, 1e9], "m_major": [-1]}',
+        '{"u_edges": [4, 1e9], "m_major": [0]}',
         '{"u_edges": [4, 8, 1e9], "m_major": [1.5]}',
     ):
         f = tmp_path / "t.json"
