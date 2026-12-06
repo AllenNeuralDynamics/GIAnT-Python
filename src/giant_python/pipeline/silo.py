@@ -316,7 +316,12 @@ def _localize_job(job: dict) -> dict:
         null_im = loc.info.get("null", {}).get("null_im")
     # the censor's record first, so that a published localization file
     # (whose settings hash marks it current) always has its record
-    write_maxima_record(job["out"], loc.info.get("censor"))
+    record = loc.info.get("censor")
+    if record is None and p.localization_censor != "none":
+        # a trial left out of localization (no valid pixels, no null): an
+        # empty record, so that a rerun keeps it as done
+        record = {"left_out": True, "counts": {}}
+    write_maxima_record(job["out"], record)
     write_localization(
         job["out"],
         trial.mean_im,

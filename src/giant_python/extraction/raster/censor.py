@@ -360,13 +360,35 @@ def model_thresholds(
 
 
 def file_thresholds(path: str, edges):
-    """Thresholds from a JSON file: ``u_edges`` and ``m_major`` per bin."""
+    """Thresholds from a JSON file: ``u_edges`` (strictly increasing) and
+    ``m_major`` per bin (one fewer; nonnegative, ``inf`` for none).
+
+    Raises
+    ------
+    ValueError
+        If the arrays are not one-dimensional, their sizes do not match,
+        the edges do not increase or a threshold is NaN or negative.
+    """
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     e = np.asarray(d["u_edges"], float)
     t = np.asarray(d["m_major"], float)
-    if e.size != t.size + 1:
-        raise ValueError(f"{path}: u_edges needs one more entry than m_major")
+    bad = (
+        e.ndim != 1
+        or t.ndim != 1
+        or t.size < 1
+        or e.size != t.size + 1
+        or not np.all(np.isfinite(e[:-1]))
+        or np.isnan(e[-1])
+        or not np.all(np.diff(e) > 0)
+        or np.isnan(t).any()
+        or (t < 0).any()
+    )
+    if bad:
+        raise ValueError(
+            f"{path}: needs u_edges (strictly increasing, one more entry "
+            "than m_major) and nonnegative m_major thresholds"
+        )
     return e, t
 
 
@@ -563,6 +585,8 @@ def record_arrays(state: dict) -> dict:
         out["thresholds"] = np.asarray(state["thresholds"], float)
     if state.get("bin_counts") is not None:
         out["bin_counts"] = np.asarray(state["bin_counts"])
+    if state.get("left_out"):
+        out["left_out"] = np.asarray(True)
     out["counts_json"] = np.asarray(
         json.dumps(
             {

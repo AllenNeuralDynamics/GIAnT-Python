@@ -153,3 +153,154 @@ def test_maxima_record_written_whole_and_removed_when_absent(tmp_path):
     assert not list(tmp_path.glob("*.partial"))
     write_maxima_record(loc, None)
     assert not rec.exists()
+    # a trial left out of localization gets an empty record (kept as done)
+    write_maxima_record(loc, {"left_out": True, "counts": {}})
+    assert bool(np.load(rec)["left_out"])
+
+
+def _events_movie(rng, T=80, R=30, C=60):
+    """Z-scored noise (SD 1) with a point event at (8, 12), a one-pixel,
+    one-frame spike at (8, 40) and two sources 3.5 px apart active at the
+    same frame around (21, 20): ``(frames, pixels)`` with all pixels
+    valid."""
+    tau = 0.024 * 80
+    rr, cc = np.mgrid[:R, :C]
+
+    def g(r, c):
+        """A Gaussian of 1.33 px at (r, c) on the R x C frame."""
+        return np.exp(-((rr - r) ** 2 + (cc - c) ** 2) / (2 * 1.33**2))
+
+    y = rng.standard_normal((T, R, C)).astype(np.float32)
+    decay = np.exp(-np.arange(T - 20) / tau)
+    y[20:] += 40 * decay[:, None, None] * g(8, 12)[None]
+    y[30, 8, 40] += 200.0
+    two = g(21, 18.25) + g(21, 21.75)
+    y[50:] += 40 * decay[: T - 50, None, None] * two[None]
+    return y.reshape(T, -1), np.ones((R, C), bool)
+
+
+def _censored(rule, tmp_path, y, valid):
+    """The score without and with the censor (file thresholds 1.6 px),
+    and the censor's state."""
+    from giant_python.extraction.raster.localization import (
+        activity_score_tiled,
+    )
+
+    f = tmp_path / "thr.json"
+    f.write_text('{"u_edges": [4, 1e9], "m_major": [1.6]}')
+    base = dict(surround=False, censor_calibration="file")
+    p0 = RasterLocalizationParams(surround=False)
+    p1 = RasterLocalizationParams(
+        **base, censor=rule, censor_thresholds=str(f)
+    )
+    nan_v = np.zeros(y.shape, bool)
+    sk0 = activity_score_tiled(y.copy(), nan_v, valid, p0)
+    state = {"role": "data"}
+    sk1 = activity_score_tiled(
+        y.copy(), nan_v, valid, p1, censor=state, scale=np.ones_like(y)
+    )
+    return sk0, sk1, state, p1
+
+
+def _code_at(state, r, c):
+    """The rule code of the strongest recorded maximum within 2 px."""
+    near = np.hypot(state["row"] - r, state["col"] - c) <= 2
+    i = np.flatnonzero(near)[np.argmax(state["u"][near])]
+    return int(state["censored"][i])
+
+
+@pytest.mark.parametrize("rule", ["narrow", "wide", "both"])
+def test_censored_maxima_lose_exactly_their_squared_values(rule, tmp_path):
+    """Each rule leaves out its maxima and nothing else: the score drops by
+    the squared values of the censored maxima at their pixels, every other
+    pixel keeps its value bit for bit; the spike falls to the narrow rule,
+    the two sources' joint event to the wide rule, the point event to
+    neither."""
+    y, valid = _events_movie(np.random.default_rng(5))
+    sk0, sk1, st, p = _censored(rule, tmp_path, y, valid)
+    n_obs = 300.0 + (y.shape[0] - 1 - np.ceil(1.5 * p.tau_frames))
+    gone = st["censored"] > 0
+    lost = np.zeros(valid.shape)
+    np.add.at(
+        lost,
+        (st["row"][gone], st["col"][gone]),
+        st["value"][gone].astype(np.float64) ** 2,
+    )
+    assert gone.any()
+    np.testing.assert_allclose((sk0 - sk1) * n_obs, lost, atol=1e-6)
+    untouched = lost == 0
+    assert np.array_equal(sk0[untouched], sk1[untouched])
+    assert np.all(st["u"] >= min(p.censor_u, p.censor_wide_u) - 1e-9)
+    assert _code_at(st, 8, 12) == 0
+    assert _code_at(st, 8, 40) == (1 if rule in ("narrow", "both") else 0)
+    assert _code_at(st, 21, 20) == (2 if rule in ("wide", "both") else 0)
+
+
+def test_null_pass_reuses_the_trials_scale_and_thresholds(tmp_path):
+    """The null's censor state carries the trial's scale and thresholds: a
+    null pass over the same movie leaves out the same maxima, and counts
+    its draws."""
+    from giant_python.extraction.raster.censor import null_state
+    from giant_python.extraction.raster.localization import (
+        activity_score_tiled,
+    )
+
+    y, valid = _events_movie(np.random.default_rng(6))
+    _, sk1, st, p = _censored("both", tmp_path, y, valid)
+    ns = null_state(st)
+    assert ns["sd_u"] == st["sd_u"]
+    assert np.array_equal(ns["thresholds"], st["thresholds"])
+    skn = activity_score_tiled(
+        y.copy(),
+        np.zeros(y.shape, bool),
+        valid,
+        p,
+        censor=ns,
+        scale=np.ones_like(y),
+    )
+    assert np.array_equal(skn, sk1)
+    assert ns["counts"]["draws"] == 1
+
+
+def test_censor_null_switch(tmp_path):
+    """With the bootstrap null, censor_null=True gives the null the rule
+    (its counts are recorded), False leaves the null uncensored; the data's
+    own record is the same."""
+    rng = np.random.default_rng(7)
+    T, R, C = 400, 24, 30
+    base = np.full((T, R, C), 50.0, np.float32)
+    movie = rng.poisson(base).astype(np.float32)
+    movie[200, 12, 15] += 400.0
+    out = {}
+    for flag in (True, False):
+        p = RasterLocalizationParams(
+            surround=False,
+            null="bootstrap",
+            censor="narrow",
+            censor_null=flag,
+        )
+        out[flag] = localize_sources(
+            movie, None, p, base.copy(), find_peaks=False
+        ).info["censor"]
+    assert out[True]["null"]["draws"] == 1
+    assert "null" not in out[False]
+    assert np.array_equal(out[True]["censored"], out[False]["censored"])
+
+
+def test_threshold_files_are_checked(tmp_path):
+    """Unsorted edges, NaN or negative thresholds are refused."""
+    from giant_python.extraction.raster.censor import file_thresholds
+
+    for body in (
+        '{"u_edges": [8, 4, 1e9], "m_major": [1.5, 1.4]}',
+        '{"u_edges": [4, 1e9], "m_major": [NaN]}',
+        '{"u_edges": [4, 1e9], "m_major": [-1]}',
+        '{"u_edges": [4, 8, 1e9], "m_major": [1.5]}',
+    ):
+        f = tmp_path / "t.json"
+        f.write_text(body)
+        with pytest.raises(ValueError):
+            file_thresholds(str(f), None)
+    f.write_text('{"u_edges": [4, 8, 1e9], "m_major": [1.6, 1.5]}')
+    e, t = file_thresholds(str(f), None)
+    assert e.size == 3 and t.size == 2
