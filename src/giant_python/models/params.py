@@ -515,6 +515,7 @@ class SiloParams:
     ============================  ===============  =====================
     setting                       ``'median'``     ``'network'``
     ============================  ===============  =====================
+    ``photon_scale``              25               ``'auto'`` (:math:`g_2`)
     ``localization_baseline``     ``'median'``     ``'network'``
     ``localization_surround``     True             False
     ``localization_null``         ``'none'``       ``'bootstrap'``
@@ -523,6 +524,16 @@ class SiloParams:
     ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
     ``lam_z``                     0                1.5
     ``lam_level``                 ``'measured'``   ``'law'``
+    ``variance_model``            ``'legacy'``     ``'law'``
+    ``lam_per_frame``             False            True
+    ``lam_center``                ``'median'``     ``'quiet'``
+    ``lam_skew``                  ``'empirical'``  ``'campbell'``
+    ``lam_corr_mode``             ``'constant'``   ``'footprint'``
+    ``gain_prior_sd``             0.0              0.25
+    ``skip_activity_floor``       False            True
+    ``consistent_init``           False            True
+    ``ls_mode``                   ``'ols'``        ``'wls'``
+    ``debias_support``            ``'floor'``      ``'positive'``
     ============================  ===============  =====================
 
     ``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` when
@@ -879,7 +890,7 @@ class SiloParams:
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
-    photon_scale: float = 25.0
+    photon_scale: Optional[Union[float, str]] = None
     lam: float = 0.9
     lam_z: Optional[float] = None
     lam_shape: str = "gamma"
@@ -912,10 +923,22 @@ class SiloParams:
     snr_mode: str = "projected"
     warp_interp: str = "cubic_clamped"
     solver_sd: bool = False
+    variance_model: Optional[str] = None
+    lam_per_frame: Optional[bool] = None
+    lam_center: Optional[str] = None
+    lam_skew: Optional[str] = None
+    lam_corr_mode: Optional[str] = None
+    gain_prior_sd: Optional[float] = None
+    gain_fit_mode: Optional[str] = None
+    skip_activity_floor: Optional[bool] = None
+    consistent_init: Optional[bool] = None
+    ls_mode: Optional[str] = None
+    debias_support: Optional[str] = None
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported."""
         self._baseline_defaults()
+        self._check_photon_scale()
         for name in (
             "analyze_hz",
             "sigma_px",
@@ -929,7 +952,6 @@ class SiloParams:
             "motion_thresh",
             "nan_thresh",
             "peak_th",
-            "photon_scale",
             "min_baseline",
             "baseline_knot_factor",
         ):
@@ -1024,6 +1046,12 @@ class SiloParams:
             ):
                 raise ValueError(f"{name} must lie in [0, 1]")
 
+    def _check_photon_scale(self) -> None:
+        """Validate ``photon_scale``: ``'auto'`` or a positive number."""
+        if self.photon_scale != "auto":
+            _positive("photon_scale", self.photon_scale)
+            object.__setattr__(self, "photon_scale", float(self.photon_scale))
+
     def _baseline_defaults(self) -> None:
         """Fill the settings left at None from ``baseline_source``."""
         _choice("baseline_source", self.baseline_source, ("median", "network"))
@@ -1107,6 +1135,22 @@ class SiloParams:
         _choice(
             "activity_variance", self.activity_variance, ("model", "fixed")
         )
+        _choice("variance_model", self.variance_model, ("legacy", "law"))
+        _choice("lam_center", self.lam_center, ("median", "quiet"))
+        _choice("lam_skew", self.lam_skew, ("empirical", "campbell"))
+        _choice("lam_corr_mode", self.lam_corr_mode, ("constant", "footprint"))
+        _choice("gain_fit_mode", self.gain_fit_mode, ("qp", "wls"))
+        _choice("ls_mode", self.ls_mode, ("ols", "wls"))
+        _choice("debias_support", self.debias_support, ("floor", "positive"))
+        _nonnegative("gain_prior_sd", self.gain_prior_sd)
+        object.__setattr__(self, "gain_prior_sd", float(self.gain_prior_sd))
+        for bname in (
+            "lam_per_frame",
+            "skip_activity_floor",
+            "consistent_init",
+        ):
+            if not isinstance(getattr(self, bname), bool):
+                raise ValueError(f"{bname} must be a bool")
         if self.solver_sd and self.uses_noise_law:
             raise ValueError(
                 "solver_sd scales the solver's variance by the network's, "
@@ -1200,6 +1244,13 @@ class SiloParams:
             warp_interp=self.warp_interp,
         )
 
+    @property
+    def _resolved_photon_scale(self) -> Optional[float]:
+        """Float photon scale, or ``None`` when ``'auto'``."""
+        if self.photon_scale == "auto":
+            return None
+        return float(self.photon_scale)
+
     def load_params(self):
         """The trial loader's parameters
         (:class:`~giant_python.extraction.raster.trial_data.TrialLoadParams`).
@@ -1209,7 +1260,7 @@ class SiloParams:
         return TrialLoadParams(
             analyze_hz=self.analyze_hz,
             activity_channel=self.activity_channel,
-            photon_scale=self.photon_scale,
+            photon_scale=self._resolved_photon_scale,
             baseline_window_s=self.baseline_window_s,
             nan_thresh=self.nan_thresh,
             variance_mode=self.variance_mode,
@@ -1238,7 +1289,7 @@ class SiloParams:
             activity_variance=self.activity_variance,
             phi=self.phi,
             nmf_iter=self.nmf_iter,
-            photon_scale=self.photon_scale,
+            photon_scale=self._resolved_photon_scale,
             debias_variance=self.debias_variance,
             footprint_variance=self.footprint_variance,
             baseline_knot_factor=self.baseline_knot_factor,
@@ -1246,6 +1297,17 @@ class SiloParams:
             baseline_mode=self.baseline_mode,
             valid_kernel=self.valid_kernel,
             snr_mode=self.snr_mode,
+            variance_model=self.variance_model,
+            lam_per_frame=self.lam_per_frame,
+            lam_center=self.lam_center,
+            lam_skew=self.lam_skew,
+            lam_corr_mode=self.lam_corr_mode,
+            gain_prior_sd=self.gain_prior_sd,
+            gain_fit_mode=self.gain_fit_mode,
+            skip_activity_floor=self.skip_activity_floor,
+            consistent_init=self.consistent_init,
+            ls_mode=self.ls_mode,
+            debias_support=self.debias_support,
         )
 
     @property
@@ -1326,16 +1388,32 @@ class SiloParams:
                 out["localization_sd"] = True
         if stage == "prepare" and self.baseline_mode != "fit":
             out.update(self._network_prepare_settings())
-        if stage == "solve" and self.uses_noise_law:
-            # the level and its constant count only where they are used,
-            # so that results of the measured level stay current
-            out["lam_level"] = "law"
-            out["law_correlation"] = self.law_correlation
+        if stage == "solve":
+            self._add_solve_stage_extras(out)
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
             out["evidence_margin"] = self.evidence_margin
         return out
+
+    def _add_solve_stage_extras(self, out: dict) -> None:
+        """Conditional solve settings counted only when in effect."""
+        if self.lam_z > 0 and self.lam_center != "median":
+            out["lam_center"] = self.lam_center
+        if self.uses_noise_law:
+            out["lam_level"] = "law"
+            out["law_correlation"] = self.law_correlation
+            if self.lam_per_frame:
+                out["lam_per_frame"] = True
+            if self.lam_skew != "empirical":
+                out["lam_skew"] = self.lam_skew
+            if self.lam_corr_mode != "constant":
+                out["lam_corr_mode"] = self.lam_corr_mode
+        if self.baseline_mode in ("gain", "gain_shared"):
+            if self.gain_prior_sd != 0.0:
+                out["gain_prior_sd"] = self.gain_prior_sd
+            if self.gain_fit_mode != "qp":
+                out["gain_fit_mode"] = self.gain_fit_mode
 
     def _network_prepare_settings(self) -> dict:
         """The prepare stage's settings of mapping the network's baseline
@@ -1364,6 +1442,7 @@ class SiloParams:
         start_time: str = "",
         end_time: str = "",
         save_subproblems_dir: str = "",
+        photon_scale: Optional[float] = None,
     ) -> dict:
         """The ``params`` struct that GIAnT-MATLAB's SILo saves.
 
@@ -1399,13 +1478,22 @@ class SiloParams:
         dict
         """
         sp = self.solver_params()
+        ps_val = (
+            float(photon_scale)
+            if photon_scale is not None
+            else (
+                float("nan")
+                if self.photon_scale == "auto"
+                else float(self.photon_scale)
+            )
+        )
         out = {
             "isSLAP2": np.bool_(True),
             "includeIntegrationROIs": np.bool_(False),
             "sigma_px": float(self.sigma_px),
             "nmfIter": float(self.nmf_iter),
             "dXY": float(self.d_xy),
-            "photonScale": float(self.photon_scale),
+            "photonScale": ps_val,
             "lambda": float(self.lam),
             "phi": float(self.phi),
             "debiasVariance": self.debias_variance,
@@ -1458,6 +1546,8 @@ class SiloParams:
         if self.evidence_test:
             margin = self.evidence_margin
             out["evidenceMargin"] = float(np.inf if margin is None else margin)
+        if self.photon_scale == "auto":
+            out["photonScaleMode"] = "auto"
         for name, (key, matlab) in _PYTHON_ONLY.items():
             value = getattr(self, name)
             if value == matlab or not self._in_effect(name):
@@ -1471,13 +1561,18 @@ class SiloParams:
         return out
 
     def _in_effect(self, name: str) -> bool:
-        """Whether a setting changes the algorithm: the penalty's level
-        only with ``lam_z`` above 0, its constant only with the noise
-        law; every other setting always."""
-        if name == "lam_level":
+        """Whether a setting changes the algorithm."""
+        if name in ("lam_level", "lam_center"):
             return self.lam_z > 0
-        if name == "law_correlation":
+        if name in (
+            "law_correlation",
+            "lam_per_frame",
+            "lam_skew",
+            "lam_corr_mode",
+        ):
             return self.uses_noise_law
+        if name in ("gain_prior_sd", "gain_fit_mode"):
+            return self.baseline_mode in ("gain", "gain_shared")
         return True
 
 
@@ -1590,6 +1685,11 @@ _STAGE_FIELDS_ADDED = {
         "lam_z": 0.0,
         "lam_shape": "gamma",
         "activity_variance": "model",
+        "variance_model": "legacy",
+        "skip_activity_floor": False,
+        "consistent_init": False,
+        "ls_mode": "ols",
+        "debias_support": "floor",
     },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
@@ -1598,6 +1698,7 @@ _STAGE_FIELDS_ADDED = {
 # class docstring)
 BASELINE_SOURCE_DEFAULTS = {
     "median": {
+        "photon_scale": 25.0,
         "localization_baseline": "median",
         "localization_surround": True,
         "localization_null": "none",
@@ -1606,8 +1707,20 @@ BASELINE_SOURCE_DEFAULTS = {
         "baseline_mode": "fit",
         "lam_z": 0.0,
         "lam_level": "measured",
+        "variance_model": "legacy",
+        "lam_per_frame": False,
+        "lam_center": "median",
+        "lam_skew": "empirical",
+        "lam_corr_mode": "constant",
+        "gain_prior_sd": 0.0,
+        "gain_fit_mode": "qp",
+        "skip_activity_floor": False,
+        "consistent_init": False,
+        "ls_mode": "ols",
+        "debias_support": "floor",
     },
     "network": {
+        "photon_scale": "auto",
         "localization_baseline": "network",
         "localization_surround": False,
         "localization_null": "bootstrap",
@@ -1617,6 +1730,17 @@ BASELINE_SOURCE_DEFAULTS = {
         # the calibrated penalty with the network's noise law (2026-12-05)
         "lam_z": 1.5,
         "lam_level": "law",
+        "variance_model": "law",
+        "lam_per_frame": True,
+        "lam_center": "quiet",
+        "lam_skew": "campbell",
+        "lam_corr_mode": "footprint",
+        "gain_prior_sd": 0.25,
+        "gain_fit_mode": "qp",
+        "skip_activity_floor": True,
+        "consistent_init": True,
+        "ls_mode": "wls",
+        "debias_support": "positive",
     },
 }
 
@@ -1656,9 +1780,20 @@ _PYTHON_ONLY = {
     "lam_z": ("lamZ", 0.0),
     "lam_shape": ("lamShape", "gamma"),
     "activity_variance": ("activityVariance", "model"),
-    # recorded only where they change the penalty (SiloParams._in_effect)
+    "variance_model": ("varianceModel", "legacy"),
+    "skip_activity_floor": ("skipActivityFloor", False),
+    "consistent_init": ("consistentInit", False),
+    "ls_mode": ("lsMode", "ols"),
+    "debias_support": ("debiasSupport", "floor"),
+    # recorded only where they change the penalty or gain fit (_in_effect)
     "lam_level": ("lamLevel", "measured"),
     "law_correlation": ("lawCorrelation", 2.15),
+    "lam_per_frame": ("lamPerFrame", False),
+    "lam_center": ("lamCenter", "median"),
+    "lam_skew": ("lamSkew", "empirical"),
+    "lam_corr_mode": ("lamCorrMode", "constant"),
+    "gain_prior_sd": ("gainPriorSd", 0.0),
+    "gain_fit_mode": ("gainFitMode", "qp"),
 }
 
 

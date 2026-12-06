@@ -333,6 +333,7 @@ def _projected_trace_noise(
     resid_var: np.ndarray,
     cov: np.ndarray,
     tau: float,
+    wls: tuple | None = None,
 ) -> np.ndarray:
     """WLS-projected trace noise SD from ``y - b`` (avoiding fitted-activity
     noise absorption), with per-pixel/per-frame synthetic-sample exclusion,
@@ -340,8 +341,11 @@ def _projected_trace_noise(
     diag_var = np.diag(cov)
     if not np.isfinite(diag_var).all():
         return np.sqrt(diag_var / tau)
-    yb = np.asarray(y, dtype=np.float64) - np.asarray(b, dtype=np.float64)
-    wls = _per_frame_wls_traces(yb, np.asarray(finv, np.float64), h, resid_var)
+    if wls is None:
+        yb = np.asarray(y, dtype=np.float64) - np.asarray(b, dtype=np.float64)
+        wls = _per_frame_wls_traces(
+            yb, np.asarray(finv, np.float64), h, resid_var
+        )
     if wls is None:
         return np.sqrt(np.maximum(0.0, diag_var) / tau)
     z_all, cov_t, obs_src = wls
@@ -379,6 +383,56 @@ def _projected_trace_noise(
     return out
 
 
+def _stabilize_resid_var(
+    resid: np.ndarray,
+    finv: np.ndarray,
+    resid_var: np.ndarray,
+    pixel_var: np.ndarray,
+) -> np.ndarray:
+    """Fill pixels with ``< 8`` negative residuals or invalid variance."""
+    pv = np.asarray(pixel_var, dtype=np.float64)
+    fin_f = np.isfinite(finv) & (finv > 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ref_f = np.nanpercentile(
+            np.where(fin_f, finv, np.nan), 25, axis=1, keepdims=True
+        )
+    obs_neg = (
+        np.isfinite(resid)
+        & (resid < 0)
+        & fin_f
+        & (finv <= FILLED_FACTOR * ref_f)
+    )
+    neg_cnt = obs_neg.sum(1)
+    keep = (neg_cnt >= 8) & np.isfinite(resid_var) & (resid_var > 0)
+    return np.where(keep, resid_var, pv)
+
+
+def _filled_wls_traces(
+    yb: np.ndarray, h: np.ndarray, wls: tuple | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(z_wls, obs_src)`` with unobserved frames filled via OLS."""
+    n_src, n_f = h.shape[1], yb.shape[1]
+    if wls is None:
+        z_wls = np.zeros((n_src, n_f), dtype=np.float64)
+        obs_src = np.zeros((n_src, n_f), dtype=bool)
+    else:
+        z_all, _, obs_src = wls
+        z_wls = z_all.copy()
+    need_t = ~obs_src.all(axis=0)
+    if need_t.any() and n_src > 0:
+        yb_sub = yb[:, need_t]
+        if not np.isfinite(yb_sub).all():
+            yb_sub = np.where(np.isfinite(yb_sub), yb_sub, 0.0)
+        fb = np.linalg.lstsq(
+            np.asarray(h, dtype=np.float64), yb_sub, rcond=None
+        )[0]
+        z_wls[:, need_t] = np.where(
+            obs_src[:, need_t], z_wls[:, need_t], fb
+        )
+    return z_wls, obs_src
+
+
 def activity_noise(
     y: np.ndarray,
     finv: np.ndarray,
@@ -387,7 +441,10 @@ def activity_noise(
     x: np.ndarray,
     tau: float,
     snr_mode: str = "diagonal",
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    *,
+    pixel_var: np.ndarray | None = None,
+    return_wls: bool = False,
+):
     """Noise and SNR of the activity, as ``extractSources`` estimates them.
 
     The variance of each pixel's residual is taken from its negative
@@ -396,20 +453,26 @@ def activity_noise(
     (``snr_mode='diagonal'``), or directly from the WLS-projected negative
     and quiet residuals so spatial bilinear covariance and short-lag
     temporal correlation enter (``snr_mode='projected'``).
-    When the weighted footprints' normal matrix is exactly singular (for
-    example a source whose fitted footprint is all zero), MATLAB's ``inv``
-    warns and returns Inf everywhere; so does this: every source's noise
-    is then Inf and its SNR 0 (numpy would raise ``LinAlgError``).
+    When ``pixel_var`` is given, pixels with fewer than 8 negative
+    residuals or non-positive/NaN empirical variance use ``pixel_var``.
+    When ``return_wls`` is True, also returns ``(z_wls, obs_src)`` as a
+    fourth element, with unobserved frames filled from unweighted ``lstsq``.
 
     Returns
     -------
     resid_var : ndarray of shape (pixels,)
     x_noise, x_snr : ndarray of shape (sources,)
+    wls_pair : tuple ``(z_wls, obs_src)``, optional
+        Returned when ``return_wls`` is True.
     """
     resid = y - (b + h @ x)
     w = np.where(resid >= 0, 0.0, 1.0 / finv)
+    wls = None
+    yb = None
     with np.errstate(invalid="ignore", divide="ignore"):
         resid_var = (resid * resid * w).sum(1) / w.sum(1)
+        if pixel_var is not None:
+            resid_var = _stabilize_resid_var(resid, finv, resid_var, pixel_var)
         normal = h.T @ (h / resid_var[:, None])
         try:
             cov = np.linalg.inv(normal)
@@ -421,13 +484,22 @@ def activity_noise(
                 stacklevel=2,
             )
             cov = np.full(normal.shape, np.inf)
+        if return_wls:
+            yb = np.asarray(y, dtype=np.float64) - np.asarray(
+                b, dtype=np.float64
+            )
+            wls = _per_frame_wls_traces(
+                yb, np.asarray(finv, np.float64), h, resid_var
+            )
         if snr_mode == "projected":
             x_noise = _projected_trace_noise(
-                y, b, finv, h, resid_var, cov, tau
+                y, b, finv, h, resid_var, cov, tau, wls=wls
             )
         else:
             x_noise = np.sqrt(np.diag(cov) / tau)
         x_snr = np.std(x, axis=1, ddof=1) / x_noise
+    if return_wls:
+        return resid_var, x_noise, x_snr, _filled_wls_traces(yb, h, wls)
     return resid_var, x_noise, x_snr
 
 
@@ -876,6 +948,31 @@ RELIABLE_FACTOR = 4.0
 FILLED_FACTOR = 100.0
 
 
+def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
+    """Samples whose ``finv`` is not a filled-frame placeholder."""
+    ref = np.minimum(
+        np.median(finv, axis=1, keepdims=True),
+        10.0 * np.percentile(finv, 10, axis=1, keepdims=True),
+    )
+    return finv <= FILLED_FACTOR * ref
+
+
+def _gain_weights(
+    b0: np.ndarray,
+    hx: np.ndarray,
+    finv: np.ndarray,
+    s0_var: np.ndarray | None,
+) -> np.ndarray:
+    """Per-sample weights for gain fitting, masking synthetic samples."""
+    if s0_var is None:
+        return (1.0 / finv) * (b0 / (b0 + hx)) ** 2
+    obs = _observed_finv_mask(finv)
+    ratio2 = (b0 / np.maximum(b0 + hx, 1e-12)) ** 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (1.0 / s0_var) * ratio2
+    return np.where(obs, w, 0.0)
+
+
 def gain_programs(
     b0: np.ndarray,
     y: np.ndarray,
@@ -883,14 +980,17 @@ def gain_programs(
     h: np.ndarray,
     finv: np.ndarray,
     predictor: np.ndarray,
+    gain_prior_sd: float = 0.0,
+    s0_var: np.ndarray | None = None,
 ) -> dict:
     """Per-pixel programs of the gain fit, ``fitB``'s with one predictor.
 
     Each pixel's data are fitted by its sources' contributions (each with
     a coefficient >= 0, as in :func:`baseline_programs`) and a gain times
     ``predictor`` (pixels x frames; an external baseline), with ``fitB``'s
-    weights ``(1 / F) (b0 / (b0 + H x))^2`` and no penalty. The sources'
-    coefficients are bounded as in ``fitB``, the gain to
+    weights ``(1 / F) (b0 / (b0 + H x))^2`` (or ``s0_var`` weights) and
+    optional Gaussian prior ``N(1, gain_prior_sd^2)`` on the gain. The
+    sources' coefficients are bounded as in ``fitB``, the gain to
     ``[0, GAIN_MAX]``.
 
     Returns
@@ -902,7 +1002,7 @@ def gain_programs(
     n_px, _ = y.shape
     n_src = h.shape[1]
     hx = h @ x
-    w = (1.0 / finv) * (b0 / (b0 + hx)) ** 2
+    w = _gain_weights(b0, hx, finv, s0_var)
     n = n_src + 1
     g = np.zeros((n_px, n, n))
     c = np.zeros((n_px, n))
@@ -918,6 +1018,10 @@ def gain_programs(
     g[:, n_src, n_src] = (wq * predictor).sum(1)
     c[:, :n_src] = ((w * y) @ x.T) * h
     c[:, n_src] = (wq * y).sum(1)
+    if gain_prior_sd > 0:
+        lam_g = 1.0 / (float(gain_prior_sd) ** 2)
+        g[:, n_src, n_src] += lam_g
+        c[:, n_src] += lam_g
     g = (g + g.transpose(0, 2, 1)) / 2
     scale = np.fmax(1e-3, y.mean(1))
     lb = np.zeros((n_px, n))
@@ -934,11 +1038,16 @@ def fit_gain(
     finv: np.ndarray,
     predictor: np.ndarray,
     min_baseline: float,
+    gain_prior_sd: float = 0.0,
+    gain_fit_mode: str = "qp",
+    s0_var: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """The baseline ``max(min_baseline, gain * predictor)`` per pixel.
 
-    The gains come from :func:`gain_programs`, solved by
-    :func:`solve_box_qp`.
+    When ``gain_fit_mode == 'qp'``, solves :func:`gain_programs` by
+    :func:`solve_box_qp`. When ``gain_fit_mode == 'wls'``, computes the
+    closed-form regularized gain holding ``h @ x`` fixed, excluding
+    synthetic filled samples.
 
     Returns
     -------
@@ -946,11 +1055,47 @@ def fit_gain(
     coef : ndarray of shape (pixels, sources + 1)
         The sources' coefficients and the gain (last).
     """
-    programs = gain_programs(b0, y, x, h, finv, predictor)
-    coef, _ = solve_box_qp(
-        programs["g"], programs["c"], programs["lb"], programs["ub"]
-    )
-    b = np.fmax(min_baseline, coef[:, -1:] * predictor)
+    if gain_fit_mode == "qp":
+        programs = gain_programs(
+            b0,
+            y,
+            x,
+            h,
+            finv,
+            predictor,
+            gain_prior_sd=gain_prior_sd,
+            s0_var=s0_var,
+        )
+        coef, _ = solve_box_qp(
+            programs["g"], programs["c"], programs["lb"], programs["ub"]
+        )
+        b = np.fmax(min_baseline, coef[:, -1:] * predictor)
+        return b, coef
+    if gain_fit_mode != "wls":
+        raise ValueError(
+            f"gain_fit_mode must be 'qp' or 'wls', not {gain_fit_mode!r}"
+        )
+    n_px = y.shape[0]
+    n_src = h.shape[1]
+    hx = h @ x
+    obs = _observed_finv_mask(finv)
+    ratio2 = (b0 / np.maximum(b0 + hx, 1e-12)) ** 2
+    denom = finv if s0_var is None else s0_var
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (1.0 / denom) * ratio2
+    w_obs = np.where(obs, w, 0.0)
+    den = (w_obs * predictor * predictor).sum(1)
+    num = (w_obs * (y - hx) * predictor).sum(1)
+    if gain_prior_sd > 0:
+        lam_g = 1.0 / (float(gain_prior_sd) ** 2)
+        num = num + lam_g
+        den = den + lam_g
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gain = np.where(
+            den > 0, np.clip(num / np.maximum(den, 1e-30), 0.0, GAIN_MAX), 1.0
+        )
+    b = np.fmax(min_baseline, gain[:, None] * predictor)
+    coef = np.column_stack([np.ones((n_px, n_src)), gain])
     return b, coef
 
 
@@ -1135,6 +1280,9 @@ def fit_network_gain(
     params: SolverParams,
     shared: bool = False,
     sel: np.ndarray | None = None,
+    gain_prior_sd: float | None = None,
+    gain_fit_mode: str | None = None,
+    s0_var: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """The baseline step of the 'gain' and 'gain_shared' modes.
 
@@ -1165,6 +1313,13 @@ def fit_network_gain(
         spatially separate halves (:func:`outside_halves`) for the shared
         variance. Without it the shared variance assumes independent
         pixel noise (see :func:`shared_time_course`).
+    gain_prior_sd : float, optional
+        Gaussian prior SD around 1.0 on pixel gains; defaults to
+        ``params.gain_prior_sd``.
+    gain_fit_mode : {'qp', 'wls'}, optional
+        Gain solver mode; defaults to ``params.gain_fit_mode``.
+    s0_var : ndarray of shape (pixels, frames), optional
+        Physical variance denominator ``finv * (a * (b0 + hx) + c)``.
 
     Returns
     -------
@@ -1173,7 +1328,28 @@ def fit_network_gain(
         ``gain`` (pixels); with ``shared``: ``shared`` (frames, c),
         ``n_outside``, and the :func:`shared_time_course` record.
     """
-    b, coef = fit_gain(b0, y, x, h, finv, b_ext, params.min_baseline)
+    prior_sd = (
+        getattr(params, "gain_prior_sd", 0.0)
+        if gain_prior_sd is None
+        else gain_prior_sd
+    )
+    fit_mode = (
+        getattr(params, "gain_fit_mode", "qp")
+        if gain_fit_mode is None
+        else gain_fit_mode
+    )
+    b, coef = fit_gain(
+        b0,
+        y,
+        x,
+        h,
+        finv,
+        b_ext,
+        params.min_baseline,
+        gain_prior_sd=prior_sd,
+        gain_fit_mode=fit_mode,
+        s0_var=s0_var,
+    )
     info = dict(gain=coef[:, -1].copy())
     if not shared:
         return b, info
@@ -1192,7 +1368,16 @@ def fit_network_gain(
         y[outside], q[outside], src[outside], finv[outside], halves
     )
     b, coef = fit_gain(
-        b0, y, x, h, finv, b_ext * c[None, :], params.min_baseline
+        b0,
+        y,
+        x,
+        h,
+        finv,
+        b_ext * c[None, :],
+        params.min_baseline,
+        gain_prior_sd=prior_sd,
+        gain_fit_mode=fit_mode,
+        s0_var=s0_var,
     )
     info.update(gain=coef[:, -1].copy(), shared=c, **record)
     return b, info

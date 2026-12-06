@@ -394,3 +394,79 @@ At equal false-event rates the two recover about the same; the small events
 of the nine brightest sources of 780125 are recovered 0.06 less. The fixed
 variance was examined on injected events only, three of the four recordings
 come from one rig, and the brightest group holds 3 to 9 sources per set.
+
+Physical ``photon_scale`` and unified noise-law extraction
+----------------------------------------------------------
+
+With ``baseline_source='network'``, GIAnT-Python calibrates both the data
+units and the solver's objective directly from PMT detection physics and the
+F0 network's affine noise law:
+
+1. **Automatic physical photon scale (``photon_scale='auto'``)**:
+   Under compound-Poisson single-photon detection, a pixel with mean rate
+   :math:`\lambda` and random single-photon pulse amplitudes :math:`A_n` has
+   :math:`\mathbb{E}[X] = \lambda \mathbb{E}[A]` and
+   :math:`\operatorname{Var}(X) = \lambda \mathbb{E}[A^2] = g_2\, \mathbb{E}[X]`,
+   where :math:`g_2 = \mathbb{E}[A^2]/\mathbb{E}[A]` (~115--135 raw counts on
+   SLAP2 PMTs, rig- and high-voltage-dependent, rather than MATLAB's hardcoded
+   25 counts). :func:`~giant_python.extraction.raster.trial_data.measure_trial_photon_scale`
+   reads :math:`g_2` and the dimensionless Campbell pulse skewness
+   :math:`\gamma_3 = g_3 / g_2^2` (:math:`g_3 = \mathbb{E}[A^3]/\mathbb{E}[A]`,
+   ~1.36--1.40) from the digest-verified ``*_REGSTATS-80Hz.h5`` sidecar when
+   present, or measures them directly from drift-immune second differences
+   :math:`d_c = 2 x_c - x_{c-1} - x_{c+1}` across consecutive raw scan cycles
+   (:math:`\mathbb{E}[d^2] = 6 g_2 \mu`, :math:`\mathbb{E}[d^3] = 6 g_3 \mu`).
+   Dividing raw counts by :math:`g_2` expresses :math:`Z = X / g_2` in **exact
+   noise-equivalent photons**, where the F0 network's noise-law slope is
+   :math:`a \approx 1.0`. ``experiment_summary.h5`` records the session median
+   in ``/params/photonScale`` alongside ``photonScaleMode = 'auto'`` (while all
+   output traces ``events``, ``dF_denoised``, ``dF_ls``, ``F0`` and ``F0_core``
+   are multiplied back to raw movie counts).
+
+2. **Dimensionless variance-law objective (``variance_model='law'``)**:
+   :func:`~giant_python.extraction.raster.baseline_map.noise_law_fit` retains
+   both the slope :math:`a` and additive floor :math:`c` of the trial's
+   pooling-deattenuated noise law :math:`y(b) = a b + c` (stored as
+   ``noise_slope`` and ``noise_intercept`` on ``/baseline``). Holding the
+   variance denominator of the activity, footprint, gain, and debias fits at
+   :math:`s_0 = a T_0 + c_{\mathrm{eff}}` instead of legacy :math:`T_0 + 1`
+   eliminates the :math:`20\text{--}25\times` core-versus-skirt pixel weight
+   distortion of the 25-count floor, makes the entire solver strictly
+   invariant to ``photon_scale``, and simplifies the independent-sample score
+   variance to exact Bartlett Fisher form:
+
+   .. math::
+
+      X_1(t) = 4\,\mathcal{K}_2^{*}\!\left[(h \circ h)^{\top}
+               \frac{w}{s_0}\right](t)
+             = 2\,\operatorname{diag}\!\big(\nabla_S^2 \mathcal{L}_{\mathrm{data}}\big)(t).
+
+3. **Per-frame penalty, Campbell skewness, leave-one-out quiet centering, and
+   gap-masked WLS readout**:
+
+   * ``lam_per_frame=True`` evaluates :math:`\mathrm{SD}_{\mathrm{law}}(t)` at
+     every frame :math:`t` so scan-phase and motion ``finv`` fluctuations track
+     the instantaneous noise level, while frames with :math:`\le 2\%` Fisher
+     coverage (motion-discarded gaps) hold :math:`S_{i,t} = 0`.
+   * ``lam_skew='campbell'`` computes each source's shifted-gamma skewness
+     analytically from Campbell's third cumulant (:math:`\propto \gamma_3`)
+     instead of noisy empirical third moments.
+   * ``lam_corr_mode='footprint'`` decomposes the correlation factor into
+     exact 200 Hz temporal kernel overlap
+     (:func:`~giant_python.extraction.raster.solver_setup.temporal_correlation_ratio`)
+     and spatial footprint correlation
+     (:func:`~giant_python.extraction.raster.solver_setup.spatial_correlation_ratio`).
+   * ``lam_center='quiet'`` evaluates the null score in leave-one-out form
+     (subtracting overlapping neighbours :math:`H_{-i} X_{-i}` in subsequent
+     outer iterations) and centers on non-burst frames, preventing high-rate
+     endogenous activity from inflating :math:`\lambda`.
+   * ``consistent_init=True`` preserves continuous sub-pixel seed coordinates
+     ``sources_rc_sub`` from the plan into a bilinearly shifted cross
+     initialized directly through ``G @ hs``; ``skip_activity_floor=True``
+     omits MATLAB's 4-s ``computeFloor`` subtraction when using the network
+     baseline; ``gain_prior_sd=0.25`` places a mild Gaussian prior around unit
+     pixel gain; ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
+     WLS (reused by ``snr_mode='projected'``); ``debias_support='positive'``
+     thresholds active-set support in physical photons (~0.02 photons); and
+     channel-2 outlier fills are tracked in ``finv_ch2`` with discarded frames
+     blanked across all channels.

@@ -482,6 +482,10 @@ class TrialBaseline:
         The slope of the network's noise law in the trial
         (:func:`trial_noise_slope`), when it was computed and gave one;
         None otherwise.
+    noise_intercept : float or None
+        The additive variance floor ``c`` of the network's noise law
+        ``y = a b + c`` in the trial (:func:`trial_noise_slope`), when it
+        was computed and gave one; None otherwise.
     """
 
     values: np.ndarray
@@ -489,6 +493,7 @@ class TrialBaseline:
     weight: np.ndarray
     identity: dict
     noise_slope: float | None = None
+    noise_intercept: float | None = None
 
 
 def _attr_value(v):
@@ -866,8 +871,8 @@ NOISE_LAW_BIN_PIXELS = 50
 """Least number of pixels of a bin of :func:`noise_law_slope`."""
 
 
-def noise_law_slope(b, y) -> tuple[float, str] | None:
-    """The slope of the network's variance against the baseline.
+def noise_law_fit(b, y) -> tuple[float, float, str] | None:
+    """The slope and intercept of the network's variance against baseline.
 
     The network's variance at a pixel (``y``, in the data's units: the
     factor of :func:`trial_sd_scale` times ``b + 1``) grows with its
@@ -879,7 +884,7 @@ def noise_law_slope(b, y) -> tuple[float, str] | None:
     by least squares in ``log(a b + c)`` (``a`` in 0.01 to 100, ``c`` in
     1e-6 to 10, starting from 5 and 0.05). With fewer than
     ``NOISE_LAW_MIN_BINS`` such bins the slope is the median of ``y / b``
-    instead.
+    and the intercept is ``0.0``.
 
     Parameters
     ----------
@@ -888,10 +893,10 @@ def noise_law_slope(b, y) -> tuple[float, str] | None:
 
     Returns
     -------
-    (float, str) or None
-        The slope ``a`` and how it was found ('bins' or 'ratio'); None
-        when no pixel is usable or the ratio is not a finite positive
-        number.
+    (float, float, str) or None
+        ``(slope_a, intercept_c, method)`` where ``method`` is ``'bins'``
+        or ``'ratio'``; None when no pixel is usable or the ratio is not
+        a finite positive number.
     """
     from scipy.optimize import least_squares
 
@@ -920,11 +925,33 @@ def noise_law_slope(b, y) -> tuple[float, str] | None:
             [5.0, 0.05],
             bounds=([0.01, 1e-6], [100, 10]),
         )
-        return float(fit.x[0]), "bins"
+        return float(fit.x[0]), float(fit.x[1]), "bins"
     ratio = float(np.median(y / b))
     if np.isfinite(ratio) and ratio > 0:
-        return ratio, "ratio"
+        return ratio, 0.0, "ratio"
     return None
+
+
+def noise_law_slope(b, y) -> tuple[float, str] | None:
+    """The slope of the network's variance against the baseline.
+
+    Thin wrapper around :func:`noise_law_fit` returning ``(slope, method)``
+    or None when no pixel is usable.
+
+    Parameters
+    ----------
+    b, y : array_like of shape (pixels,)
+        Mean baseline and the network's variance per pixel.
+
+    Returns
+    -------
+    (float, str) or None
+        The slope ``a`` and how it was found ('bins' or 'ratio'); None
+        when no pixel is usable or the ratio is not a finite positive
+        number.
+    """
+    res = noise_law_fit(b, y)
+    return None if res is None else (res[0], res[2])
 
 
 def trial_noise_slope(
@@ -943,7 +970,7 @@ def trial_noise_slope(
     The network's variance per pixel (:func:`trial_sd_scale`'s factor
     times ``b + 1``, in the data's units) against the pixel's mean
     baseline ``b``, over the pixels whose own factor is finite and
-    positive, fitted by :func:`noise_law_slope`. The calibrated event
+    positive, fitted by :func:`noise_law_fit`. The calibrated event
     penalty with ``lam_level='law'`` predicts the noise of its fit
     statistic from it (``Subproblem.noise_slope``). ``trial.finv`` is
     not changed. The factor must have been made with the alignment
@@ -953,12 +980,12 @@ def trial_noise_slope(
     and the slope would come out far too low. Without ``varFacDS`` there
     is no slope.
 
-    The result is recorded in ``tb.noise_slope`` and in
-    ``tb.identity['noise_law']``: ``slope`` (or None), ``method``
-    ('bins', 'ratio' or None), ``pixels`` (the pixels fitted) and
-    ``reason`` (None with a slope, otherwise why there is none: 'no
-    pixels', 'no /sd', 'no pixel gives a factor', 'no varFacDS' or 'no
-    usable pixel').
+    The result is recorded in ``tb.noise_slope``, ``tb.noise_intercept``,
+    and in ``tb.identity['noise_law']``: ``slope`` (or None),
+    ``intercept`` (or None), ``method`` ('bins', 'ratio' or None),
+    ``pixels`` (the pixels fitted) and ``reason`` (None with a slope,
+    otherwise why there is none: 'no pixels', 'no /sd', 'no pixel gives
+    a factor', 'no varFacDS' or 'no usable pixel').
 
     Parameters
     ----------
@@ -983,7 +1010,12 @@ def trial_noise_slope(
         motion_thresh=motion_thresh,
         discard_initial_s=discard_initial_s,
     )
-    record = {"slope": None, "method": None, "pixels": 0, "reason": None}
+    record = {
+        "slope": None,
+        "method": None,
+        "pixels": 0,
+        "reason": None,
+    }
     if out is None:
         record["reason"] = _no_factor_reason(trial, base_path)
     elif not out.varfac_from_file:
@@ -993,13 +1025,16 @@ def trial_noise_slope(
         y = (out.scale * (out.b_mean + 1.0))[out.good]
         usable = np.isfinite(b) & np.isfinite(y) & (b > 0) & (y > 0)
         record["pixels"] = int(usable.sum())
-        fit = noise_law_slope(b, y)
+        fit = noise_law_fit(b, y)
         if fit is None:
             record["reason"] = "no usable pixel"
         else:
-            record["slope"], record["method"] = float(fit[0]), fit[1]
+            record["slope"] = float(fit[0])
+            record["intercept"] = float(fit[1])
+            record["method"] = fit[2]
     tb.identity["noise_law"] = record
     tb.noise_slope = record["slope"]
+    tb.noise_intercept = record.get("intercept")
     return tb.noise_slope
 
 

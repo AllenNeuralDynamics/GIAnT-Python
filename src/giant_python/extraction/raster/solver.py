@@ -79,6 +79,7 @@ a common size, on the CPU or a GPU.
 from __future__ import annotations
 
 import functools
+import math
 import re
 import time
 import warnings
@@ -89,6 +90,9 @@ import torch
 
 from .localization import matlab_prctile
 from .solver_baseline import (
+    _filled_wls_traces,
+    _observed_finv_mask,
+    _per_frame_wls_traces,
     activity_noise,
     compute_floor,
     fit_baseline,
@@ -110,11 +114,16 @@ from .solver_setup import (
     Subproblem,
     conv_operator,
     initial_footprints,
+    spatial_correlation_ratio,
+    temporal_correlation_ratio,
+    usable_noise_intercept,
     usable_noise_slope,
 )
 
 # events below this are dropped before the debias refit (MATLAB: 1e-1)
 _EVENT_FLOOR = 0.1
+# scale-invariant active-set floor in noise-equivalent photons (~2.5 counts)
+_PHOTON_EVENT_FLOOR = 0.02
 # the fits that SolverOptions.fit_max_iter can name
 _FIT_NAME = re.compile(
     r"(activity|footprints)[1-9]\d*|(activity|debias)_ch2|debias"
@@ -331,6 +340,18 @@ def _lstsq(h: np.ndarray, r: np.ndarray) -> np.ndarray:
     return np.linalg.lstsq(h, r, rcond=None)[0]
 
 
+def _sub_law_params(sb: Subproblem, params: SolverParams) -> tuple:
+    """``(slope_a, intercept_c)`` for ``sb`` under ``variance_model``."""
+    if params.variance_model != "law":
+        return 1.0, 1.0
+    a = usable_noise_slope(getattr(sb, "noise_slope", None))
+    if a is None:
+        return 1.0, 1.0
+    c = usable_noise_intercept(getattr(sb, "noise_intercept", None))
+    c_eff = max(c if c is not None else 1e-4 * a, 1e-6)
+    return a, c_eff
+
+
 class _Batch:
     """Subproblems padded to a common size, as torch tensors."""
 
@@ -351,6 +372,36 @@ class _Batch:
             self.src_ok[i, :n] = True
         self.w = self.pixels_frames(
             [1.0 / np.asarray(s.finv, np.float64) for s in subs], 0.0
+        )
+        self.w2 = None
+        if subs[0].y.shape[0] > 1:
+            self.w2 = self.pixels_frames(
+                [
+                    1.0
+                    / np.asarray(
+                        s.finv if s.finv_ch2 is None else s.finv_ch2,
+                        np.float64,
+                    )
+                    for s in subs
+                ],
+                0.0,
+            )
+        laws = [_sub_law_params(s, params) for s in subs]
+        self.var_a_np = [x[0] for x in laws]
+        self.var_c_np = [x[1] for x in laws]
+        self.var_a = torch.tensor(
+            [[[a]] for a in self.var_a_np], dtype=self.dt, device=self.dev
+        )
+        self.var_c = torch.tensor(
+            [[[c]] for c in self.var_c_np], dtype=self.dt, device=self.dev
+        )
+
+    def model_s0(self, t_pred: torch.Tensor) -> torch.Tensor:
+        """Fixed variance denominator for prediction ``t_pred``."""
+        if self.params.variance_model == "legacy":
+            return t_pred + 1
+        return (self.var_a * t_pred.clamp_min(0.0) + self.var_c).clamp_min(
+            1e-8
         )
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
@@ -409,30 +460,43 @@ def _note(info, name, fit, seconds):
         )
 
 
-def _debias(bt, z, h, b, k, s, info, name, lam=None):
+def _debias(
+    bt, z, h, b, k, s, info, name, lam=None, w=None, s0_override=None
+):
     """The debias refit: the events found, refitted without their L1.
 
     With ``SolverParams.phi`` above 0 the refit keeps that share of the
-    penalty of the fit that found the events: ``lam``, a float or one
-    value per source (``SolverParams.lam`` when not given).
+    penalty of the fit that found the events: ``lam``, a float, one
+    value per source, or one per source and frame (``SolverParams.lam``
+    when not given).
     """
     p = bt.params
-    # without a share kept, the scalar 0 as before
     kept = (p.lam if lam is None else lam) * p.phi if p.phi > 0 else 0.0
-    free = s >= _EVENT_FLOOR
+    if p.debias_support == "positive":
+        # 0.02 * var_a equals ~0.02 single photons (~2.5 raw counts) for any
+        # photon_scale, matching _EVENT_FLOOR = 0.1 at photon_scale = 25
+        floor_s = _PHOTON_EVENT_FLOOR * bt.var_a
+        free = s >= floor_s
+    else:
+        free = s >= _EVENT_FLOOR
     s = torch.where(free, s, torch.zeros_like(s))
     if not bool(free.any()):
         return s
     s0 = None
     if p.debias_variance == "fixed":
-        s0 = h @ TimeKernel(k).conv(s) + b + 1
+        t_pred = h @ TimeKernel(k).conv(s) + b
+        s0 = (
+            s0_override(t_pred)
+            if s0_override is not None
+            else bt.model_s0(t_pred)
+        )
     t0 = time.perf_counter()
     s, fit = fit_activity(
         z,
         h,
         b,
         k,
-        bt.w,
+        bt.w if w is None else w,
         kept,
         s,
         s0=s0,
@@ -443,7 +507,7 @@ def _debias(bt, z, h, b, k, s, info, name, lam=None):
     return s
 
 
-def _baseline_step(b, b_ext, data, sel, p, operators, info):
+def _baseline_step(b, b_ext, data, sel, p, operators, info, s0_var=None):
     """The baseline after an activity fit, by ``p.baseline_mode``.
 
     ``data`` is ``(y, x_thr, h, finv)`` of one subproblem; ``b`` the
@@ -459,7 +523,9 @@ def _baseline_step(b, b_ext, data, sel, p, operators, info):
             b, y, xt, h, finv, sel, p, operators, False, offset
         )
     shared = mode == "gain_shared"
-    b, step = fit_network_gain(b, b_ext, y, xt, h, finv, p, shared, sel)
+    b, step = fit_network_gain(
+        b, b_ext, y, xt, h, finv, p, shared, sel, s0_var=s0_var
+    )
     info["baseline_step"] = step
     return b
 
@@ -565,51 +631,124 @@ def _gamma_skew(m3: np.ndarray) -> np.ndarray:
     return np.interp(np.asarray(m3, np.float64), tab[:, 0], tab[:, 1])
 
 
-def _law_penalty(bt, problem, h, s0, below, med, factor, m3, measured):
+@functools.lru_cache(maxsize=1)
+def _campbell_m3_table() -> np.ndarray:
+    """Table mapping standardized Gamma skewness ``2 / sqrt(shape)`` to
+    its shifted lower-tail third moment ``m3``."""
+    from scipy import stats
+
+    p_lo = (np.arange(4000) + 0.5) / 8000.0
+    shapes = np.exp(np.linspace(np.log(0.5), np.log(3000.0), 200))
+    rows = [(0.0, _NORMAL_M3)]
+    for sh in shapes[::-1]:
+        g = stats.gamma(sh)
+        lo = g.ppf(0.5) - g.ppf(p_lo)
+        sd = np.sqrt(np.mean(lo**2))
+        rows.append((2.0 / math.sqrt(float(sh)), np.mean(lo**3) / sd**3))
+    return np.array(rows)
+
+
+def _campbell_m3(skew_std: np.ndarray) -> np.ndarray:
+    """Lower-tail ``m3`` from standardized skewness ``kappa3 / var^1.5``."""
+    tab = _campbell_m3_table()
+    return np.interp(np.asarray(skew_std, np.float64), tab[:, 0], tab[:, 1])
+
+
+def _law_corr_tensor(
+    bt: _Batch, h_np: list | None, tau_frames: float
+) -> torch.Tensor:
+    """Correlation inflation ``(batch, s_max, 1)`` for ``_law_penalty``."""
+    p = bt.params
+    out = np.full((bt.n, bt.s_max, 1), float(p.law_correlation))
+    if p.lam_corr_mode == "footprint":
+        for i, sb in enumerate(bt.subs):
+            nsrc = bt.n_src[i]
+            tc = temporal_correlation_ratio(
+                getattr(sb, "dt_lines", None),
+                tau_frames,
+                getattr(sb, "lines_per_cycle", None),
+            )
+            hi = (
+                bt.member(h_np, i, bt.n_px[i], nsrc)
+                if torch.is_tensor(h_np)
+                else h_np[i]
+            )
+            sc = spatial_correlation_ratio(hi, *sb.coords, p.sigma_px)
+            out[i, :nsrc, 0] = float(p.law_correlation) * tc * sc
+    return torch.as_tensor(out, dtype=bt.dt, device=bt.dev)
+
+
+def _campbell_skew_factors(
+    bt: _Batch,
+    h: torch.Tensor,
+    k: torch.Tensor,
+    w: torch.Tensor,
+    s0: torch.Tensor,
+    slopes: list,
+    corr: torch.Tensor,
+    var_indep: torch.Tensor,
+    keep: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Analytical ``(factor, skew)`` from Campbell's 3rd cumulant."""
+    p = bt.params
+    psk = [float(getattr(sb, "pulse_skew", None) or 1.35) for sb in bt.subs]
+    if p.variance_model == "law":
+        a_shot = torch.tensor(
+            [[[psk[i] * (slopes[i] or 1.0)]] for i in range(bt.n)],
+            dtype=bt.dt,
+            device=bt.dev,
+        )
+        num3 = (s0 - bt.var_c).clamp_min(0.0)
+    else:
+        a_shot = torch.tensor(
+            [[[psk[i] * ((slopes[i] or 1.0) ** 2)]] for i in range(bt.n)],
+            dtype=bt.dt,
+            device=bt.dev,
+        )
+        num3 = (s0 - 1.0).clamp_min(0.0)
+    k3 = TimeKernel(k * k * k)
+    s0_c3 = torch.maximum(s0, 0.025 * bt.var_a)
+    c3_indep = 8.0 * a_shot * k3.conv_adj(
+        (h * h * h).transpose(1, 2) @ (w * num3 / (s0_c3 * s0_c3 * s0_c3))
+    ).clamp_min(0.0)
+    n_keep = keep.sum(-1, keepdim=True).clamp_min(1)
+    c3_m = (
+        torch.where(keep, (corr**1.85) * c3_indep, 0.0).sum(-1, keepdim=True)
+        / n_keep
+    )
+    v2_m = (
+        torch.where(keep, corr * var_indep, 0.0).sum(-1, keepdim=True) / n_keep
+    ).clamp_min(1e-30)
+    m3_np = _campbell_m3((c3_m / (v2_m**1.5)).cpu().numpy())
+    fac = torch.as_tensor(
+        _gamma_factor(m3_np, p.lam_z), dtype=bt.dt, device=bt.dev
+    )
+    skw = torch.as_tensor(_gamma_skew(m3_np), dtype=bt.dt, device=bt.dev)
+    return fac, skw
+
+
+def _law_penalty(
+    bt,
+    problem,
+    h,
+    k,
+    w,
+    s0,
+    keep,
+    below,
+    med,
+    factor,
+    m3,
+    measured,
+    h_np=None,
+    tau_frames=None,
+):
     """The penalty with the statistic's SD from the network's noise law.
 
-    The network's variance is proportional to the signal, ``a T finv``
-    with ``a`` the slope of its noise law in the trial
-    (``Subproblem.noise_slope``) and ``T`` the prediction in units of
-    ``photon_scale``. For independent samples of that variance the
-    statistic ``u`` of a source has the variance ``a X1`` with
-
-        X1 = 4 kernel_sq.conv_adj((h h)^T (w (s0 - 1) / s0^2)),
-
-    ``s0`` the fit's fixed variance term (``s0 - 1`` its prediction:
-    the baseline in the first fit, the previous fit's model afterwards).
-    Neighbouring pixels and frames are correlated, so the variance is
-    ``SolverParams.law_correlation`` times that. ``X1`` is averaged over
-    the source's frames below the median of ``u`` (those the measured
-    SD is read in), and the variance turned into one below the median
-    by the gamma distribution of the statistic's lower skew
-    (:func:`_gamma_skew`; 1 with ``lam_shape='normal'``):
-
-        SD_law^2 = law_correlation * a * mean(X1 below) / skew
-
-    and the penalty is ``med + factor * SD_law``, median and factor as
-    measured.
-
-    Parameters
-    ----------
-    bt : _Batch
-    problem : ActivityProblem
-        The fit at zero activity, with ``s0``.
-    h : Tensor of shape (batch, pixels, sources)
-    s0 : Tensor of shape (batch, pixels, frames)
-    below : Tensor of bool, shape (batch, sources, frames)
-        Each source's frames with data below its median.
-    med, factor : Tensor of shape (batch, sources, 1)
-        The statistic's median and the threshold in SDs.
-    m3 : Tensor of shape (batch, sources, 1) or None
-        The lower skew (None with ``lam_shape='normal'``).
-    measured : Tensor of shape (batch, sources, 1)
-        The penalty with the measured SD, kept for the members without a
-        usable slope.
-
-    Returns
-    -------
-    Tensor of shape (batch, sources, 1)
+    Predicts the fit statistic's variance from ``Subproblem.noise_slope``
+    (and ``noise_intercept`` when ``variance_model='law'``), scaled by
+    spatial and temporal correlation, either per source or per frame
+    (``lam_per_frame``), with empirical or analytical Campbell skewness.
     """
     p = bt.params
     if s0 is None:
@@ -621,95 +760,141 @@ def _law_penalty(bt, problem, h, s0, below, med, factor, m3, measured):
         usable_noise_slope(getattr(sb, "noise_slope", None)) for sb in bt.subs
     ]
     if all(a is None for a in slopes):
-        return measured
-    # the level of the variance, law_correlation times the slope (nan for
-    # the members without a slope)
-    level = torch.tensor(
-        [[[np.nan if a is None else p.law_correlation * a]] for a in slopes],
-        dtype=bt.dt,
-        device=bt.dev,
-    )
-    skew = torch.ones_like(med)
-    if m3 is not None:
-        skew = torch.as_tensor(
-            _gamma_skew(m3.cpu().numpy()), dtype=med.dtype, device=med.device
+        return (
+            measured.expand(-1, -1, bt.n_t) if p.lam_per_frame else measured
         )
+    has_slope = torch.tensor(
+        [[[a is not None]] for a in slopes], dtype=torch.bool, device=bt.dev
+    )
+    corr = _law_corr_tensor(
+        bt, h if h_np is None else h_np, tau_frames or p.tau_frames
+    )
+    if p.variance_model == "law":
+        var_w = w / s0
+    else:
+        a_t = torch.tensor(
+            [[[1.0 if a is None else a]] for a in slopes],
+            dtype=bt.dt,
+            device=bt.dev,
+        )
+        var_w = a_t * w * (s0 - 1) / (s0 * s0)
     x1 = 4.0 * problem.kernel_sq.conv_adj(
-        (h * h).transpose(1, 2) @ (bt.w * (s0 - 1) / (s0 * s0))
+        (h * h).transpose(1, 2) @ var_w
     ).clamp_min(0)
+    skew = torch.ones_like(med)
+    if p.lam_shape == "gamma":
+        if p.lam_skew == "campbell":
+            fac_c, skw_c = _campbell_skew_factors(
+                bt, h, k, w, s0, slopes, corr, x1, keep
+            )
+            factor = torch.where(has_slope, fac_c, factor)
+            skew = torch.where(has_slope, skw_c, skew)
+        elif m3 is not None:
+            skew = torch.as_tensor(
+                _gamma_skew(m3.cpu().numpy()),
+                dtype=med.dtype,
+                device=med.device,
+            )
+    if p.lam_per_frame:
+        n_keep = keep.sum(-1, keepdim=True).clamp_min(1)
+        x1_ref = (
+            torch.where(keep, x1, torch.zeros_like(x1)).sum(-1, keepdim=True)
+            / n_keep
+        )
+        x1_use = torch.maximum(x1, 0.25 * x1_ref)
+        law = med + factor * torch.sqrt(corr * x1_use / skew)
+        return torch.where(has_slope, law, measured.expand_as(law))
     n_below = below.sum(-1, keepdim=True).clamp_min(1)
     x1_below = torch.where(below, x1, torch.zeros_like(x1))
     x1_mean = x1_below.sum(-1, keepdim=True) / n_below
-    law = med + factor * torch.sqrt(level * x1_mean / skew)
-    return torch.where(torch.isfinite(level), law, measured)
+    law = med + factor * torch.sqrt(corr * x1_mean / skew)
+    return torch.where(has_slope, law, measured)
 
 
-def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
+def _null_score_and_center(
+    bt: _Batch,
+    problem: ActivityProblem,
+    z: torch.Tensor,
+    h: torch.Tensor,
+    b: torch.Tensor,
+    w: torch.Tensor,
+    s0: torch.Tensor | None,
+    keep: torch.Tensor,
+    x_prev: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Null fit statistic ``u`` (LOO when ``x_prev`` given) and center."""
+    p = bt.params
+    if p.lam_center == "quiet" and x_prev is not None and s0 is not None:
+        inv_s0 = 2.0 * w / s0
+        proj = (
+            h.transpose(1, 2) @ (inv_s0 * (z - (h @ x_prev + b)))
+            + ((h * h).transpose(1, 2) @ inv_s0) * x_prev
+        )
+        u = problem.kernel.conv_adj(proj)
+    else:
+        zero = torch.zeros(
+            (bt.n, bt.s_max, bt.n_t), dtype=bt.dt, device=bt.dev
+        )
+        _, grad = problem.value_grad(zero)
+        u = -grad
+    un = torch.where(keep, u, torch.full_like(u, float("nan")))
+    med_all = un.nanmedian(dim=-1, keepdim=True).values
+    if p.lam_center != "quiet":
+        return u, med_all
+    below0 = (u < med_all) & keep
+    dev0 = torch.where(below0, u - med_all, torch.zeros_like(u))
+    sd0 = torch.sqrt(
+        (dev0 * dev0).sum(-1, keepdim=True)
+        / below0.sum(-1, keepdim=True).clamp_min(1)
+    ).clamp_min(1e-12)
+    # Mask >3.5 SD synaptic bursts and their 2-tau decay (<0.25% of null
+    # frames on GFP -> zero selection bias on quiet sources, while removing
+    # endogenous glutamate bursts on active sources)
+    bursts = (
+        problem.kernel.conv((u > 3.5 * sd0).to(bt.dt))
+        > 0.135 * problem.kernel.gain
+    )
+    quiet = keep & (~bursts)
+    enough = quiet.sum(-1, keepdim=True) >= 24
+    mask_q = torch.where(enough, quiet, keep)
+    med_q = torch.where(
+        mask_q, u, torch.full_like(u, float("nan"))
+    ).nanmedian(dim=-1, keepdim=True).values
+    if x_prev is not None and p.baseline_mode != "fit":
+        med_q = torch.minimum(med_q, 0.15 * sd0)
+    return u, med_q
+
+
+def _noise_penalty(
+    bt,
+    z,
+    h,
+    b,
+    k,
+    s0=None,
+    *,
+    x_prev=None,
+    w=None,
+    h_np=None,
+    tau_frames=None,
+    force_measured: bool = False,
+) -> torch.Tensor:
     """The event penalty of each source, from the noise of its statistic.
 
-    The activity fit keeps an event of source ``i`` at frame ``t`` only
-    where ``u_i(t)``, minus the gradient of the data term at ``S = 0``,
-    exceeds the penalty: the residual projected through footprint and
-    kernel with the loss's weights. Activity only raises ``u``, so its
-    noise is read below its median: the median, the SD of the values
-    below it and their third moment, over the source's frames with data.
-    The penalty is the median plus ``SolverParams.lam_z`` SDs
-    (``lam_shape='normal'``), or plus the factor of a gamma distribution
-    with the same lower moments at the tail probability of ``lam_z``
-    normal SDs (``'gamma'``, :func:`_gamma_factor`), which allows for the
-    skew of photon counts.
-
-    The SD is the one measured below the median
-    (``SolverParams.lam_level='measured'``), which takes in some of the
-    source's own activity, or, with ``lam_level='law'``, the one that the
-    F0 network's noise law predicts (:func:`_law_penalty`) for each
-    member with a finite positive ``Subproblem.noise_slope``; members
-    without one keep the measured SD.
-
-    A source's frames with data are those in which the weight that
-    reaches its statistic, summed over footprint and kernel as the
-    statistic's variance sums it (both squared), is above half that of
-    a frame with data: its 90th percentile over the frames, so that a
-    source missing in most of the trial is still read where it has data.
-    Filled samples (discarded frames, pixels that motion took out of the
-    field) have next to no weight, so a statistic made of them has next
-    to no noise; counted in, it would pull median and SD down. (A source
-    with data in less than a tenth of the frames is not told apart.)
-
-    Parameters
-    ----------
-    bt : _Batch
-    z, b : Tensor of shape (batch, pixels, frames)
-        Data and baseline.
-    h : Tensor of shape (batch, pixels, sources)
-    k : Tensor
-        Temporal kernel.
-    s0 : Tensor of shape (batch, pixels, frames), optional
-        Fixed variance term of the fit (``activity_variance='fixed'``;
-        needed with ``lam_level='law'``).
-
-    Returns
-    -------
-    Tensor of shape (batch, sources, 1)
-        ``SolverParams.lam`` for padded sources and for sources whose
-        statistic gives no positive, finite penalty.
+    Returns ``(batch, sources, 1)``, or ``(batch, sources, frames)`` when
+    ``lam_per_frame`` is True and ``lam_level='law'`` is active.
     """
     p = bt.params
-    zero = torch.zeros((bt.n, bt.s_max, bt.n_t), dtype=bt.dt, device=bt.dev)
-    problem = ActivityProblem(z, h, b, k, bt.w, 0.0, s0)
-    _, grad = problem.value_grad(zero)
-    u = -grad
-    # each source's frames with data, from its own pixels and the frames
-    # its kernel reaches: filled samples have next to no weight. A frame
-    # with data has the weight of the 90th percentile (the source may be
-    # missing in most of the trial)
-    cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ bt.w)
+    w_use = bt.w if w is None else w
+    problem = ActivityProblem(z, h, b, k, w_use, 0.0, s0)
+    cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ w_use)
     full = cover.kthvalue(max(1, round(0.9 * bt.n_t)), dim=-1, keepdim=True)
     keep = cover > 0.5 * full.values
-    un = torch.where(keep, u, torch.full_like(u, float("nan")))
-    med = un.nanmedian(dim=-1, keepdim=True).values
-    below = (un < med) & keep
-    dev = torch.where(below, un - med, torch.zeros_like(un))
+    u, med = _null_score_and_center(
+        bt, problem, z, h, b, w_use, s0, keep, x_prev
+    )
+    below = (u < med) & keep
+    dev = torch.where(below, u - med, torch.zeros_like(u))
     n_below = below.sum(-1, keepdim=True).clamp_min(1)
     sd = torch.sqrt((dev * dev).sum(-1, keepdim=True) / n_below)
     factor = torch.full_like(med, p.lam_z)
@@ -723,10 +908,149 @@ def _noise_penalty(bt, z, h, b, k, s0=None) -> torch.Tensor:
             device=med.device,
         )
     lam = med + factor * sd
-    if p.lam_level == "law":
-        lam = _law_penalty(bt, problem, h, s0, below, med, factor, m3, lam)
+    if p.lam_level == "law" and not force_measured:
+        lam = _law_penalty(
+            bt,
+            problem,
+            h,
+            k,
+            w_use,
+            s0,
+            keep,
+            below,
+            med,
+            factor,
+            m3,
+            lam,
+            h_np=h_np,
+            tau_frames=tau_frames,
+        )
     ok = bt.src_ok & torch.isfinite(lam) & (lam > 0)
     return torch.where(ok, lam, torch.full_like(lam, p.lam))
+
+
+def _pixel_prior_var(
+    finv: np.ndarray, b: np.ndarray, a_val: float, c_val: float
+) -> np.ndarray:
+    """Typical per-pixel variance ``ref_finv * (a * mean_b + c)``."""
+    obs = _observed_finv_mask(finv)
+    ref = np.where(
+        obs.any(1),
+        np.median(np.where(obs, finv, np.nan), axis=1),
+        np.median(finv, axis=1),
+    )
+    ref = np.where(np.isfinite(ref) & (ref > 0), ref, 1.0)
+    b_mean = np.maximum(np.mean(b, axis=1), 0.0)
+    return np.maximum(ref * (a_val * b_mean + c_val), 1e-8)
+
+
+def _deconvolved_wls_init(
+    h0: np.ndarray,
+    y: np.ndarray,
+    b0: np.ndarray,
+    finv: np.ndarray,
+    a_val: float,
+    c_val: float,
+    tau_frames: float,
+    k_peak: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Gap-masked WLS trace and AR(1)-deconvolved non-negative event start."""
+    pvar = _pixel_prior_var(finv, b0, a_val, c_val)
+    yb = y - b0
+    wls = _per_frame_wls_traces(yb, finv, h0, pvar)
+    ls, obs_src = _filled_wls_traces(yb, h0, wls)
+    decay = math.exp(-1.0 / float(tau_frames))
+    prev = np.concatenate([np.zeros((ls.shape[0], 1)), ls[:, :-1]], axis=1)
+    ev0 = np.fmax(0.0, ls - decay * prev) / float(k_peak)
+    return ls, np.where(obs_src, ev0, 0.0)
+
+
+def _observable_frames(
+    kern_sq: TimeKernel, h: torch.Tensor, w: torch.Tensor
+) -> torch.Tensor:
+    """Source frames with ``> 2%`` of normal Fisher coverage."""
+    cover = kern_sq.conv_adj((h * h).transpose(1, 2) @ w)
+    n_t = cover.shape[-1]
+    full = cover.kthvalue(max(1, round(0.9 * n_t)), dim=-1, keepdim=True)
+    return cover > 0.02 * full.values
+
+
+def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
+    """Channel-2 least-squares trace and event fit."""
+    p, opt = bt.params, bt.opt
+    k2 = bt.tensor(p.k2)
+    z2 = bt.pixels_frames(y2, 0.0)
+    b2 = bt.pixels_frames(b2_np, 1.0)
+    legacy = p.ls_mode == "ols" and p.variance_model == "legacy"
+    if legacy:
+        ls2 = [_lstsq(hh, y - bb) for hh, y, bb in zip(h_np, y2, b2_np)]
+        start = bt.sources_frames(ls2)
+        free2 = bt.src_ok.expand_as(start)
+        t0 = time.perf_counter()
+        s2, fit = fit_activity(
+            z2, h, b2, k2, bt.w, p.lam, start, free=free2,
+            **opt.fit_options("activity_ch2"),
+        )
+        _note(info, "activity_ch2", fit, time.perf_counter() - t0)
+        s2 = _debias(bt, z2, h, b2, k2, s2, info, "debias_ch2")
+        return ls2, s2
+    k2_peak = p.k2[p.k2.size // 2]
+    ls2, s2_init, a2_list = [], [], []
+    for sb, hh, y, bb in zip(subs, h_np, y2, b2_np):
+        f2 = np.asarray(
+            sb.finv if sb.finv_ch2 is None else sb.finv_ch2, np.float64
+        )
+        a2 = 1.0
+        if p.variance_model == "law":
+            est = estimate_photon_scale(y, f2, deattenuate=True)
+            if math.isfinite(est) and est > 0:
+                a2 = float(np.clip(est, 0.05, 50.0))
+        a2_list.append(a2)
+        c2 = 1e-3 * a2 if p.variance_model == "law" else 1.0
+        if p.ls_mode == "wls":
+            ls_i, st_i = _deconvolved_wls_init(
+                hh, y, bb, f2, a2, c2, p.tau2_frames, k2_peak
+            )
+        else:
+            ls_i = _lstsq(hh, y - bb)
+            st_i = ls_i
+        ls2.append(ls_i)
+        s2_init.append(st_i)
+    start = bt.sources_frames(s2_init)
+    w2 = bt.w if bt.w2 is None else bt.w2
+    kern2_sq = TimeKernel(k2 * k2)
+    obs2 = _observable_frames(kern2_sq, h, w2)
+    free2 = bt.src_ok.expand_as(start) & obs2
+    start = torch.where(free2, start, torch.zeros_like(start))
+    a2_t = torch.tensor(
+        [[[a]] for a in a2_list], dtype=bt.dt, device=bt.dev
+    )
+
+    def s0_ch2_fn(tp):
+        """Variance denominator for channel 2."""
+        if p.variance_model == "legacy":
+            return tp + 1
+        return (a2_t * tp.clamp_min(0.0) + 1e-3 * a2_t).clamp_min(1e-8)
+
+    s0_2 = s0_ch2_fn(b2) if p.activity_variance == "fixed" else None
+    lam2 = (
+        _noise_penalty(
+            bt, z2, h, b2, k2, s0_2, w=w2, force_measured=True
+        )
+        if p.lam_z > 0
+        else p.lam
+    )
+    t0 = time.perf_counter()
+    s2, fit = fit_activity(
+        z2, h, b2, k2, w2, lam2, start, s0=s0_2, free=free2,
+        **opt.fit_options("activity_ch2"),
+    )
+    _note(info, "activity_ch2", fit, time.perf_counter() - t0)
+    s2 = _debias(
+        bt, z2, h, b2, k2, s2, info, "debias_ch2",
+        lam=lam2, w=w2, s0_override=s0_ch2_fn,
+    )
+    return ls2, s2
 
 
 def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
@@ -747,13 +1071,30 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     finv = [np.asarray(s.finv, np.float64) for s in subs]
     k = bt.tensor(p.k)
     kern = TimeKernel(k)
+    kern_sq = TimeKernel(k * k)
 
     # starting values
     t0 = time.perf_counter()
-    init = [
-        initial_footprints(s.sel, s.sources_rc, p.sigma_px, p.valid_kernel)
-        for s in subs
-    ]
+    g_np = [conv_operator(sb.sel, p.hfilter) for sb in subs]
+    if p.consistent_init:
+        init = [
+            initial_footprints(
+                sb.sel,
+                sb.sources_rc,
+                p.sigma_px,
+                p.valid_kernel,
+                sources_rc_sub=sb.sources_rc_sub,
+                g=gi,
+            )
+            for sb, gi in zip(subs, g_np)
+        ]
+    else:
+        init = [
+            initial_footprints(
+                sb.sel, sb.sources_rc, p.sigma_px, p.valid_kernel
+            )
+            for sb in subs
+        ]
     b_ext = None
     if mode == "fit":
         b_np = [initial_baseline(y, p) for y in y1]
@@ -765,17 +1106,29 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         b_np = [b.copy() for b in b_ext]
     k_peak = p.k[p.k.size // 2]
     s_np = []
-    for (_, h0, _), y, b0 in zip(init, y1, b_np):
-        ls = _lstsq(h0, y - b0)
-        prev = np.concatenate([np.zeros((ls.shape[0], 1)), ls[:, :-1]], 1)
-        s_np.append(np.fmax(0, ls - prev) / k_peak)
+    for idx_i, ((_, h0, _), y, b0) in enumerate(zip(init, y1, b_np)):
+        if p.ls_mode == "wls" or p.consistent_init:
+            _, ev0 = _deconvolved_wls_init(
+                h0,
+                y,
+                b0,
+                finv[idx_i],
+                bt.var_a_np[idx_i],
+                bt.var_c_np[idx_i],
+                p.tau_frames,
+                k_peak,
+            )
+            s_np.append(ev0)
+        else:
+            ls = _lstsq(h0, y - b0)
+            prev = np.concatenate([np.zeros((ls.shape[0], 1)), ls[:, :-1]], 1)
+            s_np.append(np.fmax(0, ls - prev) / k_peak)
     z = bt.pixels_frames(y1, 0.0)
     b = bt.pixels_frames(b_np, 1.0)
     hs = bt.pixels_sources([i[0] for i in init])
     h = bt.pixels_sources([i[1] for i in init])
     valid = bt.pixels_sources([i[2] for i in init], dtype=torch.bool)
     s = bt.sources_frames(s_np)
-    g_np = [conv_operator(sb.sel, p.hfilter) for sb in subs]
     g = torch.zeros((bt.n, bt.p_max, bt.p_max), dtype=bt.dt, device=bt.dev)
     for i, gi in enumerate(g_np):
         g[i, : gi.shape[0], : gi.shape[0]] = bt.tensor(gi.toarray())
@@ -787,19 +1140,34 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         d["init_seconds"] = (time.perf_counter() - t0) / bt.n
 
     snr = [None] * bt.n
+    h_cur_np = [i[1] for i in init]
+    use_obs_mask = p.lam_per_frame or p.ls_mode == "wls"
     for outer in range(1, p.nmf_iter + 1):
         t0 = time.perf_counter()
         free = bt.src_ok.expand_as(s)
+        if use_obs_mask:
+            obs_ok = _observable_frames(kern_sq, h, bt.w)
+            free = free & obs_ok
+            s = torch.where(free, s, torch.zeros_like(s))
         name = f"activity{outer}"
         opts = opt.fit_options(name)
+        x_prev = None if outer == 1 else kern.conv(s)
         s0a = None
         if p.activity_variance == "fixed":
-            # the variance held at the baseline (first fit) or at the
-            # previous fit's model, so the loss is quadratic in T
-            s0a = b + 1 if outer == 1 else h @ kern.conv(s) + b + 1
+            s0a = bt.model_s0(b if outer == 1 else h @ x_prev + b)
         lam = p.lam
         if p.lam_z > 0:
-            lam = _noise_penalty(bt, z, h, b, k, s0a)
+            lam = _noise_penalty(
+                bt,
+                z,
+                h,
+                b,
+                k,
+                s0a,
+                x_prev=x_prev,
+                h_np=h_cur_np,
+                tau_frames=p.tau_frames,
+            )
         s, fit = fit_activity(
             z, h, b, k, bt.w, lam, s, s0=s0a, free=free, **opts
         )
@@ -810,14 +1178,41 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         t0 = time.perf_counter()
         x_thr = []
         for i in range(bt.n):
-            npx, nsrc = bt.n_px[i], bt.n_src[i]
+            nsrc = bt.n_src[i]
             xi = bt.member(x, i, nsrc)
-            hi = bt.member(h, i, npx, nsrc)
-            _, noise, _ = activity_noise(
-                y1[i], finv[i], b_np[i], hi, xi, p.tau_frames, p.snr_mode
+            hi = h_cur_np[i]
+            pvar_i = (
+                _pixel_prior_var(
+                    finv[i], b_np[i], bt.var_a_np[i], bt.var_c_np[i]
+                )
+                if p.variance_model == "law"
+                else None
             )
-            floor = compute_floor(xi, p.denoise_window, p.baseline_window)
-            xt = np.fmax(0, xi - floor - noise[:, None])
+            _, noise, _ = activity_noise(
+                y1[i],
+                finv[i],
+                b_np[i],
+                hi,
+                xi,
+                p.tau_frames,
+                p.snr_mode,
+                pixel_var=pvar_i,
+            )
+            if p.skip_activity_floor:
+                xt = np.fmax(0, xi - noise[:, None])
+            else:
+                floor = compute_floor(xi, p.denoise_window, p.baseline_window)
+                xt = np.fmax(0, xi - floor - noise[:, None])
+            s0_var_i = (
+                finv[i]
+                * np.maximum(
+                    bt.var_a_np[i] * np.maximum(b_np[i] + hi @ xt, 0.0)
+                    + bt.var_c_np[i],
+                    1e-8,
+                )
+                if p.variance_model == "law"
+                else None
+            )
             b_np[i] = _baseline_step(
                 b_np[i],
                 None if b_ext is None else b_ext[i],
@@ -826,6 +1221,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 p,
                 operators[i],
                 info[i],
+                s0_var=s0_var_i,
             )
             x_thr.append(xt)
         b = bt.pixels_frames(b_np, 1.0)
@@ -837,8 +1233,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         x_t = bt.sources_frames(x_thr)
         s0 = None
         if p.footprint_variance == "fixed":
-            # the model at the fit's start: the starting Hs through the filter
-            s0 = (g @ hs) @ x_t + b + 1
+            s0 = bt.model_s0((g @ hs) @ x_t + b)
         hs, fit = fit_footprints(z, x_t, b, g, bt.w, hs, valid, s0=s0, **opts)
         _note(info, name, fit, time.perf_counter() - t0)
         h = g @ hs
@@ -846,6 +1241,14 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         norm = torch.where(norm > 0, norm, torch.ones_like(norm))
         h, hs = h / norm, hs / norm
         s = s * norm.transpose(1, 2)
+        h_cur_np = [
+            bt.member(h, i, bt.n_px[i], bt.n_src[i]) for i in range(bt.n)
+        ]
+
+    if torch.is_tensor(lam):
+        lam_mean = lam.mean(dim=-1)
+        for i in range(bt.n):
+            info[i]["lam"] = bt.member(lam_mean, i, bt.n_src[i]).tolist()
 
     # the share phi of the last activity fit's penalty (per source with
     # lam_z)
@@ -859,30 +1262,46 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
         b2_np = [initial_baseline(y, p) for y in y2]
     h_np = [bt.member(h, i, bt.n_px[i], bt.n_src[i]) for i in range(bt.n)]
     ls1 = []
+    use_wls_ls = p.ls_mode == "wls"
     for i in range(bt.n):
         xi = bt.member(x, i, bt.n_src[i])
-        _, _, snr[i] = activity_noise(
-            y1[i], finv[i], b_np[i], h_np[i], xi, p.tau_frames, p.snr_mode
+        pvar_i = (
+            _pixel_prior_var(
+                finv[i], b_np[i], bt.var_a_np[i], bt.var_c_np[i]
+            )
+            if p.variance_model == "law"
+            else None
         )
+        if use_wls_ls:
+            _, _, snr[i], (wls_z, _) = activity_noise(
+                y1[i],
+                finv[i],
+                b_np[i],
+                h_np[i],
+                xi,
+                p.tau_frames,
+                p.snr_mode,
+                pixel_var=pvar_i,
+                return_wls=True,
+            )
+            ls1.append(wls_z)
+        else:
+            _, _, snr[i] = activity_noise(
+                y1[i],
+                finv[i],
+                b_np[i],
+                h_np[i],
+                xi,
+                p.tau_frames,
+                p.snr_mode,
+                pixel_var=pvar_i,
+            )
+            ls1.append(_lstsq(h_np[i], y1[i] - b_np[i]))
         snr[i] = np.real(snr[i])
-        ls1.append(_lstsq(h_np[i], y1[i] - b_np[i]))
 
     s2 = None
     if n_ch > 1:
-        # channel 2 on the same footprints, from its own starting baseline
-        k2 = bt.tensor(p.k2)
-        ls2 = [_lstsq(hh, y - bb) for hh, y, bb in zip(h_np, y2, b2_np)]
-        z2 = bt.pixels_frames(y2, 0.0)
-        b2 = bt.pixels_frames(b2_np, 1.0)
-        start = bt.sources_frames(ls2)
-        t0 = time.perf_counter()
-        free2 = bt.src_ok.expand_as(start)
-        opts = opt.fit_options("activity_ch2")
-        s2, fit = fit_activity(
-            z2, h, b2, k2, bt.w, p.lam, start, free=free2, **opts
-        )
-        _note(info, "activity_ch2", fit, time.perf_counter() - t0)
-        s2 = _debias(bt, z2, h, b2, k2, s2, info, "debias_ch2")
+        ls2, s2 = _fit_channel2(bt, subs, h, h_np, y2, b2_np, info)
 
     for i in range(bt.n):
         nsrc = bt.n_src[i]
@@ -1223,7 +1642,10 @@ def process_result(
     for ch in range(1, trial.events.shape[0]):
         denoised[ch] = conv_same(trial.events[ch], params.k2)
     events, ls = trial.events.copy(), trial.ls.copy()
-    events[0][:, discard] = np.nan
+    if params.variance_model == "law" or params.ls_mode == "wls":
+        events[:, :, discard] = np.nan
+    else:
+        events[0][:, discard] = np.nan
     denoised[:, :, discard] = np.nan
     ls[:, :, discard] = np.nan
     return TrialActivity(

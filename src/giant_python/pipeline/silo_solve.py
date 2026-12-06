@@ -695,6 +695,20 @@ _JOB_LEGACY = {
     "snr_mode": "diagonal",
     "variance_mode": "freshness",
     "warp_interp": "linear",
+    # and before the principled solver overhaul: fixed photon_scale 25 and
+    # legacy solver defaults
+    "photon_scale": 25.0,
+    "variance_model": "legacy",
+    "lam_per_frame": False,
+    "lam_center": "median",
+    "lam_skew": "empirical",
+    "lam_corr_mode": "constant",
+    "gain_prior_sd": 0.0,
+    "gain_fit_mode": "qp",
+    "skip_activity_floor": False,
+    "consistent_init": False,
+    "ls_mode": "ols",
+    "debias_support": "floor",
 }
 """The settings a job file written before they existed was made with
 (:func:`job_params`); a job written since stores every field."""

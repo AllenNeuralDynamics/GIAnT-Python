@@ -781,6 +781,7 @@ def test_source_alone_redoes_plan_and_containers(tmp_path, fake):
     # the noise law since 2026-12-05)
     alt = SiloParams(
         baseline_source="median",
+        photon_scale="auto",
         localization_baseline="network",
         localization_surround=False,
         localization_null="bootstrap",
@@ -790,6 +791,17 @@ def test_source_alone_redoes_plan_and_containers(tmp_path, fake):
         min_source_event_rate=2.0,
         lam_z=1.5,
         lam_level="law",
+        variance_model="law",
+        lam_per_frame=True,
+        lam_center="quiet",
+        lam_skew="campbell",
+        lam_corr_mode="footprint",
+        gain_prior_sd=0.25,
+        gain_fit_mode="qp",
+        skip_activity_floor=True,
+        consistent_init=True,
+        ls_mode="wls",
+        debias_support="positive",
     )
     for stage in ("localize", "solve", "collect"):
         assert alt.stage_settings(stage) == NET.stage_settings(stage)

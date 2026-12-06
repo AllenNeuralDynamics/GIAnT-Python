@@ -386,8 +386,10 @@ class ActivityProblem:
         Footprints.
     k : Tensor of shape (length,)
         Temporal kernel.
-    lam : float or Tensor of shape (batch, sources, 1)
-        L1 penalty on the events: one for all, or one per source.
+    lam : float or Tensor
+        L1 penalty on the events: a float for all, ``(batch, sources, 1)``
+        for one per source, or ``(batch, sources, frames)`` per source and
+        frame.
     s0 : Tensor of shape (batch, pixels, frames), optional
         Fixed variance term.
     """
@@ -396,8 +398,8 @@ class ActivityProblem:
         """Keep the data and find the source pairs that overlap."""
         self.z, self.h, self.b, self.w = z, h, b, w
         self.ht = h.transpose(1, 2).contiguous()
-        # a penalty per source in the data's type and on its device (one
-        # of another type would promote the gradient and the step)
+        # a penalty tensor in the data's type and on its device (one of
+        # another type would promote the gradient and the step)
         self.lam = (
             lam.to(dtype=z.dtype, device=z.device)
             if torch.is_tensor(lam)
@@ -568,11 +570,26 @@ class FootprintProblem:
         self.z, self.x, self.b, self.w, self.g = z, x, b, w, g
         self.s0 = s0
         self.xt = x.transpose(1, 2).contiguous()
-        self.gt = g.transpose(1, 2).contiguous()
-        reach = g.abs() @ support.to(g.dtype)
+        act_mask = support.any(dim=2).any(dim=0)
+        n_act = int(act_mask.sum())
+        if 0 < n_act < g.shape[-1]:
+            self._act_idx = (
+                torch.nonzero(act_mask, as_tuple=False).flatten().to(g.device)
+            )
+            self._g_act = g[:, :, self._act_idx].contiguous()
+            self._gt_act = self._g_act.transpose(1, 2).contiguous()
+            self._g2t_act = (
+                (self._g_act * self._g_act).transpose(1, 2).contiguous()
+            )
+            sup_act = support.index_select(1, self._act_idx).to(g.dtype)
+            reach = self._g_act.abs() @ sup_act
+        else:
+            self._act_idx = None
+            self.gt = g.transpose(1, 2).contiguous()
+            self.g2t = (g * g).transpose(1, 2).contiguous()
+            reach = g.abs() @ support.to(g.dtype)
         self.pairs = _PairSum(*_overlap_pairs(reach.transpose(1, 2) @ reach))
         self.xx = (x[:, self.pairs.jj] * x[:, self.pairs.ll]).transpose(1, 2)
-        self.g2t = (g * g).transpose(1, 2).contiguous()
         self.p = None
         self._work = _LossWork(w, s0)
         self._plain = (
@@ -581,8 +598,18 @@ class FootprintProblem:
             and not (x.requires_grad or g.requires_grad)
         )
 
+    def _scatter_act(self, part: torch.Tensor) -> torch.Tensor:
+        """Scatter active-pixel rows ``part`` into full ``pixels`` layout."""
+        out = part.new_zeros((part.shape[0], self.g.shape[-1], part.shape[2]))
+        if part.requires_grad:
+            return out.index_copy(1, self._act_idx, part)
+        out.index_copy_(1, self._act_idx, part)
+        return out
+
     def footprints(self, hs: torch.Tensor) -> torch.Tensor:
         """H = G Hs."""
+        if self._act_idx is not None:
+            return self._g_act @ hs.index_select(1, self._act_idx)
         return self.g @ hs
 
     def _loss(self, hs: torch.Tensor, order: int):
@@ -590,7 +617,7 @@ class FootprintProblem:
         buffers) for the solver's own tensors; with the plain expressions
         when autograd follows an array, the types differ, or autocast or
         inference mode is on."""
-        h = self.g @ hs
+        h = self.footprints(hs)
         if (
             not self._plain
             or h.requires_grad
@@ -622,19 +649,29 @@ class FootprintProblem:
             or self.p.is_inference()
         ):
             self.p = c @ self.xx
-        return f, self.gt @ (g @ self.xt)
+        rhs = g @ self.xt
+        if self._act_idx is None:
+            return f, self.gt @ rhs
+        return f, self._scatter_act(self._gt_act @ rhs)
 
     def hess_mult(self, v: torch.Tensor) -> torch.Tensor:
         """Hessian product at the point of the last :meth:`value_grad`."""
-        return self.gt @ self.pairs.apply(self.p, self.g @ v)
+        if self._act_idx is None:
+            return self.gt @ self.pairs.apply(self.p, self.g @ v)
+        gv = self._g_act @ v.index_select(1, self._act_idx)
+        return self._scatter_act(self._gt_act @ self.pairs.apply(self.p, gv))
 
     def hess_diag(self) -> torch.Tensor:
         """The Hessian's diagonal, in Hs's layout."""
-        return self.g2t @ self.p[:, :, self.pairs.self_idx]
+        p_self = self.p[:, :, self.pairs.self_idx]
+        if self._act_idx is None:
+            return self.g2t @ p_self
+        return self._scatter_act(self._g2t_act @ p_self)
 
     def preconditioner(self, free: torch.Tensor, diag: torch.Tensor):
         """The inverse of the Hessian's diagonal on the free entries."""
-        minv = free.to(diag.dtype) / diag
+        safe = torch.where(free, diag, torch.ones_like(diag))
+        minv = free.to(diag.dtype) / safe
         return lambda r: minv * r
 
 
@@ -957,8 +994,9 @@ def fit_activity(
     h : Tensor of shape (batch, pixels, sources)
     k : Tensor
         Temporal kernel.
-    lam : float or Tensor of shape (batch, sources, 1)
-        L1 penalty, one for all or one per source.
+    lam : float or Tensor
+        L1 penalty: float, ``(batch, sources, 1)``, or
+        ``(batch, sources, frames)``.
     s_start : Tensor of shape (batch, sources, frames)
         Start (projected to >= 0).
     s0 : Tensor, optional

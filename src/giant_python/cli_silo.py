@@ -189,6 +189,15 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         "network's *_BASELINE-80Hz.h5 files (default: that of --baseline).",
     )
     g.add_argument(
+        "--photon-scale",
+        type=_value,
+        default=None,
+        help="Raw counts per unit of the data (SiloParams.photon_scale): "
+        "a positive number (MATLAB's default is 25), or 'auto' to measure "
+        "each trial's physical single-photon pulse gain g2 = E[A^2]/E[A] "
+        "(the default with --baseline network).",
+    )
+    g.add_argument(
         "--no-trial-peaks",
         action="store_true",
         help="Do not fit each trial's peaks (they feed only the per-trial "
@@ -556,6 +565,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     for name in (
         "activity_channel",
         "peak_th",
+        "photon_scale",
         "min_kinetic_score",
         "min_source_event_rate",
         "footprint_variance",
