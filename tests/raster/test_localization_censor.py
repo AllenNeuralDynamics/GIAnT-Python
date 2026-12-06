@@ -431,3 +431,18 @@ def test_null_draws_reuse_one_buffer(tmp_path):
             first = ns["_buffer"]
     assert ns["_buffer"] is first
     assert ns["counts"]["draws"] == 2
+
+
+def test_narrow_rule_needs_a_measured_decay():
+    """A sharp maximum is fast only if its decay ratio is measured below
+    the threshold; a missing ratio (trial end, frames without data) is
+    not."""
+    from giant_python.extraction.raster.censor import narrow_flags
+
+    p = RasterLocalizationParams(censor="narrow")
+    st = dict(
+        sharp=np.array([2.0, 2.0, 2.0, 0.3]),
+        decay=np.array([0.1, np.nan, 0.5, 0.1]),
+    )
+    got = narrow_flags(np.full(4, 10.0), st, p)
+    assert got.tolist() == [True, False, False, False]

@@ -1279,6 +1279,9 @@ def null_calibration(
         # the null movies' activity images, calibrated like the trial's:
         # what the calibrated image would be if the trial held only noise
         null_im=((null_ims - m_map) / s_map).astype(np.float32),
+        # the calibration's scale per pixel (the censor removes a maximum's
+        # squared value from the calibrated image through it)
+        s_map=np.asarray(s_map, np.float32),
         seconds=time.time() - t0,
     )
     return out, info

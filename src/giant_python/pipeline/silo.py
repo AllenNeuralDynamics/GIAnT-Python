@@ -595,6 +595,13 @@ def _plan_hash(
         "seeds": None if seeds is None else np.asarray(seeds).tolist(),
         "annotations": annotations,
     }
+    if params.censor_in_plan:
+        # the recording's thresholds pool every path's localizations
+        record["censor_localizations"] = {
+            str(d2): _localization_hashes(session, d2)
+            for d2 in range(session.n_paths)
+            if session.keep[d2].any()
+        }
     if frame_origins is not None:
         o = np.asarray(frame_origins, dtype=np.float64)[session.keep[d]]
         o = o[np.isfinite(o).all(axis=1)]
@@ -690,7 +697,6 @@ def plan_one(
         The plan file; None for a path without kept trials.
     """
     from ..extraction.raster.annotations import (
-        annotation_trial,
         rois_to_consensus,
         session_annotations,
     )
@@ -714,15 +720,10 @@ def plan_one(
         return out
     recs = _plan_inputs(session, d, _needs_halves(params))
     trials = [None if r is None else r.trial_images() for r in recs]
-    soma, soma_trial = None, None
-    if ann is not None and ann.rois:
-        soma_trial = annotation_trial(ann.fn, session.fn_reg_ds[d])
-        somas = [r.mask for r in ann.rois if r.is_soma and r.mask.size]
-        if somas:
-            shape = np.max([m.shape for m in somas], axis=0)
-            soma = np.zeros(tuple(shape), bool)
-            for m in somas:
-                soma[: m.shape[0], : m.shape[1]] |= m
+    soma, soma_trial = _soma_input(session, ann, d)
+    censor, details = None, None
+    if params.censor_in_plan:
+        censor, details = _recording_censor(session, params, d), {}
     plan = plan_path(
         trials,
         soma_mask=soma,
@@ -731,6 +732,8 @@ def plan_one(
         soma_mask_trial=soma_trial,
         frame_origins=origins,
         workers=refine_workers,
+        censor=censor,
+        details=details,
     )
     _warn_frame_offsets(plan, d)
     rois = (
@@ -749,6 +752,10 @@ def plan_one(
                 (len(rois),) + plan.shape
             ),
         )
+        if censor is not None:
+            write_censor_table(
+                tmp, details.get("censor", {}), censor["pooled"]
+            )
         with h5py.File(tmp, "a") as f:
             f.attrs["settings_hash"] = h
             f.attrs["path"] = d + 1
@@ -763,6 +770,74 @@ def plan_one(
             tmp.unlink()
         raise
     return out
+
+
+def _soma_input(session: SiloSession, ann, d: int):
+    """The user's soma ROIs of path ``d`` as one mask, and the trial they
+    were drawn on (None, None without any)."""
+    from ..extraction.raster.annotations import annotation_trial
+
+    if ann is None or not ann.rois:
+        return None, None
+    soma_trial = annotation_trial(ann.fn, session.fn_reg_ds[d])
+    somas = [r.mask for r in ann.rois if r.is_soma and r.mask.size]
+    if not somas:
+        return None, soma_trial
+    shape = np.max([m.shape for m in somas], axis=0)
+    soma = np.zeros(tuple(shape), bool)
+    for m in somas:
+        soma[: m.shape[0], : m.shape[1]] |= m
+    return soma, soma_trial
+
+
+def _recording_censor(session: SiloSession, params: SiloParams, d: int):
+    """The recording-scope censor's input for path ``d``'s plan: the
+    path's records by trial and the thresholds pooled over every path's
+    records (all trial-paths of the recording)."""
+    from ..extraction.raster.censor_recording import (
+        pooled_thresholds,
+        read_records,
+    )
+
+    def path_records(d2):
+        """Records of path ``d2``'s trials (None where not kept)."""
+        return read_records(
+            [
+                (
+                    maxima_record_path(session.localize_file(d2, t))
+                    if session.keep[d2, t]
+                    else None
+                )
+                for t in range(session.n_trials)
+            ]
+        )
+
+    lp = params.localization_params(session.align_hz)
+    every = []
+    for d2 in range(session.n_paths):
+        every += path_records(d2)
+    return {
+        "records": path_records(d),
+        "pooled": pooled_thresholds(every, lp),
+        "params": lp,
+    }
+
+
+def write_censor_table(path, table: dict, pooled: dict) -> None:
+    """Add the recording-scope censor's decisions to a plan file
+    (``/censor``: one row per recorded maximum of the path, and the pooled
+    thresholds)."""
+    with h5py.File(path, "a") as f:
+        if "censor" in f:
+            del f["censor"]
+        g = f.create_group("censor")
+        for k, v in table.items():
+            g.create_dataset(k, data=np.asarray(v))
+        t = g.create_group("thresholds")
+        for k in ("edges", "thr", "thr_e", "m_point", "counts"):
+            if pooled.get(k) is not None:
+                t.create_dataset(k, data=np.asarray(pooled[k]))
+        t.attrs["n_pooled"] = int(pooled.get("n", 0))
 
 
 def _check_localizations(session: SiloSession, params: SiloParams, d: int):

@@ -65,6 +65,7 @@ _NULLS = ("none", "bootstrap")
 _SCORES = ("squared_maxima", "soft_threshold")
 _CENSOR_RULES = ("none", "record", "narrow", "wide", "both")
 _CENSOR_CALIBRATIONS = ("self", "model", "file")
+_CENSOR_SCOPES = ("trial", "recording")
 # strength bins (u, robust SDs of the filtered movie) of the wide rule
 CENSOR_U_EDGES = (4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0, 50.0, math.inf)
 _CENSOR_MIN_BIN = 30  # maxima a strength bin needs for its own threshold
@@ -141,8 +142,27 @@ class RasterLocalizationParams:
         for ``censor_calibration="file"``.
     censor_sharp, censor_decay : float
         The narrow rule: sharpness above ``censor_sharp`` and decay ratio
-        below ``censor_decay`` (a missing decay ratio, at the trial's end,
-        counts as below).
+        measured below ``censor_decay`` (a missing decay ratio, at the
+        trial's end or next to frames without data, is not fast).
+    censor_scope : str
+        ``"trial"`` (default): each trial calibrates the wide rule on its own
+        maxima and censors in the localization. ``"recording"``: the
+        localization only records (statistics, centroid and major axis of
+        every maximum from the strength cut, and each pixel's weight that
+        turns a maximum's squared value into its share of the calibrated
+        activity image); the plan stage calibrates on the whole recording's
+        maxima and decides there
+        (:mod:`~giant_python.extraction.raster.censor_recording`). The
+        bootstrap null is not censored in this scope.
+    censor_elongation : bool
+        The wide rule also needs an elongation (major minus minor moment)
+        above its strength bin's threshold (calibrated as the moment), so
+        that round wide events, such as those of a source wider than the
+        PSF, are not judged wide.
+    censor_pattern : bool
+        Recording scope: spare a wide event whose recording shows the
+        pattern of one source there (its other events centred on it)
+        rather than two (point-like events at both ends of its major axis).
     censor_null : bool
         Apply the rule in the bootstrap null's movies too (with the trial's
         scale and thresholds).
@@ -175,6 +195,9 @@ class RasterLocalizationParams:
     censor_sharp: float = 0.8
     censor_decay: float = 0.3
     censor_null: bool = True
+    censor_scope: str = "trial"
+    censor_elongation: bool = False
+    censor_pattern: bool = True
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -216,6 +239,11 @@ class RasterLocalizationParams:
             raise ValueError(
                 f"censor must be one of {_CENSOR_RULES}, not {self.censor!r}"
             )
+        if self.censor_scope not in _CENSOR_SCOPES:
+            raise ValueError(f"censor_scope must be one of {_CENSOR_SCOPES}")
+        for name in ("censor_null", "censor_elongation", "censor_pattern"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a bool")
         if self.censor_calibration not in _CENSOR_CALIBRATIONS:
             raise ValueError(
                 f"censor_calibration must be one of {_CENSOR_CALIBRATIONS}"
@@ -879,6 +907,23 @@ def _left_out(shape2d, find_peaks: bool, reason) -> RasterLocalization:
     )
 
 
+def censor_weights(nan_v, valid, params, scale_map=None) -> np.ndarray:
+    """Per pixel, what one unit of squared filtered value at a maximum adds
+    to the activity image: ``1 / (300 + n_obs)``, over the bootstrap null's
+    scale ``scale_map`` when the image is calibrated (float32, NaN outside
+    ``valid``). ``nan_v`` is the samples not imaged (frames x valid
+    pixels)."""
+    n_t = nan_v.shape[0]
+    last = n_t - math.ceil(1.5 * params.tau_frames)
+    w = np.full(valid.shape, np.nan, np.float32)
+    n_obs = (~nan_v[1:last]).sum(0)
+    w[valid] = 1.0 / (300.0 + n_obs)
+    if scale_map is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            w = (w / np.asarray(scale_map, np.float32)).astype(np.float32)
+    return w
+
+
 def localize_sources(  # noqa: C901
     movie: np.ndarray,
     var_factor: np.ndarray | None = None,
@@ -1072,7 +1117,12 @@ def localize_sources(  # noqa: C901
         nv_arg = net_var if use_sd else None
         null_censor = None
         # the null needs the rule only where it can leave maxima out
-        if censor is not None and p.censor_null and p.censor != "record":
+        if (
+            censor is not None
+            and p.censor_null
+            and p.censor != "record"
+            and p.censor_scope == "trial"
+        ):
             from .censor import null_state
 
             null_censor = null_state(censor)
@@ -1099,6 +1149,12 @@ def localize_sources(  # noqa: C901
             null_censor.pop("_buffer", None)
             censor["null"] = null_censor.get("counts", {})
     if censor is not None:
+        # a maximum's squared value v^2 is v^2 * weight of the calibrated
+        # activity image at its pixel (the recording scope removes it later)
+        scale_map = info.get("null", {}).get("s_map") if tiled else None
+        censor["weight"] = censor_weights(
+            nan_v, valid, p, None if scale_map is None else scale_map
+        )
         info["censor"] = censor
 
     summary = summary_image(sk, valid)

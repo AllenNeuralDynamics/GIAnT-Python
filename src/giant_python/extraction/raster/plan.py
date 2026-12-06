@@ -1045,6 +1045,30 @@ def _wmf_plan_seeds(act_valid, p, soma, seed_info):
     return np.column_stack((info["value"], rc, np.full(len(rc), np.nan)))
 
 
+def _censor_aligned(
+    censor, act_ims, act_aligned, warp, shifts, refined, p, details
+):
+    """Decide the recording-scope censor on a path and replace the aligned
+    activity images of the trials it changes (in place)."""
+    from .censor_recording import censored_images, decide_path
+
+    decision = decide_path(
+        censor["records"], warp, shifts, censor["pooled"], censor["params"]
+    )
+    act_c = censored_images(act_ims, censor["records"], decision["codes"])
+    shape = act_ims.shape[1:]
+    for t in np.flatnonzero(warp.aligned):
+        code = decision["codes"][t] if t < len(decision["codes"]) else None
+        if code is None or not (code > 0).any():
+            continue
+        grid = warp.grid_coords(t, shape) if refined else None
+        act_aligned[t] = warp_trial_image(
+            act_c[t], warp, t, method=p.warp_interp, coords=grid
+        )
+    if details is not None:
+        details["censor"] = decision["table"]
+
+
 def plan_path(  # noqa: C901
     trials: Sequence[TrialImages | None],
     soma_mask: np.ndarray | None = None,
@@ -1055,6 +1079,7 @@ def plan_path(  # noqa: C901
     soma_mask_trial: int | None = None,
     frame_origins: np.ndarray | None = None,
     workers: int = 1,
+    censor: dict | None = None,
 ) -> ExtractionPlan:
     """Plan the extraction of one imaging path (the path stage of SiLo).
 
@@ -1101,6 +1126,15 @@ def plan_path(  # noqa: C901
         Worker processes for the patchwise alignment's per-trial refits
         (:func:`refine_alignment`; 1: none; the plan does not depend on
         it).
+    censor : dict, optional
+        The localization's censor decided on the recording
+        (:mod:`~giant_python.extraction.raster.censor_recording`):
+        ``records`` (the path's records by trial), ``pooled`` (the
+        recording's thresholds) and ``params`` (the localization's
+        parameters). After the alignment, the maxima it censors are left out
+        of the trials' activity images before they are combined; the
+        alignment and the choice of valid trials do not change.
+        ``details["censor"]`` receives the decisions' table.
 
     Returns
     -------
@@ -1173,6 +1207,10 @@ def plan_path(  # noqa: C901
         )
         del grid
 
+    if censor is not None:
+        _censor_aligned(
+            censor, act_ims, act_aligned, warp, shifts, refined, p, details
+        )
     act_valid = act_aligned[valid]
     act_im, med_im, nan_frac = combined_activity_image(act_valid, p.nan_thresh)
     soma = _soma_canvas(soma_mask, shape, warp, soma_mask_trial)

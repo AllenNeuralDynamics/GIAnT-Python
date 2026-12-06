@@ -33,6 +33,18 @@ import numpy as np
 from scipy.stats import norm
 
 RULE_NONE, RULE_NARROW, RULE_WIDE = 0, 1, 2
+# the statistics of each strong maximum (event_statistics)
+STAT_KEYS = (
+    "amp",
+    "sharp",
+    "decay",
+    "m_major",
+    "m_minor",
+    "offset",
+    "cen_dr",
+    "cen_dc",
+    "theta",
+)
 
 
 def keep_own_maxima(listed, s0: int, t0: int, rect, valid: np.ndarray):
@@ -107,6 +119,13 @@ def _nanmean(x, axis):
 
 
 def image_moments(img: np.ndarray, radius: float = 3.5, background="zero"):
+    """Second moments of event images ``(n, P, P)`` about their centroid:
+    ``m_major, m_minor, offset`` of :func:`moment_shapes`."""
+    m = moment_shapes(img, radius, background)
+    return m["m_major"], m["m_minor"], m["offset"]
+
+
+def moment_shapes(img: np.ndarray, radius: float = 3.5, background="zero"):
     """Second moments of event images ``(n, P, P)`` about their centroid.
 
     The weights are the image above its background (``"zero"``: the movie
@@ -117,9 +136,13 @@ def image_moments(img: np.ndarray, radius: float = 3.5, background="zero"):
 
     Returns
     -------
-    m_major, m_minor, offset : ndarray (n,)
-        SD along the major and minor axes (px) and the centroid's distance
-        from the centre pixel.
+    dict of ndarray (n,)
+        ``m_major``, ``m_minor``: SD along the major and minor axes (px);
+        ``offset``: the centroid's distance from the centre pixel;
+        ``dr``, ``dc``: the centroid's offset from it in rows and columns;
+        ``theta``: the major axis' angle from the row axis toward the
+        column axis (radians; the axis is ``(cos theta, sin theta)`` in
+        ``(row, col)``).
     """
     n, P, _ = img.shape
     ctr = (P - 1) / 2.0
@@ -158,12 +181,19 @@ def image_moments(img: np.ndarray, radius: float = 3.5, background="zero"):
     disc = np.sqrt(np.fmax(half_tr * half_tr - det, 0.0))
     major = np.sqrt(np.fmax(half_tr + disc, 0.0))
     minor = np.sqrt(np.fmax(half_tr - disc, 0.0))
+    theta = 0.5 * np.arctan2(2.0 * vrc, vr - vc)
     bad = ~(sw > 0)
-    major[bad] = np.nan
-    minor[bad] = np.nan
-    offset = np.hypot(mr - ctr, mc - ctr)
-    offset[bad] = np.nan
-    return major, minor, offset
+    out = dict(
+        m_major=major,
+        m_minor=minor,
+        offset=np.hypot(mr - ctr, mc - ctr),
+        dr=mr - ctr,
+        dc=mc - ctr,
+        theta=theta,
+    )
+    for v in out.values():
+        v[bad] = np.nan
+    return out
 
 
 def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
@@ -183,7 +213,9 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
         centre, 1 / sum(g^2) for one bright pixel); ``decay``: the centre
         3 x 3 mean of frames 3-4 over that of frames 0-1 (the sensor's decay
         keeps about a quarter to a half; NaN when frames 3-4 are missing);
-        ``m_major``, ``m_minor``, ``offset``: :func:`image_moments`.
+        ``m_major``, ``m_minor``, ``offset``: :func:`moment_shapes`;
+        ``cen_dr``, ``cen_dc``: the centroid's offset from the maximum's
+        pixel; ``theta``: the major axis' angle.
     """
     n, _, P, _ = stack.shape
     c = P // 2
@@ -204,25 +236,29 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
         late = _nanmean(stack[:, 3:5, c - 1 : c + 2, c - 1 : c + 2], (1, 2, 3))
         decay = np.where(now > 0, late / now, np.nan)
     sharp = np.where(amp > 0, sharp, np.nan)
-    m_major, m_minor, offset = image_moments(img)
+    m = moment_shapes(img)
     return dict(
         amp=amp.astype(np.float32),
         sharp=sharp.astype(np.float32),
         decay=decay.astype(np.float32),
-        m_major=m_major.astype(np.float32),
-        m_minor=m_minor.astype(np.float32),
-        offset=offset.astype(np.float32),
+        m_major=m["m_major"].astype(np.float32),
+        m_minor=m["m_minor"].astype(np.float32),
+        offset=m["offset"].astype(np.float32),
+        cen_dr=m["dr"].astype(np.float32),
+        cen_dc=m["dc"].astype(np.float32),
+        theta=m["theta"].astype(np.float32),
     )
 
 
 def narrow_flags(u, st, params) -> np.ndarray:
     """The narrow rule: at least ``censor_u``, sharper than
-    ``censor_sharp`` and decaying faster than ``censor_decay`` (a missing
-    decay ratio counts as faster)."""
+    ``censor_sharp`` and measured to decay faster than ``censor_decay`` (a
+    maximum whose decay ratio is missing, at a trial's end or next to
+    frames without data, is not judged fast)."""
     return (
         (u >= params.censor_u)
         & (st["sharp"] > params.censor_sharp)
-        & ~(st["decay"] >= params.censor_decay)
+        & (st["decay"] < params.censor_decay)
     )
 
 
@@ -417,27 +453,39 @@ def _strong_statistics(f, r, c, y_raw, scale, nan_v, valid, params):
             f[b], r[b], c[b], y_raw, scale, nan_v, valid, _CENSOR_HALF
         )
         chunks.append(event_statistics(stk, params.sigma_px))
-    keys = ("amp", "sharp", "decay", "m_major", "m_minor", "offset")
+    keys = STAT_KEYS
     if not chunks:
         return {k: np.zeros(0, np.float32) for k in keys}
     return {k: np.concatenate([ch[k] for ch in chunks]) for k in keys}
 
 
 def _wide_thresholds(us, stats, narrow, params, state, data):
-    """The wide rule's strength-bin edges, thresholds and calibration counts:
-    the trial's (``data``) by ``params.censor_calibration``, or the ones
-    ``state`` carries (the null)."""
+    """The wide rule's strength-bin edges, thresholds of the major-axis
+    moment, calibration counts and (with ``censor_elongation``) thresholds
+    of the elongation (major minus minor moment): the trial's (``data``) by
+    ``params.censor_calibration``, or the ones ``state`` carries (the
+    null). The elongation is calibrated on the trial's own maxima."""
     from .localization import CENSOR_U_EDGES
 
-    edges = np.asarray(CENSOR_U_EDGES, float)
     if not data:
-        return state["u_edges"], np.asarray(state["thresholds"]), None
+        thr_e = state.get("elong_thresholds")
+        return (
+            state["u_edges"],
+            np.asarray(state["thresholds"]),
+            None,
+            None if thr_e is None else np.asarray(thr_e),
+        )
+    edges = np.asarray(CENSOR_U_EDGES, float)
+    ok = (~narrow) & (us >= edges[0])
+    thr_e = None
+    if params.censor_elongation:
+        elong = stats["m_major"] - stats["m_minor"]
+        thr_e, _ = self_thresholds(us[ok], elong[ok], params, edges)
     if params.censor_calibration == "self":
-        ok = (~narrow) & (us >= edges[0])
         thr, counts = self_thresholds(
             us[ok], stats["m_major"][ok], params, edges
         )
-        return edges, thr, counts
+        return edges, thr, counts, thr_e
     if params.censor_calibration == "model":
         t, counts = model_thresholds(
             round(float(params.tau_frames), 6),
@@ -445,9 +493,31 @@ def _wide_thresholds(us, stats, narrow, params, state, data):
             bool(params.surround),
             float(params.censor_level),
         )
-        return edges, np.asarray(t, float), counts
-    edges, thr = file_thresholds(params.censor_thresholds, edges)
-    return edges, thr, None
+        return edges, np.asarray(t, float), counts, thr_e
+    edges_f, thr = file_thresholds(params.censor_thresholds, edges)
+    if thr_e is not None and not np.array_equal(edges_f, edges):
+        thr_e = None  # the file's bins differ: elongation not judged
+    return edges_f, thr, None, thr_e
+
+
+def wide_flags(us, stats, narrow, params, edges, thr, thr_e=None):
+    """The wide rule: from ``censor_wide_u`` and the thresholds' first bin
+    (a file's bins may start above the cut), not narrow, a major-axis moment
+    above its bin's threshold and, with elongation thresholds, an
+    elongation (major minus minor moment) above its bin's (a round wide
+    event, such as one of a source wider than the PSF, is not judged
+    wide)."""
+    k = _bin_index(us, edges)
+    wide = (
+        (us >= params.censor_wide_u)
+        & (us >= edges[0])
+        & ~narrow
+        & (stats["m_major"] > np.asarray(thr)[k])
+    )
+    if thr_e is not None:
+        elong = stats["m_major"] - stats["m_minor"]
+        wide &= elong > np.asarray(thr_e)[k]
+    return wide
 
 
 def _without(sk, r, c, v):
@@ -500,6 +570,9 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
         state["sd_u"] = robust_sd(np.concatenate(pool)) if pool else 1.0
     u = v.astype(np.float64) / state["sd_u"]
     wide_on = params.censor in ("wide", "both")
+    # recording scope: only the record here; the plan stage decides on the
+    # recording's pooled maxima (censor_recording.py)
+    recording = params.censor_scope == "recording"
     cut = params.censor_u
     if wide_on:
         cut = min(params.censor_u, params.censor_wide_u)
@@ -510,22 +583,15 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
     us = u[strong]
     narrow = narrow_flags(us, stats, params)
     code = np.zeros(us.size, np.int8)
-    if params.censor in ("narrow", "both"):
+    if params.censor in ("narrow", "both") and not recording:
         code[narrow] = RULE_NARROW
-    edges, thr, counts_bin = None, None, None
+    edges, thr, counts_bin, thr_e = None, None, None, None
     wide = np.zeros(us.size, bool)
-    if wide_on:
-        edges, thr, counts_bin = _wide_thresholds(
+    if wide_on and not recording:
+        edges, thr, counts_bin, thr_e = _wide_thresholds(
             us, stats, narrow, params, state, data
         )
-        # maxima below the thresholds' first bin are not judged (a file's
-        # bins may start above the cut)
-        wide = (
-            (us >= params.censor_wide_u)
-            & (us >= edges[0])
-            & ~narrow
-            & (stats["m_major"] > thr[_bin_index(us, edges)])
-        )
+        wide = wide_flags(us, stats, narrow, params, edges, thr, thr_e)
         code[wide & (code == 0)] = RULE_WIDE
     gone = strong[code > 0]
     out = _without(sk, r[gone], c[gone], v[gone])
@@ -538,7 +604,9 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
         cut=float(cut),
         u_edges=edges,
         thresholds=None if thr is None else np.asarray(thr, float),
+        elong_thresholds=None if thr_e is None else np.asarray(thr_e, float),
         bin_counts=counts_bin,
+        scope=params.censor_scope,
         frame=f[strong].astype(np.int32),
         row=r[strong].astype(np.int32),
         col=c[strong].astype(np.int32),
@@ -561,6 +629,7 @@ def null_state(data_state: dict) -> dict:
         "sd_u": data_state["sd_u"],
         "u_edges": data_state.get("u_edges"),
         "thresholds": data_state.get("thresholds"),
+        "elong_thresholds": data_state.get("elong_thresholds"),
     }
 
 
@@ -568,32 +637,26 @@ def record_arrays(state: dict) -> dict:
     """The record of a trial's strong maxima as arrays (for an ``.npz``)."""
     out = {}
     for k in (
-        "frame",
-        "row",
-        "col",
-        "u",
-        "value",
-        "amp",
-        "sharp",
-        "decay",
-        "m_major",
-        "m_minor",
-        "offset",
-        "narrow",
-        "wide",
-        "censored",
+        ("frame", "row", "col", "u", "value")
+        + STAT_KEYS
+        + (
+            "narrow",
+            "wide",
+            "censored",
+        )
     ):
         if k in state:
             out[k] = np.asarray(state[k])
-    for k in ("sd_u", "cut"):
+    for k in ("sd_u", "cut", "scope"):
         if k in state:
             out[k] = np.asarray(state[k])
-    if state.get("u_edges") is not None:
-        out["u_edges"] = np.asarray(state["u_edges"], float)
-    if state.get("thresholds") is not None:
-        out["thresholds"] = np.asarray(state["thresholds"], float)
+    for k in ("u_edges", "thresholds", "elong_thresholds"):
+        if state.get(k) is not None:
+            out[k] = np.asarray(state[k], float)
     if state.get("bin_counts") is not None:
         out["bin_counts"] = np.asarray(state["bin_counts"])
+    if state.get("weight") is not None:
+        out["weight"] = np.asarray(state["weight"], np.float32)
     if state.get("left_out"):
         out["left_out"] = np.asarray(True)
     out["counts_json"] = np.asarray(
