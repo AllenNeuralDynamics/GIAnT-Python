@@ -1117,6 +1117,7 @@ def shared_time_course(
     src: np.ndarray,
     finv: np.ndarray,
     halves: tuple | None = None,
+    s0_var: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """A factor per frame shared by pixels, and how it was shrunk.
 
@@ -1163,7 +1164,12 @@ def shared_time_course(
         ``raw`` (the unshrunk factors), ``mean`` (m), ``alpha``, ``s2``.
     """
     y, q, src = (np.asarray(a, np.float64) for a in (y, q, src))
-    w = 1.0 / (np.asarray(finv, np.float64) * (q + src + 1))
+    if s0_var is None:
+        w = 1.0 / (np.asarray(finv, np.float64) * (q + src + 1))
+    else:
+        obs = _observed_finv_mask(np.asarray(finv, np.float64))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = np.where(obs, 1.0 / np.asarray(s0_var, np.float64), 0.0)
     r = y - src
     den = (w * q * q).sum(0)
     num = (w * r * q).sum(0)
@@ -1380,8 +1386,9 @@ def fit_network_gain(
     src = (coef[:, :n_src] * h) @ x
     q = coef[:, -1:] * b_ext
     halves = None if sel is None else outside_halves(sel, outside)
+    s0_out = None if s0_var is None else s0_var[outside]
     c, record = shared_time_course(
-        y[outside], q[outside], src[outside], finv[outside], halves
+        y[outside], q[outside], src[outside], finv[outside], halves, s0_out
     )
     b, coef = fit_gain(
         b0,

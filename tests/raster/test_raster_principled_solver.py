@@ -734,11 +734,22 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
         sf.attrs["alignment_digest"] = "stale-digest"
     assert regstats_sidecar(ap) is None
     assert silo._prepare_hash(sess, n, "ph", 0, 0, bfile) == h0
+    rs_incomplete = ap.with_name("E1T1DMD1_REGSTATS-100Hz.h5")
+    with h5py.File(rs_incomplete, "w") as sf:
+        sf.attrs["alignment_digest"] = dig
+        sf.create_group("gain")["g2"] = np.full(8, 128.0)
+    # Missing g3/n_slots -> ignored by both _read_regstats_gain & _prepare_hash
+    assert regstats_sidecar(ap, channel=0) is None
+    assert silo._prepare_hash(sess, n, "ph", 0, 0, bfile) == h0
     rs_valid = ap.with_name("E1T1DMD1_REGSTATS-200Hz.h5")
     with h5py.File(rs_valid, "w") as sf:
         sf.attrs["alignment_digest"] = dig
-        sf.create_group("gain")["g2"] = np.full(8, 128.0)
-    assert regstats_sidecar(ap) == rs_valid
+        grp = sf.create_group("gain")
+        grp["g2"] = np.full(8, 128.0)
+        grp["g3"] = np.full(8, 128.0 * 128.0 * 1.35)
+        grp["n_slots"] = np.full(8, 50)
+    assert regstats_sidecar(ap, channel=0) == rs_valid
+    assert regstats_sidecar(ap, channel=1) is None
     h1 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
     with h5py.File(rs_valid, "a") as sf:
         sf["extra"] = np.arange(10)
@@ -812,38 +823,46 @@ def test_fisher_observable_frames_and_dim_gain_scale_invariance():
     assert bool(obs_no_s0[0, 0, 22]) is True
     assert bool(obs_fisher[0, 0, 22]) is False
 
-    # 2. Dim pixels (0.05..3.0 raw counts, crossing legacy 0.25 and 1.30 count
-    # clamps!) + active source with gain_fit_mode='qp' and 'wls' produce
+    # 2. Dim pixels (0.05..8.0 raw counts, crossing legacy 0.25 and 1.30 count
+    # clamps!) + active source with gain/gain_shared and qp/wls produce
     # identical raw-count baselines, gains, events, and F0 at ps=25 vs ps=130
     rng = np.random.default_rng(77)
-    sel = np.ones((5, 5), dtype=bool)
+    sel = np.ones((7, 7), dtype=bool)
     n_px, n_t = int(sel.sum()), 240
     p_base = SiloParams(
         baseline_source="network", baseline_mode="gain", gain_fit_mode="qp"
     ).solver_params()
     g_op = conv_operator(sel, p_base.hfilter)
     _, h_true, _ = initial_footprints(
-        sel, np.array([[2, 2]]), p_base.sigma_px, p_base.valid_kernel, g=g_op
+        sel, np.array([[3, 3]]), p_base.sigma_px, p_base.valid_kernel, g=g_op
     )
     b_raw = np.linspace(0.05, 8.0, n_px)[:, None] * np.ones((1, n_t))
     ev_raw = np.zeros((1, n_t))
     ev_raw[0, [40, 100, 160, 210]] = [500.0, 900.0, 700.0, 1100.0]
     x_raw = np.convolve(ev_raw[0], p_base.k, mode="same")[None, :]
     g2_true = 130.0
+    shared_mod = 1.0 + 0.15 * np.sin(np.linspace(0.0, 4.0 * np.pi, n_t))
     y_raw = (
-        rng.poisson(np.maximum(1.2 * b_raw + h_true @ x_raw, 0.0) / g2_true)
+        rng.poisson(
+            np.maximum(1.2 * b_raw * shared_mod + h_true @ x_raw, 0.0)
+            / g2_true
+        )
         * g2_true
     )
     finv = np.ones((n_px, n_t), dtype=np.float64)
 
-    for gmode in ("qp", "wls"):
+    for bmode, gmode in (
+        ("gain", "qp"),
+        ("gain", "wls"),
+        ("gain_shared", "qp"),
+    ):
         outs = []
         for ps in (25.0, 130.0):
             sub = Subproblem(
                 y=(y_raw[None] / ps).astype(np.float64),
                 finv=finv,
                 sel=sel,
-                sources_rc=np.array([[2, 2]]),
+                sources_rc=np.array([[3, 3]]),
                 pixels=np.arange(n_px),
                 sources=np.array([0]),
                 baseline=(b_raw / ps).astype(np.float64),
@@ -851,7 +870,12 @@ def test_fisher_observable_frames_and_dim_gain_scale_invariance():
                 noise_intercept=0.05 * (g2_true / ps) ** 2,
                 pulse_skew=1.35,
             )
-            sp = replace(p_base, photon_scale=ps, gain_fit_mode=gmode)
+            sp = replace(
+                p_base,
+                photon_scale=ps,
+                baseline_mode=bmode,
+                gain_fit_mode=gmode,
+            )
             res = solve_subproblem(sub, sp, SolverOptions(keep_baseline=True))
             tr = assemble_results([sub], [res], n_px, 1, photon_scale=ps)
             outs.append((res, tr, ps))

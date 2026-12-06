@@ -909,7 +909,7 @@ def _prepare_hash(
         "alignment": _file_id(adata),
     }
     if params.photon_scale == "auto":
-        rs = regstats_sidecar(adata)
+        rs = regstats_sidecar(adata, channel=params.activity_channel - 1)
         record["regstats"] = None if rs is None else _file_id(rs)
     if baseline is not None:
         record["baseline"] = {
