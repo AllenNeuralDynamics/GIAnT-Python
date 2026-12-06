@@ -2026,9 +2026,7 @@ def _resolve_trial_photon_scale(
 ) -> tuple[float, float]:
     """Resolve ``(photon_scale, pulse_skew)`` for :func:`load_trial`."""
     if params.photon_scale is not None:
-        reg = _read_regstats_gain(align_path, channel)
-        skew = reg[1] if reg is not None else 1.35
-        return float(params.photon_scale), float(skew)
+        return float(params.photon_scale), 1.35
     scale, skew = measure_trial_photon_scale(
         layout, align_path, channel, first_line, last_line
     )

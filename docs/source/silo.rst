@@ -413,11 +413,12 @@ centering (``lam_per_frame=True``, ``lam_skew='campbell'``,
 pixel gains (``gain_prior_sd=0.25``), and gap-masked WLS traces
 (``ls_mode='wls'``). Trials whose
 baseline file has no ``/sd``, or whose alignment file has no ``varFacDS``,
-use the SD measured below the median, with a warning. ``--set lam_z=0``
-restores the fixed
-penalty ``lam`` (the setting for comparisons with GIAnT-MATLAB). See "A
-calibrated event penalty" and "Physical ``photon_scale`` and unified
-noise-law extraction" in :doc:`variance_and_interpolation`.
+use the SD measured below the median, with a warning. ``--photon-scale 25
+--set lam_z=0 --set variance_model=legacy`` restores the fixed
+penalty ``lam`` on MATLAB's 25-count scale (for comparisons with
+GIAnT-MATLAB). See "A calibrated event penalty" and "Physical
+``photon_scale`` and unified noise-law extraction" in
+:doc:`variance_and_interpolation`.
 
 The localization settings are those recommended for the network's baseline
 (slap2-F0-network#6: no surround, the bootstrap null, the variance floor

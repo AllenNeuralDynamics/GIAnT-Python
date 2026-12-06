@@ -1508,6 +1508,35 @@ def _read_groups(
     return groups
 
 
+def _recover_rc_sub(
+    seeds: np.ndarray,
+    shape: tuple[int, int],
+    src_rows: np.ndarray,
+    src_cols: np.ndarray,
+) -> Optional[np.ndarray]:
+    """Recover continuous ``rc_sub`` from stored ``seeds`` for legacy plans."""
+    seeds = np.asarray(seeds, dtype=np.float64)
+    if seeds.ndim != 2 or seeds.shape[1] != 4:
+        return None
+    if src_rows.size == 0:
+        return np.zeros((0, 2), dtype=np.float64)
+    theta = _unique_seeds(seeds, shape)
+    rows, cols, _ = sources_from_seeds(seeds, shape)
+    if rows.size == 0:
+        return None
+    stride = shape[1] + 1
+    keys_all = rows * stride + cols
+    keys_kept = src_rows * stride + src_cols
+    order = np.argsort(keys_all)
+    idx = np.searchsorted(keys_all[order], keys_kept)
+    if idx.max() >= order.size or not np.array_equal(
+        keys_all[order[idx]], keys_kept
+    ):
+        return None
+    picked = theta[order[idx]]
+    return np.column_stack([picked[:, 1], picked[:, 2]]).astype(np.float64)
+
+
 def _opt_array(
     grp: h5py.Group, name: str, dtype
 ) -> Optional[np.ndarray]:
@@ -1590,7 +1619,10 @@ def read_plan(
         sel_cols, sel_rows = np.nonzero(sel.T)
         src_rows = s["rows"][()].astype(np.int64)
         src_cols = s["cols"][()].astype(np.int64)
+        seeds_arr = s["seeds"][()]
         rc_sub = _opt_array(s, "rc_sub", np.float64)
+        if rc_sub is None:
+            rc_sub = _recover_rc_sub(seeds_arr, sel.shape, src_rows, src_cols)
         n_trials = a["shifts"].shape[0]
         tr = g["trials"]
 
@@ -1628,7 +1660,7 @@ def read_plan(
             act_im=im["act_im"][()],
             soma_mask=im["soma_mask"][()].astype(bool),
             px_always_valid=im["px_always_valid"][()].astype(bool),
-            seeds=s["seeds"][()],
+            seeds=seeds_arr,
             source_rows=src_rows,
             source_cols=src_cols,
             source_values=s["values"][()],

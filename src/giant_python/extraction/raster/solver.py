@@ -34,7 +34,9 @@ which holds the variance of the activity fits as the debias refit and the
 footprint fit do; with the variance following the model the statistic
 carries the squared residual, and its noise cannot be read from below the
 median. The debias refit keeps the share ``phi`` of the same penalty.
-Channel 2 keeps ``lam``.
+Channel 2 keeps ``lam`` in legacy mode, and uses its own measured
+``_noise_penalty`` with ``finv_ch2`` under ``variance_model='law'`` or
+``ls_mode='wls'``.
 
 **The baseline** of the activity channel (``SolverParams.baseline_mode``;
 the variants of the SILo port's baseline test, WP6). ``b_ext`` is
@@ -346,7 +348,14 @@ def _sub_law_params(sb: Subproblem, params: SolverParams) -> tuple:
         return 1.0, 1.0
     a = usable_noise_slope(getattr(sb, "noise_slope", None))
     if a is None:
-        return 1.0, 1.0
+        est = estimate_photon_scale(
+            np.asarray(sb.y[0], np.float64),
+            np.asarray(sb.finv, np.float64),
+            deattenuate=True,
+        )
+        if not (math.isfinite(est) and est > 0):
+            return 1.0, 1.0
+        a = float(est)
     a2 = a * a
     c = usable_noise_intercept(getattr(sb, "noise_intercept", None))
     c_eff = max(c if c is not None else 1e-4 * a2, 1e-6 * a2)
@@ -463,7 +472,18 @@ def _note(info, name, fit, seconds):
 
 
 def _debias(
-    bt, z, h, b, k, s, info, name, lam=None, w=None, s0_override=None
+    bt,
+    z,
+    h,
+    b,
+    k,
+    s,
+    info,
+    name,
+    lam=None,
+    w=None,
+    s0_override=None,
+    var_a=None,
 ):
     """The debias refit: the events found, refitted without their L1.
 
@@ -475,9 +495,8 @@ def _debias(
     p = bt.params
     kept = (p.lam if lam is None else lam) * p.phi if p.phi > 0 else 0.0
     if p.debias_support == "positive":
-        # 0.02 * var_a equals ~0.02 single photons (~2.5 raw counts) for any
-        # photon_scale, matching _EVENT_FLOOR = 0.1 at photon_scale = 25
-        floor_s = _PHOTON_EVENT_FLOOR * bt.var_a
+        a_ref = bt.var_a if var_a is None else var_a
+        floor_s = _PHOTON_EVENT_FLOOR * a_ref
         free = s >= floor_s
     else:
         free = s >= _EVENT_FLOOR
@@ -854,11 +873,10 @@ def _null_score_and_center(
         (dev0 * dev0).sum(-1, keepdim=True)
         / below0.sum(-1, keepdim=True).clamp_min(1)
     ).clamp_min(1e-12)
-    # Mask >3.5 SD synaptic bursts and their 2-tau decay (<0.25% of null
-    # frames on GFP -> zero selection bias on quiet sources, while removing
-    # endogenous glutamate bursts on active sources)
+    q25 = torch.nanquantile(un, 0.25, dim=-1, keepdim=True)
+    center0 = torch.minimum(med_all, q25 + 0.6745 * sd0)
     bursts = (
-        problem.kernel.conv((u > 3.5 * sd0).to(bt.dt))
+        problem.kernel.conv((((u - center0) > 3.5 * sd0) & keep).to(bt.dt))
         > 0.135 * problem.kernel.gain
     )
     quiet = keep & (~bursts)
@@ -1010,9 +1028,9 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
         if p.variance_model == "law":
             est = estimate_photon_scale(y, f2, deattenuate=True)
             if math.isfinite(est) and est > 0:
-                a2 = float(np.clip(est, 0.05, 50.0))
+                a2 = float(est)
         a2_list.append(a2)
-        c2 = 1e-3 * a2 if p.variance_model == "law" else 1.0
+        c2 = 1e-3 * (a2 * a2) if p.variance_model == "law" else 1.0
         if p.ls_mode == "wls":
             ls_i, st_i = _deconvolved_wls_init(
                 hh, y, bb, f2, a2, c2, p.tau2_frames, k2_peak
@@ -1031,12 +1049,15 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
     a2_t = torch.tensor(
         [[[a]] for a in a2_list], dtype=bt.dt, device=bt.dev
     )
+    a2_sq = a2_t * a2_t
 
     def s0_ch2_fn(tp):
         """Variance denominator for channel 2."""
         if p.variance_model == "legacy":
             return tp + 1
-        return (a2_t * tp.clamp_min(0.0) + 1e-3 * a2_t).clamp_min(1e-8)
+        return torch.maximum(
+            a2_t * tp.clamp_min(0.0) + 1e-3 * a2_sq, 1e-8 * a2_sq
+        )
 
     s0_2 = s0_ch2_fn(b2) if p.activity_variance == "fixed" else None
     lam2 = (
@@ -1053,8 +1074,18 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
     )
     _note(info, "activity_ch2", fit, time.perf_counter() - t0)
     s2 = _debias(
-        bt, z2, h, b2, k2, s2, info, "debias_ch2",
-        lam=lam2, w=w2, s0_override=s0_ch2_fn,
+        bt,
+        z2,
+        h,
+        b2,
+        k2,
+        s2,
+        info,
+        "debias_ch2",
+        lam=lam2,
+        w=w2,
+        s0_override=s0_ch2_fn,
+        var_a=a2_t,
     )
     return ls2, s2
 
@@ -1601,8 +1632,9 @@ class TrialActivity:
     ----------
     footprints : ndarray of shape (pixels, sources)
     events, denoised, ls : ndarray of shape (channels, sources, frames)
-        NaN at the discarded frames (the events of channel 2 are not, as
-        in MATLAB).
+        NaN at the discarded frames (in legacy mode channel 2's events
+        keep their values, as in MATLAB; in principled mode all channels
+        are blanked).
     f0 : ndarray of shape (channels, sources, frames)
     snr : ndarray of shape (sources,)
     f0_image : ndarray of shape (channels, pixels) or None
@@ -1637,9 +1669,9 @@ def process_result(
 
     The denoised activity is the events convolved with the kernel (channel
     2 with its own); events, denoised activity and least squares are NaN
-    at the discarded frames. MATLAB blanks the events with
-    ``events(:, discard) = nan``, which reaches channel 1 only; channel
-    2's events keep their values here too, so that the outputs agree.
+    at the discarded frames. In legacy mode channel 2's events keep their
+    values, as in MATLAB; under ``variance_model='law'`` or
+    ``ls_mode='wls'`` discarded frames are NaN across all channels.
     """
     discard = np.asarray(discard, dtype=bool).ravel()
     check_discard(discard.size, trial.events.shape[2])

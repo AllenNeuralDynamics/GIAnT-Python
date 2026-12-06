@@ -701,17 +701,19 @@ class SiloParams:
         Minimum WMF peak, intervening dip and deblending residual peak in
         robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Set
         ``wmf_deblend_th`` to positive infinity to skip the fit.
-    photon_scale : float
-        Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
+    photon_scale : float or {'auto'} or None
+        Raw counts per unit of the data (``photonScale``; 25 with
+        ``'median'``, ``'auto'`` measuring each trial's single-photon
+        pulse gain :math:`g_2` with ``'network'``).
     lam : float
         L1 penalty of the activity fit (``lambda``).
     lam_z : float or None
         Calibrated event penalty: above 0, each source's penalty is set
         from the noise of its own fit statistic, at ``lam_z``
         normal-equivalent SDs above its median, in place of ``lam``
-        (which channel 2 keeps). 0 keeps ``lam`` (MATLAB's penalty); at
-        most 37. Meant for ``activity_variance='fixed'``, its default when
-        ``lam_z`` is above 0 (see
+        (which channel 2 keeps in legacy mode). 0 keeps ``lam`` (MATLAB's
+        penalty); at most 37. Meant for ``activity_variance='fixed'``, its
+        default when ``lam_z`` is above 0 (see
         ``docs/source/variance_and_interpolation.rst``). None takes the
         default of ``baseline_source`` (0, or 1.5 with the network).
     lam_shape : {'gamma', 'normal'}
@@ -1678,6 +1680,7 @@ _STAGE_FIELDS_ADDED = {
     "prepare": {
         "baseline_source": "median",
         "variance_mode": "freshness",
+        "consistent_init": False,
     },
     "solve": {
         "baseline_mode": "fit",

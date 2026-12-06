@@ -247,11 +247,13 @@ def _per_frame_wls_traces(
     fin_f = np.isfinite(finv_a) & (finv_a > 0)
     if not fin_f.any():
         return None
+    sub_ref = float(np.nanpercentile(finv_a[fin_f], 10))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        ref_f = np.nanpercentile(
+        row_ref = np.nanpercentile(
             np.where(fin_f, finv_a, np.nan), 25, axis=1, keepdims=True
         )
+    ref_f = np.minimum(row_ref, 5.0 * sub_ref)
     obs_pf = np.isfinite(yb) & fin_f & (finv_a <= 50.0 * ref_f)
     if obs_pf.any(axis=0).sum() < 16:
         return None
@@ -391,18 +393,8 @@ def _stabilize_resid_var(
 ) -> np.ndarray:
     """Fill pixels with ``< 8`` negative residuals or invalid variance."""
     pv = np.asarray(pixel_var, dtype=np.float64)
-    fin_f = np.isfinite(finv) & (finv > 0)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        ref_f = np.nanpercentile(
-            np.where(fin_f, finv, np.nan), 25, axis=1, keepdims=True
-        )
-    obs_neg = (
-        np.isfinite(resid)
-        & (resid < 0)
-        & fin_f
-        & (finv <= FILLED_FACTOR * ref_f)
-    )
+    obs = _observed_finv_mask(finv)
+    obs_neg = np.isfinite(resid) & (resid < 0) & obs
     neg_cnt = obs_neg.sum(1)
     keep = (neg_cnt >= 8) & np.isfinite(resid_var) & (resid_var > 0)
     return np.where(keep, resid_var, pv)
@@ -467,6 +459,8 @@ def activity_noise(
     """
     resid = y - (b + h @ x)
     w = np.where(resid >= 0, 0.0, 1.0 / finv)
+    if pixel_var is not None:
+        w = np.where(_observed_finv_mask(finv), w, 0.0)
     wls = None
     yb = None
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -950,8 +944,17 @@ FILLED_FACTOR = 100.0
 
 def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
     """Samples whose ``finv`` is not a filled-frame placeholder."""
-    ref = np.percentile(finv, 10, axis=1, keepdims=True)
-    return finv <= FILLED_FACTOR * ref
+    fin_f = np.isfinite(finv) & (finv > 0)
+    if not fin_f.any():
+        return np.zeros(finv.shape, dtype=bool)
+    sub_ref = float(np.nanpercentile(finv[fin_f], 10))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        row_ref = np.nanpercentile(
+            np.where(fin_f, finv, np.nan), 10, axis=1, keepdims=True
+        )
+    ref = np.minimum(row_ref, 5.0 * sub_ref)
+    return fin_f & (finv <= FILLED_FACTOR * ref)
 
 
 def _gain_weights(

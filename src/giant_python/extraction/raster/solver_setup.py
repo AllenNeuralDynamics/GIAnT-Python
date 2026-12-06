@@ -522,7 +522,8 @@ class SolverParams:
     ls_mode : {'ols', 'wls'}
         Least-squares trace readout: unweighted OLS or gap-masked WLS.
     debias_support : {'floor', 'positive'}
-        Active event support in debias refit: ``>= 0.1`` or ``> 0``.
+        Active event support in debias refit: ``>= 0.1`` or scale-invariant
+        ``>= 0.02`` noise-equivalent photons.
     """
 
     analyze_hz: float = 200.0
@@ -1035,6 +1036,9 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         """A scalar field, or the default."""
         return _mat_scalar(g, name, default)
 
+    ps_saved = num("photonScale", None)
+    if ps_saved is not None and not (math.isfinite(ps_saved) and ps_saved > 0):
+        ps_saved = None
     p = SolverParams(
         analyze_hz=num("analyzeHz", d.analyze_hz),
         tau_s=num("tau_s", d.tau_s),
@@ -1047,7 +1051,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         lam=num("lambda", d.lam),
         phi=num("phi", d.phi),
         nmf_iter=int(num("nmfIter", d.nmf_iter)),
-        photon_scale=num("photonScale", None),
+        photon_scale=ps_saved,
         debias_variance=_mat_str(g, "debiasVariance", "fixed").lower(),
         footprint_variance=_mat_str(
             g, "footprintVariance", d.footprint_variance

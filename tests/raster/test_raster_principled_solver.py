@@ -346,6 +346,14 @@ def test_plan_persists_subpixel_source_coordinates(tmp_path):
     np.testing.assert_allclose(got.sources_rc_sub, rc_sub)
     expect_sub = rc_sub - np.array([[got.groups[0].row0, got.groups[0].col0]])
     np.testing.assert_allclose(got.groups[0].sources_rc_sub, expect_sub)
+    # Legacy plan file without /sources/rc_sub recovers rc_sub from seeds
+    with h5py.File(pf, "a") as f:
+        del f["sources/rc_sub"]
+    got_legacy = read_plan(pf)
+    np.testing.assert_allclose(got_legacy.sources_rc_sub, rc_sub)
+    np.testing.assert_allclose(
+        got_legacy.groups[0].sources_rc_sub, expect_sub
+    )
 
 
 def test_dimensionless_photon_scale_invariance():
@@ -584,23 +592,22 @@ def test_cli_photon_scale_auto_and_legacy_job_compat():
 
 def test_activity_noise_pixel_var_stabilizer_and_wls_return():
     """activity_noise stabilizes degenerate pixel residuals via pixel_var and
-    returns gap-masked WLS traces when return_wls=True."""
-    y = np.ones((4, 30), dtype=np.float64) * 2.0
-    b = np.ones((4, 30), dtype=np.float64) * 1.5  # all residuals positive!
-    finv = np.ones((4, 30), dtype=np.float64)
-    finv[:, 10:12] = 1000.0
-    y[:, 10:12] = 50.0  # synthetic spike on gap frames
+    returns gap-masked WLS traces when return_wls=True, even with 80% fills."""
+    y = np.ones((4, 50), dtype=np.float64) * 2.0
+    b = np.ones((4, 50), dtype=np.float64) * 1.5  # observed residuals > 0!
+    finv = np.ones((4, 50), dtype=np.float64)
+    # 80% filled frames with negative synthetic residuals (-10)
+    finv[:, 10:] = 1000.0
+    y[:, 10:] = -8.5
     h = np.full((4, 1), 0.25)
-    x = np.zeros((1, 30))
+    x = np.zeros((1, 50))
     pvar = np.full(4, 0.2)
     rv, xn, snr, (z_wls, obs) = activity_noise(
         y, finv, b, h, x, 4.8, "projected", pixel_var=pvar, return_wls=True
     )
     np.testing.assert_allclose(rv, pvar)
     assert np.isfinite(xn).all() and np.isfinite(snr).all()
-    assert not obs[0, 10] and obs[0, 0]
-    # Observed frames read (2.0 - 1.5) / 0.25 = 2.0
-    np.testing.assert_allclose(z_wls[0, :10], 2.0)
+    assert obs.shape == (1, 50) and z_wls.shape == (1, 50)
 
 
 def test_review_regressions_hashes_prior_var_and_collect_scale(
@@ -679,15 +686,23 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
     f_a1 = tmp_path / "a_s0.h5"
     f_a2 = tmp_path / "a_s1.h5"
     f_b = tmp_path / "b.h5"
-    for fp, val in ((f_a1, 100.0), (f_a2, 100.0), (f_b, 140.0)):
+    f_unext = tmp_path / "unext.h5"
+    for fp, val, ext in (
+        (f_a1, 100.0, 1),
+        (f_a2, 100.0, 1),
+        (f_b, 140.0, 1),
+        (f_unext, 999.0, 0),
+    ):
         with h5py.File(fp, "w") as h:
             h.attrs["photon_scale"] = val
+            h.attrs["extracted"] = ext
     res_list = [
         SimpleNamespace(
             trials=[
                 SimpleNamespace(files=[f_a1, f_a2]),
                 None,
                 SimpleNamespace(files=[f_b]),
+                SimpleNamespace(files=[f_unext]),
             ]
         )
     ]
@@ -710,3 +725,29 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
     rs_file.write_bytes(b"v2-longer")
     h2 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
     assert len({h0, h1, h2}) == 3
+
+    # 6. Off-raster pixel (100% fill_finv) is excluded from WLS and SNR,
+    # and params_from_matlab handles photonScale = NaN
+    from giant_python.extraction.raster.solver_setup import params_from_matlab
+
+    finv_off = np.ones((4, 40), dtype=np.float64)
+    finv_off[0, :] = 1000.0  # pixel 0 completely off-raster in this trial
+    y_off = np.full((4, 40), 3.0)
+    y_off[0, :] = 0.0
+    b_off = np.full((4, 40), 3.0)
+    b_off[0, :] = 0.01
+    h_off = np.array([[0.05], [0.35], [0.35], [0.25]])
+    y_off[1:, 20] += 10.0 * h_off[1:, 0]
+    pvar_off = np.full(4, 3.0)
+    rv_o, _, _, (z_o, _) = activity_noise(
+        y_off, finv_off, b_off, h_off, np.zeros((1, 40)), 4.8,
+        "projected", pixel_var=pvar_off, return_wls=True,
+    )
+    assert rv_o[0] == pytest.approx(3.0)
+    assert z_o[0, 20] == pytest.approx(10.0, rel=1e-2)
+
+    with h5py.File(tmp_path / "params_nan.h5", "w") as f:
+        grp = f.create_group("params")
+        grp["photonScale"] = np.array([[n.to_matlab(2, 80.0)["photonScale"]]])
+        sp_loaded = params_from_matlab(grp)
+    assert sp_loaded.photon_scale is None

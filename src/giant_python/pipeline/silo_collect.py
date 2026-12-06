@@ -274,7 +274,7 @@ def _measured_photon_scale(
             continue
         for loader in r.trials:
             files = getattr(loader, "files", None)
-            if not files:
+            if not files or not int(attr(files[0], "extracted") or 0):
                 continue
             ps = attr(files[0], "photon_scale")
             if ps is not None and np.isfinite(ps) and float(ps) > 0:

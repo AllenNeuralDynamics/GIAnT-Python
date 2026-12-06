@@ -908,8 +908,8 @@ def _prepare_hash(
         ],
         "alignment": _file_id(adata),
     }
-    rs = _find_regstats_path(adata)
-    if rs is not None or params.photon_scale == "auto":
+    if params.photon_scale == "auto":
+        rs = _find_regstats_path(adata)
         record["regstats"] = None if rs is None else _file_id(rs)
     if baseline is not None:
         record["baseline"] = {
