@@ -251,15 +251,18 @@ def _per_frame_wls_traces(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         row_ref = np.nanpercentile(
-            np.where(fin_f, finv_a, np.nan), 25, axis=1, keepdims=True
+            np.where(fin_f, finv_a, np.nan), 10, axis=1, keepdims=True
         )
     ref_f = np.minimum(row_ref, 5.0 * sub_ref)
     obs_pf = np.isfinite(yb) & fin_f & (finv_a <= 50.0 * ref_f)
     if obs_pf.any(axis=0).sum() < 16:
         return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        obs_ref = np.nanmedian(np.where(obs_pf, finv_a, np.nan), axis=1)
     rv_scale = np.where(
-        (resid_var > 0) & np.isfinite(ref_f[:, 0]) & (ref_f[:, 0] > 0),
-        resid_var / np.maximum(ref_f[:, 0], 1e-12),
+        (resid_var > 0) & np.isfinite(obs_ref) & (obs_ref > 0),
+        resid_var / np.maximum(obs_ref, 1e-12),
         0.0,
     )
     inv_rv = np.where(resid_var > 0, 1.0 / resid_var, 0.0)

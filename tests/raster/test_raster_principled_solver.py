@@ -751,3 +751,21 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
         grp["photonScale"] = np.array([[n.to_matlab(2, 80.0)["photonScale"]]])
         sp_loaded = params_from_matlab(grp)
     assert sp_loaded.photon_scale is None
+
+    # 7. Partial-fill pixel (20% finv=1, 80% finv=1000) gets uninflated ref=1
+    # alongside a 100%-observed pixel in _per_frame_wls_traces
+    finv_part = np.ones((2, 40), dtype=np.float64)
+    finv_part[0, 8:] = 1000.0  # pixel 0: 20% observed, 80% filled
+    h_part = np.array([[0.5], [0.5]])
+    yb_part = np.zeros((2, 40), dtype=np.float64)
+    # On frame 0 (both pixels observed with equal noise), pixel 0 has +2 and
+    # pixel 1 has +0 -> equal weights give WLS trace = (2 + 0) / (0.5 + 0.5)
+    # = 2.0 (a 5x misnormalized ref_f on pixel 0 would bias it to 3.33!)
+    yb_part[0, 0] = 1.0
+    yb_part[1, 0] = 0.0
+    _, _, _, (z_part, _) = activity_noise(
+        yb_part, finv_part, np.zeros_like(yb_part), h_part,
+        np.zeros((1, 40)), 4.8, "projected",
+        pixel_var=np.ones(2), return_wls=True,
+    )
+    assert z_part[0, 0] == pytest.approx(1.0, rel=1e-6)

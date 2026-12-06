@@ -1861,11 +1861,18 @@ def _weighted_mid_gain(
     return g2_val, skew
 
 
+def regstats_sidecar(
+    alignment_path: Optional[Union[str, Path]],
+) -> Optional[Path]:
+    """Selected ``*_REGSTATS*.h5`` sidecar for ``alignment_path``, or None."""
+    return _find_regstats_path(alignment_path)
+
+
 def _read_regstats_gain(
     alignment_path: Optional[Union[str, Path]], channel: int
 ) -> Optional[tuple[float, float]]:
     """Read ``(g2, pulse_skew)`` for ``channel`` from sibling regstats."""
-    sp = _find_regstats_path(alignment_path)
+    sp = regstats_sidecar(alignment_path)
     if sp is None:
         return None
     try:

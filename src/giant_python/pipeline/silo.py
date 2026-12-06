@@ -893,7 +893,7 @@ def _prepare_hash(
     raw recording's files, the trial's lines and its alignment file, and
     the network baseline file mapped into it (when the solver uses one)."""
     from ..extraction.raster.baseline_map import MIN_WEIGHT
-    from ..extraction.raster.trial_data import _find_regstats_path
+    from ..extraction.raster.trial_data import regstats_sidecar
 
     adata = session.alignment(d, t)
     record = {
@@ -909,7 +909,7 @@ def _prepare_hash(
         "alignment": _file_id(adata),
     }
     if params.photon_scale == "auto":
-        rs = _find_regstats_path(adata)
+        rs = regstats_sidecar(adata)
         record["regstats"] = None if rs is None else _file_id(rs)
     if baseline is not None:
         record["baseline"] = {
