@@ -658,8 +658,9 @@ def test_penalty_settings_enter_the_stages_they_change():
     for stage in ("localize", "plan", "prepare", "solve", "collect"):
         assert not penalty & set(m.stage_settings(stage))
     assert not penalty & set(off.stage_settings("solve"))
-    assert not {"lam_level", "motion_thresh"} & set(
-        off.stage_settings("prepare")
+    assert "lam_level" not in off.stage_settings("prepare")
+    assert not {"lam_level", "variance_model", "motion_thresh"} & set(
+        replace(off, variance_model="legacy").stage_settings("prepare")
     )
     solve = n.stage_settings("solve")
     assert {k: solve[k] for k in penalty} == {

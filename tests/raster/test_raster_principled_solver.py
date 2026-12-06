@@ -237,6 +237,11 @@ def test_measure_trial_photon_scale_from_raw_and_regstats(tmp_path):
         f.attrs["alignment_digest"] = "0" * 64
     g2_fb, _ = measure_trial_photon_scale(layout, adata, channel=0)
     assert g2_fb == pytest.approx(g2)
+    # Missing alignment_digest attribute is also rejected
+    with h5py.File(regstats, "a") as f:
+        del f.attrs["alignment_digest"]
+    g2_nodig, _ = measure_trial_photon_scale(layout, adata, channel=0)
+    assert g2_nodig == pytest.approx(g2)
 
 
 def test_ch2_outlier_mask_and_container_roundtrip(tmp_path):
@@ -461,9 +466,9 @@ def test_bayesian_gain_shrinkage_and_majority_discard_frames():
     true_g = np.array([1.0, 1.0, 1.3, 0.8])[:, None]
     y = rng.poisson(true_g * pred).astype(np.float64)
     finv = np.ones((n_px, n_t))
-    # 70% of frames discarded and filled with corrupt values!
-    finv[:, 60:] = 1000.0
-    y[:, 60:] = 50.0
+    # 75% of frames discarded and filled with corrupt values!
+    finv[:, 50:] = 1000.0
+    y[:, 50:] = 50.0
     h = np.zeros((n_px, 1))
     x = np.zeros((1, n_t))
     s0_var = finv * (pred + 0.05)
@@ -596,3 +601,112 @@ def test_activity_noise_pixel_var_stabilizer_and_wls_return():
     assert not obs[0, 10] and obs[0, 0]
     # Observed frames read (2.0 - 1.5) / 0.25 = 2.0
     np.testing.assert_allclose(z_wls[0, :10], 2.0)
+
+
+def test_review_regressions_hashes_prior_var_and_collect_scale(
+    tmp_path, monkeypatch
+):
+    """Regression checks for review findings: NaN-safe _pixel_prior_var,
+    lazy ch2 fill inference, REGSTATS in _prepare_hash, needs_noise_law,
+    unconditional lam_per_frame solve hash, and shard-safe photonScale."""
+    from types import SimpleNamespace
+
+    from giant_python.extraction.raster import container as cont_mod
+    from giant_python.extraction.raster.solver import _pixel_prior_var
+    from giant_python.pipeline import silo, silo_collect
+
+    # 1. _pixel_prior_var uses nanmedian when excluded frames are present
+    finv = np.full((2, 20), 3.5)
+    finv[:, 18:] = 5000.0
+    b = np.full((2, 20), 2.0)
+    pv = _pixel_prior_var(finv, b, 1.0, 0.0)
+    np.testing.assert_allclose(pv, 3.5 * 2.0)
+
+    # 2. Container.subproblem skips _infer_fill_finv when ch2_filled is None
+    calls = []
+    orig_infer = cont_mod._infer_fill_finv
+    monkeypatch.setattr(
+        cont_mod,
+        "_infer_fill_finv",
+        lambda x: calls.append(1) or orig_infer(x),
+    )
+    rc_px = np.array([[0, 0], [1, 0]])
+    td = TrialData(
+        y=np.ones((1, 2, 10), np.float32),
+        finv=np.ones((2, 10), np.float32),
+        frame_lines=np.arange(1, 11),
+        motion_r=np.zeros(10),
+        motion_c=np.zeros(10),
+        discard=np.zeros(10, bool),
+        global_f=np.ones((1, 10)),
+        roi_f=np.zeros((0, 1, 10)),
+        roi_fsvd=np.zeros((0, 1, 10)),
+        pixel_rc=rc_px,
+        trial_rc=rc_px.astype(float),
+        photon_scale=100.0,
+    )
+    cp = write_container(
+        tmp_path / "single.h5",
+        td,
+        np.array([[0, 0]]),
+        [np.arange(2)],
+        [[0]],
+        (2, 2),
+    )
+    c_loaded = read_container(cp)
+    c_loaded.subproblem(0, SolverParams())
+    assert calls == []
+
+    # 3. variance_model='law' requests and hashes noise law even when
+    # lam_level='measured' or lam_z=0; lam_per_frame hashes independently
+    n = SiloParams(baseline_source="network")
+    meas = replace(n, lam_level="measured")
+    off = SiloParams(baseline_source="network", lam_z=0.0)
+    assert meas.needs_noise_law and off.needs_noise_law
+    assert meas.stage_settings("prepare")["variance_model"] == "law"
+    assert off.stage_settings("prepare")["variance_model"] == "law"
+    assert off.stage_settings("prepare")["motion_thresh"] == off.motion_thresh
+    assert off.stage_settings("solve")["lam_per_frame"] is True
+    assert "lam_per_frame" not in replace(
+        off, lam_per_frame=False
+    ).stage_settings("solve")
+    with pytest.raises(ValueError, match="solver_sd"):
+        SiloParams(
+            baseline_source="network", solver_sd=True, variance_model="law"
+        )
+
+    # 4. _measured_photon_scale counts once per validated trial-path
+    f_a1 = tmp_path / "a_s0.h5"
+    f_a2 = tmp_path / "a_s1.h5"
+    f_b = tmp_path / "b.h5"
+    for fp, val in ((f_a1, 100.0), (f_a2, 100.0), (f_b, 140.0)):
+        with h5py.File(fp, "w") as h:
+            h.attrs["photon_scale"] = val
+    res_list = [
+        SimpleNamespace(
+            trials=[
+                SimpleNamespace(files=[f_a1, f_a2]),
+                None,
+                SimpleNamespace(files=[f_b]),
+            ]
+        )
+    ]
+    # Shards of trial A count once (median of [100, 140] == 120, not 100!)
+    assert silo_collect._measured_photon_scale(res_list, n) == pytest.approx(
+        120.0
+    )
+
+    # 5. _prepare_hash tracks REGSTATS absence vs presence and edits
+    from .test_raster_silo_stages import make_session
+    from giant_python.pipeline.silo_session import SiloSession
+
+    sess = SiloSession.open(make_session(tmp_path / "sess"))
+    bfile = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
+    bfile.write_bytes(b"base")
+    h0 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
+    rs_file = sess.alignment(0, 0).with_name("E1T1DMD1_REGSTATS-80Hz.h5")
+    rs_file.write_bytes(b"v1")
+    h1 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
+    rs_file.write_bytes(b"v2-longer")
+    h2 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
+    assert len({h0, h1, h2}) == 3

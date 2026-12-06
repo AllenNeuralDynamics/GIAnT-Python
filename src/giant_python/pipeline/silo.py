@@ -893,7 +893,9 @@ def _prepare_hash(
     raw recording's files, the trial's lines and its alignment file, and
     the network baseline file mapped into it (when the solver uses one)."""
     from ..extraction.raster.baseline_map import MIN_WEIGHT
+    from ..extraction.raster.trial_data import _find_regstats_path
 
+    adata = session.alignment(d, t)
     record = {
         "stage": "prepare",
         "settings": params.stage_settings("prepare"),
@@ -904,8 +906,11 @@ def _prepare_hash(
             float(session.first_line[d, t]),
             float(session.last_line[d, t]),
         ],
-        "alignment": _file_id(session.alignment(d, t)),
+        "alignment": _file_id(adata),
     }
+    rs = _find_regstats_path(adata)
+    if rs is not None or params.photon_scale == "auto":
+        record["regstats"] = None if rs is None else _file_id(rs)
     if baseline is not None:
         record["baseline"] = {
             "file": _file_id(baseline),
@@ -994,7 +999,7 @@ def load_trial_baseline(
         trial.photon_scale,
         spatial_interp=params.warp_interp,
     )
-    if params.uses_noise_law and params.baseline_mode != "fit":
+    if params.needs_noise_law and params.baseline_mode != "fit":
         # from the unscaled finv (solver_sd is not allowed with it)
         trial_noise_slope(
             trial,

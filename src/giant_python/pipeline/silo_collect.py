@@ -263,18 +263,22 @@ def update_trial_table(session: SiloSession, params_matlab: dict) -> None:
 
 
 def _measured_photon_scale(
-    session: SiloSession, params: SiloParams
+    results: list, params: SiloParams
 ) -> Optional[float]:
-    """Median ``photon_scale`` recorded across extracted results files."""
+    """Median ``photon_scale`` across the collected trial-paths."""
     if params.photon_scale != "auto":
         return None
     scales = []
-    for d in range(session.n_paths):
-        for t in range(session.n_trials):
-            for f in _results_files(session, d, t):
-                ps = attr(f, "photon_scale")
-                if ps is not None and np.isfinite(ps) and float(ps) > 0:
-                    scales.append(float(ps))
+    for r in results:
+        if r is None:
+            continue
+        for loader in r.trials:
+            files = getattr(loader, "files", None)
+            if not files:
+                continue
+            ps = attr(files[0], "photon_scale")
+            if ps is not None and np.isfinite(ps) and float(ps) > 0:
+                scales.append(float(ps))
     return float(np.median(scales)) if scales else None
 
 
@@ -345,7 +349,7 @@ def collect(
         start_time,
         "",
         save_subproblems_dir,
-        photon_scale=_measured_photon_scale(session, params),
+        photon_scale=_measured_photon_scale(results, params),
     )
     pm["endTime"] = now()
     write_summaries(

@@ -347,8 +347,9 @@ def _sub_law_params(sb: Subproblem, params: SolverParams) -> tuple:
     a = usable_noise_slope(getattr(sb, "noise_slope", None))
     if a is None:
         return 1.0, 1.0
+    a2 = a * a
     c = usable_noise_intercept(getattr(sb, "noise_intercept", None))
-    c_eff = max(c if c is not None else 1e-4 * a, 1e-6)
+    c_eff = max(c if c is not None else 1e-4 * a2, 1e-6 * a2)
     return a, c_eff
 
 
@@ -400,8 +401,9 @@ class _Batch:
         """Fixed variance denominator for prediction ``t_pred``."""
         if self.params.variance_model == "legacy":
             return t_pred + 1
-        return (self.var_a * t_pred.clamp_min(0.0) + self.var_c).clamp_min(
-            1e-8
+        floor = 1e-8 * (self.var_a * self.var_a)
+        return torch.maximum(
+            self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor
         )
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
@@ -707,7 +709,12 @@ def _campbell_skew_factors(
         )
         num3 = (s0 - 1.0).clamp_min(0.0)
     k3 = TimeKernel(k * k * k)
-    s0_c3 = torch.maximum(s0, 0.025 * bt.var_a)
+    c3_floor = (
+        0.025 * (bt.var_a * bt.var_a)
+        if p.variance_model == "law"
+        else torch.full_like(bt.var_a, 1.0)
+    )
+    s0_c3 = torch.maximum(s0, c3_floor)
     c3_indep = 8.0 * a_shot * k3.conv_adj(
         (h * h * h).transpose(1, 2) @ (w * num3 / (s0_c3 * s0_c3 * s0_c3))
     ).clamp_min(0.0)
@@ -934,14 +941,13 @@ def _pixel_prior_var(
 ) -> np.ndarray:
     """Typical per-pixel variance ``ref_finv * (a * mean_b + c)``."""
     obs = _observed_finv_mask(finv)
-    ref = np.where(
-        obs.any(1),
-        np.median(np.where(obs, finv, np.nan), axis=1),
-        np.median(finv, axis=1),
-    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        obs_med = np.nanmedian(np.where(obs, finv, np.nan), axis=1)
+    ref = np.where(obs.any(1), obs_med, np.median(finv, axis=1))
     ref = np.where(np.isfinite(ref) & (ref > 0), ref, 1.0)
     b_mean = np.maximum(np.mean(b, axis=1), 0.0)
-    return np.maximum(ref * (a_val * b_mean + c_val), 1e-8)
+    return np.maximum(ref * (a_val * b_mean + c_val), 1e-8 * a_val * a_val)
 
 
 def _deconvolved_wls_init(

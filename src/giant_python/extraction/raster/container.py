@@ -272,12 +272,13 @@ class Container:
             slope = self.noise_slope
             intercept = self.noise_intercept
         finv_sub = self.finv[pix]
-        fv = (
-            self._fill_finv
-            if self._fill_finv is not None
-            else _infer_fill_finv(self.finv)
-        )
-        ch2_sub = None if self.ch2_filled is None else self.ch2_filled[pix]
+        finv_ch2 = None
+        if self.ch2_filled is not None:
+            if self._fill_finv is None:
+                self._fill_finv = _infer_fill_finv(self.finv)
+            finv_ch2 = _build_finv_ch2(
+                finv_sub, self.ch2_filled[pix], self._fill_finv
+            )
         return _subproblem(
             self.y[:, pix],
             finv_sub,
@@ -290,7 +291,7 @@ class Container:
             slope,
             noise_intercept=intercept,
             sources_rc_sub=self.sources_rc_sub,
-            finv_ch2=_build_finv_ch2(finv_sub, ch2_sub, fv),
+            finv_ch2=finv_ch2,
             pulse_skew=self.pulse_skew,
             dt_lines=self.dt_lines,
             lines_per_cycle=self.lines_per_cycle,

@@ -1135,6 +1135,11 @@ class SiloParams:
         _choice(
             "activity_variance", self.activity_variance, ("model", "fixed")
         )
+        if self.variance_model is None:
+            use_law = self.baseline_source == "network" and not self.solver_sd
+            object.__setattr__(
+                self, "variance_model", "law" if use_law else "legacy"
+            )
         _choice("variance_model", self.variance_model, ("legacy", "law"))
         _choice("lam_center", self.lam_center, ("median", "quiet"))
         _choice("lam_skew", self.lam_skew, ("empirical", "campbell"))
@@ -1151,12 +1156,12 @@ class SiloParams:
         ):
             if not isinstance(getattr(self, bname), bool):
                 raise ValueError(f"{bname} must be a bool")
-        if self.solver_sd and self.uses_noise_law:
+        if self.solver_sd and self.needs_noise_law:
             raise ValueError(
                 "solver_sd scales the solver's variance by the network's, "
-                "and lam_level='law' (with lam_z above 0) predicts the "
-                "penalty from the unscaled variance: set solver_sd=False, "
-                "lam_level='measured' or lam_z=0"
+                "and cannot be combined with lam_level='law' (lam_z > 0) or "
+                "variance_model='law': set solver_sd=False, or use "
+                "variance_model='legacy' with lam_level='measured' or lam_z=0"
             )
 
     def _check_localization(self) -> None:
@@ -1190,9 +1195,14 @@ class SiloParams:
     @property
     def uses_noise_law(self) -> bool:
         """Whether the solver's penalty uses the network's noise law
-        (``lam_z`` above 0 and ``lam_level='law'``): prepare then computes
-        each trial's slope (with the network's baseline in the solver)."""
+        (``lam_z`` above 0 and ``lam_level='law'``)."""
         return self.lam_z > 0 and self.lam_level == "law"
+
+    @property
+    def needs_noise_law(self) -> bool:
+        """Whether extraction needs the trial's noise-law fit (either for
+        the calibrated penalty or for ``variance_model='law'``)."""
+        return self.uses_noise_law or self.variance_model == "law"
 
     @property
     def evidence_test(self) -> bool:
@@ -1403,8 +1413,6 @@ class SiloParams:
         if self.uses_noise_law:
             out["lam_level"] = "law"
             out["law_correlation"] = self.law_correlation
-            if self.lam_per_frame:
-                out["lam_per_frame"] = True
             if self.lam_skew != "empirical":
                 out["lam_skew"] = self.lam_skew
             if self.lam_corr_mode != "constant":
@@ -1422,13 +1430,15 @@ class SiloParams:
         out = {}
         if self.warp_interp != "linear":
             out["warp_interp"] = self.warp_interp
-        if self.solver_sd or self.uses_noise_law:
+        if self.solver_sd or self.needs_noise_law:
             # both average the network's variance over the frames the
             # trial keeps
             out["motion_thresh"] = self.motion_thresh
             out["discard_initial_s"] = self.discard_initial_s
         if self.solver_sd:
             out["solver_sd"] = True
+        if self.variance_model == "law":
+            out["variance_model"] = "law"
         if self.uses_noise_law:
             # the container holds the noise law's slope
             out["lam_level"] = "law"
@@ -1564,12 +1574,7 @@ class SiloParams:
         """Whether a setting changes the algorithm."""
         if name in ("lam_level", "lam_center"):
             return self.lam_z > 0
-        if name in (
-            "law_correlation",
-            "lam_per_frame",
-            "lam_skew",
-            "lam_corr_mode",
-        ):
+        if name in ("law_correlation", "lam_skew", "lam_corr_mode"):
             return self.uses_noise_law
         if name in ("gain_prior_sd", "gain_fit_mode"):
             return self.baseline_mode in ("gain", "gain_shared")
@@ -1686,6 +1691,7 @@ _STAGE_FIELDS_ADDED = {
         "lam_shape": "gamma",
         "activity_variance": "model",
         "variance_model": "legacy",
+        "lam_per_frame": False,
         "skip_activity_floor": False,
         "consistent_init": False,
         "ls_mode": "ols",
@@ -1707,7 +1713,6 @@ BASELINE_SOURCE_DEFAULTS = {
         "baseline_mode": "fit",
         "lam_z": 0.0,
         "lam_level": "measured",
-        "variance_model": "legacy",
         "lam_per_frame": False,
         "lam_center": "median",
         "lam_skew": "empirical",
@@ -1730,7 +1735,6 @@ BASELINE_SOURCE_DEFAULTS = {
         # the calibrated penalty with the network's noise law (2026-12-05)
         "lam_z": 1.5,
         "lam_level": "law",
-        "variance_model": "law",
         "lam_per_frame": True,
         "lam_center": "quiet",
         "lam_skew": "campbell",

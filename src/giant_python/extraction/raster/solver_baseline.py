@@ -950,10 +950,7 @@ FILLED_FACTOR = 100.0
 
 def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
     """Samples whose ``finv`` is not a filled-frame placeholder."""
-    ref = np.minimum(
-        np.median(finv, axis=1, keepdims=True),
-        10.0 * np.percentile(finv, 10, axis=1, keepdims=True),
-    )
+    ref = np.percentile(finv, 10, axis=1, keepdims=True)
     return finv <= FILLED_FACTOR * ref
 
 

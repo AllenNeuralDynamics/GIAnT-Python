@@ -1802,7 +1802,7 @@ def _find_regstats_path(
 def _verify_regstats_digest(sf: h5py.File, alignment_path: Path) -> bool:
     """Verify ``sf``'s ``alignment_digest`` attribute against alignment."""
     if "alignment_digest" not in sf.attrs:
-        return True
+        return False
     if not alignment_path.is_file():
         return False
     if alignment_path.resolve() == Path(sf.filename).resolve():
