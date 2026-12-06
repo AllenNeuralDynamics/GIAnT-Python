@@ -33,6 +33,16 @@ Options, all off by default (:class:`RasterLocalizationParams`):
 * ``score="soft_threshold"`` sums ``max(0, u - soft_th)^2`` at the local maxima
   instead of their squares, with ``u`` the filtered value in robust SD units,
   so noise maxima add nothing.
+* ``censor`` (prototype, local test of 2026-12-05): shape statistics of every
+  maximum of at least ``censor_u`` robust SDs, from the movie minus its
+  baseline around it (:func:`event_statistics`), and a rule that leaves
+  maxima out of the sum: ``"narrow"`` (narrower in space and faster in time
+  than a point event of the sensor: noise such as single large photon
+  pulses), ``"wide"`` (wider along their major axis than a point event of
+  that strength: suspected events of two sources at once), ``"both"``, or
+  ``"record"`` (statistics only). The record of the maxima is in
+  ``info["censor"]``; the bootstrap null's movies get the same rule with the
+  trial's thresholds.
 
 Arrays are ``(frames, rows, cols)``: MATLAB's ``rows x cols x frames`` with the
 frame axis first. Rows and columns are those of the registered TIFF.
@@ -53,6 +63,13 @@ from .peaks import get_act_im_peaks
 
 _NULLS = ("none", "bootstrap")
 _SCORES = ("squared_maxima", "soft_threshold")
+_CENSOR_RULES = ("none", "record", "narrow", "wide", "both")
+_CENSOR_CALIBRATIONS = ("self", "model", "file")
+# strength bins (u, robust SDs of the filtered movie) of the wide rule
+CENSOR_U_EDGES = (4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0, 50.0, math.inf)
+_CENSOR_MIN_BIN = 30  # maxima a strength bin needs for its own threshold
+_CENSOR_HALF = 5  # half-width of the event image of the statistics (pixels)
+_CENSOR_RADIUS = 3.5  # radius of the moments and of the amplitude fit
 
 
 @dataclass(frozen=True)
@@ -100,6 +117,35 @@ class RasterLocalizationParams:
     use_baseline_sd : bool
         Use ``baseline_sd`` when provided to :func:`localize_sources` or
         present as ``/sd`` in ``*_BASELINE-80Hz.h5`` (:func:`localize_trial`).
+    censor : str
+        ``"none"`` (default: the score as without the option, bit for bit),
+        ``"record"``, ``"narrow"``, ``"wide"`` or ``"both"`` (see the module
+        docstring). Needs the squared-maxima score.
+    censor_u : float
+        Strength cut of the record and of the narrow rule, in robust SDs of
+        the filtered movie (u); weaker maxima are left as they are.
+    censor_wide_u : float
+        Strength cut of the wide rule.
+    censor_level : float
+        Share of point events the wide rule may give up in each strength
+        bin (sets its threshold on the major-axis moment).
+    censor_calibration : str
+        Thresholds of the wide rule per strength bin: ``"self"`` (the
+        trial's own maxima that pass the narrow rule: median plus the
+        normal quantile of ``1 - censor_level`` times the robust SD),
+        ``"model"`` (a point source of width ``sigma_px`` in white noise,
+        the same filters and statistics, tabulated once) or ``"file"``
+        (``censor_thresholds``).
+    censor_thresholds : str
+        JSON file of the wide rule's thresholds (``u_edges``, ``m_major``),
+        for ``censor_calibration="file"``.
+    censor_sharp, censor_decay : float
+        The narrow rule: sharpness above ``censor_sharp`` and decay ratio
+        below ``censor_decay`` (a missing decay ratio, at the trial's end,
+        counts as below).
+    censor_null : bool
+        Apply the rule in the bootstrap null's movies too (with the trial's
+        scale and thresholds).
     """
 
     align_hz: float = 80.0
@@ -120,6 +166,15 @@ class RasterLocalizationParams:
     score: str = "squared_maxima"
     soft_th: float = 2.0
     use_baseline_sd: bool = True
+    censor: str = "none"
+    censor_u: float = 6.0
+    censor_wide_u: float = 8.0
+    censor_level: float = 0.1
+    censor_calibration: str = "self"
+    censor_thresholds: str = ""
+    censor_sharp: float = 0.8
+    censor_decay: float = 0.3
+    censor_null: bool = True
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -153,6 +208,33 @@ class RasterLocalizationParams:
             raise ValueError("soft_th must be a finite number >= 0")
         if not isinstance(self.use_baseline_sd, bool):
             raise ValueError("use_baseline_sd must be a bool")
+        self._check_censor()
+
+    def _check_censor(self) -> None:
+        """Validate the shape censor's options."""
+        if self.censor not in _CENSOR_RULES:
+            raise ValueError(
+                f"censor must be one of {_CENSOR_RULES}, not {self.censor!r}"
+            )
+        if self.censor_calibration not in _CENSOR_CALIBRATIONS:
+            raise ValueError(
+                f"censor_calibration must be one of {_CENSOR_CALIBRATIONS}"
+            )
+        if self.censor == "none":
+            return
+        if self.score != "squared_maxima":
+            raise ValueError("censor needs the squared-maxima score")
+        if not 0 < self.censor_level < 1:
+            raise ValueError("censor_level must lie between 0 and 1")
+        for name in ("censor_u", "censor_wide_u", "censor_sharp"):
+            if not np.isfinite(getattr(self, name)):
+                raise ValueError(f"{name} must be a finite number")
+        if (
+            self.censor_calibration == "file"
+            and self.censor in ("wide", "both")
+            and not self.censor_thresholds
+        ):
+            raise ValueError("censor_calibration 'file' needs a file")
 
     @property
     def tau_frames(self) -> float:
@@ -408,10 +490,13 @@ def _score_maxima(
     last: int,
     params: RasterLocalizationParams,
     sd_u: float | None,
+    collect: list | None = None,
 ) -> np.ndarray:
     """Sum over frames ``1 .. last-1`` of the squared values at the local
     maxima in space (3x3) and time of a filtered movie (NaN where not
     observed); with the soft-threshold score, of ``max(0, u - soft_th)^2``.
+    With ``collect`` (a list), the positive maxima are appended to it as
+    ``(frames, rows, cols, values)`` arrays (the censor's input).
     """
     soft = params.score == "soft_threshold"
     sk = np.zeros(imf.shape[1:], dtype=np.float64)
@@ -426,6 +511,9 @@ def _score_maxima(
                 & (cur >= imf[a + 1 : b + 1])
             )
             v = np.where(is_max, cur, 0).astype(np.float64)
+            if collect is not None:
+                fr, rr, cc = np.nonzero(is_max & (cur > 0))
+                collect.append((fr + a, rr, cc, cur[fr, rr, cc]))
             if soft:
                 v = np.where(
                     is_max, np.maximum(0.0, v / sd_u - params.soft_th), 0.0
@@ -516,6 +604,8 @@ def activity_score_tiled(
     nan_v: np.ndarray,
     valid: np.ndarray,
     params: RasterLocalizationParams,
+    censor: dict | None = None,
+    scale: np.ndarray | None = None,
 ) -> np.ndarray:
     """:func:`activity_score` from the valid pixels alone, the same values.
 
@@ -528,6 +618,13 @@ def activity_score_tiled(
     enters the score is the sum of the same terms in the same order as on
     the whole frame. For the squared-maxima score (the soft threshold takes
     its scale from the whole filtered movie).
+
+    With ``censor`` (a dict, :mod:`~giant_python.extraction.raster.censor`;
+    ``params.censor`` not ``"none"``) and ``scale`` (the Z-score's SD at the
+    valid pixels, so that ``y * scale`` is the movie minus its baseline),
+    the maxima of at least the censor's strength cut get shape statistics
+    and those the rule flags are left out of the sum; what was done is
+    written into ``censor``.
 
     Returns
     -------
@@ -543,6 +640,12 @@ def activity_score_tiled(
     n_t = y.shape[0]
     rows, cols = valid.shape
     y = np.ascontiguousarray(y)  # frame by frame in memory, for the filter
+    use_censor = censor is not None and params.censor != "none"
+    if use_censor:
+        if scale is None:
+            raise ValueError("the censor needs the Z-score's scale")
+        y_raw = y.copy()  # the Z-scored movie before the filters
+        found, pool = [], []
     temporal_filter(y, tau)
     y[nan_v] = 0
     last = n_t - math.ceil(1.5 * tau)
@@ -573,12 +676,34 @@ def activity_score_tiled(
         # its pixels (the frame's own border keeps its zero padding)
         s0, s1 = max(a0, r0 - 1), min(a1, r1 + 1)
         t0, t1 = max(b0, c0 - 1), min(b1, c1 + 1)
+        listed = [] if use_censor else None
         part = _score_maxima(
-            imf[:, s0 - a0 : s1 - a0, t0 - b0 : t1 - b0], last, params, None
+            imf[:, s0 - a0 : s1 - a0, t0 - b0 : t1 - b0],
+            last,
+            params,
+            None,
+            listed,
         )
         own = valid[r0:r1, c0:c1]
         sk[r0:r1, c0:c1][own] = part[r0 - s0 : r1 - s0, c0 - t0 : c1 - t0][own]
+        if use_censor:
+            from .censor import keep_own_maxima
+
+            found.append(
+                keep_own_maxima(listed, s0, t0, (r0, r1, c0, c1), valid)
+            )
+            own_full = np.zeros(imf.shape[1:], bool)
+            own_full[r0 - a0 : r1 - a0, c0 - b0 : c1 - b0] = own
+            sample = imf[1:last:11][:, own_full]
+            pool.append(sample[np.isfinite(sample)])
         del imf
+    if use_censor:
+        from .censor import apply_censor
+
+        sk = apply_censor(
+            sk, found, pool, y_raw, scale, nan_v, valid, params, censor
+        )
+        del y_raw
     n_obs = np.zeros(valid.shape, np.int64)
     n_obs[valid] = (~nan_v[1:last]).sum(0)
     return sk / (300.0 + n_obs)
@@ -889,10 +1014,25 @@ def localize_sources(  # noqa: C901
             raise ValueError("no positive noise variance without the floor")
         std = np.maximum(std, np.float32(guard))
     y /= std
+    censor = None
+    if p.censor != "none":
+        censor = {"role": "data"}
+        censor_scale = std
     if p.null != "bootstrap":
-        del imb, vf, std
+        del imb, vf
+        if censor is None:
+            del std
     if tiled:
-        sk, sd_u = activity_score_tiled(y, nan_v, valid, p), None
+        if censor is None:
+            sk = activity_score_tiled(y, nan_v, valid, p)
+        else:
+            sk = activity_score_tiled(
+                y, nan_v, valid, p, censor=censor, scale=censor_scale
+            )
+            del censor_scale
+            if p.null != "bootstrap":
+                del std
+        sd_u = None
         del y
         nans = None
     else:
@@ -908,6 +1048,11 @@ def localize_sources(  # noqa: C901
         from .null import NullUnavailable, null_calibration
 
         nv_arg = net_var if use_sd else None
+        null_censor = None
+        if censor is not None and p.censor_null:
+            from .censor import null_state
+
+            null_censor = null_state(censor)
         try:
             sk, info["null"] = null_calibration(
                 sk,
@@ -922,10 +1067,15 @@ def localize_sources(  # noqa: C901
                 sd_u,
                 noise_var=nv_arg,
                 nan_v=nan_v if tiled else None,
+                censor=null_censor,
             )
         except NullUnavailable as exc:
             return _left_out(shape[1:], find_peaks, exc)
         del imb, vf, vf_raw, net_var, nv_arg, std
+        if null_censor is not None:
+            censor["null"] = null_censor.get("counts", {})
+    if censor is not None:
+        info["censor"] = censor
 
     summary = summary_image(sk, valid)
     sk[~valid] = np.nan

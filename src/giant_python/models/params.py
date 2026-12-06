@@ -631,6 +631,14 @@ class SiloParams:
         Use ``/sd`` from ``*_BASELINE-80Hz.h5`` (scaled by
         ``sqrt(varFacDS_t / mean_t(varFacDS))``) in localization when
         present (default True; False keeps the fitted ``Vk`` slope).
+    localization_censor, localization_censor_u, localization_censor_wide_u,
+    localization_censor_level, localization_censor_calibration,
+    localization_censor_thresholds, localization_censor_sharp,
+    localization_censor_decay, localization_censor_null
+        The localization's shape censor (prototype, off by default:
+        ``"none"``); see ``RasterLocalizationParams.censor`` and its
+        ``censor_*`` fields. With it on, each localization file gets a
+        record of its strong maxima (``*_maxima.npz`` beside it).
     localization_keep_null : bool or None
         Keep each trial's calibrated null images (the bootstrap null's
         activity images) in its localization file, for the null seed
@@ -867,6 +875,15 @@ class SiloParams:
     localization_peak_th: Optional[float] = None
     localization_sd: bool = True
     localization_keep_null: Optional[bool] = None
+    localization_censor: str = "none"
+    localization_censor_u: float = 6.0
+    localization_censor_wide_u: float = 8.0
+    localization_censor_level: float = 0.1
+    localization_censor_calibration: str = "self"
+    localization_censor_thresholds: str = ""
+    localization_censor_sharp: float = 0.8
+    localization_censor_decay: float = 0.3
+    localization_censor_null: bool = True
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
@@ -1142,6 +1159,26 @@ class SiloParams:
             raise ValueError(
                 "localization_null_seed must be a nonnegative integer"
             )
+        self._check_censor()
+
+    def _check_censor(self) -> None:
+        """Checks of the localization's shape censor (the rest are made by
+        ``RasterLocalizationParams`` when a stage uses them)."""
+        from ..extraction.raster.localization import (
+            _CENSOR_CALIBRATIONS,
+            _CENSOR_RULES,
+        )
+
+        _choice("localization_censor", self.localization_censor, _CENSOR_RULES)
+        _choice(
+            "localization_censor_calibration",
+            self.localization_censor_calibration,
+            _CENSOR_CALIBRATIONS,
+        )
+        if not isinstance(self.localization_censor_null, bool):
+            raise ValueError("localization_censor_null must be a bool")
+        if self.localization_censor != "none":
+            self.localization_params(80.0)  # the remaining checks
 
     @property
     def uses_noise_law(self) -> bool:
@@ -1288,6 +1325,15 @@ class SiloParams:
             score=self.localization_score,
             soft_th=self.localization_soft_th,
             use_baseline_sd=self.localization_sd,
+            censor=self.localization_censor,
+            censor_u=float(self.localization_censor_u),
+            censor_wide_u=float(self.localization_censor_wide_u),
+            censor_level=float(self.localization_censor_level),
+            censor_calibration=self.localization_censor_calibration,
+            censor_thresholds=self.localization_censor_thresholds,
+            censor_sharp=float(self.localization_censor_sharp),
+            censor_decay=float(self.localization_censor_decay),
+            censor_null=bool(self.localization_censor_null),
         )
 
     def stage_settings(self, stage: str) -> dict:
@@ -1560,6 +1606,15 @@ _STAGE_FIELDS_ADDED = {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
         "localization_keep_null": False,
+        "localization_censor": "none",
+        "localization_censor_u": 6.0,
+        "localization_censor_wide_u": 8.0,
+        "localization_censor_level": 0.1,
+        "localization_censor_calibration": "self",
+        "localization_censor_thresholds": "",
+        "localization_censor_sharp": 0.8,
+        "localization_censor_decay": 0.3,
+        "localization_censor_null": True,
     },
     "plan": {
         "seed_fit": "matlab",
@@ -1641,6 +1696,18 @@ _PYTHON_ONLY = {
     "seed_fit": ("seedFit", "matlab"),
     "seed_merge_px": ("seedMergePx", 0.0),
     "localization_keep_null": ("localizationKeepNull", False),
+    "localization_censor": ("localizationCensor", "none"),
+    "localization_censor_u": ("localizationCensorU", 6.0),
+    "localization_censor_wide_u": ("localizationCensorWideU", 8.0),
+    "localization_censor_level": ("localizationCensorLevel", 0.1),
+    "localization_censor_calibration": (
+        "localizationCensorCalibration",
+        "self",
+    ),
+    "localization_censor_thresholds": ("localizationCensorThresholds", ""),
+    "localization_censor_sharp": ("localizationCensorSharp", 0.8),
+    "localization_censor_decay": ("localizationCensorDecay", 0.3),
+    "localization_censor_null": ("localizationCensorNull", True),
     "min_source_snr": ("minSourceSNR", 0.0),
     "min_source_event_rate": ("minSourceEventRate", 0.0),
     "seed_acceptance": ("seedAcceptance", "image"),

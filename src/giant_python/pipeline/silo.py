@@ -299,6 +299,14 @@ def _localize_job(job: dict) -> dict:
         trial.half_ims,
         null_im,
     )
+    if "censor" in loc.info:  # the record of the strong maxima (prototype)
+        from ..extraction.raster.censor import record_arrays
+
+        out = Path(job["out"])
+        np.savez_compressed(
+            out.with_name(out.stem + "_maxima.npz"),
+            **record_arrays(loc.info["censor"]),
+        )
     return {
         "unit": job["unit"],
         "seconds": time.perf_counter() - t0,

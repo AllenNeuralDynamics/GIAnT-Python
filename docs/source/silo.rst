@@ -207,6 +207,53 @@ SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
 a much brighter one mostly have no maximum of their own in the activity
 image, and no threshold seeds them.
 
+Shape censor of the localization (opt-in)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When two sources 3 to 4 px apart are active in the same frame, the
+localization's filtered movie has one maximum between them, and the
+plan can seed a third source there. ``localization_censor`` (off by
+default, ``'none'``) leaves such maxima out of the activity image
+instead of splitting them
+(:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least
+``localization_censor_u`` robust SDs of the trial's filtered movie (6)
+gets shape statistics from the movie minus its baseline (the mean of the
+maximum's frame and the next): the second moments along its major and
+minor axes about the image's centroid, a sharpness (the centre pixel
+minus its 8 neighbours, over the amplitude of a Gaussian of
+``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1).
+Two rules use them:
+
+* ``'narrow'``: sharper than ``localization_censor_sharp`` (0.8) and
+  decaying faster than ``localization_censor_decay`` (0.3), which point
+  events of the sensor are not (single large photon pulses are);
+* ``'wide'``: from ``localization_censor_wide_u`` (8), a major-axis moment
+  above the threshold of its strength bin that point events exceed with
+  probability ``localization_censor_level`` (0.1). By default
+  (``localization_censor_calibration='self'``) the thresholds come from
+  the trial's own strong maxima that pass the narrow rule (median plus the
+  normal quantile times the robust SD), on the premise that most strong
+  events are isolated; ``'model'`` simulates a point source in white
+  noise, ``'file'`` reads them from ``localization_censor_thresholds``.
+
+``'both'`` applies the two, ``'record'`` only records. The bootstrap null's
+movies get the trial's rule, scale and thresholds
+(``localization_censor_null``). Each localization file then has a record
+of its strong maxima beside it (``*_maxima.npz``: frame, position,
+strength, statistics, the rule that censored it), the input of a later
+clustering of events.
+
+On injected ground truth (GFP 847983 with pairs that share 25-100% of
+their events, 780125 and the existing injected sets; local test of
+2026-12-05/06), ``'both'`` at the defaults removed 7 of 9 final sources
+between the members of 76 pairs 3-4 px apart sharing 25-50% of their
+events and found both members in 71 instead of 69 pairs; pairs that share
+no events and isolated sources in groups of 12 or more were unchanged
+within 2 points of recovery. It lost recovery of small events in the
+brightest groups of 2-6 isolated sources (by 0.1-0.3) and gave up 45% of
+the strong events of sources wider than the PSF (sigma 2 px), which stayed
+seeded. Localization takes about a fifth longer.
+
 Footprint support
 ~~~~~~~~~~~~~~~~~
 
