@@ -711,18 +711,37 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
         120.0
     )
 
-    # 5. _prepare_hash tracks REGSTATS absence vs presence and edits
+    # 5. _prepare_hash & regstats_sidecar track verified REGSTATS sidecars,
+    # skipping stale digests and selecting verified candidates
     from .test_raster_silo_stages import make_session
+    from giant_python.extraction.raster.trial_data import regstats_sidecar
     from giant_python.pipeline.silo_session import SiloSession
+    from giant_python.registration.stats.io import alignment_digest
 
     sess = SiloSession.open(make_session(tmp_path / "sess"))
+    ap = sess.alignment(0, 0)
+    with h5py.File(ap, "r") as af:
+        dig = alignment_digest(
+            np.asarray(af["DSframes"], np.float64).ravel(),
+            np.asarray(af["motionDSr"], np.float64).ravel(),
+            np.asarray(af["motionDSc"], np.float64).ravel(),
+        )
     bfile = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
     bfile.write_bytes(b"base")
     h0 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
-    rs_file = sess.alignment(0, 0).with_name("E1T1DMD1_REGSTATS-80Hz.h5")
-    rs_file.write_bytes(b"v1")
+    rs_stale = ap.with_name("E1T1DMD1_REGSTATS-80Hz.h5")
+    with h5py.File(rs_stale, "w") as sf:
+        sf.attrs["alignment_digest"] = "stale-digest"
+    assert regstats_sidecar(ap) is None
+    assert silo._prepare_hash(sess, n, "ph", 0, 0, bfile) == h0
+    rs_valid = ap.with_name("E1T1DMD1_REGSTATS-200Hz.h5")
+    with h5py.File(rs_valid, "w") as sf:
+        sf.attrs["alignment_digest"] = dig
+        sf.create_group("gain")["g2"] = np.full(8, 128.0)
+    assert regstats_sidecar(ap) == rs_valid
     h1 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
-    rs_file.write_bytes(b"v2-longer")
+    with h5py.File(rs_valid, "a") as sf:
+        sf["extra"] = np.arange(10)
     h2 = silo._prepare_hash(sess, n, "ph", 0, 0, bfile)
     assert len({h0, h1, h2}) == 3
 
@@ -769,3 +788,87 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
         pixel_var=np.ones(2), return_wls=True,
     )
     assert z_part[0, 0] == pytest.approx(1.0, rel=1e-6)
+
+
+def test_fisher_observable_frames_and_dim_gain_scale_invariance():
+    """_observable_frames weights coverage by 1 / s0 in law mode, and dim-pixel
+    gain fitting + baseline clamping are exact invariants of photon_scale."""
+    import torch
+
+    from giant_python.extraction.raster.solver import _observable_frames
+    from giant_python.extraction.raster.solver_fits import TimeKernel
+
+    # 1. Low-noise pixel (s0 = 1) filled on frames 20:25 while high-noise
+    # pixel (s0 = 1e4) stays observed: w-only coverage stays ~50% > 2%, but
+    # Fisher coverage (w / s0) drops to ~0.1% < 2% and masks frames 20:25!
+    kern_sq = TimeKernel(torch.tensor([1.0], dtype=torch.float64))
+    h_t = torch.tensor([[[0.5], [0.5]]], dtype=torch.float64)
+    w_t = torch.ones((1, 2, 60), dtype=torch.float64)
+    w_t[0, 0, 20:25] = 1e-3  # low-noise pixel filled
+    s0_t = torch.ones((1, 2, 60), dtype=torch.float64)
+    s0_t[0, 1, :] = 1e4  # high-noise pixel
+    obs_no_s0 = _observable_frames(kern_sq, h_t, w_t)
+    obs_fisher = _observable_frames(kern_sq, h_t, w_t, s0_t)
+    assert bool(obs_no_s0[0, 0, 22]) is True
+    assert bool(obs_fisher[0, 0, 22]) is False
+
+    # 2. Dim pixels (0.05..3.0 raw counts, crossing legacy 0.25 and 1.30 count
+    # clamps!) + active source with gain_fit_mode='qp' and 'wls' produce
+    # identical raw-count baselines, gains, events, and F0 at ps=25 vs ps=130
+    rng = np.random.default_rng(77)
+    sel = np.ones((5, 5), dtype=bool)
+    n_px, n_t = int(sel.sum()), 240
+    p_base = SiloParams(
+        baseline_source="network", baseline_mode="gain", gain_fit_mode="qp"
+    ).solver_params()
+    g_op = conv_operator(sel, p_base.hfilter)
+    _, h_true, _ = initial_footprints(
+        sel, np.array([[2, 2]]), p_base.sigma_px, p_base.valid_kernel, g=g_op
+    )
+    b_raw = np.linspace(0.05, 8.0, n_px)[:, None] * np.ones((1, n_t))
+    ev_raw = np.zeros((1, n_t))
+    ev_raw[0, [40, 100, 160, 210]] = [500.0, 900.0, 700.0, 1100.0]
+    x_raw = np.convolve(ev_raw[0], p_base.k, mode="same")[None, :]
+    g2_true = 130.0
+    y_raw = (
+        rng.poisson(np.maximum(1.2 * b_raw + h_true @ x_raw, 0.0) / g2_true)
+        * g2_true
+    )
+    finv = np.ones((n_px, n_t), dtype=np.float64)
+
+    for gmode in ("qp", "wls"):
+        outs = []
+        for ps in (25.0, 130.0):
+            sub = Subproblem(
+                y=(y_raw[None] / ps).astype(np.float64),
+                finv=finv,
+                sel=sel,
+                sources_rc=np.array([[2, 2]]),
+                pixels=np.arange(n_px),
+                sources=np.array([0]),
+                baseline=(b_raw / ps).astype(np.float64),
+                noise_slope=g2_true / ps,
+                noise_intercept=0.05 * (g2_true / ps) ** 2,
+                pulse_skew=1.35,
+            )
+            sp = replace(p_base, photon_scale=ps, gain_fit_mode=gmode)
+            res = solve_subproblem(sub, sp, SolverOptions(keep_baseline=True))
+            tr = assemble_results([sub], [res], n_px, 1, photon_scale=ps)
+            outs.append((res, tr, ps))
+        (r25, t25, _), (r130, t130, _) = outs
+        np.testing.assert_allclose(
+            r25.info["baseline_step"]["gain"],
+            r130.info["baseline_step"]["gain"],
+            rtol=1e-4,
+            atol=1e-4,
+        )
+        np.testing.assert_allclose(
+            r25.baseline[0] * 25.0,
+            r130.baseline[0] * 130.0,
+            rtol=1e-4,
+            atol=1e-4,
+        )
+        np.testing.assert_allclose(t25.f0, t130.f0, rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(
+            t25.events, t130.events, rtol=2e-3, atol=0.5
+        )

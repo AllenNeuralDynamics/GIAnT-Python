@@ -528,7 +528,17 @@ def _debias(
     return s
 
 
-def _baseline_step(b, b_ext, data, sel, p, operators, info, s0_var=None):
+def _baseline_step(
+    b,
+    b_ext,
+    data,
+    sel,
+    p,
+    operators,
+    info,
+    s0_var=None,
+    min_baseline=None,
+):
     """The baseline after an activity fit, by ``p.baseline_mode``.
 
     ``data`` is ``(y, x_thr, h, finv)`` of one subproblem; ``b`` the
@@ -541,14 +551,41 @@ def _baseline_step(b, b_ext, data, sel, p, operators, info, s0_var=None):
     if mode in ("fit", "fit_from"):
         offset = b_ext if mode == "fit_from" else None
         return fit_baseline(
-            b, y, xt, h, finv, sel, p, operators, False, offset
+            b,
+            y,
+            xt,
+            h,
+            finv,
+            sel,
+            p,
+            operators,
+            False,
+            offset,
+            min_baseline=min_baseline,
         )
     shared = mode == "gain_shared"
     b, step = fit_network_gain(
-        b, b_ext, y, xt, h, finv, p, shared, sel, s0_var=s0_var
+        b,
+        b_ext,
+        y,
+        xt,
+        h,
+        finv,
+        p,
+        shared,
+        sel,
+        s0_var=s0_var,
+        min_baseline=min_baseline,
     )
     info["baseline_step"] = step
     return b
+
+
+def _trial_min_baseline(p: SolverParams, a_val: float) -> float:
+    """Baseline floor in trial units, invariant to ``photon_scale``."""
+    if p.variance_model == "law":
+        return float(0.2 * p.min_baseline * a_val)
+    return float(p.min_baseline)
 
 
 _GAMMA_FACTORS: dict = {}
@@ -912,7 +949,12 @@ def _noise_penalty(
     p = bt.params
     w_use = bt.w if w is None else w
     problem = ActivityProblem(z, h, b, k, w_use, 0.0, s0)
-    cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ w_use)
+    info_w = (
+        w_use / s0
+        if p.variance_model == "law" and s0 is not None
+        else w_use
+    )
+    cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ info_w)
     full = cover.kthvalue(max(1, round(0.9 * bt.n_t)), dim=-1, keepdim=True)
     keep = cover > 0.5 * full.values
     u, med = _null_score_and_center(
@@ -990,23 +1032,28 @@ def _deconvolved_wls_init(
 
 
 def _observable_frames(
-    kern_sq: TimeKernel, h: torch.Tensor, w: torch.Tensor
+    kern_sq: TimeKernel,
+    h: torch.Tensor,
+    w: torch.Tensor,
+    s0: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Source frames with ``> 2%`` of normal Fisher coverage."""
-    cover = kern_sq.conv_adj((h * h).transpose(1, 2) @ w)
+    info_w = w if s0 is None else w / s0
+    cover = kern_sq.conv_adj((h * h).transpose(1, 2) @ info_w)
     n_t = cover.shape[-1]
     full = cover.kthvalue(max(1, round(0.9 * n_t)), dim=-1, keepdim=True)
     return cover > 0.02 * full.values
 
 
-def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
+def _fit_channel2(bt, subs, h, h_np, y2, info):
     """Channel-2 least-squares trace and event fit."""
     p, opt = bt.params, bt.opt
     k2 = bt.tensor(p.k2)
     z2 = bt.pixels_frames(y2, 0.0)
-    b2 = bt.pixels_frames(b2_np, 1.0)
     legacy = p.ls_mode == "ols" and p.variance_model == "legacy"
     if legacy:
+        b2_np = [initial_baseline(y, p) for y in y2]
+        b2 = bt.pixels_frames(b2_np, 1.0)
         ls2 = [_lstsq(hh, y - bb) for hh, y, bb in zip(h_np, y2, b2_np)]
         start = bt.sources_frames(ls2)
         free2 = bt.src_ok.expand_as(start)
@@ -1017,10 +1064,10 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
         )
         _note(info, "activity_ch2", fit, time.perf_counter() - t0)
         s2 = _debias(bt, z2, h, b2, k2, s2, info, "debias_ch2")
-        return ls2, s2
+        return b2_np, ls2, s2
     k2_peak = p.k2[p.k2.size // 2]
-    ls2, s2_init, a2_list = [], [], []
-    for sb, hh, y, bb in zip(subs, h_np, y2, b2_np):
+    b2_np, ls2, s2_init, a2_list = [], [], [], []
+    for sb, hh, y in zip(subs, h_np, y2):
         f2 = np.asarray(
             sb.finv if sb.finv_ch2 is None else sb.finv_ch2, np.float64
         )
@@ -1030,6 +1077,8 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
             if math.isfinite(est) and est > 0:
                 a2 = float(est)
         a2_list.append(a2)
+        bb = initial_baseline(y, p, min_baseline=_trial_min_baseline(p, a2))
+        b2_np.append(bb)
         c2 = 1e-3 * (a2 * a2) if p.variance_model == "law" else 1.0
         if p.ls_mode == "wls":
             ls_i, st_i = _deconvolved_wls_init(
@@ -1040,12 +1089,9 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
             st_i = ls_i
         ls2.append(ls_i)
         s2_init.append(st_i)
+    b2 = bt.pixels_frames(b2_np, 1.0)
     start = bt.sources_frames(s2_init)
     w2 = bt.w if bt.w2 is None else bt.w2
-    kern2_sq = TimeKernel(k2 * k2)
-    obs2 = _observable_frames(kern2_sq, h, w2)
-    free2 = bt.src_ok.expand_as(start) & obs2
-    start = torch.where(free2, start, torch.zeros_like(start))
     a2_t = torch.tensor(
         [[[a]] for a in a2_list], dtype=bt.dt, device=bt.dev
     )
@@ -1060,6 +1106,12 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
         )
 
     s0_2 = s0_ch2_fn(b2) if p.activity_variance == "fixed" else None
+    kern2_sq = TimeKernel(k2 * k2)
+    obs2 = _observable_frames(
+        kern2_sq, h, w2, s0_2 if p.variance_model == "law" else None
+    )
+    free2 = bt.src_ok.expand_as(start) & obs2
+    start = torch.where(free2, start, torch.zeros_like(start))
     lam2 = (
         _noise_penalty(
             bt, z2, h, b2, k2, s0_2, w=w2, force_measured=True
@@ -1087,7 +1139,7 @@ def _fit_channel2(bt, subs, h, h_np, y2, b2_np, info):
         s0_override=s0_ch2_fn,
         var_a=a2_t,
     )
-    return ls2, s2
+    return b2_np, ls2, s2
 
 
 def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
@@ -1132,13 +1184,17 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
             )
             for sb in subs
         ]
+    min_b_list = [_trial_min_baseline(p, a) for a in bt.var_a_np]
     b_ext = None
     if mode == "fit":
-        b_np = [initial_baseline(y, p) for y in y1]
+        b_np = [
+            initial_baseline(y, p, min_baseline=mb)
+            for y, mb in zip(y1, min_b_list)
+        ]
     else:
         b_ext = [
-            np.fmax(p.min_baseline, np.asarray(s.baseline, np.float64))
-            for s in subs
+            np.fmax(mb, np.asarray(s.baseline, np.float64))
+            for s, mb in zip(subs, min_b_list)
         ]
         b_np = [b.copy() for b in b_ext]
     k_peak = p.k[p.k.size // 2]
@@ -1181,17 +1237,22 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     use_obs_mask = p.lam_per_frame or p.ls_mode == "wls"
     for outer in range(1, p.nmf_iter + 1):
         t0 = time.perf_counter()
-        free = bt.src_ok.expand_as(s)
-        if use_obs_mask:
-            obs_ok = _observable_frames(kern_sq, h, bt.w)
-            free = free & obs_ok
-            s = torch.where(free, s, torch.zeros_like(s))
-        name = f"activity{outer}"
-        opts = opt.fit_options(name)
         x_prev = None if outer == 1 else kern.conv(s)
         s0a = None
         if p.activity_variance == "fixed":
             s0a = bt.model_s0(b if outer == 1 else h @ x_prev + b)
+        free = bt.src_ok.expand_as(s)
+        if use_obs_mask:
+            obs_ok = _observable_frames(
+                kern_sq,
+                h,
+                bt.w,
+                s0a if p.variance_model == "law" else None,
+            )
+            free = free & obs_ok
+            s = torch.where(free, s, torch.zeros_like(s))
+        name = f"activity{outer}"
+        opts = opt.fit_options(name)
         lam = p.lam
         if p.lam_z > 0:
             lam = _noise_penalty(
@@ -1245,7 +1306,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 * np.maximum(
                     bt.var_a_np[i] * np.maximum(b_np[i] + hi @ xt, 0.0)
                     + bt.var_c_np[i],
-                    1e-8,
+                    1e-8 * bt.var_a_np[i] * bt.var_a_np[i],
                 )
                 if p.variance_model == "law"
                 else None
@@ -1259,6 +1320,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 operators[i],
                 info[i],
                 s0_var=s0_var_i,
+                min_baseline=min_b_list[i],
             )
             x_thr.append(xt)
         b = bt.pixels_frames(b_np, 1.0)
@@ -1296,7 +1358,6 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     y2 = b2_np = ls2 = None
     if n_ch > 1:
         y2 = [np.asarray(sb.y[1], np.float64) for sb in subs]
-        b2_np = [initial_baseline(y, p) for y in y2]
     h_np = [bt.member(h, i, bt.n_px[i], bt.n_src[i]) for i in range(bt.n)]
     ls1 = []
     use_wls_ls = p.ls_mode == "wls"
@@ -1338,7 +1399,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
 
     s2 = None
     if n_ch > 1:
-        ls2, s2 = _fit_channel2(bt, subs, h, h_np, y2, b2_np, info)
+        b2_np, ls2, s2 = _fit_channel2(bt, subs, h, h_np, y2, info)
 
     for i in range(bt.n):
         nsrc = bt.n_src[i]

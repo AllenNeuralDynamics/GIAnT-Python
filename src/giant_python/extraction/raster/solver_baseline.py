@@ -147,15 +147,19 @@ def split_freq(
     return lp, a - lp
 
 
-def initial_baseline(y: np.ndarray, params: SolverParams) -> np.ndarray:
+def initial_baseline(
+    y: np.ndarray, params: SolverParams, min_baseline: float | None = None
+) -> np.ndarray:
     """Starting baseline of a channel: ``splitFreq``'s low-pass, bounded.
 
     Where the low-pass is NaN (a pixel with no low page for longer than
     the fill passes of :func:`split_freq_pages` reach), the baseline is
-    ``params.min_baseline``, as MATLAB's ``max`` returns it.
+    ``min_baseline`` (default: ``params.min_baseline``), as MATLAB's
+    ``max`` returns it.
     """
     lp, _ = split_freq(y, params.denoise_window, params.lp_factor)
-    return np.fmax(params.min_baseline, lp)
+    mb = params.min_baseline if min_baseline is None else float(min_baseline)
+    return np.fmax(mb, lp)
 
 
 def compute_floor(
@@ -880,6 +884,7 @@ def fit_baseline(
     operators: list | None = None,
     return_info: bool = False,
     offset: np.ndarray | None = None,
+    min_baseline: float | None = None,
 ):
     """MATLAB's ``fitB``: the baseline given the activity, per pixel.
 
@@ -923,7 +928,8 @@ def fit_baseline(
     coef, info = solve_box_qp(
         programs["g"], programs["c"], programs["lb"], programs["ub"]
     )
-    b = baseline_from_coef(coef, programs, params.min_baseline, offset)
+    mb = params.min_baseline if min_baseline is None else float(min_baseline)
+    b = baseline_from_coef(coef, programs, mb, offset)
     if return_info:
         return b, dict(coef=coef, **info)
     return b
@@ -970,7 +976,7 @@ def _gain_weights(
     if s0_var is None:
         return (1.0 / finv) * (b0 / (b0 + hx)) ** 2
     obs = _observed_finv_mask(finv)
-    ratio2 = (b0 / np.maximum(b0 + hx, 1e-12)) ** 2
+    ratio2 = (b0 / np.maximum(b0 + hx, np.maximum(b0, 1e-30))) ** 2
     with np.errstate(divide="ignore", invalid="ignore"):
         w = (1.0 / s0_var) * ratio2
     return np.where(obs, w, 0.0)
@@ -1026,10 +1032,13 @@ def gain_programs(
         g[:, n_src, n_src] += lam_g
         c[:, n_src] += lam_g
     g = (g + g.transpose(0, 2, 1)) / 2
-    scale = np.fmax(1e-3, y.mean(1))
     lb = np.zeros((n_px, n))
-    ub = 10 * scale[:, None] * np.ones((1, n))
-    ub[:, n_src] = GAIN_MAX
+    if s0_var is not None:
+        ub = np.full((n_px, n), GAIN_MAX)
+    else:
+        scale = np.fmax(1e-3, y.mean(1))
+        ub = 10 * scale[:, None] * np.ones((1, n))
+        ub[:, n_src] = GAIN_MAX
     return dict(g=g, c=c, lb=lb, ub=ub, n_sources=n_src)
 
 
@@ -1082,7 +1091,7 @@ def fit_gain(
     n_src = h.shape[1]
     hx = h @ x
     obs = _observed_finv_mask(finv)
-    ratio2 = (b0 / np.maximum(b0 + hx, 1e-12)) ** 2
+    ratio2 = (b0 / np.maximum(b0 + hx, np.maximum(b0, 1e-30))) ** 2
     denom = finv if s0_var is None else s0_var
     with np.errstate(divide="ignore", invalid="ignore"):
         w = (1.0 / denom) * ratio2
@@ -1286,6 +1295,7 @@ def fit_network_gain(
     gain_prior_sd: float | None = None,
     gain_fit_mode: str | None = None,
     s0_var: np.ndarray | None = None,
+    min_baseline: float | None = None,
 ) -> tuple[np.ndarray, dict]:
     """The baseline step of the 'gain' and 'gain_shared' modes.
 
@@ -1341,6 +1351,9 @@ def fit_network_gain(
         if gain_fit_mode is None
         else gain_fit_mode
     )
+    min_b = (
+        params.min_baseline if min_baseline is None else float(min_baseline)
+    )
     b, coef = fit_gain(
         b0,
         y,
@@ -1348,7 +1361,7 @@ def fit_network_gain(
         h,
         finv,
         b_ext,
-        params.min_baseline,
+        min_b,
         gain_prior_sd=prior_sd,
         gain_fit_mode=fit_mode,
         s0_var=s0_var,
@@ -1377,7 +1390,7 @@ def fit_network_gain(
         h,
         finv,
         b_ext * c[None, :],
-        params.min_baseline,
+        min_b,
         gain_prior_sd=prior_sd,
         gain_fit_mode=fit_mode,
         s0_var=s0_var,

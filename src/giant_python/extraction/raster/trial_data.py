@@ -1773,30 +1773,33 @@ def _check_layout(layout: RasterLayout) -> None:
         raise ValueError("only single-plane acquisitions are supported")
 
 
-def _find_regstats_path(
+def _regstats_candidates(
     alignment_path: Optional[Union[str, Path]],
-) -> Optional[Path]:
-    """Find the sibling ``*_REGSTATS*.h5`` file for ``alignment_path``."""
+) -> list[Path]:
+    """Ordered candidate ``*_REGSTATS*.h5`` files for ``alignment_path``."""
     if alignment_path is None or not isinstance(alignment_path, (str, Path)):
-        return None
+        return []
     ap = Path(alignment_path)
     if ap.name.endswith("_ALIGNMENTDATA.h5"):
         stem = ap.name[: -len("_ALIGNMENTDATA.h5")]
-        cand = ap.with_name(f"{stem}_REGSTATS-80Hz.h5")
-        if cand.is_file():
-            return cand
+        cands: list[Path] = []
+        cand80 = ap.with_name(f"{stem}_REGSTATS-80Hz.h5")
+        if cand80.is_file():
+            cands.append(cand80)
         if ap.parent.is_dir():
-            matches = sorted(ap.parent.glob(f"{stem}_REGSTATS-*.h5"))
-            if matches:
-                return matches[0]
+            for m in sorted(ap.parent.glob(f"{stem}_REGSTATS-*.h5")):
+                if m not in cands and m.is_file():
+                    cands.append(m)
         plain = ap.with_name(f"{stem}_REGSTATS.h5")
-        return plain if plain.is_file() else None
+        if plain.is_file():
+            cands.append(plain)
+        return cands
     if ap.is_file() and "_REGSTATS" in ap.name and ap.suffix == ".h5":
-        return ap
+        return [ap]
     from ...registration.stats.io import stats_path
 
     sp = stats_path(ap)
-    return sp if sp.is_file() else None
+    return [sp] if sp.is_file() else []
 
 
 def _verify_regstats_digest(sf: h5py.File, alignment_path: Path) -> bool:
@@ -1864,21 +1867,29 @@ def _weighted_mid_gain(
 def regstats_sidecar(
     alignment_path: Optional[Union[str, Path]],
 ) -> Optional[Path]:
-    """Selected ``*_REGSTATS*.h5`` sidecar for ``alignment_path``, or None."""
-    return _find_regstats_path(alignment_path)
+    """Verified ``*_REGSTATS*.h5`` sidecar for ``alignment_path``, or None."""
+    if alignment_path is None or not isinstance(alignment_path, (str, Path)):
+        return None
+    ap = Path(alignment_path)
+    for sp in _regstats_candidates(ap):
+        try:
+            with h5py.File(sp, "r") as sf:
+                if _verify_regstats_digest(sf, ap):
+                    return sp
+        except (OSError, KeyError, ValueError):
+            continue
+    return None
 
 
 def _read_regstats_gain(
     alignment_path: Optional[Union[str, Path]], channel: int
 ) -> Optional[tuple[float, float]]:
-    """Read ``(g2, pulse_skew)`` for ``channel`` from sibling regstats."""
+    """Read ``(g2, pulse_skew)`` for ``channel`` from verified regstats."""
     sp = regstats_sidecar(alignment_path)
     if sp is None:
         return None
     try:
         with h5py.File(sp, "r") as sf:
-            if not _verify_regstats_digest(sf, Path(alignment_path)):
-                return None
             grp = sf["gain"]
             g2_c = _channel_curve(grp["g2"], channel)
             g3_c = _channel_curve(grp["g3"], channel)
