@@ -512,8 +512,11 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
         edges, thr, counts_bin = _wide_thresholds(
             us, stats, narrow, params, state, data
         )
+        # maxima below the thresholds' first bin are not judged (a file's
+        # bins may start above the cut)
         wide = (
             (us >= params.censor_wide_u)
+            & (us >= edges[0])
             & ~narrow
             & (stats["m_major"] > thr[_bin_index(us, edges)])
         )

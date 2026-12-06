@@ -304,3 +304,86 @@ def test_threshold_files_are_checked(tmp_path):
     f.write_text('{"u_edges": [4, 8, 1e9], "m_major": [1.6, 1.5]}')
     e, t = file_thresholds(str(f), None)
     assert e.size == 3 and t.size == 2
+
+
+def test_self_thresholds_per_bin():
+    """Median plus z(1 - level) robust SDs per strength bin; a bin with
+    too few maxima takes the nearest bin's threshold; none: inf."""
+    from scipy.stats import norm
+
+    from giant_python.extraction.raster.censor import (
+        robust_sd,
+        self_thresholds,
+    )
+
+    p = RasterLocalizationParams(censor="wide", censor_level=0.1)
+    edges = np.array([4.0, 8.0, 14.0, np.inf])
+    rng = np.random.default_rng(3)
+    u = np.r_[np.full(200, 10.0), np.full(10, 20.0)]
+    m = np.r_[rng.normal(1.4, 0.05, 200), rng.normal(1.3, 0.05, 10)]
+    thr, n = self_thresholds(u, m, p, edges)
+    want = np.median(m[:200]) + norm.ppf(0.9) * robust_sd(m[:200])
+    assert n.tolist() == [0, 200, 10]
+    assert thr == pytest.approx([want, want, want])
+    thr, _ = self_thresholds(u[200:], m[200:], p, edges)
+    assert np.all(np.isinf(thr))
+
+
+def test_self_calibration_censors_joint_events_among_point_events():
+    """With the default calibration (the trial's own strong maxima), a
+    trial of many point events and a few events of two sources 3.5 px apart
+    loses the joint events' maxima and keeps most point events."""
+    from giant_python.extraction.raster.localization import (
+        activity_score_tiled,
+    )
+
+    rng = np.random.default_rng(9)
+    T, R, C, tau = 600, 60, 120, 0.024 * 80
+    rr, cc = np.mgrid[:R, :C]
+    y = rng.standard_normal((T, R, C)).astype(np.float32)
+    decay = np.exp(-np.arange(12) / tau)
+    sites = [(r, c) for r in range(8, R - 8, 11) for c in range(8, C - 8, 11)]
+    points, joints = [], []
+    for k, t0 in enumerate(range(10, T - 20, 4)):
+        r, c = sites[k % len(sites)]
+        r = r + rng.uniform(-0.5, 0.5)
+        c = c + rng.uniform(-0.5, 0.5)
+        if k % 25 == 12:  # a joint event of two sources 3.5 px apart
+            img = np.exp(
+                -((rr - r) ** 2 + (cc - c + 1.75) ** 2) / (2 * 1.33**2)
+            ) + np.exp(
+                -((rr - r) ** 2 + (cc - c - 1.75) ** 2) / (2 * 1.33**2)
+            )
+            joints.append((t0, r, c))
+        else:
+            img = np.exp(-((rr - r) ** 2 + (cc - c) ** 2) / (2 * 1.33**2))
+            points.append((t0, r, c))
+        amp = rng.uniform(25, 60)
+        y[t0 : t0 + 12] += amp * decay[:, None, None] * img[None]
+    p = RasterLocalizationParams(surround=False, censor="wide")
+    state = {"role": "data"}
+    yv = y.reshape(T, -1)
+    activity_score_tiled(
+        yv.copy(),
+        np.zeros(yv.shape, bool),
+        np.ones((R, C), bool),
+        p,
+        censor=state,
+        scale=np.ones_like(yv),
+    )
+    assert np.all(np.isfinite(state["thresholds"]))
+
+    def code(t0, r, c):
+        """Rule code of the strongest maximum of an event."""
+        near = (np.abs(state["frame"] - t0) <= 1) & (
+            np.hypot(state["row"] - r, state["col"] - c) <= 2.5
+        )
+        if not near.any():
+            return -1
+        i = np.flatnonzero(near)[np.argmax(state["u"][near])]
+        return int(state["censored"][i])
+
+    jc = [code(*e) for e in joints]
+    pc = [code(*e) for e in points]
+    assert len(joints) >= 5 and all(c == 2 for c in jc)
+    assert np.mean([c == 2 for c in pc if c >= 0]) < 0.2

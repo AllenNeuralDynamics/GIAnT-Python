@@ -1054,7 +1054,8 @@ def localize_sources(  # noqa: C901
 
         nv_arg = net_var if use_sd else None
         null_censor = None
-        if censor is not None and p.censor_null:
+        # the null needs the rule only where it can leave maxima out
+        if censor is not None and p.censor_null and p.censor != "record":
             from .censor import null_state
 
             null_censor = null_state(censor)
