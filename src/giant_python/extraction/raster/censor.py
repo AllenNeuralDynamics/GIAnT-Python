@@ -587,7 +587,14 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
     f, r, c, v = _concat_maxima(found)
     data = state.get("role", "data") == "data"
     if data:
-        state["sd_u"] = robust_sd(np.concatenate(pool)) if pool else 1.0
+        samples = np.concatenate(pool) if pool else np.zeros(0)
+        if samples.size == 0 and v.size:
+            warnings.warn(
+                "the censor found no observed values of the filtered movie "
+                "for its robust SD: the maxima's strengths are taken in "
+                "units of 1 (not calibrated)"
+            )
+        state["sd_u"] = robust_sd(samples)
     u = v.astype(np.float64) / state["sd_u"]
     wide_on = params.censor in ("wide", "both")
     # recording scope: only the record here; the plan stage decides on the
