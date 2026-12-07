@@ -253,8 +253,10 @@ thresholds, maps the path's events to its consensus frame and, with
 recording's other events around it. Two sources active at once leave
 point-like events of each source at both ends of the candidate's major
 axis, so the candidate is censored; a source as large as the candidate
-leaves its other events centred on it, so the candidate is kept; without
-such evidence its width decides. The censored maxima leave the trials'
+leaves its other events centred on it, so the candidate is kept; a
+candidate whose width implies sources less than 1.2 px apart is kept too
+(no seed could lie between them); without such evidence its width
+decides. Only the trials the plan combines take part. The censored maxima leave the trials'
 activity images before they are combined; the plan keeps the decisions
 (``/censor``), and the spot annotation counts them per spot
 (``rec_events``, ``rec_wide``, ``rec_joint``, ``rec_two``, ``rec_one``).
@@ -292,6 +294,18 @@ censored near them. With 25 bright isolated sources on a 780125 copy
 neither scope lost recovery. Without elongation and the pattern test the
 width alone also censored the events of pairs 2 px apart that are never
 active apart (recovery of their small joint events 1.66 -> 0.95).
+
+On the Code Ocean QC datasets (12 sets: GFP copies, copies of 780125,
+885233 and an external recording, and a real 780125 recording; s8_ft
+baselines; 2026-12-06), the recording scope with elongation and the
+pattern test found the same injected sources within 2 per set, with the
+events of every size class found within 0.02 of the default (the dim
+set's small events 0.02 lower, and 2 of its 72 dim sources beside bright
+ones lost). Sources away from injected ones fell on the GFP copies
+(28 -> 20 over the seven sets) and changed by -11 to +7 on the copies of
+real recordings (their own sources, without truth); the real 780125
+recording kept 366 sources against 369. The run took about the same time
+(70 min against 68).
 
 Footprint support
 ~~~~~~~~~~~~~~~~~
