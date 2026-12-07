@@ -280,6 +280,19 @@ seeded. Localization takes about a fifth longer, and while it scores a
 trial or one of its null movies it holds one more copy of the Z-scored
 movie at the valid pixels (the statistics need it before the filters).
 
+Deciding on the whole recording (``localization_censor_scope='recording'``
+with ``localization_censor_elongation`` and the pattern test; full runs on
+13 of the injected sets, 2026-12-06) gave the same result on those pairs
+(between 9 -> 2, both members 69 -> 71) and censored 2% instead of 45% of
+the strong events of the sources wider than the PSF. Of the brightest-group
+losses, the one on 780125's own sources was gone; on a 780125 copy one
+source and on an 885233 copy two sources were still lost at seeding, with
+the activity image at their pixels unchanged and one or two maxima
+censored near them. With 25 bright isolated sources on a 780125 copy
+neither scope lost recovery. Without elongation and the pattern test the
+width alone also censored the events of pairs 2 px apart that are never
+active apart (recovery of their small joint events 1.66 -> 0.95).
+
 Footprint support
 ~~~~~~~~~~~~~~~~~
 
