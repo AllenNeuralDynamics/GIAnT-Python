@@ -225,8 +225,10 @@ minus its 8 neighbours, over the amplitude of a Gaussian of
 Two rules use them:
 
 * ``'narrow'``: sharper than ``localization_censor_sharp`` (0.8) and
-  decaying faster than ``localization_censor_decay`` (0.3), which point
-  events of the sensor are not (single large photon pulses are);
+  measured to decay faster than ``localization_censor_decay`` (0.3),
+  which point events of the sensor are not (single large photon pulses
+  are); an event whose decay ratio is missing (at a trial's end, next to
+  frames without data) is not judged fast;
 * ``'wide'``: from ``localization_censor_wide_u`` (8), a major-axis moment
   above the threshold of its strength bin that point events exceed with
   probability ``localization_censor_level`` (0.1). By default
@@ -235,6 +237,28 @@ Two rules use them:
   normal quantile times the robust SD), on the premise that most strong
   events are isolated; ``'model'`` simulates a point source in white
   noise, ``'file'`` reads them from ``localization_censor_thresholds``.
+
+With ``localization_censor_elongation`` the wide rule also needs an
+elongation (major minus minor moment) above its bin's threshold, so that
+round wide events, such as those of a source wider than the PSF, are not
+judged wide.
+
+``localization_censor_scope='recording'`` decides on the whole recording
+instead of each trial (:mod:`~giant_python.extraction.raster.
+censor_recording`): the localization only records the maxima (with their
+centroids, major axes and each pixel's weight in the calibrated image), and
+the plan stage pools every trial-path's records to calibrate the
+thresholds, maps the path's events to its consensus frame and, with
+``localization_censor_pattern``, judges each wide candidate by the
+recording's other events around it. Two sources active at once leave
+point-like events of each source at both ends of the candidate's major
+axis, so the candidate is censored; a source as large as the candidate
+leaves its other events centred on it, so the candidate is kept; without
+such evidence its width decides. The censored maxima leave the trials'
+activity images before they are combined; the plan keeps the decisions
+(``/censor``), and the spot annotation counts them per spot
+(``rec_events``, ``rec_wide``, ``rec_joint``, ``rec_two``, ``rec_one``).
+In this scope the bootstrap null is not censored.
 
 ``'both'`` applies the two, ``'record'`` only records. The bootstrap null's
 movies get the trial's rule, scale and thresholds

@@ -637,10 +637,28 @@ def _annotate_path(
             center=s["center"],
         )
     _write(summary, name, lab, out, settings)
-    evidence = record_evidence(session.plan_file(d), rc, members, settings)
-    if evidence is not None:
-        _write_evidence(summary, name, evidence)
+    _add_evidence(session, summary, name, d, rc, members, settings)
     return {k: sum(o.label == k for o in out) for k in sp.LABELS}
+
+
+def _add_evidence(session, summary, name, d, rc, members, settings) -> None:
+    """Add the recording-scope censor's per-spot counts when the run's plan
+    has them; a failure only warns (an annotation never stops a run)."""
+    plan_file = getattr(session, "plan_file", None)
+    if plan_file is not None:
+        try:
+            evidence = record_evidence(plan_file(d), rc, members, settings)
+        except Exception as e:  # noqa: BLE001
+            # an annotation never stops a run (as the event test)
+            warnings.warn(
+                f"spot annotation of path {d + 1}: censor evidence skipped "
+                f"({type(e).__name__}: {e})",
+                UserWarning,
+                stacklevel=2,
+            )
+            evidence = None
+        if evidence is not None:
+            _write_evidence(summary, name, evidence)
 
 
 # the recording-scope censor's table (in the plan) per spot: its column, and
