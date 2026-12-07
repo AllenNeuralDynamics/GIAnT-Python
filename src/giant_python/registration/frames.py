@@ -15,7 +15,7 @@ with the exclusive boundary of getImages, see ``FrameFormer(exclusive=True)``
 and :class:`PixelFormer`).
 """
 
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 import torch
@@ -213,8 +213,11 @@ class FrameFormer:
         weights[fi, li, local[fi, li, ki] - c0] = w[fi, li, ki]
         wt = torch.from_numpy(weights).to(dev).permute(1, 0, 2)  # P, F, C
         rows = torch.from_numpy(group).to(dev)
+        line_bytes = LINE_BYTES if dev.type == "cuda" else None
         for k, ch in enumerate(channels):
-            s_num, s_den = self._line_sums(wt, self._samples[ch][:, c0:c1])
+            s_num, s_den = self._line_sums(
+                wt, self._samples[ch][:, c0:c1], line_bytes=line_bytes
+            )
             add_n = torch.zeros(
                 nf, self.n_pixels, dtype=torch.float64, device=dev
             )
@@ -227,17 +230,27 @@ class FrameFormer:
             num[k].index_add_(0, rows, add_n)
             den[k].index_add_(0, rows, add_d)
 
-    def _line_sums(self, wt: torch.Tensor, samples: torch.Tensor):
+    def _line_sums(
+        self,
+        wt: torch.Tensor,
+        samples: torch.Tensor,
+        *,
+        line_bytes: Optional[int] = None,
+    ):
         """Weighted sums of every line's slots, for one channel.
 
         Each line index has its own matrix product (its frames x cycles
-        weights times its cycles x slots samples), so the lines are taken
-        in groups whose double-precision samples take at most
-        :data:`LINE_BYTES`. The sums are those of all lines taken at once;
-        the arrays are not: the 40 initial frames of a trial reach all its
-        cycles, and with 1,001 lines of up to 652 slots and 200 cycles the
-        samples and their validity took 1 GB each in double precision,
-        next to the int16 samples and the sums' own copies.
+        weights times its cycles x slots samples), so on a CUDA device the
+        lines are taken in groups whose double-precision samples take at
+        most ``line_bytes`` (:data:`LINE_BYTES`; one line alone may take
+        more). The 40 initial frames of a trial reach all its cycles, and
+        with 1,001 lines of up to 652 slots and 200 cycles the samples and
+        their validity took 1 GB each in double precision, next to the
+        int16 samples and the sums' own copies. On the device the sums are
+        bit for bit those of all lines at once. On the CPU the BLAS splits
+        a batch of products by thread count, so that grouping changed the
+        last bit of some sums with many threads: there all lines are taken
+        at once (``line_bytes`` None), as before.
 
         Parameters
         ----------
@@ -245,6 +258,9 @@ class FrameFormer:
             ``(P, frames, cycles)`` weights.
         samples : torch.Tensor of int16
             ``(slots, cycles)`` samples of the band's cycles.
+        line_bytes : int, optional
+            Most bytes of one group's double-precision samples; None takes
+            all lines in one group.
 
         Returns
         -------
@@ -254,34 +270,41 @@ class FrameFormer:
         """
         p, nf, n_c = wt.shape
         width = self._line_width
-        per_line = 8 * width * max(1, n_c)
-        n_groups = min(p, max(1, -(-p * per_line // LINE_BYTES)))
-        # groups of equal size (to one line), so that none is a single
-        # line unless every one is
-        edges = np.linspace(0, p, n_groups + 1).round().astype(int)
+        n_groups = 1
+        if line_bytes is not None:
+            per_line = 8 * width * max(1, n_c)
+            n_groups = -(-p // max(1, line_bytes // per_line))
+        if n_groups == 1:
+            return self._group_sums(wt, samples, 0, p)
         s_num = torch.empty(
             nf, p * width, dtype=torch.float64, device=self.device
         )
         s_den = torch.empty_like(s_num)
+        # groups of equal size (to one line), so that none is a single
+        # line unless every one is
+        edges = np.linspace(0, p, n_groups + 1).round().astype(int)
         for a, b in zip(edges[:-1], edges[1:]):
-            slots = self._line_slots[a:b]
-            x = samples[slots.clamp(min=0)]  # lines, widest line, cycles
-            valid = (x != INVALID_SAMPLE) & (slots >= 0)[:, :, None]
-            xv = torch.where(valid, x, 0).to(torch.float64)
-            del x
-            part = torch.bmm(wt[a:b], xv.transpose(1, 2))  # lines, F, slots
-            del xv
-            s_num[:, a * width : b * width] = part.permute(1, 0, 2).reshape(
-                nf, -1
-            )
-            xv = valid.to(torch.float64)
-            del valid
-            part = torch.bmm(wt[a:b], xv.transpose(1, 2))
-            del xv
-            s_den[:, a * width : b * width] = part.permute(1, 0, 2).reshape(
-                nf, -1
+            cols = slice(a * width, b * width)
+            s_num[:, cols], s_den[:, cols] = self._group_sums(
+                wt, samples, a, b
             )
         return s_num, s_den
+
+    def _group_sums(self, wt: torch.Tensor, samples: torch.Tensor, a, b):
+        """:meth:`_line_sums` of the lines ``a`` to ``b`` (exclusive)."""
+        nf = wt.shape[1]
+        slots = self._line_slots[a:b]
+        x = samples[slots.clamp(min=0)]  # lines, widest line, cycles
+        valid = (x != INVALID_SAMPLE) & (slots >= 0)[:, :, None]
+        xv = torch.where(valid, x, 0).to(torch.float64)
+        del x
+        s_num = torch.bmm(wt[a:b], xv.transpose(1, 2))  # lines, F, slots
+        del xv
+        s_num = s_num.permute(1, 0, 2).reshape(nf, -1)
+        xv = valid.to(torch.float64)
+        del valid
+        s_den = torch.bmm(wt[a:b], xv.transpose(1, 2))
+        return s_num, s_den.permute(1, 0, 2).reshape(nf, -1)
 
     def sums(
         self, times, dt: int, channels=None
