@@ -1,0 +1,285 @@
+"""Seeds from HDBSCAN clusters of the recorded events
+(peak_method='hdbscan')."""
+
+import numpy as np
+import pytest
+
+from giant_python.extraction.raster.plan import PlanParams, plan_path
+from giant_python.extraction.raster.seed_clusters import (
+    NOISE,
+    NOT_CLUSTERED,
+    cluster_events,
+    cluster_seeds,
+    scaled_features,
+    shape_features,
+)
+from giant_python.extraction.raster.localization import (
+    RasterLocalizationParams,
+)
+from giant_python.models.params import SiloParams
+
+pytest.importorskip("fast_hdbscan")
+
+
+def _cloud(rng, centre, n, jitter=0.3):
+    """``n`` positions around ``centre``."""
+    return np.asarray(centre, float) + rng.normal(0, jitter, (n, 2))
+
+
+def _events(pos, u, size=1.4, ell=0.0, angle=0.0, sharp=0.3):
+    """Events for cluster_seeds at ``pos`` with one shape."""
+    n = len(pos)
+    m_major = np.full(n, size * np.sqrt((1 + ell) / (1 - ell)))
+    m_minor = np.full(n, size * np.sqrt((1 - ell) / (1 + ell)))
+    axis = np.tile([np.cos(angle), np.sin(angle)], (n, 1))
+    return dict(
+        rows=np.arange(n),
+        pos=np.asarray(pos, float),
+        u=np.broadcast_to(np.asarray(u, float), (n,)).copy(),
+        sharp=np.full(n, sharp),
+        m_major=m_major,
+        m_minor=m_minor,
+        axis=axis,
+    )
+
+
+def _join(*parts):
+    """One set of events from several."""
+    out = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    out["rows"] = np.arange(len(out["u"]))
+    return out
+
+
+def test_two_close_sources_and_noise_give_two_seeds():
+    """Two clouds of events 5 px apart on a background of scattered weak
+    events: two seeds at the clouds' weighted centroids, most of the
+    background left as noise."""
+    rng = np.random.default_rng(0)
+    a = _events(_cloud(rng, (20, 20), 30), 9.0)
+    b = _events(_cloud(rng, (20, 25), 30), 9.0)
+    bg = _events(rng.uniform(2, 58, (80, 2)), 6.0)
+    ev = _join(a, b, bg)
+    seeds, info = cluster_seeds(
+        ev, np.zeros((60, 60)), None, PlanParams(peak_method="hdbscan"), 6.0
+    )
+    assert len(seeds) == 2
+    got = sorted(map(tuple, np.round(seeds[:, 1:3]).astype(int)))
+    assert got == [(20, 20), (20, 25)]
+    assert np.all(np.isnan(seeds[:, 3]))
+    assert np.mean(info["label"][60:] == NOISE) > 0.8
+    assert np.allclose(info["weight"][:60], (9.0 / 6.0) ** 2)
+    np.testing.assert_allclose(
+        info["cluster_weight"].sum(),
+        (info["weight"][info["label"] >= 0].sum()),
+    )
+
+
+def test_one_dense_cloud_gives_one_seed():
+    """The many heavy events of one bright source stay one cluster."""
+    rng = np.random.default_rng(5)
+    ev = _events(_cloud(rng, (30, 30), 200, 0.5), rng.uniform(8, 30, 200))
+    seeds, _ = cluster_seeds(
+        ev, np.zeros((60, 60)), None, PlanParams(peak_method="hdbscan"), 6.0
+    )
+    assert len(seeds) == 1
+    assert np.hypot(seeds[0, 1] - 30, seeds[0, 2] - 30) < 0.2
+
+
+def test_weights_count_as_multiplicities():
+    """Three events alone are too light a cluster at the cut's strength
+    (weight 3 < 4) but not at twice it (weight 12)."""
+    rng = np.random.default_rng(1)
+    pos = np.vstack(
+        [_cloud(rng, (10, 10), 3, 0.2), rng.uniform(0, 60, (40, 2))]
+    )
+    for u, n_seeds in ((6.0, 0), (12.0, 1)):
+        ev = _events(pos, np.r_[np.full(3, u), np.full(40, 6.0)])
+        seeds, _ = cluster_seeds(
+            ev,
+            np.zeros((60, 60)),
+            None,
+            PlanParams(peak_method="hdbscan"),
+            6.0,
+        )
+        near = np.hypot(seeds[:, 1] - 10, seeds[:, 2] - 10) < 1
+        assert near.sum() == n_seeds
+
+
+def test_shape_statistics_separate_co_located_sources():
+    """Two populations at one place, round and elongated: one cluster by
+    position, two with the shape statistics (without the rule against
+    seeds closer than seed_merge_px, which would merge their seeds)."""
+    rng = np.random.default_rng(2)
+    a = _events(_cloud(rng, (30, 30), 40, 0.5), 9.0, size=1.2, ell=0.0)
+    b = _events(_cloud(rng, (30, 30), 40, 0.5), 9.0, size=2.0, ell=0.5)
+    ev = _join(a, b)
+    one, _ = cluster_seeds(
+        ev, np.zeros((60, 60)), None, PlanParams(peak_method="hdbscan"), 6.0
+    )
+    two, info = cluster_seeds(
+        ev,
+        np.zeros((60, 60)),
+        None,
+        PlanParams(
+            peak_method="hdbscan",
+            hdbscan_features="shape",
+            hdbscan_shape_px=3.0,
+            seed_merge_px=0.0,
+        ),
+        6.0,
+    )
+    assert len(one) == 1 and len(two) == 2
+    la, lb = info["label"][:40], info["label"][40:]
+    assert (
+        np.bincount(la[la >= 0]).argmax() != np.bincount(lb[lb >= 0]).argmax()
+    )
+
+
+def test_shape_features_scale_and_orientation():
+    """Shape features: centred robust units times shape_px; the
+    ellipticity vector turns with twice the axis angle, so opposite axes
+    agree; unmeasured values sit at the median."""
+    f = shape_features(
+        [0.3, 0.3, 0.3],
+        [2.0, 2.0, np.nan],
+        [1.0, 1.0, 1.0],
+        np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]]),
+    )
+    assert np.allclose(f[0], f[1])
+    assert np.isnan(f[2, 0])
+    x = scaled_features(np.zeros((3, 2)), f, 0.5)
+    assert x.shape == (3, 6)
+    assert np.all(np.isfinite(x))
+    assert np.allclose(x[:, :2], 0)
+    assert scaled_features(np.ones((2, 2))).shape == (2, 2)
+
+
+def test_too_few_events_are_noise():
+    """Fewer than two events: no clustering, all noise."""
+    lab = cluster_events(np.zeros((1, 2)), np.ones(1), 4, 4)
+    assert lab.tolist() == [NOISE]
+
+
+def test_seeds_skip_soma_and_unimaged_pixels():
+    """A cluster in the soma mask or on a pixel without a combined value
+    gives no seed."""
+    rng = np.random.default_rng(3)
+    ev = _join(
+        _events(_cloud(rng, (10, 10), 30), 9.0),
+        _events(_cloud(rng, (40, 40), 30), 9.0),
+        _events(_cloud(rng, (10, 45), 30), 9.0),
+    )
+    act = np.zeros((60, 60))
+    act[38:43, 38:43] = np.nan
+    soma = np.zeros((60, 60), bool)
+    soma[8:13, 43:48] = True
+    seeds, info = cluster_seeds(
+        ev, act, soma, PlanParams(peak_method="hdbscan"), 6.0
+    )
+    assert np.round(seeds[:, 1:3]).astype(int).tolist() == [[10, 10]]
+    assert info["cluster_seeded"].sum() == 1
+    assert info["cluster_weight"].size == 3
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("hdbscan_features", "centroid"),
+        ("hdbscan_selection", "best"),
+        ("hdbscan_min_cluster_size", 0),
+        ("hdbscan_min_samples", 2.5),
+        ("hdbscan_min_samples", True),
+        ("hdbscan_shape_px", -1.0),
+        ("hdbscan_shape_px", float("nan")),
+        ("hdbscan_max_core_px", -0.5),
+        ("hdbscan_epsilon_px", float("inf")),
+    ],
+)
+def test_bad_cluster_settings_are_refused(name, value):
+    """Each clustering setting is checked by the plan and silo settings."""
+    with pytest.raises(ValueError, match=name):
+        PlanParams(peak_method="hdbscan", **{name: value})
+    with pytest.raises(ValueError, match=name):
+        SiloParams(
+            peak_method="hdbscan",
+            localization_censor="both",
+            localization_censor_scope="recording",
+            **{name: value},
+        )
+
+
+def test_hdbscan_needs_the_recording_scope():
+    """Clustering needs the recording-scope records; with them the plan
+    stage's settings carry its settings (and only then)."""
+    with pytest.raises(ValueError, match="recording"):
+        SiloParams(peak_method="hdbscan")
+    with pytest.raises(ValueError, match="recording"):
+        SiloParams(peak_method="hdbscan", localization_censor="both")
+    p = SiloParams(
+        peak_method="hdbscan",
+        localization_censor="both",
+        localization_censor_scope="recording",
+        hdbscan_features="shape",
+    )
+    assert p.plan_params().hdbscan_features == "shape"
+    assert p.evidence_judge_below is None
+    assert p.stage_settings("plan")["hdbscan_features"] == "shape"
+    assert "hdbscan_features" not in SiloParams().stage_settings("plan")
+    from .test_raster_plan import _synthetic_trials
+
+    with pytest.raises(ValueError, match="recording-scope"):
+        plan_path(
+            _synthetic_trials(), params=PlanParams(peak_method="hdbscan")
+        )
+
+
+def test_plan_seeds_at_clusters_of_the_recorded_events():
+    """Through plan_path: events recorded at the scene's sources in each
+    trial's frame give seeds at the default seeding's sources, the close
+    pair included, and the censor table carries each event's cluster."""
+    from giant_python.extraction.raster.censor_recording import (
+        pooled_thresholds,
+    )
+
+    from .test_censor_recording import _events as rec_events
+    from .test_raster_plan import SHIFTS, SOURCES, _synthetic_trials
+
+    trials = _synthetic_trials()
+    shape = trials[0].act_im.shape
+    rng = np.random.default_rng(4)
+    records = []
+    for t in range(5):
+        pos = np.vstack(
+            [_cloud(rng, s + SHIFTS[t], 8, 0.25) for s in SOURCES]
+            + [rng.uniform([8, 8], [56, 76], (30, 2))]
+        )
+        u = np.r_[rng.uniform(8, 10, 8 * len(SOURCES)), np.full(30, 6.0)]
+        m = np.full(len(u), 1.4)
+        rec = rec_events(pos[:, 0], pos[:, 1], u, m, m - 0.02)
+        rec["weight"] = np.full(shape, 0.01, np.float32)
+        records.append(rec)
+    lp = RasterLocalizationParams(censor="both", censor_scope="recording")
+    censor = dict(
+        records=records, pooled=pooled_thresholds(records, lp), params=lp
+    )
+    ref = plan_path(trials, params=PlanParams(peak_th=12.0))
+    details = {}
+    plan = plan_path(
+        trials,
+        params=PlanParams(peak_method="hdbscan"),
+        censor=censor,
+        details=details,
+    )
+    got = np.column_stack([plan.source_rows, plan.source_cols])
+    want = np.column_stack([ref.source_rows, ref.source_cols])
+    assert len(got) == len(SOURCES) == len(want)
+    d = np.hypot(*(got[:, None, :] - want[None, :, :]).transpose(2, 0, 1))
+    assert d.min(1).max() <= 1.0
+    table = details["censor"]
+    lab = table["cluster"]
+    assert lab.shape == table["u"].shape
+    assert set(np.unique(lab)) <= set(range(len(SOURCES))) | {
+        NOISE,
+        NOT_CLUSTERED,
+    }
+    assert details["seed_info"]["hdbscan_clusters"] == len(SOURCES)

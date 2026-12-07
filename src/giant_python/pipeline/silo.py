@@ -210,6 +210,10 @@ def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
     fields = ("peak_method", "seed_acceptance")
     if plan.params.peak_method == "wmf":
         fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")
+    if plan.params.peak_method == "hdbscan":
+        from ..extraction.raster.plan import HDBSCAN_FIELDS
+
+        fields += HDBSCAN_FIELDS
     for name in fields:
         used, given = getattr(plan.params, name), getattr(params, name)
         if used != given:
@@ -854,8 +858,7 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int):
             [None if f is None else maxima_record_path(f) for f in files],
             scope="recording",
             hashes=[
-                None if f is None else _attr(f, "settings_hash")
-                for f in files
+                None if f is None else _attr(f, "settings_hash") for f in files
             ],
             cut=censor_cut(lp),
         )

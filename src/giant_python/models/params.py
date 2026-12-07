@@ -664,10 +664,17 @@ class SiloParams:
         localize stage also stores each trial's half images.
     align_patch_px : int
         Imaged pixels per patch of the patchwise field (``alignPatchPx``).
-    peak_method : {'getactimpeaks', 'wmf'}
+    peak_method : {'getactimpeaks', 'wmf', 'hdbscan'}
         Seed the combined activity image with Gaussian fits or the aligned
         trials with a whitened matched filter (``peakMethod``). WMF falls
         back to Gaussian seeding with fewer than four imaged valid trials.
+        ``'hdbscan'`` (not in MATLAB) seeds at HDBSCAN clusters of the kept
+        recorded events of the combined trials, weighted by their squared
+        strengths; it needs the recording-scope censor
+        (``localization_censor_scope='recording'``) and the fast-hdbscan
+        package (see
+        :mod:`~giant_python.extraction.raster.seed_clusters`). Like WMF's
+        seeds, every source it seeds faces the evidence test.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence (``'local'``, the default: seconds per path
@@ -700,6 +707,18 @@ class SiloParams:
         Minimum WMF peak, intervening dip and deblending residual peak in
         robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Set
         ``wmf_deblend_th`` to positive infinity to skip the fit.
+    hdbscan_features, hdbscan_selection : str
+        The clustering of ``peak_method='hdbscan'``: its distances
+        (``'position'`` or ``'shape'``) and cluster selection (``'eom'``
+        or ``'leaf'``); see
+        :class:`~giant_python.extraction.raster.plan.PlanParams`.
+    hdbscan_min_cluster_size, hdbscan_min_samples : int
+        Its smallest cluster and core neighbourhood in event weights.
+    hdbscan_shape_px, hdbscan_max_core_px, hdbscan_epsilon_px : float
+        Pixels one robust SD of a shape statistic counts as; the floor of
+        density (an event is clustered only with events weighing
+        ``hdbscan_min_samples`` within this many pixels); clusters that
+        split closer than ``hdbscan_epsilon_px`` stay one.
     photon_scale : float
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
     lam : float
@@ -901,6 +920,13 @@ class SiloParams:
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
+    hdbscan_features: str = "position"
+    hdbscan_min_cluster_size: int = 4
+    hdbscan_min_samples: int = 4
+    hdbscan_selection: str = "eom"
+    hdbscan_shape_px: float = 0.5
+    hdbscan_max_core_px: float = 1.0
+    hdbscan_epsilon_px: float = 0.5
     photon_scale: float = 25.0
     lam: float = 0.9
     lam_z: Optional[float] = None
@@ -1063,9 +1089,19 @@ class SiloParams:
     def _seed_defaults(self) -> None:
         """Take the seed fit's defaults from the plan stage (one default)."""
         from ..extraction.raster.plan import PlanParams
-        from ..extraction.raster.seeding import SEEDING_METHODS
+        from ..extraction.raster.seeding import PEAK_METHODS
 
-        _choice("peak_method", self.peak_method, SEEDING_METHODS)
+        _choice("peak_method", self.peak_method, PEAK_METHODS)
+        PlanParams._check_hdbscan(self)
+        if self.peak_method == "hdbscan" and (
+            self.localization_censor == "none"
+            or self.localization_censor_scope != "recording"
+        ):
+            raise ValueError(
+                "peak_method='hdbscan' clusters the recording-scope "
+                "censor's records: set localization_censor (not 'none') "
+                "and localization_censor_scope='recording'"
+            )
         for name in ("seed_fit", "seed_merge_px"):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, getattr(PlanParams, name))
@@ -1258,7 +1294,7 @@ class SiloParams:
         a margin, with WMF, or with the null seed thresholds."""
         if (
             self.evidence_margin is None
-            or self.peak_method == "wmf"
+            or self.peak_method in ("wmf", "hdbscan")
             or self.seed_acceptance != "image"
         ):
             return None
@@ -1282,6 +1318,13 @@ class SiloParams:
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
             wmf_deblend_th=self.wmf_deblend_th,
+            hdbscan_features=self.hdbscan_features,
+            hdbscan_min_cluster_size=self.hdbscan_min_cluster_size,
+            hdbscan_min_samples=self.hdbscan_min_samples,
+            hdbscan_selection=self.hdbscan_selection,
+            hdbscan_shape_px=float(self.hdbscan_shape_px),
+            hdbscan_max_core_px=float(self.hdbscan_max_core_px),
+            hdbscan_epsilon_px=float(self.hdbscan_epsilon_px),
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
@@ -1426,6 +1469,10 @@ class SiloParams:
                 wmf_dip=self.wmf_dip,
                 wmf_deblend_th=self.wmf_deblend_th,
             )
+        if stage == "plan" and self.peak_method == "hdbscan":
+            from ..extraction.raster.plan import HDBSCAN_FIELDS
+
+            out.update({n: getattr(self, n) for n in HDBSCAN_FIELDS})
         self._censor_stage_settings(stage, out)
         if stage == "localize" and self.localization_baseline == "network":
             # before /sd was wired in, network localization behaved as

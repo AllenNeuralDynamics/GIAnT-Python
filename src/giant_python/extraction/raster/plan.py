@@ -56,7 +56,7 @@ from .localization import nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .seeding import (
     SEED_ACCEPTANCE,
-    SEEDING_METHODS,
+    PEAK_METHODS,
     disk_strel,
     seed_sources,
     select_source_pixels,
@@ -69,6 +69,18 @@ from .wmf import find_sources_wmf
 ALIGNMENT_MODES = ("rigid", "affine", "patchwise")
 PLAN_FORMAT = "giant-python extraction plan"
 PLAN_VERSION = 1
+
+
+# the clustering's settings (peak_method="hdbscan")
+HDBSCAN_FIELDS = (
+    "hdbscan_features",
+    "hdbscan_min_cluster_size",
+    "hdbscan_min_samples",
+    "hdbscan_selection",
+    "hdbscan_shape_px",
+    "hdbscan_max_core_px",
+    "hdbscan_epsilon_px",
+)
 
 
 @dataclass(frozen=True)
@@ -100,6 +112,28 @@ class PlanParams:
         ``"getactimpeaks"`` fits Gaussian peaks in the combined image.
         ``"wmf"`` uses whitened matched filtering of the aligned activity
         images when at least four valid trials have data (``peakMethod``).
+        ``"hdbscan"`` seeds at HDBSCAN clusters of the kept recorded
+        events of the combined trials, each weighted by its squared
+        strength (needs the recording-scope censor's records;
+        :mod:`~giant_python.extraction.raster.seed_clusters`).
+    hdbscan_features : str
+        The clustering's distances: ``"position"`` (consensus centroids,
+        px) or ``"shape"`` (those and the events' shape statistics).
+    hdbscan_min_cluster_size, hdbscan_min_samples : int
+        HDBSCAN's smallest cluster and its core neighbourhood, in event
+        weights (an event of the record's cut weighs 1).
+    hdbscan_selection : str
+        HDBSCAN's cluster selection, ``"eom"`` or ``"leaf"``.
+    hdbscan_shape_px : float
+        Pixels one robust SD of a shape statistic counts as
+        (``hdbscan_features="shape"``).
+    hdbscan_max_core_px : float
+        The floor of density: an event is clustered only if events
+        weighing ``hdbscan_min_samples`` lie within this many pixels of it.
+    hdbscan_epsilon_px : float
+        Clusters that split closer than this stay one (HDBSCAN's cluster
+        selection epsilon, in the clustering's distances). ``seed_merge_px``
+        applies to the clusters' seeds too.
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Positive
@@ -167,6 +201,42 @@ class PlanParams:
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
+    hdbscan_features: str = "position"
+    hdbscan_min_cluster_size: int = 4
+    hdbscan_min_samples: int = 4
+    hdbscan_selection: str = "eom"
+    hdbscan_shape_px: float = 0.5
+    hdbscan_max_core_px: float = 1.0
+    hdbscan_epsilon_px: float = 0.5
+
+    def _check_hdbscan(self) -> None:
+        """Validate the clustering's settings."""
+        from .seed_clusters import CLUSTER_FEATURES, CLUSTER_SELECTIONS
+
+        if self.hdbscan_features not in CLUSTER_FEATURES:
+            raise ValueError(
+                f"hdbscan_features must be one of {CLUSTER_FEATURES}, "
+                f"not {self.hdbscan_features!r}"
+            )
+        if self.hdbscan_selection not in CLUSTER_SELECTIONS:
+            raise ValueError(
+                f"hdbscan_selection must be one of {CLUSTER_SELECTIONS}, "
+                f"not {self.hdbscan_selection!r}"
+            )
+        for name in ("hdbscan_min_cluster_size", "hdbscan_min_samples"):
+            v = getattr(self, name)
+            if isinstance(v, bool) or int(v) != v or v < 1:
+                raise ValueError(f"{name} must be a positive integer")
+            object.__setattr__(self, name, int(v))
+        for name in (
+            "hdbscan_shape_px",
+            "hdbscan_max_core_px",
+            "hdbscan_epsilon_px",
+        ):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not (math.isfinite(v) and v >= 0):
+                raise ValueError(f"{name} must be finite and nonnegative")
+            object.__setattr__(self, name, float(v))
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -180,11 +250,12 @@ class PlanParams:
                 f"inter_trial_alignment must be one of {ALIGNMENT_MODES}, "
                 f"not {self.inter_trial_alignment!r}"
             )
-        if self.peak_method not in SEEDING_METHODS:
+        if self.peak_method not in PEAK_METHODS:
             raise ValueError(
-                f"peak_method must be one of {SEEDING_METHODS}, "
+                f"peak_method must be one of {PEAK_METHODS}, "
                 f"not {self.peak_method!r}"
             )
+        self._check_hdbscan()
         if self.seed_fit not in SEED_FITS:
             raise ValueError(
                 f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}"
@@ -1045,15 +1116,54 @@ def _wmf_plan_seeds(act_valid, p, soma, seed_info):
     return np.column_stack((info["value"], rc, np.full(len(rc), np.nan)))
 
 
+def _cluster_plan_seeds(
+    censor, table, warp, shifts, valid, act_im, soma, p, seed_info
+):
+    """Seeds at clusters of the path's kept recorded events
+    (``peak_method="hdbscan"``); each event's cluster goes into the
+    censor's table (``cluster``: its seed's cluster, -1 noise, -2 not
+    clustered)."""
+    from .censor import censor_cut
+    from .seed_clusters import (
+        NOT_CLUSTERED,
+        cluster_seeds,
+        path_events,
+    )
+
+    if censor is None:
+        raise ValueError(
+            "peak_method='hdbscan' clusters the recorded events of the "
+            "recording-scope censor: set localization_censor (not 'none') "
+            "and localization_censor_scope='recording'"
+        )
+    events = path_events(censor, table, warp, shifts, valid)
+    seeds, info = cluster_seeds(
+        events, act_im, soma, p, censor_cut(censor["params"])
+    )
+    n = len(table.get("u", ()))
+    label = np.full(n, NOT_CLUSTERED, np.int32)
+    label[events["rows"]] = info["label"]
+    if n:
+        table["cluster"] = label
+    if seed_info is not None:
+        seed_info.update(
+            hdbscan_events=int(events["rows"].size),
+            hdbscan_clusters=int(info["cluster_weight"].size),
+            hdbscan_cluster_weight=info["cluster_weight"],
+            hdbscan_cluster_events=info["cluster_events"],
+        )
+    return seeds
+
+
 def _censor_aligned(
     censor, act_ims, act_aligned, warp, shifts, refined, p, details, valid
 ):
     """Decide the recording-scope censor on a path and replace the aligned
-    activity images of the trials it changes (in place). Only the trials
-    the plan combines (``valid``) take part: a trial it leaves out for its
-    poor alignment would put its events in the wrong places as evidence
-    for the others' (the thresholds, pooled from each trial's own frame,
-    keep every trial)."""
+    activity images of the trials it changes (in place); returns the
+    decisions' table. Only the trials the plan combines (``valid``) take
+    part: a trial it leaves out for its poor alignment would put its events
+    in the wrong places as evidence for the others' (the thresholds, pooled
+    from each trial's own frame, keep every trial)."""
     from .censor_recording import censored_images, decide_path
 
     use = {int(t) for t in np.asarray(valid).ravel()}
@@ -1075,6 +1185,7 @@ def _censor_aligned(
         )
     if details is not None:
         details["censor"] = decision["table"]
+    return decision["table"]
 
 
 def plan_path(  # noqa: C901
@@ -1215,8 +1326,9 @@ def plan_path(  # noqa: C901
         )
         del grid
 
+    table = None
     if censor is not None:
-        _censor_aligned(
+        table = _censor_aligned(
             censor,
             act_ims,
             act_aligned,
@@ -1233,6 +1345,10 @@ def plan_path(  # noqa: C901
     seed_info = {} if details is not None else None
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
+    if seeds is None and p.peak_method == "hdbscan":
+        seeds = _cluster_plan_seeds(
+            censor, table, warp, shifts, valid, act_im, soma, p, seed_info
+        )
     if seeds is None and valid.size == 0:
         # no valid trial: the combined image is empty, so are the seeds
         # (the image threshold's result, without a null to combine)
@@ -1359,6 +1475,20 @@ def _write_images(g: h5py.Group, name: str, data: np.ndarray) -> None:
     g.create_dataset(name, data=data, **kwargs)
 
 
+def _stored_params(params: PlanParams) -> dict:
+    """The plan's parameters as its file stores them: a seeding method's
+    own settings only with that method (files of the other methods stay as
+    they were)."""
+    out = asdict(params)
+    if params.peak_method != "wmf":
+        for k in ("wmf_peak_th", "wmf_dip", "wmf_deblend_th"):
+            del out[k]
+    if params.peak_method != "hdbscan":
+        for k in HDBSCAN_FIELDS:
+            del out[k]
+    return out
+
+
 def write_plan(
     path: str | Path, plan: ExtractionPlan, group: str = "/"
 ) -> None:
@@ -1401,12 +1531,7 @@ def write_plan(
         g = f if mode == "w" else f.create_group(group)
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
-        params = asdict(plan.params)
-        if plan.params.peak_method != "wmf":
-            del params["wmf_peak_th"]
-            del params["wmf_dip"]
-            del params["wmf_deblend_th"]
-        g.attrs["params"] = json.dumps(params)
+        g.attrs["params"] = json.dumps(_stored_params(plan.params))
         g.attrs["corr_thresh"] = plan.corr_thresh
         a = g.create_group("alignment")
         a["keep_trials"] = plan.keep_trials.astype(np.uint8)

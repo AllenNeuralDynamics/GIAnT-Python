@@ -36,6 +36,9 @@ from .alignment import matlab_round
 from .peaks import _MAD_SCALE, get_act_im_peaks, ordfilt3x3
 
 SEEDING_METHODS = ("getactimpeaks", "wmf")
+# the plan stage's methods: these and clusters of the recorded events
+# (seed_clusters.py)
+PEAK_METHODS = SEEDING_METHODS + ("hdbscan",)
 #: How a seed's threshold is set: robust SDs of the image (``"image"``,
 #: MATLAB's), false seeds per field under the image's null (``"null"``), or
 #: robust SDs of the image's null (``"null_sd"``).
