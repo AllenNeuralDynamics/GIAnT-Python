@@ -1046,16 +1046,24 @@ def _wmf_plan_seeds(act_valid, p, soma, seed_info):
 
 
 def _censor_aligned(
-    censor, act_ims, act_aligned, warp, shifts, refined, p, details
+    censor, act_ims, act_aligned, warp, shifts, refined, p, details, valid
 ):
     """Decide the recording-scope censor on a path and replace the aligned
-    activity images of the trials it changes (in place)."""
+    activity images of the trials it changes (in place). Only the trials
+    the plan combines (``valid``) take part: a trial it leaves out for its
+    poor alignment would put its events in the wrong places as evidence
+    for the others' (the thresholds, pooled from each trial's own frame,
+    keep every trial)."""
     from .censor_recording import censored_images, decide_path
 
+    use = {int(t) for t in np.asarray(valid).ravel()}
+    records = [
+        r if t in use else None for t, r in enumerate(censor["records"])
+    ]
     decision = decide_path(
-        censor["records"], warp, shifts, censor["pooled"], censor["params"]
+        records, warp, shifts, censor["pooled"], censor["params"]
     )
-    act_c = censored_images(act_ims, censor["records"], decision["codes"])
+    act_c = censored_images(act_ims, records, decision["codes"])
     shape = act_ims.shape[1:]
     for t in np.flatnonzero(warp.aligned):
         code = decision["codes"][t] if t < len(decision["codes"]) else None
@@ -1209,7 +1217,15 @@ def plan_path(  # noqa: C901
 
     if censor is not None:
         _censor_aligned(
-            censor, act_ims, act_aligned, warp, shifts, refined, p, details
+            censor,
+            act_ims,
+            act_aligned,
+            warp,
+            shifts,
+            refined,
+            p,
+            details,
+            valid,
         )
     act_valid = act_aligned[valid]
     act_im, med_im, nan_frac = combined_activity_image(act_valid, p.nan_thresh)

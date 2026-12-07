@@ -132,6 +132,72 @@ def test_censored_images_remove_squared_values_through_the_weights():
     assert np.array_equal(out, act)
 
 
+def _narrow_record(shape, r, c, n_points=200, seed=0):
+    """A recording-scope record of one trial: point events spread over the
+    field and one sharp, fast maximum at ``(r, c)`` (value 10, weight
+    0.01 everywhere)."""
+    rng = np.random.default_rng(seed)
+    pr = rng.integers(8, shape[0] - 8, n_points)
+    pc = rng.integers(8, shape[1] - 8, n_points)
+    m = rng.normal(1.40, 0.04, n_points)
+    pts = _events(pr, pc, rng.uniform(9, 30, n_points), m, m - 0.02)
+    spike = _events([r], [c], 12, 1.4, 1.4, sharp=2.0, decay=0.1)
+    rec = {k: np.concatenate([pts[k], spike[k]]) for k in pts}
+    rec["weight"] = np.full(shape, 0.01, np.float32)
+    return rec
+
+
+def test_plan_censors_recorded_maxima_of_combined_trials():
+    """Through plan_path: a narrow maximum of a combined trial leaves the
+    activity image (by its weighted squared value) and the plan's censor
+    table records it; a trial the plan does not combine takes no part."""
+    from giant_python.extraction.raster.plan import (
+        PlanParams,
+        _censor_aligned,
+        plan_path,
+    )
+
+    from .test_raster_plan import _synthetic_trials
+
+    trials = _synthetic_trials()
+    shape = trials[0].act_im.shape
+    p = RasterLocalizationParams(censor="both", censor_scope="recording")
+    records = [_narrow_record(shape, 20, 40, seed=t) for t in range(5)]
+    censor = dict(
+        records=records, pooled=pooled_thresholds(records, p), params=p
+    )
+    plain = plan_path(trials, params=PlanParams(peak_th=12.0))
+    details = {}
+    cens = plan_path(
+        trials, params=PlanParams(peak_th=12.0), censor=censor, details=details
+    )
+    table = details["censor"]
+    spikes = table["narrow"] & (table["u"] == 12)
+    assert spikes.sum() == 5
+    diff = cens.act_im - plain.act_im
+    r, c = np.unravel_index(np.nanargmin(diff), diff.shape)
+    assert np.nanmin(diff) < 0 and abs(r - 20) <= 3 and abs(c - 40) <= 3
+    # a trial left out of the combination: no decisions, image unchanged
+    act = np.zeros((5,) + shape)
+    aligned = act.copy()
+    warp = TrialWarp.from_shifts(np.zeros((5, 2)))
+    out = {}
+    _censor_aligned(
+        censor,
+        act,
+        aligned,
+        warp,
+        np.zeros((5, 2)),
+        False,
+        PlanParams(),
+        out,
+        np.array([0, 1, 2, 3]),
+    )
+    assert 4 not in set(out["censor"]["trial"].tolist())
+    assert np.array_equal(aligned[4], act[4])
+    assert aligned[0][20, 40] == pytest.approx(-1.0)
+
+
 def test_spot_evidence_only_from_the_runs_own_plan(tmp_path):
     """The spot annotation adds the censor's counts only when the plan file
     is the one the summary's path was collected from (its recorded
