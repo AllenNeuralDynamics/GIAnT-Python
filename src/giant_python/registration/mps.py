@@ -15,6 +15,10 @@ and ends with it. Where the service cannot be used (no ``nvidia-cuda-mps-
 control`` program, not Linux, the daemon does not start, or a process
 cannot reach the device through it), :func:`start` says why and the caller
 goes on without it.
+
+The run's daemon keeps ``CUDA_VISIBLE_DEVICES``. Its clients drop the mask
+and use the daemon's devices in their remapped order, preserving the run's
+CUDA numbering. This has not been tried on a machine with several GPUs.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import logging
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,6 +43,7 @@ CONTROL = "nvidia-cuda-mps-control"
 
 PIPE_VARIABLE = "CUDA_MPS_PIPE_DIRECTORY"
 LOG_VARIABLE = "CUDA_MPS_LOG_DIRECTORY"
+VISIBLE_DEVICES = "CUDA_VISIBLE_DEVICES"
 
 DEFAULT_PIPE = "/tmp/nvidia-mps"
 """Where a daemon started without a folder of its own listens."""
@@ -74,32 +80,24 @@ class Unavailable(RuntimeError):
         self.expected = expected
 
 
-def _end_with_parent() -> None:
-    """In the child, before the daemon starts: have the kernel end it when
-    the process that started it dies (Linux ``PR_SET_PDEATHSIG``)."""
-    try:
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)
-    except OSError:
-        pass
-
-
 def external() -> Optional[str]:
     """A daemon that the processes of this run would use anyway.
 
     Returns
     -------
     str or None
-        The folder it listens in: ``CUDA_MPS_PIPE_DIRECTORY`` if that is
-        set, or the default folder if a daemon's control socket is there.
-        None off Linux, whatever the environment says.
+        The folder with a control socket, using ``CUDA_MPS_PIPE_DIRECTORY``
+        if set and the default folder otherwise. None off Linux.
     """
     if not sys.platform.startswith("linux"):
         return None  # the service exists on Linux only
-    given = os.environ.get(PIPE_VARIABLE)
-    if given:
-        return given
-    if (Path(DEFAULT_PIPE) / "control").exists():
-        return DEFAULT_PIPE
+    folder = os.environ.get(PIPE_VARIABLE, DEFAULT_PIPE)
+    if folder:
+        try:
+            if stat.S_ISSOCK((Path(folder) / "control").stat().st_mode):
+                return folder
+        except OSError:
+            pass
     return None
 
 
@@ -110,7 +108,7 @@ class Daemon:
     Attributes
     ----------
     environment : dict
-        The variables with which a process uses this daemon.
+        The pipe and log variables with which a process uses this daemon.
     """
 
     def __init__(self, process: subprocess.Popen, folder: Path, program: str):
@@ -125,11 +123,15 @@ class Daemon:
         }
 
     def enter(self) -> None:
-        """Put the daemon's variables into this process's environment, so
-        that processes started from now on use it (until :meth:`stop`)."""
+        """Set the daemon's variables and unset the client GPU mask until
+        :meth:`stop`, so that processes started here use its devices."""
         if self._saved is None:
-            self._saved = {k: os.environ.get(k) for k in self.environment}
+            self._saved = {
+                k: os.environ.get(k)
+                for k in (*self.environment, VISIBLE_DEVICES)
+            }
             os.environ.update(self.environment)
+            os.environ.pop(VISIBLE_DEVICES, None)
 
     def _leave(self) -> None:
         """Put this process's environment back."""
@@ -209,10 +211,12 @@ def _probe(daemon: Daemon, device: str) -> None:
     Unavailable
         If the process fails or takes too long.
     """
+    env = {**os.environ, **daemon.environment}
+    env.pop(VISIBLE_DEVICES, None)
     try:
         done = subprocess.run(
             [sys.executable, "-c", _PROBE, device],
-            env={**os.environ, **daemon.environment},
+            env=env,
             capture_output=True,
             timeout=PROBE_TIMEOUT,
         )
@@ -229,6 +233,19 @@ def _probe(daemon: Daemon, device: str) -> None:
     if not daemon.servers():
         # the process reached the device, but not through this daemon
         raise Unavailable("the daemon started no server for the device")
+
+
+def _wait_for_socket(process: subprocess.Popen, path: Path) -> None:
+    """Wait for the control socket while the daemon is still running."""
+    deadline = time.monotonic() + START_TIMEOUT
+    while not path.exists():
+        if process.poll() is not None:
+            raise Unavailable(
+                f"{CONTROL} ended at once (exit {process.returncode})"
+            )
+        if time.monotonic() > deadline:
+            raise Unavailable(f"{CONTROL} did not open its socket")
+        time.sleep(0.05)
 
 
 def start(device: str = "cuda") -> Daemon:
@@ -260,15 +277,24 @@ def start(device: str = "cuda") -> Daemon:
     program = shutil.which(CONTROL)
     if program is None:
         raise Unavailable(f"{CONTROL} is not installed", expected=True)
-    folder = Path(tempfile.mkdtemp(prefix="giant-mps-"))
-    (folder / "pipe").mkdir()
-    (folder / "log").mkdir()
-    env = {
-        **os.environ,
-        PIPE_VARIABLE: str(folder / "pipe"),
-        LOG_VARIABLE: str(folder / "log"),
-    }
+    folder = None
     try:
+        folder = Path(tempfile.mkdtemp(prefix="giant-mps-"))
+        (folder / "pipe").mkdir()
+        (folder / "log").mkdir()
+        env = {
+            **os.environ,
+            PIPE_VARIABLE: str(folder / "pipe"),
+            LOG_VARIABLE: str(folder / "log"),
+        }
+        prctl = ctypes.CDLL("libc.so.6").prctl
+        parent_pid = os.getpid()
+
+        def end_with_parent() -> None:
+            """Set PR_SET_PDEATHSIG and check the parent survived the fork."""
+            if prctl(1, signal.SIGTERM) != 0 or os.getppid() != parent_pid:
+                os._exit(1)
+
         with open(folder / "log" / "daemon.out", "wb") as out:
             process = subprocess.Popen(
                 [program, "-f"],  # in the foreground: a child of this run
@@ -276,22 +302,15 @@ def start(device: str = "cuda") -> Daemon:
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
-                preexec_fn=_end_with_parent,
+                preexec_fn=end_with_parent,
             )
     except OSError as exc:
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
         raise Unavailable(f"{CONTROL} could not be started ({exc})")
     daemon = Daemon(process, folder, program)
     try:
-        deadline = time.monotonic() + START_TIMEOUT
-        while not (folder / "pipe" / "control").exists():
-            if process.poll() is not None:
-                raise Unavailable(
-                    f"{CONTROL} ended at once (exit {process.returncode})"
-                )
-            if time.monotonic() > deadline:
-                raise Unavailable(f"{CONTROL} did not open its socket")
-            time.sleep(0.05)
+        _wait_for_socket(process, folder / "pipe" / "control")
         _probe(daemon, device)
     except BaseException:
         daemon.stop()

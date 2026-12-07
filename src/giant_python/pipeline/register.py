@@ -23,6 +23,7 @@ import json
 import logging
 import os
 from collections import Counter
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Union
@@ -158,11 +159,11 @@ def _register_job(job: dict) -> dict:
     if job["threads"]:
         torch.set_num_threads(job["threads"])
     fraction = job.get("gpu_fraction")
-    if fraction:
-        torch.cuda.set_per_process_memory_fraction(
-            float(fraction), torch.device(job["device"]).index or 0
-        )
     try:
+        if fraction:
+            torch.cuda.set_per_process_memory_fraction(
+                float(fraction), torch.device(job["device"]).index or 0
+            )
         res = register_trial(
             job["dat"],
             job["first"],
@@ -180,7 +181,8 @@ def _register_job(job: dict) -> dict:
         return {"failed": True, "error": repr(exc)}
     finally:
         if fraction:
-            torch.cuda.empty_cache()
+            with suppress(Exception):
+                torch.cuda.empty_cache()
 
 
 def _retry_alone(jobs: list, results: list, device_errors=False) -> list:
@@ -193,7 +195,8 @@ def _retry_alone(jobs: list, results: list, device_errors=False) -> list:
     ``device_errors`` (the processes shared the device through the
     Multi-Process Service, where a fault of one process can end the
     others' work on the device), also the trials whose registration raised
-    any error of the device.
+    any error of the device. Alone, no other process's fault can end the
+    trial's work, also where a daemon that was there before still serves.
     """
     from ..registration.stats.io import stats_path
 
@@ -223,12 +226,16 @@ def _shared_device_service(device, mode: str):
 
     Returns
     -------
-    giant_python.registration.mps.Daemon or None
-        The run's daemon, already in this process's environment so that
-        the worker processes started next use it. None with ``'off'``,
-        when a daemon is there already (the processes use that one: it is
-        left alone), and with ``'auto'`` where none can be started (the
-        reason is logged; the processes then take turns on the device).
+    daemon : giant_python.registration.mps.Daemon or None
+        The run's daemon, to be entered before the worker processes start
+        (:meth:`~giant_python.registration.mps.Daemon.enter`). None with
+        ``'off'``, when a daemon is there already (the processes use that
+        one: it is left alone), and with ``'auto'`` where none can be
+        started (the reason is logged; the processes then take turns on
+        the device).
+    shared : bool
+        Whether the processes will share the device through the service
+        (the run's daemon or one that was there).
 
     Raises
     ------
@@ -238,11 +245,11 @@ def _shared_device_service(device, mode: str):
     from ..registration import mps
 
     if mode == "off":
-        return None
+        return None, False
     there = mps.external()
     if there is not None:
         log.info("sharing the device through the MPS daemon at %s", there)
-        return None
+        return None, True
     try:
         daemon = mps.start(str(device))
     except mps.Unavailable as exc:
@@ -259,11 +266,8 @@ def _shared_device_service(device, mode: str):
             "Service: %s)",
             exc,
         )
-        return None
-    _end_idle_workers()  # workers kept from an earlier call would not use it
-    daemon.enter()
-    log.info("the workers share the device through a Multi-Process Service")
-    return daemon
+        return None, False
+    return daemon, True
 
 
 def _register_jobs(jobs: list, workers: int, device, execution) -> list:
@@ -277,10 +281,18 @@ def _register_jobs(jobs: list, workers: int, device, execution) -> list:
     (:func:`_retry_alone`).
     """
     shared = device.type == "cuda" and workers > 1
-    service = None
-    if shared:
-        service = _shared_device_service(device, execution.gpu_mps)
+    service, using_mps = None, False
     try:
+        if shared:
+            service, using_mps = _shared_device_service(
+                device, execution.gpu_mps
+            )
+        if service is not None:
+            _end_idle_workers()  # kept workers have the old environment
+            service.enter()
+            log.info(
+                "the workers share the device through a Multi-Process Service"
+            )
         results = map_trials(
             _register_job,
             jobs,
@@ -289,12 +301,12 @@ def _register_jobs(jobs: list, workers: int, device, execution) -> list:
         )
     finally:
         if service is not None:
-            _end_idle_workers()  # they hold the service until they end
-            service.stop()
+            try:
+                _end_idle_workers()  # they hold the service until they end
+            finally:
+                service.stop()
     if shared:
-        results = _retry_alone(
-            jobs, results, device_errors=service is not None
-        )
+        results = _retry_alone(jobs, results, device_errors=using_mps)
     return results
 
 
@@ -471,6 +483,11 @@ def register_multiroi(
     """Register all trials of a trial table (``MultiRoiRegistration``).
 
     Pending trials naming the same data file share its preflight layout.
+
+    When the run starts an MPS daemon, its variables are in the process
+    environment while the workers run, and joblib's idle workers are ended
+    before and after. Avoid using other joblib pools in threads of the
+    same process during registration.
 
     Parameters
     ----------

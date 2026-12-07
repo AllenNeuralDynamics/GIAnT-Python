@@ -5,6 +5,8 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 import torch
@@ -19,7 +21,10 @@ FAKE_CONTROL = """#!/bin/sh
 pipe="$CUDA_MPS_PIPE_DIRECTORY"
 if [ "$1" = "-f" ]; then
     [ -n "$FAKE_MPS_FAILS" ] && exit 7
-    touch "$pipe/control"
+    "$FAKE_MPS_PYTHON" -c '
+import socket, sys
+socket.socket(socket.AF_UNIX).bind(sys.argv[1])
+' "$pipe/control" || exit 1
     while [ ! -e "$pipe/quit" ]; do sleep 0.05; done
     exit 0
 fi
@@ -33,11 +38,14 @@ exit 0
 @pytest.fixture
 def fake_control(tmp_path, monkeypatch):
     """A stand-in control program, and a test process that needs no GPU."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shell stand-in needs Linux")
     program = tmp_path / "nvidia-cuda-mps-control"
     program.write_text(FAKE_CONTROL)
     program.chmod(program.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setattr(mps.shutil, "which", lambda name: str(program))
     monkeypatch.setattr(mps, "_PROBE", "print('giant-mps-probe')")
+    monkeypatch.setenv("FAKE_MPS_PYTHON", sys.executable)
     monkeypatch.delenv(mps.PIPE_VARIABLE, raising=False)
     monkeypatch.delenv(mps.LOG_VARIABLE, raising=False)
     return program
@@ -46,6 +54,7 @@ def fake_control(tmp_path, monkeypatch):
 def test_start_says_why_it_cannot(monkeypatch):
     """Without the control program, or off Linux, the reason is given and
     nothing is started."""
+    monkeypatch.setattr(mps.sys, "platform", "linux")
     monkeypatch.setattr(mps.shutil, "which", lambda name: None)
     with pytest.raises(mps.Unavailable, match="not installed") as why:
         mps.start()
@@ -88,6 +97,25 @@ def test_enter_puts_back_what_was_set(fake_control, monkeypatch):
     assert mps.PIPE_VARIABLE not in os.environ
 
 
+def test_gpu_mask_stays_with_daemon_and_is_restored(fake_control, monkeypatch):
+    """The probe and workers use the daemon's ordinals without a mask."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,2")
+    with patch.object(
+        mps.subprocess, "Popen", wraps=mps.subprocess.Popen
+    ) as popen:
+        daemon = mps.start("cuda:1")
+    try:
+        launch, probe = popen.call_args_list[:2]
+        assert launch.kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "0,2"
+        assert probe.args[0][-1] == "cuda:1"
+        assert "CUDA_VISIBLE_DEVICES" not in probe.kwargs["env"]
+        daemon.enter()
+        assert "CUDA_VISIBLE_DEVICES" not in os.environ
+    finally:
+        daemon.stop()
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "0,2"
+
+
 @pytest.mark.parametrize(
     "probe, reason",
     [
@@ -128,17 +156,121 @@ def test_a_daemon_that_ends_at_once(fake_control, monkeypatch):
         mps.start("cuda")
 
 
+@pytest.mark.parametrize(
+    "prctl_status,moved", [(0, False), (0, True), (-1, False)]
+)
+def test_parent_death_callback_uses_prctl_resolved_before_fork(
+    monkeypatch, tmp_path, prctl_status, moved
+):
+    """The callback exits if prctl fails or the daemon was reparented."""
+    monkeypatch.setattr(mps.sys, "platform", "linux")
+    monkeypatch.setattr(mps.shutil, "which", lambda name: "fake")
+    folder = tmp_path / "mps"
+    folder.mkdir()
+    monkeypatch.setattr(mps.tempfile, "mkdtemp", lambda **kw: str(folder))
+    prctl = Mock(return_value=prctl_status)
+    load = Mock(return_value=SimpleNamespace(prctl=prctl))
+    monkeypatch.setattr(mps.ctypes, "CDLL", load)
+    monkeypatch.setattr(os, "getppid", lambda: os.getpid() + int(moved))
+    exit_child = Mock()
+    monkeypatch.setattr(os, "_exit", exit_child)
+
+    def fake_popen(*args, preexec_fn, **kwargs):
+        """Run the callback after checking that libc was already loaded."""
+        load.assert_called_once()
+        preexec_fn()
+        raise OSError("launch blocked")
+
+    monkeypatch.setattr(mps.subprocess, "Popen", fake_popen)
+    with pytest.raises(mps.Unavailable, match="launch blocked"):
+        mps.start()
+    prctl.assert_called_once()
+    if moved or prctl_status:
+        exit_child.assert_called_once_with(1)
+    else:
+        exit_child.assert_not_called()
+
+
+@pytest.mark.parametrize("part", ["root", "pipe", "log"])
+def test_directory_creation_failures_fall_back_and_clean_up(
+    monkeypatch, tmp_path, part
+):
+    """Auto falls back on any mkdir failure and removes partial trees."""
+    monkeypatch.setattr(mps.sys, "platform", "linux")
+    monkeypatch.setattr(mps.shutil, "which", lambda name: "fake")
+    monkeypatch.setattr(mps, "external", lambda: None)
+    folder = tmp_path / "mps"
+    mkdir = Path.mkdir
+
+    def fail_mkdir(path, *args, **kwargs):
+        """Permit all directories except the selected startup step."""
+        if path == folder / part:
+            raise PermissionError(part)
+        return mkdir(path, *args, **kwargs)
+
+    def make_root(**kwargs):
+        """Stand in for mkdtemp and fail when testing the root step."""
+        if part == "root":
+            raise PermissionError(part)
+        folder.mkdir()
+        return str(folder)
+
+    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+    monkeypatch.setattr(mps.tempfile, "mkdtemp", make_root)
+    dispatch = Mock(return_value=[])
+    monkeypatch.setattr(register, "map_trials", dispatch)
+    register._register_jobs([], 2, torch.device("cuda"), ExecutionOptions())
+    dispatch.assert_called_once()
+    assert not folder.exists()
+
+
 def test_external_daemon(monkeypatch, tmp_path):
     """A daemon named by the environment, or listening in the default
     folder, is the one the processes use."""
+    monkeypatch.setattr(mps.sys, "platform", "linux")
     monkeypatch.delenv(mps.PIPE_VARIABLE, raising=False)
     monkeypatch.setattr(mps, "DEFAULT_PIPE", str(tmp_path / "none"))
     assert mps.external() is None
-    (tmp_path / "control").write_text("")
+    default, given = tmp_path / "default", tmp_path / "given"
+    path_stat = Path.stat
+
+    def socket_stat(path, *args, **kwargs):
+        """Simulate Unix socket metadata on any host."""
+        if path.name == "control" and path.parent in (default, given):
+            return SimpleNamespace(st_mode=stat.S_IFSOCK)
+        return path_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", socket_stat)
+    monkeypatch.setattr(mps, "DEFAULT_PIPE", str(default))
+    assert mps.external() == str(default)
+    monkeypatch.setenv(mps.PIPE_VARIABLE, str(given))
+    assert mps.external() == str(given)
+
+
+def test_invalid_control_paths_do_not_prevent_starting_a_daemon(
+    fake_control, monkeypatch, tmp_path
+):
+    """Only sockets count as external, so a stale override gets replaced."""
+    (tmp_path / "control").touch()
     monkeypatch.setattr(mps, "DEFAULT_PIPE", str(tmp_path))
-    assert mps.external() == str(tmp_path)
-    monkeypatch.setenv(mps.PIPE_VARIABLE, "/given")
-    assert mps.external() == "/given"
+    assert mps.external() is None
+    monkeypatch.setenv(mps.PIPE_VARIABLE, str(tmp_path))
+    assert mps.external() is None
+    missing = str(tmp_path / "removed")
+    monkeypatch.setenv(mps.PIPE_VARIABLE, missing)
+    assert mps.external() is None
+    monkeypatch.setattr(register, "_end_idle_workers", lambda: None)
+
+    def run(*args, **kwargs):
+        """The workers inherit the new pipe path."""
+        assert os.environ[mps.PIPE_VARIABLE] != missing
+        assert mps.external() == os.environ[mps.PIPE_VARIABLE]
+        return []
+
+    monkeypatch.setattr(register, "map_trials", run)
+    ex = ExecutionOptions(gpu_workers=2, gpu_mps="on")
+    register._register_jobs([], 2, torch.device("cuda"), ex)
+    assert os.environ[mps.PIPE_VARIABLE] == missing
 
 
 class _Service:
@@ -160,21 +292,18 @@ class _Service:
 def test_service_modes(monkeypatch, caplog):
     """'off' starts nothing; a daemon that is there already is left alone;
     'auto' goes on without the service where it cannot start and 'on'
-    refuses; a started daemon is entered after idle workers are ended."""
+    refuses."""
     calls = []
     monkeypatch.setattr(mps, "external", lambda: None)
-    monkeypatch.setattr(
-        register, "_end_idle_workers", lambda: calls.append("idle")
-    )
     monkeypatch.setattr(
         mps, "start", lambda device: calls.append(device) or _Service(calls)
     )
     dev = torch.device("cuda:0")
-    assert register._shared_device_service(dev, "off") is None
+    assert register._shared_device_service(dev, "off") == (None, False)
     assert calls == []
-    service = register._shared_device_service(dev, "auto")
+    service, using_mps = register._shared_device_service(dev, "auto")
     assert isinstance(service, _Service)
-    assert calls == ["cuda:0", "idle", "enter"]
+    assert using_mps and calls == ["cuda:0"]
 
     def cannot(device):
         """No service here."""
@@ -182,13 +311,13 @@ def test_service_modes(monkeypatch, caplog):
 
     monkeypatch.setattr(mps, "start", cannot)
     with caplog.at_level("INFO", logger=register.log.name):
-        assert register._shared_device_service(dev, "auto") is None
+        assert register._shared_device_service(dev, "auto") == (None, False)
     assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert "take turns" in caplog.text and "not installed" in caplog.text
     with pytest.raises(RuntimeError, match="not installed"):
         register._shared_device_service(dev, "on")
     monkeypatch.setattr(mps, "external", lambda: "/tmp/nvidia-mps")
-    assert register._shared_device_service(dev, "on") is None
+    assert register._shared_device_service(dev, "on") == (None, True)
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -200,7 +329,7 @@ def test_jobs_run_between_start_and_stop(monkeypatch, fails):
     monkeypatch.setattr(
         register,
         "_shared_device_service",
-        lambda device, mode: calls.append(mode) or _Service(calls),
+        lambda device, mode: (calls.append(mode) or _Service(calls), True),
     )
     monkeypatch.setattr(
         register, "_end_idle_workers", lambda: calls.append("idle")
@@ -231,11 +360,48 @@ def test_jobs_run_between_start_and_stop(monkeypatch, fails):
     if fails:
         with pytest.raises(KeyboardInterrupt):
             register._register_jobs(*args)
-        assert calls == ["auto", "map", "idle", "stop"]
+        assert calls == ["auto", "idle", "enter", "map", "idle", "stop"]
         return
     results = register._register_jobs(*args)
-    assert calls == ["auto", "map", "idle", "stop", ("alone", None)]
+    assert calls == [
+        "auto",
+        "idle",
+        "enter",
+        "map",
+        "idle",
+        "stop",
+        ("alone", None),
+    ]
     assert [r["error"] for r in results] == [None, None]
+
+
+@pytest.mark.parametrize("interrupt_at", [1, 2])
+def test_interrupt_ending_workers_still_stops_service(
+    fake_control, monkeypatch, interrupt_at
+):
+    """Both worker shutdowns preserve daemon cleanup on KeyboardInterrupt."""
+    monkeypatch.setattr(mps, "DEFAULT_PIPE", "/no-daemon")
+    monkeypatch.setenv(mps.LOG_VARIABLE, "previous")
+    daemon = mps.start()
+    folder = Path(daemon.environment[mps.PIPE_VARIABLE]).parent
+    monkeypatch.setattr(mps, "start", lambda device: daemon)
+    shutdowns = [None, None]
+    shutdowns[interrupt_at - 1] = KeyboardInterrupt()
+    monkeypatch.setattr(
+        register, "_end_idle_workers", Mock(side_effect=shutdowns)
+    )
+    monkeypatch.setattr(register, "map_trials", Mock(return_value=[]))
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            register._register_jobs(
+                [], 2, torch.device("cuda"), ExecutionOptions()
+            )
+        assert daemon._process.poll() is not None
+        assert not folder.exists()
+        assert os.environ[mps.LOG_VARIABLE] == "previous"
+        assert mps.PIPE_VARIABLE not in os.environ
+    finally:
+        daemon.stop()
 
 
 def test_one_worker_and_the_cpu_start_no_service(monkeypatch):
@@ -313,11 +479,74 @@ def test_device_errors_are_retried_only_after_sharing():
     assert register._retry_alone(jobs, results) == results
 
 
+@pytest.mark.parametrize(
+    "init_error", [None, RuntimeError("CUDA init failed")]
+)
+def test_worker_reports_cuda_setup_errors_despite_cleanup_failure(
+    monkeypatch, init_error
+):
+    """CUDA setup is a trial failure and cache cleanup preserves its result."""
+    from giant_python.registration import multiroi
+
+    setup = Mock(side_effect=init_error)
+    cleanup = Mock(side_effect=RuntimeError("CUDA cleanup failed"))
+    trial = Mock(return_value=SimpleNamespace(registration_failed=False))
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", setup)
+    monkeypatch.setattr(torch.cuda, "empty_cache", cleanup)
+    monkeypatch.setattr(multiroi, "register_trial", trial)
+    job = dict(
+        dat="a.dat",
+        first=1,
+        last=2,
+        movie="a.h5",
+        adata="b.h5",
+        params=None,
+        device="cuda:1",
+        threads=None,
+        gpu_fraction=0.4,
+    )
+    assert register._register_job(job) == {
+        "failed": init_error is not None,
+        "error": repr(init_error) if init_error is not None else None,
+    }
+    setup.assert_called_once_with(0.4, 1)
+    cleanup.assert_called_once()
+    assert trial.called == (init_error is None)
+
+
+def test_device_error_with_external_daemon_is_retried_alone(monkeypatch):
+    """Through a daemon that was there already, a trial with a device error
+    is registered again alone (that daemon is neither started nor
+    stopped)."""
+    monkeypatch.setattr(mps, "external", lambda: "/existing-mps")
+    start = Mock()
+    monkeypatch.setattr(mps, "start", start)
+    success = {"failed": False, "error": None}
+    failure = {"failed": True, "error": "RuntimeError('CUDA error: x')"}
+    monkeypatch.setattr(
+        register, "map_trials", Mock(return_value=[success, failure])
+    )
+    again = []
+
+    def retry(job):
+        """Stands in for the trial registered again."""
+        again.append(job)
+        return success
+
+    monkeypatch.setattr(register, "_register_job", retry)
+    jobs = [dict(dat="a.dat"), dict(dat="b.dat", threads=4, gpu_fraction=0.4)]
+    ex = ExecutionOptions(gpu_workers=2)
+    assert register._register_jobs(jobs, 2, torch.device("cuda"), ex) == [
+        success,
+        success,
+    ]
+    assert again == [dict(dat="b.dat", threads=None, gpu_fraction=None)]
+    start.assert_not_called()
+
+
 def test_mps_option_reaches_the_pipeline(monkeypatch):
     """``--mps`` sets the execution option (default 'auto'), and other
     values are refused."""
-    from types import SimpleNamespace
-
     import numpy as np
 
     from giant_python.io import trial_table
@@ -362,15 +591,17 @@ def test_real_daemon_serves_a_process_and_stops(monkeypatch):
     monkeypatch.delenv(mps.PIPE_VARIABLE, raising=False)
     try:
         daemon = mps.start("cuda")
-    except mps.Unavailable as exc:  # e.g. a device in exclusive mode
+    except mps.Unavailable as exc:
+        if not exc.expected:
+            raise
         pytest.skip(f"the service cannot be used here: {exc}")
     folder = Path(daemon.environment[mps.PIPE_VARIABLE]).parent
     try:
         assert len(daemon.servers()) == 1
         assert "disconnected" in daemon.log_tail(50)  # the test process
+        daemon.enter()
         again = subprocess.run(
             [sys.executable, "-c", mps._PROBE, "cuda"],
-            env={**os.environ, **daemon.environment},
             capture_output=True,
             timeout=180,
         )
@@ -379,3 +610,12 @@ def test_real_daemon_serves_a_process_and_stops(monkeypatch):
         daemon.stop()
     assert daemon._process.poll() is not None
     assert not folder.exists()
+
+
+def test_real_daemon_startup_failure_is_a_test_failure(monkeypatch):
+    """An unexpected startup error fails the real test after prerequisites."""
+    monkeypatch.setattr(
+        mps, "start", Mock(side_effect=mps.Unavailable("early exit"))
+    )
+    with pytest.raises(mps.Unavailable, match="early exit"):
+        test_real_daemon_serves_a_process_and_stops(monkeypatch)

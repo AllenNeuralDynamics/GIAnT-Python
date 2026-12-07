@@ -211,8 +211,11 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
         "NVIDIA's Multi-Process Service, so that the workers' calls run "
         "side by side instead of taking turns. 'auto' (default) starts a "
         "daemon for this run where that works and goes on without it "
-        "otherwise; 'on' requires it; 'off' never starts it. The results "
-        "are the same.",
+        "otherwise; 'on' requires it; 'off' never starts it. With 'auto', "
+        "the fallback reason is logged at INFO (shown with --verbose) "
+        "on non-Linux systems or when the control program is missing, or "
+        "at WARNING if the installed service fails to start or serve the "
+        "GPU. The results are the same.",
     )
     parser.add_argument(
         "--no-stats",
