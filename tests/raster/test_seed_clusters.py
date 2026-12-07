@@ -89,6 +89,29 @@ def test_one_dense_cloud_gives_one_seed():
     assert np.hypot(seeds[0, 1] - 30, seeds[0, 2] - 30) < 0.2
 
 
+@pytest.mark.parametrize("selection", ["leaf", "eom"])
+def test_tight_cloud_of_events_heavier_than_a_cluster_gives_a_seed(
+    selection,
+):
+    """A bright isolated source: tight events each weighing more than
+    min_cluster_size (u 20, weight 11 > 8). fast-hdbscan leaves such events
+    as noise; capped in the clustering they are one cluster and one seed
+    (it was none)."""
+    rng = np.random.default_rng(7)
+    ev = _join(
+        _events(_cloud(rng, (30, 30), 30, 0.05), 20.0),
+        _events(rng.uniform(2, 58, (80, 2)), 6.0),
+    )
+    p = PlanParams(peak_method="hdbscan", hdbscan_selection=selection)
+    seeds, info = cluster_seeds(ev, np.zeros((60, 60)), None, p, 6.0)
+    near = np.hypot(seeds[:, 1] - 30, seeds[:, 2] - 30) < 0.5
+    assert near.sum() == 1
+    assert np.all(info["label"][:30] == info["label"][0]) and (
+        info["label"][0] >= 0
+    )
+    np.testing.assert_allclose(info["weight"][:30], (20.0 / 6.0) ** 2)
+
+
 def test_weights_count_as_multiplicities():
     """Three events alone are too light a cluster at the cut's strength
     (weight 3 < 4) but not at twice it (weight 12)."""

@@ -25,6 +25,12 @@ part only if events weighing ``min_samples`` (itself included) lie within
 dense cloud of one bright source into parts a fraction of a pixel apart;
 clusters that split closer than ``epsilon_px`` stay one (its cluster
 selection epsilon).
+
+In the clustering (HDBSCAN, the floor and the clusters' least weight) an
+event counts at most ``WEIGHT_CAP`` times ``min_cluster_size``, so a cluster
+needs two events: fast-hdbscan leaves events heavy enough to be a cluster
+alone as noise, and the tight cloud of a bright source fell apart into them.
+The clusters' weights and centroids use the full weights.
 """
 
 from __future__ import annotations
@@ -36,6 +42,8 @@ CLUSTER_SELECTIONS = ("eom", "leaf")
 # the /censor table's cluster labels besides a cluster's index
 NOISE = -1  # an event HDBSCAN leaves out of every cluster
 NOT_CLUSTERED = -2  # censored, of a trial not combined, or not mapped
+# an event's most weight in the clustering, in min_cluster_size
+WEIGHT_CAP = 0.99
 
 
 def _robust(x: np.ndarray) -> tuple[float, float]:
@@ -208,10 +216,12 @@ def cluster_seeds(events, act_im, soma, p, cut) -> tuple[np.ndarray, dict]:
     ``events`` (:func:`path_events`), in decreasing order of their weight,
     and the clustering's information: each event's ``label`` and
     ``weight``, and per cluster its weight and number of events. Weights
-    are ``(u / cut)**2``. A cluster whose centroid rounds into the soma mask
-    or onto a pixel without a combined value gives no seed, nor one closer
-    than ``p.seed_merge_px`` to a heavier seed (the Gaussian seeding's rule
-    against duplicates; its events join that seed's cluster).
+    are ``(u / cut)**2`` (capped in the clustering at ``WEIGHT_CAP`` times
+    ``hdbscan_min_cluster_size``). A cluster whose centroid rounds into the
+    soma mask or onto a pixel without a combined value gives no seed, nor
+    one closer than ``p.seed_merge_px`` to a heavier seed (the Gaussian
+    seeding's rule against duplicates; its events join that seed's
+    cluster).
 
     ``p`` holds ``hdbscan_features``, ``hdbscan_min_cluster_size``,
     ``hdbscan_min_samples``, ``hdbscan_selection``, ``hdbscan_shape_px``,
@@ -230,9 +240,11 @@ def cluster_seeds(events, act_im, soma, p, cut) -> tuple[np.ndarray, dict]:
             events["axis"],
         )
     x = scaled_features(pos, shape, p.hdbscan_shape_px)
+    # no event weighs a cluster alone (see the module's notes)
+    wc = np.minimum(w, WEIGHT_CAP * p.hdbscan_min_cluster_size)
     labels = cluster_events(
         x,
-        w,
+        wc,
         p.hdbscan_min_cluster_size,
         p.hdbscan_min_samples,
         p.hdbscan_selection,
@@ -240,10 +252,10 @@ def cluster_seeds(events, act_im, soma, p, cut) -> tuple[np.ndarray, dict]:
     )
     # the floor of density: events in sparse places are noise, and a
     # cluster keeps only if its dense events weigh enough
-    core = core_distances(pos, w, p.hdbscan_min_samples)
+    core = core_distances(pos, wc, p.hdbscan_min_samples)
     labels = np.where(core <= p.hdbscan_max_core_px, labels, NOISE)
     for k in np.unique(labels[labels >= 0]):
-        if w[labels == k].sum() < p.hdbscan_min_cluster_size:
+        if wc[labels == k].sum() < p.hdbscan_min_cluster_size:
             labels[labels == k] = NOISE
     info = dict(label=labels, weight=w, core_px=core)
     ids = np.unique(labels[labels >= 0])
