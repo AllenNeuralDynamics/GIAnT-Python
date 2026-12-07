@@ -35,6 +35,14 @@ exit 0
 """
 
 
+@pytest.fixture(autouse=True)
+def one_visible_device(request, monkeypatch):
+    """The machine checks see one CUDA device, as on a one-GPU machine (the
+    real-daemon test sees the machine's own)."""
+    if "real_daemon" not in request.node.name:
+        monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+
+
 @pytest.fixture
 def fake_control(tmp_path, monkeypatch):
     """A stand-in control program, and a test process that needs no GPU."""
@@ -534,14 +542,53 @@ def test_device_error_with_external_daemon_is_retried_alone(monkeypatch):
         return success
 
     monkeypatch.setattr(register, "_register_job", retry)
+    monkeypatch.setattr(
+        register, "_end_idle_workers", lambda: again.append("idle")
+    )
     jobs = [dict(dat="a.dat"), dict(dat="b.dat", threads=4, gpu_fraction=0.4)]
     ex = ExecutionOptions(gpu_workers=2)
     assert register._register_jobs(jobs, 2, torch.device("cuda"), ex) == [
         success,
         success,
     ]
-    assert again == [dict(dat="b.dat", threads=None, gpu_fraction=None)]
+    # the workers that used the daemon end first: after a fault its server
+    # takes new processes only once those it served have ended
+    assert again == [
+        "idle",
+        dict(dat="b.dat", threads=None, gpu_fraction=None),
+    ]
     start.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "RuntimeError('CUDA error: an illegal memory access')",
+        "RuntimeError('cuFFT error: CUFFT_INTERNAL_ERROR')",
+        "RuntimeError('CUBLAS_STATUS_EXECUTION_FAILED')",
+    ],
+)
+def test_device_errors_after_sharing_are_retried(monkeypatch, error):
+    """Through the service, errors of CUDA and of its libraries (the grow
+    schedule's FFTs, the products) are registered again alone."""
+    done = {"failed": False, "error": None}
+    again = []
+    monkeypatch.setattr(
+        register, "_register_job", lambda job: again.append(job) or done
+    )
+    jobs = [{"dat": Path("a.dat"), "movie": Path("a.h5"), "stats": False}]
+    results = [{"failed": True, "error": error}]
+    assert register._retry_alone(jobs, results, device_errors=True) == [done]
+    assert len(again) == 1
+
+
+def test_several_visible_devices_start_no_daemon(fake_control, monkeypatch):
+    """With several CUDA devices visible no daemon is started (its device
+    numbering there was not tried); that is the machine's normal state."""
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    with pytest.raises(mps.Unavailable, match="several CUDA devices") as why:
+        mps.start("cuda:1")
+    assert why.value.expected
 
 
 def test_mps_option_reaches_the_pipeline(monkeypatch):

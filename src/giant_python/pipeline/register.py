@@ -205,7 +205,10 @@ def _retry_alone(jobs: list, results: list, device_errors=False) -> list:
         if res["error"] is not None:
             error = res["error"].lower()
             again = "out of memory" in error or (
-                device_errors and ("cuda" in error or "cudnn" in error)
+                device_errors
+                and any(
+                    k in error for k in ("cuda", "cudnn", "cufft", "cublas")
+                )
             )
         else:
             again = (
@@ -306,6 +309,10 @@ def _register_jobs(jobs: list, workers: int, device, execution) -> list:
             finally:
                 service.stop()
     if shared:
+        if using_mps and service is None:
+            # a daemon that was there: its server takes new processes after
+            # a fault only once all the processes it served have ended
+            _end_idle_workers()
         results = _retry_alone(jobs, results, device_errors=using_mps)
     return results
 

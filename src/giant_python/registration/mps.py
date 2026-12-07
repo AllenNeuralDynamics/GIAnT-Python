@@ -16,9 +16,13 @@ control`` program, not Linux, the daemon does not start, or a process
 cannot reach the device through it), :func:`start` says why and the caller
 goes on without it.
 
-The run's daemon keeps ``CUDA_VISIBLE_DEVICES``. Its clients drop the mask
-and use the daemon's devices in their remapped order, preserving the run's
-CUDA numbering. This has not been tried on a machine with several GPUs.
+:func:`start` starts a daemon only where one CUDA device is visible
+(``CUDA_VISIBLE_DEVICES`` chooses one on a machine with several): which
+devices the processes of a daemon that sees several get, and in what order,
+was not tried (NVIDIA's MPS renumbers them, and leaves out older devices
+next to newer ones). The run's daemon keeps ``CUDA_VISIBLE_DEVICES`` and its
+clients drop it, so that they see the daemon's one device as device 0, as
+the run does.
 """
 
 from __future__ import annotations
@@ -248,6 +252,35 @@ def _wait_for_socket(process: subprocess.Popen, path: Path) -> None:
         time.sleep(0.05)
 
 
+def _control_program() -> str:
+    """The control program, where this machine can run the service for the
+    run.
+
+    Raises
+    ------
+    Unavailable
+        Not Linux, the control program is not installed, or several CUDA
+        devices are visible (all reasons that are the machine's normal
+        state).
+    """
+    if not sys.platform.startswith("linux"):
+        raise Unavailable(
+            "the Multi-Process Service needs Linux", expected=True
+        )
+    program = shutil.which(CONTROL)
+    if program is None:
+        raise Unavailable(f"{CONTROL} is not installed", expected=True)
+    import torch
+
+    if torch.cuda.device_count() > 1:
+        raise Unavailable(
+            "several CUDA devices are visible (the service is started where "
+            "one is: CUDA_VISIBLE_DEVICES chooses it)",
+            expected=True,
+        )
+    return program
+
+
 def start(device: str = "cuda") -> Daemon:
     """Start a control daemon for this run and check that it serves.
 
@@ -267,16 +300,11 @@ def start(device: str = "cuda") -> Daemon:
     ------
     Unavailable
         With the reason: not Linux, the control program is not installed,
-        the daemon did not start, or the test process could not use the
-        device through it. Nothing is left running.
+        several CUDA devices are visible, the daemon did not start, or the
+        test process could not use the device through it. Nothing is left
+        running.
     """
-    if not sys.platform.startswith("linux"):
-        raise Unavailable(
-            "the Multi-Process Service needs Linux", expected=True
-        )
-    program = shutil.which(CONTROL)
-    if program is None:
-        raise Unavailable(f"{CONTROL} is not installed", expected=True)
+    program = _control_program()
     folder = None
     try:
         folder = Path(tempfile.mkdtemp(prefix="giant-mps-"))
