@@ -47,7 +47,17 @@ STAT_KEYS = (
 )
 # the statistics kept of the bootstrap null's maxima (their centroids and
 # shapes, for the clustering's background)
-NULL_STAT_KEYS = ("cen_dr", "cen_dc", "sharp", "m_major", "m_minor", "theta")
+# the null's statistics in a record: the centroid, the shape and the narrow
+# rule's (sharp, decay; the plan applies that rule with its own settings)
+NULL_STAT_KEYS = (
+    "cen_dr",
+    "cen_dc",
+    "sharp",
+    "decay",
+    "m_major",
+    "m_minor",
+    "theta",
+)
 
 
 def keep_own_maxima(listed, s0: int, t0: int, rect, valid: np.ndarray):

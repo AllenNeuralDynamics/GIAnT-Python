@@ -405,23 +405,34 @@ def null_events(censor, warp, shifts, valid) -> dict | None:
     (``valid``), in the consensus frame: ``pos``, ``u``, ``draws`` (null
     movies per trial) and the record's ``cut``. The censor's narrow rule
     leaves out the maxima it flags, as in the data (its wide rule removes
-    hardly any noise maxima). None when a combined trial's record holds no
-    null maxima (localized without ``localization_censor_record_null``).
+    hardly any noise maxima), applied here with the current settings
+    (``censor_u``, ``censor_sharp``, ``censor_decay``) to the recorded
+    statistics: in the recording scope the sharpness and decay thresholds
+    are the plan's, so the flags made in the localization may be stale.
+    None when a combined trial's record holds no null maxima (localized
+    without ``localization_censor_record_null``) or none with their decay
+    (recorded before it was kept).
     """
+    from .censor import narrow_flags
     from .censor_recording import to_consensus
 
-    rule = str(censor["params"].censor)
-    narrow_on = rule in ("narrow", "both")
+    params = censor["params"]
+    narrow_on = str(params.censor) in ("narrow", "both")
     pos, u, draws = [], [], set()
     for t in np.asarray(valid, int).ravel():
         rec = censor["records"][int(t)]
         if rec is None or not warp.aligned[int(t)]:
             continue
-        if "null_u" not in rec:
+        if "null_u" not in rec or "null_decay" not in rec:
             return None
-        keep = np.ones(np.asarray(rec["null_u"]).size, bool)
+        nu = np.asarray(rec["null_u"], float)
+        keep = np.ones(nu.size, bool)
         if narrow_on:
-            keep &= ~np.asarray(rec["null_narrow"], bool)
+            stats = {
+                k: np.asarray(rec[f"null_{k}"], float)
+                for k in ("sharp", "decay")
+            }
+            keep &= ~narrow_flags(nu, stats, params)
         rc = np.column_stack(
             [
                 np.asarray(rec["null_row"], float)

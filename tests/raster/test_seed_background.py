@@ -184,14 +184,19 @@ def _null_record(rows, cols, narrow, draws=1):
         null_cen_dr=np.full(n, 0.25),
         null_cen_dc=np.full(n, -0.25),
         null_u=np.full(n, 6.5, np.float32),
-        null_narrow=np.asarray(narrow, bool),
+        # the statistics of the narrow rule (sharp > 0.8, decay < 0.3)
+        null_sharp=np.where(narrow, 0.9, 0.5),
+        null_decay=np.where(narrow, 0.1, 0.5),
+        # the flags as localized (the plan applies the rule itself)
+        null_narrow=np.zeros(n, bool),
     )
 
 
 def test_null_events_of_the_combined_trials_without_narrow_ones():
     """Centroids in the consensus frame, only the combined trials, the
-    narrow rule's maxima left out; None when a combined trial has no null
-    record."""
+    narrow rule's maxima left out (by the current settings, not the
+    localized flags); None when a combined trial has no null record or
+    none with the decay."""
     lp = RasterLocalizationParams(censor="both", censor_scope="recording")
     records = [
         _null_record([5, 6], [7, 8], [False, True]),
@@ -202,6 +207,19 @@ def test_null_events_of_the_combined_trials_without_narrow_ones():
     out = null_events(censor, _Identity(3), np.zeros((3, 2)), [0, 2])
     np.testing.assert_allclose(out["pos"], [[5.25, 6.75], [11.25, 11.75]])
     assert out["draws"] == 1 and out["cut"] == 6.0
+    # the plan's own sharpness threshold (plan-only in the recording scope)
+    lp_sharp = RasterLocalizationParams(
+        censor="both", censor_scope="recording", censor_sharp=0.95
+    )
+    out = null_events(
+        dict(records=records, params=lp_sharp),
+        _Identity(3),
+        np.zeros((3, 2)),
+        [0, 2],
+    )
+    assert len(out["u"]) == 3
+    del records[2]["null_decay"]
+    assert null_events(censor, _Identity(3), np.zeros((3, 2)), [0, 2]) is None
     records[2] = dict(u=np.zeros(0))
     assert null_events(censor, _Identity(3), np.zeros((3, 2)), [0, 2]) is None
     lp_wide = RasterLocalizationParams(censor="wide", censor_scope="recording")
@@ -223,6 +241,7 @@ def test_record_arrays_carry_the_null_maxima():
         cen_dr=np.zeros(2),
         cen_dc=np.zeros(2),
         sharp=np.zeros(2),
+        decay=np.full(2, 0.5),
         m_major=np.ones(2),
         m_minor=np.ones(2),
         theta=np.zeros(2),
@@ -233,6 +252,7 @@ def test_record_arrays_carry_the_null_maxima():
     assert int(out["null_draws"]) == 2
     np.testing.assert_array_equal(out["null_row"], [1, 2, 1])
     np.testing.assert_array_equal(out["null_draw"], [0, 0, 1])
+    np.testing.assert_array_equal(out["null_decay"], [0.5, 0.5, 0.5])
     assert not any(k.startswith("null_") for k in record_arrays({}))
 
 
@@ -357,5 +377,6 @@ def test_localization_records_the_null_maxima():
     rec = record_arrays(on)
     assert rec["null_u"].size > 0 and np.all(rec["null_u"] >= 6.0)
     assert rec["null_row"].shape == rec["null_cen_dr"].shape
+    assert rec["null_decay"].shape == rec["null_u"].shape
     np.testing.assert_array_equal(on["u"], off["u"])
     np.testing.assert_array_equal(out[True].act_im, out[False].act_im)
