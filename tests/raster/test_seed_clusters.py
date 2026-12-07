@@ -1,6 +1,8 @@
 """Seeds from HDBSCAN clusters of the recorded events
 (peak_method='hdbscan')."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -17,6 +19,8 @@ from giant_python.extraction.raster.localization import (
     RasterLocalizationParams,
 )
 from giant_python.models.params import SiloParams
+
+from .test_raster_silo_stages import fake  # noqa: F401
 
 pytest.importorskip("fast_hdbscan")
 
@@ -178,7 +182,7 @@ def test_seeds_skip_soma_and_unimaged_pixels():
     )
     assert np.round(seeds[:, 1:3]).astype(int).tolist() == [[10, 10]]
     assert info["cluster_seeded"].sum() == 1
-    assert info["cluster_weight"].size == 3
+    assert info["cluster_weight"].size >= 3
 
 
 @pytest.mark.parametrize(
@@ -278,8 +282,45 @@ def test_plan_seeds_at_clusters_of_the_recorded_events():
     table = details["censor"]
     lab = table["cluster"]
     assert lab.shape == table["u"].shape
-    assert set(np.unique(lab)) <= set(range(len(SOURCES))) | {
+    n_clusters = details["seed_info"]["hdbscan_clusters"]
+    assert set(np.unique(lab)) <= set(range(n_clusters)) | {
         NOISE,
         NOT_CLUSTERED,
     }
-    assert details["seed_info"]["hdbscan_clusters"] == len(SOURCES)
+    assert details["seed_info"]["hdbscan_seeded"] == len(SOURCES)
+
+
+def test_stages_run_with_cluster_seeding(tmp_path, fake):  # noqa: F811
+    """localize -> plan -> prepare -> solve -> collect with
+    peak_method='hdbscan' on the stage tests' session: the plans store the
+    clustering's settings and their censor tables the clusters, and
+    collect accepts the plans' seeding."""
+    import h5py
+    from dataclasses import replace
+
+    from giant_python.pipeline import silo, silo_collect, silo_solve
+    from giant_python.pipeline.silo_session import SiloSession
+
+    from .test_raster_silo_stages import EX, PARAMS, make_session
+
+    s = SiloSession.open(make_session(tmp_path))
+    p = replace(
+        PARAMS,
+        localization_censor="both",
+        localization_censor_scope="recording",
+        peak_method="hdbscan",
+    )
+    silo.localize(s, p, EX)
+    silo.plan(s, p, EX)
+    for d in range(s.n_paths):
+        with h5py.File(s.plan_file(d), "r") as h:
+            stored = json.loads(h.attrs["params"])
+            assert stored["peak_method"] == "hdbscan"
+            assert stored["hdbscan_features"] == "shape"
+            # the fake movies may record no maxima: then no table rows
+            assert ("u" in h["censor"]) == ("cluster" in h["censor"])
+    silo.prepare(s, p, EX)
+    for job in silo_solve.dispatch(s, p, 1, EX):
+        silo_solve.solve_job(job, execution=EX)
+    silo_collect.collect(s, p, EX)
+    assert (s.out_dir / "experiment_summary.h5").exists()

@@ -118,7 +118,11 @@ class PlanParams:
         :mod:`~giant_python.extraction.raster.seed_clusters`).
     hdbscan_features : str
         The clustering's distances: ``"position"`` (consensus centroids,
-        px) or ``"shape"`` (those and the events' shape statistics).
+        px) or ``"shape"`` (those and the events' shape statistics). The
+        defaults of the clustering's settings are the best of a grid on
+        the local injected sets (seeds against truth, 2026-12-07): shape
+        statistics, smallest cluster and core neighbourhood 8, a core
+        within 0.75 px, epsilon 0.5 px, leaf selection.
     hdbscan_min_cluster_size, hdbscan_min_samples : int
         HDBSCAN's smallest cluster and its core neighbourhood, in event
         weights (an event of the record's cut weighs 1).
@@ -201,12 +205,12 @@ class PlanParams:
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
-    hdbscan_features: str = "position"
-    hdbscan_min_cluster_size: int = 4
-    hdbscan_min_samples: int = 4
-    hdbscan_selection: str = "eom"
+    hdbscan_features: str = "shape"
+    hdbscan_min_cluster_size: int = 8
+    hdbscan_min_samples: int = 8
+    hdbscan_selection: str = "leaf"
     hdbscan_shape_px: float = 0.5
-    hdbscan_max_core_px: float = 1.0
+    hdbscan_max_core_px: float = 0.75
     hdbscan_epsilon_px: float = 0.5
 
     def _check_hdbscan(self) -> None:
@@ -1121,8 +1125,9 @@ def _cluster_plan_seeds(
 ):
     """Seeds at clusters of the path's kept recorded events
     (``peak_method="hdbscan"``); each event's cluster goes into the
-    censor's table (``cluster``: its seed's cluster, -1 noise, -2 not
-    clustered)."""
+    censor's table (``cluster``: the cluster's index in decreasing weight,
+    -1 noise, -2 not clustered; ``seed_info`` says which clusters gave a
+    seed)."""
     from .censor import censor_cut
     from .seed_clusters import (
         NOT_CLUSTERED,
@@ -1149,8 +1154,10 @@ def _cluster_plan_seeds(
         seed_info.update(
             hdbscan_events=int(events["rows"].size),
             hdbscan_clusters=int(info["cluster_weight"].size),
+            hdbscan_seeded=int(np.count_nonzero(info["cluster_seeded"])),
             hdbscan_cluster_weight=info["cluster_weight"],
             hdbscan_cluster_events=info["cluster_events"],
+            hdbscan_cluster_seeded=info["cluster_seeded"],
         )
     return seeds
 

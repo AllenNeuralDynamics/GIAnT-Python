@@ -920,12 +920,12 @@ class SiloParams:
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
-    hdbscan_features: str = "position"
-    hdbscan_min_cluster_size: int = 4
-    hdbscan_min_samples: int = 4
-    hdbscan_selection: str = "eom"
+    hdbscan_features: str = "shape"
+    hdbscan_min_cluster_size: int = 8
+    hdbscan_min_samples: int = 8
+    hdbscan_selection: str = "leaf"
     hdbscan_shape_px: float = 0.5
-    hdbscan_max_core_px: float = 1.0
+    hdbscan_max_core_px: float = 0.75
     hdbscan_epsilon_px: float = 0.5
     photon_scale: float = 25.0
     lam: float = 0.9
