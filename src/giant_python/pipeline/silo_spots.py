@@ -641,40 +641,33 @@ def _annotate_path(
     return {k: sum(o.label == k for o in out) for k in sp.LABELS}
 
 
-def _plan_of_results(session, d) -> Optional[set]:
-    """The plan hashes path ``d``'s results files were made from (None
-    without results files to read)."""
-    results_file = getattr(session, "results_file", None)
-    if results_file is None:
-        return None
-    made = set()
-    for t in np.flatnonzero(np.asarray(session.keep)[d]):
-        f = Path(results_file(d, int(t)))
-        if f.is_file():
-            with h5py.File(f, "r") as h:
-                made.add(h.attrs.get("plan_hash"))
-    return made or None
+def _check_plan_provenance(summary, name, plan_file) -> None:
+    """Refuse a plan file other than the one the summary's path was
+    collected from (``plan_hash`` of the path's group, written by collect):
+    its censor table would belong to another run."""
+    with h5py.File(summary, "r") as f:
+        made = f[name].attrs.get("plan_hash") if name in f else None
+    with h5py.File(plan_file, "r") as f:
+        now = f.attrs.get("settings_hash")
+    if made is None:
+        raise ValueError("the summary does not record the plan it came from")
+    if made != now:
+        raise ValueError("the plan was made again after this summary")
 
 
 def _add_evidence(session, summary, name, d, rc, members, settings) -> None:
     """Add the recording-scope censor's per-spot counts when the run's plan
-    has them and is the plan this run's results were made from (a plan made
+    has them and is the plan the summary was collected from (a plan made
     again since would mix another run's decisions into these spots); a
-    failure only warns (an annotation never stops a run)."""
+    failure, or a plan that cannot be verified, only warns (an annotation
+    never stops a run)."""
     plan_file = getattr(session, "plan_file", None)
     if plan_file is not None:
         try:
-            made = _plan_of_results(session, d)
             pf = Path(plan_file(d))
-            now = None
-            if pf.is_file():
-                with h5py.File(pf, "r") as h:
-                    now = h.attrs.get("settings_hash")
-            if made is not None and made != {now}:
-                raise ValueError(
-                    "the plan was made again after this run's results"
-                )
             evidence = record_evidence(pf, rc, members, settings)
+            if evidence is not None:
+                _check_plan_provenance(summary, name, pf)
         except Exception as e:  # noqa: BLE001
             # an annotation never stops a run (as the event test)
             warnings.warn(

@@ -134,13 +134,14 @@ def test_censored_images_remove_squared_values_through_the_weights():
 
 def test_spot_evidence_only_from_the_runs_own_plan(tmp_path):
     """The spot annotation adds the censor's counts only when the plan file
-    is the one the path's results were made from."""
+    is the one the summary's path was collected from (its recorded
+    ``plan_hash``); a summary that does not record it is not trusted."""
     from types import SimpleNamespace
 
     from giant_python.extraction.raster.spots import SpotSettings
     from giant_python.pipeline.silo_spots import _add_evidence
 
-    pf, rf, summ = (tmp_path / n for n in ("plan.h5", "res.h5", "sum.h5"))
+    pf, summ = tmp_path / "plan.h5", tmp_path / "sum.h5"
     with h5py.File(pf, "w") as h:
         h.attrs["settings_hash"] = "p1"
         g = h.create_group("censor")
@@ -150,26 +151,25 @@ def test_spot_evidence_only_from_the_runs_own_plan(tmp_path):
         g["pattern"] = np.array([PATTERN_TWO])
         g["censored"] = np.array([2], np.int8)
     with h5py.File(summ, "w") as h:
-        h.create_group("path1/sources/spots")
-    session = SimpleNamespace(
-        plan_file=lambda d: pf,
-        results_file=lambda d, t: rf,
-        keep=np.ones((1, 1), bool),
-    )
+        h.create_group("Path1/sources/spots")
+    session = SimpleNamespace(plan_file=lambda d: pf)
     args = (np.array([[10.0, 10.0]]), [np.array([0])], SpotSettings())
-    for made, written in (("p1", True), ("p0", False)):
-        with h5py.File(rf, "w") as h:
-            h.attrs["plan_hash"] = made
+    for made, why in (("p1", None), ("p0", "made again"), (None, "record")):
         with h5py.File(summ, "a") as h:
-            for k in list(h["path1/sources/spots"]):
-                del h["path1/sources/spots"][k]
-        if written:
-            _add_evidence(session, summ, "path1", 0, *args)
+            spots = h["Path1/sources/spots"]
+            for k in list(spots):
+                del spots[k]
+            h["Path1"].attrs.pop("plan_hash", None)
+            if made is not None:
+                h["Path1"].attrs["plan_hash"] = made
+        if why is None:
+            _add_evidence(session, summ, "Path1", 0, *args)
         else:
-            with pytest.warns(UserWarning, match="made again"):
-                _add_evidence(session, summ, "path1", 0, *args)
+            with pytest.warns(UserWarning, match=why):
+                _add_evidence(session, summ, "Path1", 0, *args)
         with h5py.File(summ, "r") as h:
-            assert ("rec_events" in h["path1/sources/spots"]) == written
+            got = "rec_events" in h["Path1/sources/spots"]
+        assert got == (why is None)
 
 
 def test_spot_evidence_counts_the_censor_table(tmp_path):
@@ -345,7 +345,7 @@ def test_records_and_plans_follow_their_localizations(
     localizations and is refused once another path is localized again."""
     from dataclasses import replace
 
-    from giant_python.pipeline import silo
+    from giant_python.pipeline import silo, silo_collect, silo_solve
     from giant_python.pipeline.silo import maxima_record_path, record_hash
     from giant_python.pipeline.silo_session import SiloSession
 
@@ -374,6 +374,17 @@ def test_records_and_plans_follow_their_localizations(
     silo.localize(s, p, EX)
     assert silo.plan_one(s, p, 0).exists()
     silo.check_plan_localizations(s, 0)
+    # collect records the plan each path came from
+    silo.plan(s, p, EX)
+    silo.prepare(s, p, EX)
+    for job in silo_solve.dispatch(s, p, 1, EX):
+        silo_solve.solve_job(job, execution=EX)
+    silo_collect.collect(s, p, EX)
+    with h5py.File(s.out_dir / "experiment_summary.h5", "r") as h:
+        for d in range(s.n_paths):
+            with h5py.File(s.plan_file(d), "r") as pf:
+                plan_hash = pf.attrs["settings_hash"]
+            assert h[f"Path{d + 1}"].attrs["plan_hash"] == plan_hash
     with h5py.File(s.localize_file(1, 0), "a") as h:
         h.attrs["settings_hash"] = "localized again"
     with pytest.raises(ValueError, match="path 2, trial 1"):
