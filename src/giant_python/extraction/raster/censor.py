@@ -580,7 +580,9 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
 
     ``sk`` is the sum of the squared values at every maximum (as without the
     censor); a censored maximum's squared value is subtracted from its
-    pixel, which leaves it out of the sum.
+    pixel, which leaves it out of the sum. ``pool`` (samples of the filtered
+    movie) sets the robust SD in the data role only; the null's state
+    carries the data's, and its passes pool nothing.
     """
     f, r, c, v = _concat_maxima(found)
     data = state.get("role", "data") == "data"

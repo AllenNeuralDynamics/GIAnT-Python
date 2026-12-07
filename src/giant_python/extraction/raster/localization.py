@@ -639,6 +639,28 @@ def score_tiles(
     return [tuple(int(v) for v in t) for t in best]
 
 
+def _censor_raw_movie(y, censor, scale):
+    """The Z-scored movie before the filters, for the censor's statistics
+    (the filter in time runs in place): one more copy of the valid pixels
+    while the pass runs; the null's draws reuse one buffer kept in their
+    state (freed after the null). Checks that ``scale`` fits the movie."""
+    if scale is None:
+        raise ValueError("the censor needs the Z-score's scale")
+    if np.shape(scale) != y.shape:
+        raise ValueError(
+            f"the censor's scale has shape {np.shape(scale)}, the movie "
+            f"{y.shape}: it must be the Z-score's SD at the same frames "
+            "and valid pixels"
+        )
+    if censor.get("role") != "null":
+        return y.copy()
+    buf = censor.get("_buffer")
+    if buf is None or buf.shape != y.shape or buf.dtype != y.dtype:
+        buf = censor["_buffer"] = np.empty_like(y)
+    np.copyto(buf, y)
+    return buf
+
+
 def activity_score_tiled(
     y: np.ndarray,
     nan_v: np.ndarray,
@@ -682,19 +704,10 @@ def activity_score_tiled(
     y = np.ascontiguousarray(y)  # frame by frame in memory, for the filter
     use_censor = censor is not None and params.censor != "none"
     if use_censor:
-        if scale is None:
-            raise ValueError("the censor needs the Z-score's scale")
-        # the Z-scored movie before the filters (the filter in time runs in
-        # place): one more copy of the valid pixels while this pass runs
-        if censor.get("role") == "null":
-            # the null's draws reuse one buffer (freed after the null)
-            buf = censor.get("_buffer")
-            if buf is None or buf.shape != y.shape or buf.dtype != y.dtype:
-                buf = censor["_buffer"] = np.empty_like(y)
-            np.copyto(buf, y)
-            y_raw = buf
-        else:
-            y_raw = y.copy()
+        y_raw = _censor_raw_movie(y, censor, scale)
+        # the data's robust SD of the filtered movie: only the data role
+        # pools samples for it (the null takes the data's)
+        pool_samples = censor.get("role", "data") == "data"
         found, pool = [], []
     temporal_filter(y, tau)
     y[nan_v] = 0
@@ -742,10 +755,11 @@ def activity_score_tiled(
             found.append(
                 keep_own_maxima(listed, s0, t0, (r0, r1, c0, c1), valid)
             )
-            own_full = np.zeros(imf.shape[1:], bool)
-            own_full[r0 - a0 : r1 - a0, c0 - b0 : c1 - b0] = own
-            sample = imf[1:last:11][:, own_full]
-            pool.append(sample[np.isfinite(sample)])
+            if pool_samples:
+                own_full = np.zeros(imf.shape[1:], bool)
+                own_full[r0 - a0 : r1 - a0, c0 - b0 : c1 - b0] = own
+                sample = imf[1:last:11][:, own_full]
+                pool.append(sample[np.isfinite(sample)])
         del imf
     if use_censor:
         from .censor import apply_censor

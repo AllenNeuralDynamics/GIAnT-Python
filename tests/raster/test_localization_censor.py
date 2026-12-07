@@ -461,6 +461,68 @@ def test_null_draws_reuse_one_buffer(tmp_path):
     assert ns["counts"]["draws"] == 2
 
 
+def test_scale_must_match_the_movie(tmp_path):
+    """A scale with other frames or pixels than the movie is refused
+    (larger ones would index without an error and give wrong statistics)."""
+    from giant_python.extraction.raster.localization import (
+        activity_score_tiled,
+    )
+
+    y, valid = _events_movie(np.random.default_rng(9))
+    p = RasterLocalizationParams(surround=False, censor="both")
+    nan_v = np.zeros(y.shape, bool)
+    for bad in (
+        np.ones((y.shape[0] + 1, y.shape[1])),
+        np.ones((y.shape[0], y.shape[1] + 3)),
+    ):
+        with pytest.raises(ValueError, match="scale has shape"):
+            activity_score_tiled(
+                y.copy(), nan_v, valid, p, censor={"role": "data"}, scale=bad
+            )
+
+
+def test_only_the_data_pass_pools_samples(tmp_path, monkeypatch):
+    """The data pass pools filtered-movie samples for its robust SD; the
+    null's passes take the data's and pool nothing."""
+    from giant_python.extraction.raster import censor as censor_mod
+    from giant_python.extraction.raster.censor import null_state
+    from giant_python.extraction.raster.localization import (
+        activity_score_tiled,
+    )
+
+    y, valid = _events_movie(np.random.default_rng(10))
+    _, sk1, st, p = _censored("both", tmp_path, y, valid)
+    seen = []
+    real = censor_mod.apply_censor
+
+    def spy(sk, found, pool, *args):
+        seen.append(len(pool))
+        return real(sk, found, pool, *args)
+
+    monkeypatch.setattr(censor_mod, "apply_censor", spy)
+    ns = null_state(st)
+    skn = activity_score_tiled(
+        y.copy(),
+        np.zeros(y.shape, bool),
+        valid,
+        p,
+        censor=ns,
+        scale=np.ones_like(y),
+    )
+    assert seen == [0]
+    assert np.array_equal(skn, sk1)
+    assert ns["sd_u"] == st["sd_u"]
+    activity_score_tiled(
+        y.copy(),
+        np.zeros(y.shape, bool),
+        valid,
+        p,
+        censor={"role": "data"},
+        scale=np.ones_like(y),
+    )
+    assert seen[1] > 0
+
+
 def test_narrow_rule_needs_a_measured_decay():
     """A sharp maximum is fast only if its decay ratio is measured below
     the threshold; a missing ratio (trial end, frames without data) is
