@@ -650,6 +650,11 @@ class SiloParams:
         trials' nulls are independent; the calibration differs from a run
         without kept nulls only by that random draw. None: kept exactly when
         ``seed_acceptance`` is not 'image'. Not a MATLAB option.
+    localization_censor_record_null : bool or None
+        Record the bootstrap null's strong maxima beside the data's (the
+        recording-scope censor's records), the background of
+        ``hdbscan_threshold='background'``. None: exactly with that test.
+        Not a MATLAB option.
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
@@ -720,6 +725,16 @@ class SiloParams:
         density (an event is clustered only with events weighing
         ``hdbscan_min_samples`` within this many pixels); clusters that
         split closer than ``hdbscan_epsilon_px`` stay one.
+    hdbscan_weight, hdbscan_threshold : str
+        The events' weights (``'u2'`` or ``'precision'``, the inverse
+        variance of their centroids) and the clusters' thresholds
+        (``'fixed'`` sizes or tests against the path's ``'background'`` of
+        events); see
+        :class:`~giant_python.extraction.raster.plan.PlanParams`.
+    hdbscan_precision_c, hdbscan_precision_floor_px : float
+        The centroid's error law of the ``'precision'`` weights.
+    hdbscan_test_px, hdbscan_false_per_field : float
+        The background test's disc and its false clusters per path.
     photon_scale : float
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
     lam : float
@@ -909,6 +924,7 @@ class SiloParams:
     localization_censor_scope: str = "trial"
     localization_censor_elongation: bool = False
     localization_censor_pattern: bool = True
+    localization_censor_record_null: Optional[bool] = None
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
@@ -928,6 +944,12 @@ class SiloParams:
     hdbscan_shape_px: float = 0.5
     hdbscan_max_core_px: float = 0.75
     hdbscan_epsilon_px: float = 0.5
+    hdbscan_weight: str = "u2"
+    hdbscan_precision_c: float = 6.0
+    hdbscan_precision_floor_px: float = 0.3
+    hdbscan_threshold: str = "fixed"
+    hdbscan_test_px: float = 1.5
+    hdbscan_false_per_field: float = 1.0
     photon_scale: float = 25.0
     lam: float = 0.9
     lam_z: Optional[float] = None
@@ -1039,6 +1061,7 @@ class SiloParams:
             ("linear", "cubic", "cubic_clamped"),
         )
         self._seed_defaults()
+        self._background_defaults()
         self._check_f0_images()
         self._solver_defaults()
         _choice(
@@ -1081,6 +1104,30 @@ class SiloParams:
         ].items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, value)
+
+    def _background_defaults(self) -> None:
+        """The HDBSCAN background test's needs: the bootstrap null, whose
+        maxima the localization records (``localization_censor_record_null``
+        None: exactly with the test)."""
+        test = (
+            self.peak_method == "hdbscan"
+            and self.hdbscan_threshold == "background"
+        )
+        if test and self.localization_null != "bootstrap":
+            raise ValueError(
+                "hdbscan_threshold='background' tests clusters against the "
+                "bootstrap null's events: it needs localization_null="
+                "'bootstrap' (the default with the network baseline)"
+            )
+        if self.localization_censor_record_null is None:
+            object.__setattr__(self, "localization_censor_record_null", test)
+        if not isinstance(self.localization_censor_record_null, bool):
+            raise ValueError("localization_censor_record_null must be a bool")
+        if test and not self.localization_censor_record_null:
+            raise ValueError(
+                "hdbscan_threshold='background' needs the null's records: "
+                "localization_censor_record_null must not be false"
+            )
 
     def _check_f0_images(self) -> None:
         """Reject an F0 image trim that is not a nonnegative number."""
@@ -1324,6 +1371,12 @@ class SiloParams:
             hdbscan_shape_px=float(self.hdbscan_shape_px),
             hdbscan_max_core_px=float(self.hdbscan_max_core_px),
             hdbscan_epsilon_px=float(self.hdbscan_epsilon_px),
+            hdbscan_weight=self.hdbscan_weight,
+            hdbscan_precision_c=float(self.hdbscan_precision_c),
+            hdbscan_precision_floor_px=float(self.hdbscan_precision_floor_px),
+            hdbscan_threshold=self.hdbscan_threshold,
+            hdbscan_test_px=float(self.hdbscan_test_px),
+            hdbscan_false_per_field=float(self.hdbscan_false_per_field),
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
@@ -1437,6 +1490,7 @@ class SiloParams:
             censor_scope=self.localization_censor_scope,
             censor_elongation=self.localization_censor_elongation,
             censor_pattern=self.localization_censor_pattern,
+            censor_record_null=bool(self.localization_censor_record_null),
         )
 
     def stage_settings(self, stage: str) -> dict:
@@ -1750,6 +1804,7 @@ _STAGE_FIELDS_ADDED = {
         "localization_censor_scope": "trial",
         "localization_censor_elongation": False,
         "localization_censor_pattern": True,
+        "localization_censor_record_null": False,
     },
     "plan": {
         "seed_fit": "matlab",

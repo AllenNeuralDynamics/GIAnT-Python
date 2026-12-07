@@ -80,7 +80,23 @@ HDBSCAN_FIELDS = (
     "hdbscan_shape_px",
     "hdbscan_max_core_px",
     "hdbscan_epsilon_px",
+    "hdbscan_weight",
+    "hdbscan_precision_c",
+    "hdbscan_precision_floor_px",
+    "hdbscan_threshold",
+    "hdbscan_test_px",
+    "hdbscan_false_per_field",
 )
+
+
+def _finite_float(name: str, v, positive: bool) -> float:
+    """``v`` as a float, checked finite and nonnegative (or positive)."""
+    ok = not isinstance(v, bool) and isinstance(v, (int, float))
+    ok = ok and math.isfinite(v) and (v > 0 if positive else v >= 0)
+    if not ok:
+        kind = "positive" if positive else "nonnegative"
+        raise ValueError(f"{name} must be finite and {kind}")
+    return float(v)
 
 
 @dataclass(frozen=True)
@@ -138,6 +154,24 @@ class PlanParams:
         Clusters that split closer than this stay one (HDBSCAN's cluster
         selection epsilon, in the clustering's distances). ``seed_merge_px``
         applies to the clusters' seeds too.
+    hdbscan_weight : str
+        The events' weights: ``"u2"`` (their squared strengths) or
+        ``"precision"`` (the inverse variance of their centroids,
+        ``hdbscan_precision_floor_px**2 + (hdbscan_precision_c / u)**2``),
+        both 1 at the record's cut.
+    hdbscan_precision_c, hdbscan_precision_floor_px : float
+        The centroid's error law of ``"precision"`` (6 and 0.3 px, measured
+        on injected sources).
+    hdbscan_threshold : str
+        ``"fixed"``: the sizes and the floor above. ``"background"``: each
+        cluster is tested against the path's background of events by
+        bands of the mean image's brightness, HDBSCAN's sizes come from
+        that background and the floor is not used (see
+        :mod:`~giant_python.extraction.raster.seed_clusters`).
+    hdbscan_test_px : float
+        Radius of the background test's disc around a cluster's centroid.
+    hdbscan_false_per_field : float
+        False clusters expected per path from the background test.
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Positive
@@ -212,35 +246,63 @@ class PlanParams:
     hdbscan_shape_px: float = 0.5
     hdbscan_max_core_px: float = 0.75
     hdbscan_epsilon_px: float = 0.5
+    hdbscan_weight: str = "u2"
+    hdbscan_precision_c: float = 6.0
+    hdbscan_precision_floor_px: float = 0.3
+    hdbscan_threshold: str = "fixed"
+    hdbscan_test_px: float = 1.5
+    hdbscan_false_per_field: float = 1.0
 
     def _check_hdbscan(self) -> None:
         """Validate the clustering's settings."""
-        from .seed_clusters import CLUSTER_FEATURES, CLUSTER_SELECTIONS
+        from .seed_clusters import (
+            CLUSTER_FEATURES,
+            CLUSTER_SELECTIONS,
+            CLUSTER_THRESHOLDS,
+            CLUSTER_WEIGHTS,
+        )
 
-        if self.hdbscan_features not in CLUSTER_FEATURES:
-            raise ValueError(
-                f"hdbscan_features must be one of {CLUSTER_FEATURES}, "
-                f"not {self.hdbscan_features!r}"
-            )
-        if self.hdbscan_selection not in CLUSTER_SELECTIONS:
-            raise ValueError(
-                f"hdbscan_selection must be one of {CLUSTER_SELECTIONS}, "
-                f"not {self.hdbscan_selection!r}"
-            )
+        for name, options in (
+            ("hdbscan_features", CLUSTER_FEATURES),
+            ("hdbscan_selection", CLUSTER_SELECTIONS),
+            ("hdbscan_weight", CLUSTER_WEIGHTS),
+            ("hdbscan_threshold", CLUSTER_THRESHOLDS),
+        ):
+            if getattr(self, name) not in options:
+                raise ValueError(
+                    f"{name} must be one of {options}, "
+                    f"not {getattr(self, name)!r}"
+                )
         for name in ("hdbscan_min_cluster_size", "hdbscan_min_samples"):
             v = getattr(self, name)
             if isinstance(v, bool) or int(v) != v or v < 1:
                 raise ValueError(f"{name} must be a positive integer")
             object.__setattr__(self, name, int(v))
-        for name in (
-            "hdbscan_shape_px",
-            "hdbscan_max_core_px",
-            "hdbscan_epsilon_px",
+        for names, positive in (
+            (
+                (
+                    "hdbscan_shape_px",
+                    "hdbscan_max_core_px",
+                    "hdbscan_epsilon_px",
+                    "hdbscan_precision_floor_px",
+                ),
+                False,
+            ),
+            (
+                (
+                    "hdbscan_precision_c",
+                    "hdbscan_test_px",
+                    "hdbscan_false_per_field",
+                ),
+                True,
+            ),
         ):
-            v = getattr(self, name)
-            if isinstance(v, bool) or not (math.isfinite(v) and v >= 0):
-                raise ValueError(f"{name} must be finite and nonnegative")
-            object.__setattr__(self, name, float(v))
+            for name in names:
+                object.__setattr__(
+                    self,
+                    name,
+                    _finite_float(name, getattr(self, name), positive),
+                )
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -1120,8 +1182,36 @@ def _wmf_plan_seeds(act_valid, p, soma, seed_info):
     return np.column_stack((info["value"], rc, np.full(len(rc), np.nan)))
 
 
+def _cluster_seed_info(events, info, null) -> dict:
+    """The seeding information of ``peak_method="hdbscan"``."""
+    out = dict(
+        hdbscan_events=int(events["rows"].size),
+        hdbscan_clusters=int(info["cluster_weight"].size),
+        hdbscan_seeded=int(np.count_nonzero(info["cluster_seeded"])),
+        hdbscan_cluster_weight=info["cluster_weight"],
+        hdbscan_cluster_events=info["cluster_events"],
+        hdbscan_cluster_seeded=info["cluster_seeded"],
+        hdbscan_cluster_merged_into=info["cluster_merged_into"],
+    )
+    for k in (
+        "min_cluster_size",
+        "least_significant",
+        "false_alpha",
+        "cluster_test_weight",
+        "cluster_background",
+        "cluster_tail",
+        "cluster_accepted",
+    ):
+        if k in info:
+            out[f"hdbscan_{k}"] = info[k]
+    if null is not None:
+        out["hdbscan_null_events"] = int(len(null["u"]))
+        out["hdbscan_null_draws"] = int(null["draws"])
+    return out
+
+
 def _cluster_plan_seeds(
-    censor, table, warp, shifts, valid, act_im, soma, p, seed_info
+    censor, table, warp, shifts, valid, act_im, soma, p, seed_info, bright
 ):
     """Seeds at clusters of the path's kept recorded events
     (``peak_method="hdbscan"``); each event's cluster goes into the
@@ -1132,6 +1222,7 @@ def _cluster_plan_seeds(
     from .seed_clusters import (
         NOT_CLUSTERED,
         cluster_seeds,
+        null_events,
         path_events,
     )
 
@@ -1142,8 +1233,17 @@ def _cluster_plan_seeds(
             "and localization_censor_scope='recording'"
         )
     events = path_events(censor, table, warp, shifts, valid)
+    null = None
+    if p.hdbscan_threshold == "background":
+        null = null_events(censor, warp, shifts, valid)
+        if null is None:
+            raise ValueError(
+                "hdbscan_threshold='background' needs the bootstrap null's "
+                "maxima in the localization's records: localize with "
+                "localization_censor_record_null (the default with the test)"
+            )
     seeds, info = cluster_seeds(
-        events, act_im, soma, p, censor_cut(censor["params"])
+        events, act_im, soma, p, censor_cut(censor["params"]), bright, null
     )
     n = len(table.get("u", ()))
     label = np.full(n, NOT_CLUSTERED, np.int32)
@@ -1151,15 +1251,7 @@ def _cluster_plan_seeds(
     if n:
         table["cluster"] = label
     if seed_info is not None:
-        seed_info.update(
-            hdbscan_events=int(events["rows"].size),
-            hdbscan_clusters=int(info["cluster_weight"].size),
-            hdbscan_seeded=int(np.count_nonzero(info["cluster_seeded"])),
-            hdbscan_cluster_weight=info["cluster_weight"],
-            hdbscan_cluster_events=info["cluster_events"],
-            hdbscan_cluster_seeded=info["cluster_seeded"],
-            hdbscan_cluster_merged_into=info["cluster_merged_into"],
-        )
+        seed_info.update(_cluster_seed_info(events, info, null))
     return seeds
 
 
@@ -1354,8 +1446,24 @@ def plan_path(  # noqa: C901
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
     if seeds is None and p.peak_method == "hdbscan":
+        # the background's brightness: the valid trials' mean images
+        # summed over channels, as the consensus template
+        bright = None
+        if p.hdbscan_threshold == "background" and valid.size:
+            bright = np.nansum(
+                np.atleast_3d(_nanmean0(mean_aligned[valid])), axis=2
+            )
         seeds = _cluster_plan_seeds(
-            censor, table, warp, shifts, valid, act_im, soma, p, seed_info
+            censor,
+            table,
+            warp,
+            shifts,
+            valid,
+            act_im,
+            soma,
+            p,
+            seed_info,
+            bright,
         )
     if seeds is None and valid.size == 0:
         # no valid trial: the combined image is empty, so are the seeds

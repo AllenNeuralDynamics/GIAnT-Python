@@ -166,6 +166,10 @@ class RasterLocalizationParams:
     censor_null : bool
         Apply the rule in the bootstrap null's movies too (with the trial's
         scale and thresholds).
+    censor_record_null : bool
+        Recording scope with the bootstrap null: record the null movies'
+        strong maxima too (``null_*`` in the record), the background of
+        noise events of ``hdbscan_threshold="background"``.
     """
 
     align_hz: float = 80.0
@@ -198,6 +202,7 @@ class RasterLocalizationParams:
     censor_scope: str = "trial"
     censor_elongation: bool = False
     censor_pattern: bool = True
+    censor_record_null: bool = False
 
     def __post_init__(self) -> None:
         """Validate the option values."""
@@ -241,7 +246,12 @@ class RasterLocalizationParams:
             )
         if self.censor_scope not in _CENSOR_SCOPES:
             raise ValueError(f"censor_scope must be one of {_CENSOR_SCOPES}")
-        for name in ("censor_null", "censor_elongation", "censor_pattern"):
+        for name in (
+            "censor_null",
+            "censor_elongation",
+            "censor_pattern",
+            "censor_record_null",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
         if self.censor_calibration not in _CENSOR_CALIBRATIONS:
@@ -1163,7 +1173,8 @@ def localize_sources(  # noqa: C901
 
         nv_arg = net_var if use_sd else None
         null_censor = None
-        # the null needs the rule only where it can leave maxima out
+        # the null needs the rule only where it can leave maxima out, and
+        # the recording scope its maxima only when it records them
         if (
             censor is not None
             and p.censor_null
@@ -1173,6 +1184,14 @@ def localize_sources(  # noqa: C901
             from .censor import null_state
 
             null_censor = null_state(censor)
+        elif (
+            censor is not None
+            and p.censor_record_null
+            and p.censor_scope == "recording"
+        ):
+            from .censor import null_state
+
+            null_censor = dict(null_state(censor), record=True)
         try:
             sk, info["null"] = null_calibration(
                 sk,
@@ -1195,6 +1214,11 @@ def localize_sources(  # noqa: C901
         if null_censor is not None:
             null_censor.pop("_buffer", None)
             censor["null"] = null_censor.get("counts", {})
+            # recorded only when the draws were scored on the valid pixels
+            # (absent otherwise: no background, rather than an empty one)
+            if null_censor.get("null_maxima") is not None:
+                censor["null_maxima"] = null_censor["null_maxima"]
+                censor["null_draws"] = int(p.null_draws)
     if censor is not None:
         # a maximum's squared value v^2 is v^2 * weight of the calibrated
         # activity image at its pixel (the recording scope removes it later)

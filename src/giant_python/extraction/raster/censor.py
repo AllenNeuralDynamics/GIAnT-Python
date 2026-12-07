@@ -45,6 +45,9 @@ STAT_KEYS = (
     "cen_dc",
     "theta",
 )
+# the statistics kept of the bootstrap null's maxima (their centroids and
+# shapes, for the clustering's background)
+NULL_STAT_KEYS = ("cen_dr", "cen_dc", "sharp", "m_major", "m_minor", "theta")
 
 
 def keep_own_maxima(listed, s0: int, t0: int, rect, valid: np.ndarray):
@@ -623,6 +626,20 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
     by_u = _counts_by_u(u, us, narrow, code)
     if not data:
         _add_null_counts(state, by_u)
+        if state.get("record"):
+            # the null's strong maxima: the background of noise events
+            draw = len(state.setdefault("null_maxima", []))
+            state["null_maxima"].append(
+                dict(
+                    draw=np.full(us.size, draw, np.int16),
+                    frame=f[strong].astype(np.int32),
+                    row=r[strong].astype(np.int32),
+                    col=c[strong].astype(np.int32),
+                    u=us.astype(np.float32),
+                    narrow=narrow,
+                    **{k: stats[k] for k in NULL_STAT_KEYS},
+                )
+            )
         return out
     state.update(
         rule=params.censor,
@@ -658,6 +675,21 @@ def null_state(data_state: dict) -> dict:
     }
 
 
+def _null_record(state: dict) -> dict:
+    """The bootstrap null's strong maxima of a record (``null_*``; none
+    when the null recorded none)."""
+    found = state.get("null_maxima")
+    if found is None:
+        return {}
+    out = {"null_draws": np.asarray(int(state.get("null_draws", 1)))}
+    for k in ("draw", "frame", "row", "col", "u", "narrow") + NULL_STAT_KEYS:
+        parts = [np.asarray(m[k]) for m in found]
+        out[f"null_{k}"] = (
+            np.concatenate(parts) if parts else np.zeros(0, np.float32)
+        )
+    return out
+
+
 def record_arrays(state: dict) -> dict:
     """The record of a trial's strong maxima as arrays (for an ``.npz``)."""
     out = {}
@@ -684,6 +716,7 @@ def record_arrays(state: dict) -> dict:
         out["weight"] = np.asarray(state["weight"], np.float32)
     if state.get("left_out"):
         out["left_out"] = np.asarray(True)
+    out.update(_null_record(state))
     out["counts_json"] = np.asarray(
         json.dumps(
             {

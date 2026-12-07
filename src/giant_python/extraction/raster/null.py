@@ -1160,7 +1160,9 @@ def null_calibration(
 
     With ``censor`` (the trial's censor state for the null,
     :func:`~giant_python.extraction.raster.censor.null_state`) the null
-    movies' maxima get the trial's censor rule, scale and thresholds.
+    movies' maxima get the trial's censor rule, scale and thresholds; a
+    state with ``record`` (the recording scope) collects the strong maxima
+    of the full draws (scored on the valid pixels) in ``null_maxima``.
     """
     from .localization import activity_score, activity_score_tiled
 
@@ -1239,6 +1241,11 @@ def null_calibration(
         photons, alpha_map, ok, work_ims, params
     )
     fb = (m0[-1], s0[-1]) if centre.size else None
+    # a recording null's state only records the full draws' maxima (it
+    # leaves none out): the dark pixels' cropped draws are scored without it
+    dark_censor = (
+        None if censor is not None and censor.get("record") else censor
+    )
     dark_fit = _apply_dark_calibration(
         m_map,
         s_map,
@@ -1258,7 +1265,7 @@ def null_calibration(
         sd_u,
         fb,
         nan_v if on_valid else None,
-        censor,
+        dark_censor,
     )
     if m_map is None:
         if dark_fit is None:
