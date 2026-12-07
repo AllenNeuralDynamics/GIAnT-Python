@@ -132,6 +132,46 @@ def test_censored_images_remove_squared_values_through_the_weights():
     assert np.array_equal(out, act)
 
 
+def test_spot_evidence_only_from_the_runs_own_plan(tmp_path):
+    """The spot annotation adds the censor's counts only when the plan file
+    is the one the path's results were made from."""
+    from types import SimpleNamespace
+
+    from giant_python.extraction.raster.spots import SpotSettings
+    from giant_python.pipeline.silo_spots import _add_evidence
+
+    pf, rf, summ = (tmp_path / n for n in ("plan.h5", "res.h5", "sum.h5"))
+    with h5py.File(pf, "w") as h:
+        h.attrs["settings_hash"] = "p1"
+        g = h.create_group("censor")
+        g["cons_row"] = np.array([10.0], np.float32)
+        g["cons_col"] = np.array([10.0], np.float32)
+        g["candidate"] = np.array([True])
+        g["pattern"] = np.array([PATTERN_TWO])
+        g["censored"] = np.array([2], np.int8)
+    with h5py.File(summ, "w") as h:
+        h.create_group("path1/sources/spots")
+    session = SimpleNamespace(
+        plan_file=lambda d: pf,
+        results_file=lambda d, t: rf,
+        keep=np.ones((1, 1), bool),
+    )
+    args = (np.array([[10.0, 10.0]]), [np.array([0])], SpotSettings())
+    for made, written in (("p1", True), ("p0", False)):
+        with h5py.File(rf, "w") as h:
+            h.attrs["plan_hash"] = made
+        with h5py.File(summ, "a") as h:
+            for k in list(h["path1/sources/spots"]):
+                del h["path1/sources/spots"][k]
+        if written:
+            _add_evidence(session, summ, "path1", 0, *args)
+        else:
+            with pytest.warns(UserWarning, match="made again"):
+                _add_evidence(session, summ, "path1", 0, *args)
+        with h5py.File(summ, "r") as h:
+            assert ("rec_events" in h["path1/sources/spots"]) == written
+
+
 def test_spot_evidence_counts_the_censor_table(tmp_path):
     """Per spot, the recorded maxima within the link distance of its
     sources, and how many were wide, censored, two-cluster or one-cloud."""

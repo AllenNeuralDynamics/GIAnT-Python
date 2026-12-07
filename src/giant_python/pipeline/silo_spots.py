@@ -641,13 +641,40 @@ def _annotate_path(
     return {k: sum(o.label == k for o in out) for k in sp.LABELS}
 
 
+def _plan_of_results(session, d) -> Optional[set]:
+    """The plan hashes path ``d``'s results files were made from (None
+    without results files to read)."""
+    results_file = getattr(session, "results_file", None)
+    if results_file is None:
+        return None
+    made = set()
+    for t in np.flatnonzero(np.asarray(session.keep)[d]):
+        f = Path(results_file(d, int(t)))
+        if f.is_file():
+            with h5py.File(f, "r") as h:
+                made.add(h.attrs.get("plan_hash"))
+    return made or None
+
+
 def _add_evidence(session, summary, name, d, rc, members, settings) -> None:
     """Add the recording-scope censor's per-spot counts when the run's plan
-    has them; a failure only warns (an annotation never stops a run)."""
+    has them and is the plan this run's results were made from (a plan made
+    again since would mix another run's decisions into these spots); a
+    failure only warns (an annotation never stops a run)."""
     plan_file = getattr(session, "plan_file", None)
     if plan_file is not None:
         try:
-            evidence = record_evidence(plan_file(d), rc, members, settings)
+            made = _plan_of_results(session, d)
+            pf = Path(plan_file(d))
+            now = None
+            if pf.is_file():
+                with h5py.File(pf, "r") as h:
+                    now = h.attrs.get("settings_hash")
+            if made is not None and made != {now}:
+                raise ValueError(
+                    "the plan was made again after this run's results"
+                )
+            evidence = record_evidence(pf, rc, members, settings)
         except Exception as e:  # noqa: BLE001
             # an annotation never stops a run (as the event test)
             warnings.warn(
