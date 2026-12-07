@@ -774,6 +774,73 @@ def test_pipeline_reads_each_recording_once(recording, tmp_path, monkeypatch):
     assert len(reads) == 1 + len(edges)  # the trials alone read it each
 
 
+def test_pipeline_reuses_only_shared_recording_layouts(
+    recording, tmp_path, monkeypatch
+):
+    """Keep only shared layouts and match standalone outputs on both paths."""
+    from giant_python.pipeline import register
+
+    shared, _ = recording
+    dat = Path(shared.files[0])
+    single_dat = tmp_path / "synthetic_DMD2-TRIAL000001.dat"
+    single = make_layout(single_dat, n_cycles=500, seed=1, p=8)
+    write_recording(single)
+    layouts = {dat: shared, single_dat: single}
+    reads = []
+
+    def read_layout(path):
+        """Record each layout read and return the layout for that file."""
+        reads.append(path)
+        return layouts[path]
+
+    register_job = register._register_job
+
+    def check_job_layout(job):
+        """Check the dispatched layout before registering the trial."""
+        assert job["layout"] is (shared if job["dat"] == dat else None)
+        return register_job(job)
+
+    monkeypatch.setattr(multiroi, "raster_layout", read_layout)
+    monkeypatch.setattr(register, "_register_job", check_job_layout)
+    first = np.array([[1.0, 2500.5], [1.0, np.nan]])
+    last = np.array([[3000.0, 5500.25], [3000.0, np.nan]])
+    table = tmp_path / "trial_table.h5"
+    save_struct_h5(
+        table,
+        {
+            "datadr": str(dat.parent),
+            "savedr": str(tmp_path),
+            "filename": np.array(
+                [[dat.name, dat.name], [str(single_dat), ""]], dtype=object
+            ),
+            "epoch": np.ones((2, 2)),
+            "true_trial_ix": np.array([[1.0, 2.0], [1.0, np.nan]]),
+            "slap2_info": {"first_line": first, "last_line": last},
+        },
+    )
+    settings = {"maxshift": 5, "save_tif": False}
+    fields = register.register_multiroi(
+        table,
+        settings,
+        execution={"device": "cpu", "max_workers": 1},
+        stats=False,
+    )
+    assert reads == [dat, single_dat, single_dat]
+    np.testing.assert_array_equal(
+        fields["registration_failed"], [[False, False], [False, True]]
+    )
+    moco = tmp_path / "motion_correction"
+    params = multiroi.MultiRoiRegistrationParams(**settings)
+    for d, t, path in ((0, 0, dat), (0, 1, dat), (1, 0, single_dat)):
+        alone = [tmp_path / f"alone{d}{t}{suffix}.h5" for suffix in ("", "_a")]
+        multiroi.register_trial(
+            path, first[d, t], last[d, t], *alone, params, stats=False
+        )
+        assert digests(
+            moco / fields["fn_reg_ds"][d, t], moco / fields["fn_adata"][d, t]
+        ) == digests(*alone)
+
+
 def test_a_job_registers_with_the_layout_it_carries(
     recording, tmp_path, monkeypatch
 ):
@@ -938,6 +1005,21 @@ def split_recording(layout, k, tmp_path):
         file_cycles=np.array([k, layout.num_cycles - k]),
         file_offset_words=np.array([HEADER_WORDS, HEADER_WORDS]),
     )
+
+
+def test_open_trial_checks_supplied_layout_files(
+    recording, tmp_path, monkeypatch
+):
+    """A supplied layout accepts later CYCLE parts and rejects other paths."""
+    layout, _ = recording
+    split = split_recording(layout, 200, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    part = Path(split.files[1]).name
+    args = (1, 3000, multiroi.MultiRoiRegistrationParams(), "cpu")
+    with pytest.raises(ValueError, match="supplied layout"):
+        multiroi.open_trial(Path("absent") / part, *args, layout=split)
+    used, *_ = multiroi.open_trial(part, *args, layout=split)
+    assert used is split
 
 
 def test_split_recording_reads_and_registers_alike(

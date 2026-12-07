@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Union
@@ -282,20 +283,26 @@ def _check_recordings(jobs: list) -> dict:
     Returns
     -------
     dict
-        The layout of each data file, as read for the check. The jobs take
-        it with them (``job["layout"]``), so that a recording's layout is
-        read once for all its trials: reading it opens every file of a
-        CYCLE-split recording and parses the metadata for each, which took
-        7 and 27 seconds for the two paths of a 48-minute recording of 145
-        files per path, for every trial.
+        The layout of each data file that two or more pending jobs name,
+        as read for the check. Those jobs take it with them
+        (``job["layout"]``), so that a recording's layout is read once for
+        all its trials: reading it opens every file of a CYCLE-split
+        recording and parses the metadata for each, which took 7 and 27
+        seconds for the two paths of a 48-minute recording of 145 files per
+        path, for every trial. The job of a file that only it names reads
+        the layout itself, as before, so that no layout is held for the
+        whole run to be used once.
     """
     from ..registration.multiroi import check_recording
 
     problems = {}
     layouts = {}
-    for dat in dict.fromkeys(job["dat"] for job in jobs):
+    for dat, count in Counter(job["dat"] for job in jobs).items():
         try:
-            layouts[dat] = check_recording(dat)
+            if count > 1:
+                layouts[dat] = check_recording(dat)
+            else:
+                check_recording(dat)
         except (OSError, ValueError) as exc:
             problems[dat] = exc
     if problems:
@@ -359,6 +366,8 @@ def register_multiroi(
     stats: bool = True,
 ) -> dict:
     """Register all trials of a trial table (``MultiRoiRegistration``).
+
+    Pending trials naming the same data file share its preflight layout.
 
     Parameters
     ----------
@@ -456,7 +465,7 @@ def register_multiroi(
     for job in jobs:
         job["threads"] = threads
         job["gpu_fraction"] = GPU_MEMORY_SHARE / workers if shared else None
-        job["layout"] = layouts[job["dat"]]
+        job["layout"] = layouts.get(job["dat"])
     results = map_trials(
         _register_job,
         jobs,

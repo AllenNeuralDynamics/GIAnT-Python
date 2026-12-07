@@ -613,7 +613,7 @@ def open_trial(
     ``layout`` is the recording's layout if the caller has read it (the
     trials of a continuous recording are line ranges of one recording, and
     reading its layout opens every file of it); by default it is read from
-    ``dat_path``.
+    ``dat_path``. A supplied layout must include ``dat_path`` among its files.
 
     Returns
     -------
@@ -628,6 +628,10 @@ def open_trial(
     """
     if layout is None:
         layout = raster_layout(dat_path)
+    elif str(dat_path) not in layout.files:
+        resolved = Path(dat_path).resolve()
+        if not any(resolved == Path(file).resolve() for file in layout.files):
+            raise ValueError(f"{dat_path} is not in the supplied layout")
     check_layout(layout)
     p = layout.lines_per_cycle
     dt = (1.0 / layout.line_period_s) / params.align_hz
@@ -743,7 +747,7 @@ def register_trial(
     ------
     ValueError
         For recordings with more than one fast-z plane or channel counts
-        other than 1 or 2.
+        other than 1 or 2, or if the supplied layout omits ``dat_path``.
     """
     if params is None:
         params = MultiRoiRegistrationParams()
