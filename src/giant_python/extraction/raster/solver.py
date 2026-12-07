@@ -578,7 +578,7 @@ def _baseline_step(
 def _trial_min_baseline(p: SolverParams, a_val: float) -> float:
     """Baseline floor in trial units, invariant to ``photon_scale``."""
     if p.variance_model == "law":
-        return float(0.2 * p.min_baseline * a_val)
+        return float(p.min_baseline * a_val)
     return float(p.min_baseline)
 
 
