@@ -55,6 +55,8 @@ def has_samples(values: torch.Tensor) -> np.ndarray:
 class Window:
     """The trimmed raster window that frames are registered in.
 
+    Pixel positions are fixed once the window is made.
+
     Attributes
     ----------
     trim_rows, trim_cols : ndarray of int

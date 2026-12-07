@@ -460,10 +460,11 @@ def register_sequential(
     init_r = init_c = 0
     prev = (0.0, 0.0)
     # the pixels' shifted positions for the usual search radius: the same
-    # for every frame matched with it, so formed once (wider searches, as
-    # many numbers again as the tables they index, are formed when needed)
+    # for every frame matched with it, so formed once, at the first such
+    # frame (wider searches, as many numbers again as the tables they
+    # index, are formed when needed)
     usual = int(round(params.clip_shift))
-    usual_index = shift_index(window.rows, window.cols, w, usual)
+    usual_index = None
     for a in range(0, n, chunk):
         b = min(n, a + chunk)
         vals, fresh = source.frames(ds[a:b])
@@ -484,6 +485,8 @@ def register_sequential(
             search = int(
                 round(max(abs(init_c), abs(init_r), params.clip_shift))
             )
+            if usual_index is None and search == usual:
+                usual_index = shift_index(window.rows, window.cols, w, usual)
             # the tables are this call's only (wide searches make them
             # large): none is kept while the next frame's are formed
             corr = correlation_map(

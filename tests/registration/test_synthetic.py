@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import h5py
 import numpy as np
@@ -954,8 +956,9 @@ def _loop_step_by_step(source, state, ds, params, sink, chunk=32):
 
 
 @pytest.mark.parametrize("clip_shift", [5, 1])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_frame_loop_equals_the_loop_step_by_step(
-    recording, monkeypatch, clip_shift
+    recording, monkeypatch, clip_shift, device
 ):
     """The frame loop gathers its device calls (the template's part, the
     shifted positions formed once, the peak found in memory, the channels
@@ -964,6 +967,8 @@ def test_frame_loop_equals_the_loop_step_by_step(
     step at a time. With ``clip_shift=1`` some frames are searched wider
     than usual (the positions are then formed for the frame), and some
     frames are missing."""
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
     params = multiroi.MultiRoiRegistrationParams(
@@ -971,7 +976,7 @@ def test_frame_loop_equals_the_loop_step_by_step(
     )
     got = {}
     lay, former, init, ds, dtk = multiroi.open_trial(
-        layout.files[0], 1.0, 9000.0, params, "cpu"
+        layout.files[0], 1.0, 9000.0, params, device
     )
     gone = ds[[70, 71, 120]]  # frames without samples
     blank_frames(monkeypatch, lambda t: np.isin(t, gone))
@@ -992,7 +997,7 @@ def test_frame_loop_equals_the_loop_step_by_step(
         got[name] = (motion, sink.frames, state.template.clone())
     (mot_a, frames_a, tmpl_a), (mot_b, frames_b, tmpl_b) = got.values()
     np.testing.assert_array_equal(mot_a, mot_b)
-    np.testing.assert_array_equal(tmpl_a.numpy(), tmpl_b.numpy())
+    np.testing.assert_array_equal(tmpl_a.cpu().numpy(), tmpl_b.cpu().numpy())
     assert (
         frames_a.keys() == frames_b.keys() and len(frames_a) == mot_a.shape[1]
     )
@@ -1006,9 +1011,64 @@ def test_frame_loop_equals_the_loop_step_by_step(
         if a is None:
             continue
         b = frames_b[k]
-        np.testing.assert_array_equal(a[0].numpy(), b[0].numpy())
-        np.testing.assert_array_equal(a[1].numpy(), b[1].numpy())
+        np.testing.assert_array_equal(a[0].cpu().numpy(), b[0].cpu().numpy())
+        np.testing.assert_array_equal(a[1].cpu().numpy(), b[1].cpu().numpy())
         assert a[2] == b[2]
+
+
+def test_all_missing_frames_do_not_build_shift_index(monkeypatch):
+    """Write missing outputs without building an unused shift index."""
+    coord = torch.tensor([0])
+    source = SimpleNamespace(
+        window=SimpleNamespace(shape=(1, 1), rows=coord, cols=coord),
+        frames=Mock(
+            return_value=(
+                torch.full((1, 2, 1), float("nan")),
+                torch.zeros(2, 1),
+            )
+        ),
+    )
+    index = Mock(wraps=multiroi.shift_index)
+    monkeypatch.setattr(multiroi, "shift_index", index)
+    sink = _Collector()
+    params = multiroi.MultiRoiRegistrationParams(clip_shift=100)
+    motion = multiroi.register_sequential(
+        source, None, np.arange(2), params, sink, torch.float32
+    )
+    index.assert_not_called()
+    assert sink.frames == {0: None, 1: None}
+    assert np.isnan(motion).all()
+
+
+def test_cuda_output_sink_writes_resampled_pages(tmp_path):
+    """CUDA movie and variance pages agree with per-channel resampling."""
+    from giant_python.registration.interpolation import interp_frame
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+    channels = torch.arange(24, dtype=torch.float32, device="cuda").reshape(
+        2, 3, 4
+    )
+    freshness = torch.full_like(channels[0], 0.5)
+    args = (freshness, 0.25, -0.5, 1)
+    regs, variance = interp_frame(channels, *args)
+    stepwise = [interp_frame(channel, *args) for channel in channels]
+
+    movie, adata = tmp_path / "movie.h5", tmp_path / "alignment.h5"
+    sink = multiroi.OutputSink(
+        movie, adata, variance.shape, 1, len(channels), False, channels.device
+    )
+    sink.add(0, regs, variance)
+    sink.finish({})
+    with h5py.File(movie) as f:
+        np.testing.assert_array_equal(
+            f["data"][()],
+            np.stack([reg.cpu().numpy().T for reg, _ in stepwise]),
+        )
+    with h5py.File(adata) as f:
+        np.testing.assert_array_equal(
+            f["slap2/varFacDS"][0], stepwise[0][1].cpu().numpy().T
+        )
 
 
 def test_held_downsampled_frames_do_not_change_the_outputs(
