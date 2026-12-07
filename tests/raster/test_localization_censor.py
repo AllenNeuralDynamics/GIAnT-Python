@@ -523,6 +523,64 @@ def test_only_the_data_pass_pools_samples(tmp_path, monkeypatch):
     assert seen[1] > 0
 
 
+def test_robust_sd_survives_frames_discarded_in_step_with_sampling(
+    tmp_path,
+):
+    """Every 11th frame from frame 1 discarded (the frames the robust SD
+    is sampled from): the SD comes from the frames with data instead, near
+    the SD with nothing discarded, not the fallback of 1; with the sampled
+    frames observed the regular frames are kept."""
+    from giant_python.extraction.raster.localization import (
+        POOL_STEP,
+        _pool_frames,
+        activity_score_tiled,
+    )
+
+    y, valid = _events_movie(np.random.default_rng(11))
+    p = RasterLocalizationParams(surround=False, censor="both")
+    nan_v = np.zeros(y.shape, bool)
+    last = y.shape[0] - 10
+    assert _pool_frames(nan_v, last) == slice(1, last, POOL_STEP)
+    st0 = {"role": "data"}
+    activity_score_tiled(
+        y.copy(), nan_v, valid, p, censor=st0, scale=np.ones_like(y)
+    )
+    gone = nan_v.copy()
+    gone[1::POOL_STEP] = True
+    y2 = y.copy()
+    y2[gone] = np.nan
+    frames = _pool_frames(gone, last)
+    assert not isinstance(frames, slice) and not gone[frames].all(1).any()
+    st1 = {"role": "data"}
+    activity_score_tiled(y2, gone, valid, p, censor=st1, scale=np.ones_like(y))
+    assert st1["sd_u"] != 1.0
+    assert st1["sd_u"] == pytest.approx(st0["sd_u"], rel=0.2)
+
+
+def test_no_observed_samples_warn():
+    """No observed value to set the robust SD from: a warning, and the
+    strengths in units of 1."""
+    from giant_python.extraction.raster.censor import apply_censor
+
+    st = {"role": "data"}
+    p = RasterLocalizationParams(censor="both")
+    found = [(np.array([3]), np.array([4]), np.array([5]), np.array([2.0]))]
+    y = np.zeros((10, 4))
+    with pytest.warns(UserWarning, match="no observed values"):
+        apply_censor(
+            np.zeros((8, 8)),
+            found,
+            [np.zeros(0)],
+            y,
+            np.ones_like(y),
+            np.zeros(y.shape, bool),
+            np.ones((2, 2), bool),
+            p,
+            st,
+        )
+    assert st["sd_u"] == 1.0
+
+
 def test_narrow_rule_needs_a_measured_decay():
     """A sharp maximum is fast only if its decay ratio is measured below
     the threshold; a missing ratio (trial end, frames without data) is

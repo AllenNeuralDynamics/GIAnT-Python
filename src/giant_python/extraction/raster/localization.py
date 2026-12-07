@@ -639,6 +639,38 @@ def score_tiles(
     return [tuple(int(v) for v in t) for t in best]
 
 
+# the censor's robust SD of the filtered movie: from every 11th frame (from
+# frame 1), unless those frames hold fewer observed values than this
+POOL_STEP = 11
+POOL_MIN_SAMPLES = 1000
+
+
+def _pool_frames(nan_v, last):
+    """The frames of the filtered movie whose values set the censor's
+    robust SD: every ``POOL_STEP``-th from frame 1 (a slice); when those
+    frames hold fewer than ``POOL_MIN_SAMPLES`` observed values (frames
+    discarded in step with the sampling), every ``POOL_STEP``-th of the
+    frames with data instead, if they hold more."""
+    regular = slice(1, last, POOL_STEP)
+    n_regular = int((~nan_v[regular]).sum())
+    if n_regular >= POOL_MIN_SAMPLES:
+        return regular
+    with_data = 1 + np.flatnonzero(~nan_v[1:last].all(axis=1))
+    other = with_data[::POOL_STEP]
+    return other if int((~nan_v[other]).sum()) > n_regular else regular
+
+
+def _pool_sample(imf, frames, own):
+    """The finite values of the filtered tile ``imf`` in ``frames`` (a
+    slice or indices) at its pixels ``own``."""
+    if isinstance(frames, slice):
+        sample = imf[frames][:, own]
+    else:
+        flat = imf.reshape(imf.shape[0], -1)
+        sample = flat[np.ix_(frames, np.flatnonzero(own.ravel()))]
+    return sample[np.isfinite(sample)]
+
+
 def _censor_raw_movie(y, censor, scale):
     """The Z-scored movie before the filters, for the censor's statistics
     (the filter in time runs in place): one more copy of the valid pixels
@@ -712,6 +744,8 @@ def activity_score_tiled(
     temporal_filter(y, tau)
     y[nan_v] = 0
     last = n_t - math.ceil(1.5 * tau)
+    if use_censor and pool_samples:
+        pool_frames = _pool_frames(nan_v, last)
     margin = filter_reach(params)
     index = np.full(valid.shape, -1, np.int64)  # of a pixel among the valid
     index[valid] = np.arange(int(valid.sum()))
@@ -758,8 +792,7 @@ def activity_score_tiled(
             if pool_samples:
                 own_full = np.zeros(imf.shape[1:], bool)
                 own_full[r0 - a0 : r1 - a0, c0 - b0 : c1 - b0] = own
-                sample = imf[1:last:11][:, own_full]
-                pool.append(sample[np.isfinite(sample)])
+                pool.append(_pool_sample(imf, pool_frames, own_full))
         del imf
     if use_censor:
         from .censor import apply_censor
