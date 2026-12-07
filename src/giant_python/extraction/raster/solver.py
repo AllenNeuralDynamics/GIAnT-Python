@@ -931,6 +931,7 @@ def _noise_penalty(
     *,
     x_prev=None,
     w=None,
+    s0_cov=None,
     h_np=None,
     tau_frames=None,
     force_measured: bool = False,
@@ -943,9 +944,10 @@ def _noise_penalty(
     p = bt.params
     w_use = bt.w if w is None else w
     problem = ActivityProblem(z, h, b, k, w_use, 0.0, s0)
+    cov_den = s0 if s0_cov is None else s0_cov
     info_w = (
-        w_use / s0
-        if p.variance_model == "law" and s0 is not None
+        w_use / cov_den
+        if p.variance_model == "law" and cov_den is not None
         else w_use
     )
     cover = problem.kernel_sq.conv_adj((h * h).transpose(1, 2) @ info_w)
@@ -1232,16 +1234,17 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
     for outer in range(1, p.nmf_iter + 1):
         t0 = time.perf_counter()
         x_prev = None if outer == 1 else kern.conv(s)
+        s0_b = bt.model_s0(b) if p.activity_variance == "fixed" else None
         s0a = None
         if p.activity_variance == "fixed":
-            s0a = bt.model_s0(b if outer == 1 else h @ x_prev + b)
+            s0a = s0_b if outer == 1 else bt.model_s0(h @ x_prev + b)
         free = bt.src_ok.expand_as(s)
         if use_obs_mask:
             obs_ok = _observable_frames(
                 kern_sq,
                 h,
                 bt.w,
-                s0a if p.variance_model == "law" else None,
+                s0_b if p.variance_model == "law" else None,
             )
             free = free & obs_ok
             s = torch.where(free, s, torch.zeros_like(s))
@@ -1257,6 +1260,7 @@ def _solve_batch(subs, params: SolverParams, opt: SolverOptions):  # noqa: C901
                 k,
                 s0a,
                 x_prev=x_prev,
+                s0_cov=s0_b,
                 h_np=h_cur_np,
                 tau_frames=p.tau_frames,
             )

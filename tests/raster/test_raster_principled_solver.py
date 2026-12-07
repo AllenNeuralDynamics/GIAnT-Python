@@ -838,7 +838,9 @@ def test_fisher_observable_frames_and_dim_gain_scale_invariance():
     )
     b_raw = np.linspace(0.05, 8.0, n_px)[:, None] * np.ones((1, n_t))
     ev_raw = np.zeros((1, n_t))
-    ev_raw[0, [40, 100, 160, 210]] = [500.0, 900.0, 700.0, 1100.0]
+    # Include a >80x dF/F0 burst at frame 210 to verify baseline Fisher
+    # coverage (w / s0_b) never masks giant bursts at outer >= 2!
+    ev_raw[0, [40, 100, 160, 210]] = [500.0, 900.0, 700.0, 45000.0]
     x_raw = np.convolve(ev_raw[0], p_base.k, mode="same")[None, :]
     g2_true = 130.0
     shared_mod = 1.0 + 0.15 * np.sin(np.linspace(0.0, 4.0 * np.pi, n_t))
@@ -896,3 +898,5 @@ def test_fisher_observable_frames_and_dim_gain_scale_invariance():
         np.testing.assert_allclose(
             t25.events, t130.events, rtol=2e-3, atol=0.5
         )
+        # Giant >80x dF/F0 burst at frame 210 is preserved (not masked out!)
+        assert t130.events[0, 0, 209:212].sum() > 25000.0
