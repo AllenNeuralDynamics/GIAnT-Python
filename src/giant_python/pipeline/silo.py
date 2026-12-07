@@ -252,6 +252,16 @@ def maxima_record_path(localize_file) -> Path:
     return out.with_name(out.stem + "_maxima.npz")
 
 
+def record_hash(path) -> Optional[str]:
+    """The localization settings hash a censor record was made with (None
+    for a missing record or one made before records carried it)."""
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            return str(z["settings_hash"]) if "settings_hash" in z else None
+    except (OSError, ValueError):
+        return None
+
+
 def write_maxima_record(localize_file, censor_state) -> None:
     """Write the censor's record beside a localization file (a temporary
     file, then renamed, so a reader never sees a part of it), or remove a
@@ -321,6 +331,10 @@ def _localize_job(job: dict) -> dict:
         # a trial left out of localization (no valid pixels, no null): an
         # empty record, so that a rerun keeps it as done
         record = {"left_out": True, "counts": {}}
+    if record is not None:
+        # binds the record to this localization: if writing the file below
+        # fails, an older file beside it does not pass as its pair
+        record["settings_hash"] = job["attrs"]["settings_hash"]
     write_maxima_record(job["out"], record)
     write_localization(
         job["out"],
@@ -429,10 +443,11 @@ def localize_jobs(
             # the patchwise alignment needs the half images, which files
             # localized for another alignment lack
             and (not _needs_halves(params) or _has_halves(out))
-            # a censored localization needs its record of maxima
+            # a censored localization needs its record of maxima, made with
+            # it (the same settings hash)
             and (
                 params.localization_censor == "none"
-                or maxima_record_path(out).exists()
+                or record_hash(maxima_record_path(out)) == h
             )
         ):
             continue
@@ -561,24 +576,48 @@ def _localization_hashes(session, d) -> dict:
     return locs
 
 
+def _censor_localizations(session) -> dict:
+    """Every path's localization hashes (by path, then trial): what a
+    recording-scope censor's plan pooled."""
+    return {
+        str(d2): _localization_hashes(session, d2)
+        for d2 in range(session.n_paths)
+        if session.keep[d2].any()
+    }
+
+
+def _json_attr(path, name) -> dict:
+    """A JSON attribute of an HDF5 file as a dict ({} when absent)."""
+    raw = _attr(path, name)
+    if not raw:
+        return {}
+    return json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+
+
 def check_plan_localizations(session, d) -> None:
     """Refuse a plan whose trials were localized again since it was made
     (their peaks and baselines would not be the plan's): the plan records
     its localizations' settings hashes (plans made before that are not
-    checked)."""
-    made = _attr(session.plan_file(d), "localization_hashes")
+    checked), and with the recording-scope censor every path's, whose
+    records its thresholds pooled."""
+    pf = session.plan_file(d)
+    made = _json_attr(pf, "localization_hashes")
     if not made:
         return
-    if isinstance(made, bytes):
-        made = made.decode()
-    made = {int(k): v for k, v in json.loads(made).items()}
-    for t, h in made.items():
-        now = _attr(session.localize_file(d, t), "settings_hash")
-        if now != h:
-            raise ValueError(
-                f"path {d + 1}, trial {t + 1} was localized again since its "
-                "plan was made: plan again and redo the stages after it"
-            )
+    by_path = {
+        int(k): v for k, v in _json_attr(pf, "censor_localizations").items()
+    }
+    by_path[d] = made
+    for d2, hashes in sorted(by_path.items()):
+        for t, h in hashes.items():
+            now = _attr(session.localize_file(d2, int(t)), "settings_hash")
+            if now != h:
+                whose = "its plan" if d2 == d else f"the plan of path {d + 1}"
+                raise ValueError(
+                    f"path {d2 + 1}, trial {int(t) + 1} was localized again "
+                    f"since {whose} was made: plan again and redo the "
+                    "stages after it"
+                )
 
 
 def _plan_hash(
@@ -597,11 +636,7 @@ def _plan_hash(
     }
     if params.censor_in_plan:
         # the recording's thresholds pool every path's localizations
-        record["censor_localizations"] = {
-            str(d2): _localization_hashes(session, d2)
-            for d2 in range(session.n_paths)
-            if session.keep[d2].any()
-        }
+        record["censor_localizations"] = _censor_localizations(session)
     if frame_origins is not None:
         o = np.asarray(frame_origins, dtype=np.float64)[session.keep[d]]
         o = o[np.isfinite(o).all(axis=1)]
@@ -764,6 +799,11 @@ def plan_one(
             f.attrs["localization_hashes"] = json.dumps(
                 _localization_hashes(session, d), sort_keys=True
             )
+            if censor is not None:
+                # the thresholds pooled every path's localizations
+                f.attrs["censor_localizations"] = json.dumps(
+                    _censor_localizations(session), sort_keys=True
+                )
         os.replace(tmp, out)
     except BaseException:
         if tmp.exists():
@@ -794,27 +834,32 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int):
     """The recording-scope censor's input for path ``d``'s plan: the
     path's records by trial and the thresholds pooled over every path's
     records (all trial-paths of the recording)."""
+    from ..extraction.raster.censor import censor_cut
     from ..extraction.raster.censor_recording import (
         pooled_thresholds,
         read_records,
     )
 
+    lp = params.localization_params(session.align_hz)
+
     def path_records(d2):
         """Records of path ``d2``'s trials (None where not kept); every kept
-        trial's must exist and be of the recording scope."""
+        trial's must exist, be of the recording scope, belong to its
+        localization file and hold every maximum from the censor's cut."""
+        files = [
+            session.localize_file(d2, t) if session.keep[d2, t] else None
+            for t in range(session.n_trials)
+        ]
         return read_records(
-            [
-                (
-                    maxima_record_path(session.localize_file(d2, t))
-                    if session.keep[d2, t]
-                    else None
-                )
-                for t in range(session.n_trials)
-            ],
+            [None if f is None else maxima_record_path(f) for f in files],
             scope="recording",
+            hashes=[
+                None if f is None else _attr(f, "settings_hash")
+                for f in files
+            ],
+            cut=censor_cut(lp),
         )
 
-    lp = params.localization_params(session.align_hz)
     by_path = [path_records(d2) for d2 in range(session.n_paths)]
     every = [r for recs in by_path for r in recs]
     return {

@@ -66,7 +66,7 @@ PATTERN_NONE, PATTERN_TWO, PATTERN_ONE, PATTERN_UNCLEAR, PATTERN_SHORT = (
 )
 
 
-def read_records(files, scope=None) -> list:
+def read_records(files, scope=None, hashes=None, cut=None) -> list:
     """The censor's records (``*_maxima.npz``) of a path's trials, in order:
     a dict of arrays per trial, None for a trial not kept (``None`` in
     ``files``) or left out of localization (an empty record).
@@ -74,10 +74,13 @@ def read_records(files, scope=None) -> list:
     With ``scope`` every kept trial must have a record made in that scope
     (or an empty one): a missing record, or one of the trial scope (whose
     localization already left its censored maxima out), raises
-    ``ValueError`` instead of being read as a trial without events.
+    ``ValueError`` instead of being read as a trial without events. With
+    ``hashes`` (the localization files' settings hashes, by trial) each
+    record must carry its localization's hash, and with ``cut`` it must
+    hold every maximum from that strength on (made with a cut no higher).
     """
     out = []
-    for f in files:
+    for i, f in enumerate(files):
         if f is None:
             out.append(None)
             continue
@@ -92,6 +95,7 @@ def read_records(files, scope=None) -> list:
             continue
         with np.load(f, allow_pickle=False) as z:
             rec = {k: z[k] for k in z.files}
+        _check_record(Path(f).name, rec, hashes, i, cut)
         if bool(rec.get("left_out", False)):
             out.append(None)
             continue
@@ -104,6 +108,29 @@ def read_records(files, scope=None) -> list:
             )
         out.append(rec if "u" in rec else None)
     return out
+
+
+def _check_record(name, rec, hashes, i, cut) -> None:
+    """Refuse a record that does not belong to its localization file
+    (another settings hash: a localization redone without it, or the
+    reverse) or that was cut at a higher strength than the plan needs."""
+    again = "run the localize stage with these settings (it redoes it)"
+    if hashes is not None:
+        made = str(rec["settings_hash"]) if "settings_hash" in rec else None
+        if made != hashes[i]:
+            raise ValueError(
+                f"{name} does not belong to its localization file: {again}"
+            )
+    if (
+        cut is not None
+        and not bool(rec.get("left_out", False))
+        and not float(rec.get("cut", np.inf)) <= float(cut) + 1e-9
+    ):
+        raise ValueError(
+            f"{name} holds maxima from strength "
+            f"{float(rec.get('cut', np.nan)):g} on, not from {float(cut):g}: "
+            + again
+        )
 
 
 def pooled_thresholds(records, params) -> dict:

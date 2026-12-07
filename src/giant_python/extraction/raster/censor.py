@@ -565,6 +565,15 @@ def _add_null_counts(state, by_u):
         acc[key] = [p + q for p, q in zip(prev, val)]
 
 
+def censor_cut(params) -> float:
+    """The strength (robust SDs) from which maxima get statistics and are
+    recorded: ``censor_u``, or ``censor_wide_u`` when lower and the wide rule
+    is on."""
+    if params.censor in ("wide", "both"):
+        return min(params.censor_u, params.censor_wide_u)
+    return params.censor_u
+
+
 def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
     """Statistics of the strong maxima, the rule, and the activity sum
     without the censored maxima; the record and counts go into ``state``.
@@ -582,9 +591,7 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
     # recording scope: only the record here; the plan stage decides on the
     # recording's pooled maxima (censor_recording.py)
     recording = params.censor_scope == "recording"
-    cut = params.censor_u
-    if wide_on:
-        cut = min(params.censor_u, params.censor_wide_u)
+    cut = censor_cut(params)
     strong = np.flatnonzero(u >= cut)
     stats = _strong_statistics(
         f[strong], r[strong], c[strong], y_raw, scale, nan_v, valid, params
@@ -656,7 +663,7 @@ def record_arrays(state: dict) -> dict:
     ):
         if k in state:
             out[k] = np.asarray(state[k])
-    for k in ("sd_u", "cut", "scope"):
+    for k in ("sd_u", "cut", "scope", "settings_hash"):
         if k in state:
             out[k] = np.asarray(state[k])
     for k in ("u_edges", "thresholds", "elong_thresholds"):

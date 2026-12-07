@@ -18,6 +18,8 @@ from giant_python.extraction.raster.localization import (
     RasterLocalizationParams,
 )
 
+from .test_raster_silo_stages import fake  # noqa: F401
+
 
 def _events(rows, cols, u, m_major, m_minor, theta=0.0, sharp=0.3, decay=0.4):
     """Recorded maxima at ``(rows, cols)`` (their centroids there)."""
@@ -229,3 +231,69 @@ def test_consensus_axes_follow_an_affine_warp():
     )
     np.testing.assert_allclose(rigid[0], [np.cos(0.3), np.sin(0.3)])
     np.testing.assert_allclose(st, 1.0)
+
+
+def test_read_records_checks_hash_and_cut(tmp_path):
+    """A record must carry its localization file's settings hash and hold
+    every maximum from the plan's cut; empty records only the hash."""
+    from giant_python.extraction.raster.censor_recording import read_records
+
+    rec = _concat(_events([3], [4], 12, 1.4, 1.4))
+    f, empty = tmp_path / "a.npz", tmp_path / "b.npz"
+    np.savez(
+        f,
+        scope=np.asarray("recording"),
+        cut=np.asarray(6.0),
+        settings_hash=np.asarray("h1"),
+        **rec,
+    )
+    np.savez(empty, left_out=np.asarray(True), settings_hash=np.asarray("h2"))
+    ok = read_records([f, empty], "recording", hashes=["h1", "h2"], cut=6.0)
+    assert ok[0] is not None and ok[1] is None
+    with pytest.raises(ValueError, match="does not belong"):
+        read_records([f, empty], "recording", hashes=["h1", "old"])
+    with pytest.raises(ValueError, match="from strength 6"):
+        read_records([f], "recording", hashes=["h1"], cut=4.0)
+
+
+def test_records_and_plans_follow_their_localizations(
+    tmp_path, fake  # noqa: F811
+):
+    """Each record carries its localization's settings hash and is redone
+    when it does not match; a recording-scope plan records every path's
+    localizations and is refused once another path is localized again."""
+    from dataclasses import replace
+
+    from giant_python.pipeline import silo
+    from giant_python.pipeline.silo import maxima_record_path, record_hash
+    from giant_python.pipeline.silo_session import SiloSession
+
+    from .test_raster_silo_stages import EX, PARAMS, make_session
+
+    s = SiloSession.open(make_session(tmp_path))
+    p = replace(
+        PARAMS,
+        localization_censor="both",
+        localization_censor_scope="recording",
+    )
+    silo.localize(s, p, EX)
+    for d in range(s.n_paths):
+        for t in range(s.n_trials):
+            f = s.localize_file(d, t)
+            with h5py.File(f, "r") as h5:
+                h = h5.attrs["settings_hash"]
+            assert record_hash(maxima_record_path(f)) == h
+    assert silo.localize_jobs(s, p) == []
+    stale = maxima_record_path(s.localize_file(0, 0))
+    with np.load(stale) as z:
+        kept = {k: z[k] for k in z.files}
+    kept["settings_hash"] = np.asarray("another run")
+    np.savez(stale, **kept)
+    assert [j["unit"] for j in silo.localize_jobs(s, p)] == [(0, 0)]
+    silo.localize(s, p, EX)
+    assert silo.plan_one(s, p, 0).exists()
+    silo.check_plan_localizations(s, 0)
+    with h5py.File(s.localize_file(1, 0), "a") as h:
+        h.attrs["settings_hash"] = "localized again"
+    with pytest.raises(ValueError, match="path 2, trial 1"):
+        silo.check_plan_localizations(s, 0)
