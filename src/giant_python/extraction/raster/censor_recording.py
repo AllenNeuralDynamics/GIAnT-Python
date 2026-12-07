@@ -66,21 +66,43 @@ PATTERN_NONE, PATTERN_TWO, PATTERN_ONE, PATTERN_UNCLEAR, PATTERN_SHORT = (
 )
 
 
-def read_records(files) -> list:
+def read_records(files, scope=None) -> list:
     """The censor's records (``*_maxima.npz``) of a path's trials, in order:
-    a dict of arrays per trial, None for a trial without one (missing, or
-    left out of localization)."""
+    a dict of arrays per trial, None for a trial not kept (``None`` in
+    ``files``) or left out of localization (an empty record).
+
+    With ``scope`` every kept trial must have a record made in that scope
+    (or an empty one): a missing record, or one of the trial scope (whose
+    localization already left its censored maxima out), raises
+    ``ValueError`` instead of being read as a trial without events.
+    """
     out = []
     for f in files:
-        if f is None or not Path(f).is_file():
+        if f is None:
+            out.append(None)
+            continue
+        if not Path(f).is_file():
+            if scope is not None:
+                raise ValueError(
+                    f"{Path(f).name} is missing: the recording-scope censor "
+                    "needs every kept trial's record; run the localize "
+                    "stage with these settings (it redoes such trials)"
+                )
             out.append(None)
             continue
         with np.load(f, allow_pickle=False) as z:
             rec = {k: z[k] for k in z.files}
-        if bool(rec.get("left_out", False)) or "u" not in rec:
+        if bool(rec.get("left_out", False)):
             out.append(None)
             continue
-        out.append(rec)
+        made = str(rec["scope"]) if "scope" in rec else ""
+        if scope is not None and made != scope:
+            raise ValueError(
+                f"{Path(f).name} was made with censor scope "
+                f"{made or 'unknown'!r}, not {scope!r}: run the localize "
+                "stage with these settings (it redoes such trials)"
+            )
+        out.append(rec if "u" in rec else None)
     return out
 
 
@@ -112,7 +134,9 @@ def pooled_thresholds(records, params) -> dict:
     u, m = a["u"][ok], a["m_major"][ok]
     elong = (a["m_major"] - a["m_minor"])[ok]
     thr, counts = self_thresholds(u, m, params, edges)
-    if params.censor_calibration == "model":
+    # the narrow rule alone needs no thresholds: no model run, no file read
+    wide_on = params.censor in ("wide", "both")
+    if wide_on and params.censor_calibration == "model":
         t, _ = model_thresholds(
             round(float(params.tau_frames), 6),
             float(params.sigma_px),
@@ -120,7 +144,7 @@ def pooled_thresholds(records, params) -> dict:
             float(params.censor_level),
         )
         thr = np.asarray(t, float)
-    elif params.censor_calibration == "file":
+    elif wide_on and params.censor_calibration == "file":
         edges_f, thr_f = file_thresholds(params.censor_thresholds, edges)
         if not np.array_equal(edges_f, edges):
             raise ValueError(
@@ -161,6 +185,30 @@ def to_consensus(warp, shifts, trial: int, rc, iters: int = 5):
         r, c = warp.coords(trial, x[:, 0], x[:, 1])
         x = x + (pos - np.column_stack([r, c]))
     return x
+
+
+def _consensus_axes(warp, shifts, trial: int, cen, theta, which):
+    """Major axes of maxima ``which`` in the consensus frame: each trial
+    axis (angle ``theta``, a unit step in ``(row, col)``) mapped through the
+    inverse warp around the maximum's centroid ``cen``, as a unit vector,
+    and how much the warp stretches a length along it (NaN where not
+    mapped). A rigid warp keeps both; an affine or patchwise one can rotate
+    and scale them."""
+    n = len(theta)
+    axis = np.full((n, 2), np.nan)
+    stretch = np.full(n, np.nan)
+    if not np.any(which):
+        return axis, stretch
+    idx = np.flatnonzero(which)
+    a = np.column_stack([np.cos(theta[idx]), np.sin(theta[idx])])
+    tips = np.vstack([cen[idx] + 0.5 * a, cen[idx] - 0.5 * a])
+    ends = to_consensus(warp, shifts, trial, tips)
+    d = ends[: idx.size] - ends[idx.size:]
+    length = np.hypot(d[:, 0], d[:, 1])
+    good = np.isfinite(length) & (length > 0)
+    axis[idx[good]] = d[good] / length[good, None]
+    stretch[idx[good]] = length[good]
+    return axis, stretch
 
 
 def _pattern(i, pos, axis, h, tree, point_like, usable):
@@ -235,6 +283,10 @@ def decide_path(records, warp, shifts, pooled, params) -> dict:
         cons = np.full((n, 2), np.nan)
         if fin.any():
             cons[fin] = to_consensus(warp, shifts, t, cen[fin])
+        theta = rec["theta"].astype(float)
+        axis, stretch = _consensus_axes(
+            warp, shifts, t, cen, theta, cand & fin & np.isfinite(theta)
+        )
         rows.append(
             dict(
                 trial=np.full(n, t),
@@ -243,7 +295,9 @@ def decide_path(records, warp, shifts, pooled, params) -> dict:
                 narrow=narrow,
                 cand=cand,
                 cons=cons,
-                theta=rec["theta"].astype(float),
+                theta=theta,
+                axis=axis,
+                stretch=stretch,
                 m_major=rec["m_major"].astype(float),
             )
         )
@@ -262,14 +316,20 @@ def decide_path(records, warp, shifts, pooled, params) -> dict:
         tree = cKDTree(pos)
         m_pt = pooled["m_point"][_bin_index(a["u"], edges)]
         for i in np.flatnonzero(a["cand"]):
+            # the half separation measured in the trial, along the axis as
+            # the warp carries it into the consensus frame
             h = float(np.sqrt(max(a["m_major"][i] ** 2 - m_pt[i] ** 2, 0.0)))
+            h *= float(a["stretch"][i]) if np.isfinite(a["stretch"][i]) else 1
             half[i] = h
-            if not np.isfinite(a["cons"][i]).all() or h < PATTERN_MIN_HALF_PX:
+            if (
+                not np.isfinite(a["cons"][i]).all()
+                or not np.isfinite(a["axis"][i]).all()
+                or h < PATTERN_MIN_HALF_PX
+            ):
                 pattern[i] = PATTERN_SHORT
                 continue
-            axis = np.array([np.cos(a["theta"][i]), np.sin(a["theta"][i])])
             pattern[i], counts[i] = _pattern(
-                i, pos, axis, h, tree, point_like, usable
+                i, pos, a["axis"][i], h, tree, point_like, usable
             )
         censor_wide &= pattern != PATTERN_ONE
     code = np.zeros(n_all, np.int8)

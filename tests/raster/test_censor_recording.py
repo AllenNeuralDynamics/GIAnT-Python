@@ -155,3 +155,77 @@ def test_spot_evidence_counts_the_censor_table(tmp_path):
         record_evidence(tmp_path / "none.h5", rc, members, SpotSettings())
         is None
     )
+
+
+def test_plans_wait_for_every_path_in_the_recording_scope():
+    """With the recording-scope censor no path's plan starts while any
+    path still localizes (its plan pools every path's records); otherwise
+    each path's plan starts once its own trials are done."""
+    from giant_python.pipeline.silo import _plan_ready
+
+    pending = {0: 0, 1: 2}
+    assert _plan_ready(pending, 0, whole=False)
+    assert not _plan_ready(pending, 1, whole=False)
+    assert not _plan_ready(pending, 0, whole=True)
+    assert _plan_ready({0: 0, 1: 0}, 0, whole=True)
+
+
+def test_read_records_requires_records_of_the_scope(tmp_path):
+    """Pooling for the recording scope refuses a missing record and one
+    made in the trial scope (its maxima were already left out of the
+    localization); empty records of trials left out are kept as None."""
+    from giant_python.extraction.raster.censor_recording import read_records
+
+    rec = _concat(_events([3], [4], 12, 1.4, 1.4))
+    good, trial, empty = (tmp_path / f"{n}.npz" for n in "abc")
+    np.savez(good, scope=np.asarray("recording"), **rec)
+    np.savez(trial, scope=np.asarray("trial"), **rec)
+    np.savez(empty, left_out=np.asarray(True))
+    out = read_records([good, empty, None], scope="recording")
+    assert out[0]["u"].size == 1 and out[1] is None and out[2] is None
+    with pytest.raises(ValueError, match="scope 'trial'"):
+        read_records([good, trial], scope="recording")
+    with pytest.raises(ValueError, match="missing"):
+        read_records([tmp_path / "none.npz"], scope="recording")
+    assert read_records([tmp_path / "none.npz"]) == [None]
+
+
+def test_narrow_rule_alone_reads_no_thresholds_file():
+    """The narrow rule needs no wide thresholds: a 'file' calibration
+    without a file is not read."""
+    rng = np.random.default_rng(2)
+    p = RasterLocalizationParams(
+        censor="narrow", censor_scope="recording", censor_calibration="file"
+    )
+    pooled = pooled_thresholds([_concat(_background(rng, 100))], p)
+    assert pooled["n"] == 100
+
+
+def test_consensus_axes_follow_an_affine_warp():
+    """A candidate's axis and half separation are carried into the
+    consensus frame by the inverse of the trial's affine map."""
+    from giant_python.extraction.raster.censor_recording import (
+        _consensus_axes,
+    )
+
+    phi, s = np.deg2rad(10.0), 1.05
+    a = s * np.array([[np.cos(phi), -np.sin(phi)], [np.sin(phi), np.cos(phi)]])
+    affine = np.zeros((1, 2, 3))
+    affine[0, :, :2] = a
+    affine[0, :, 2] = [2.0, -3.0]
+    warp = TrialWarp(affine)
+    shifts = np.array([[2.0, -3.0]])
+    theta = np.array([0.3, 0.3])
+    cen = np.array([[40.0, 40.0], [20.0, 30.0]])
+    axis, stretch = _consensus_axes(
+        warp, shifts, 0, cen, theta, np.array([True, False])
+    )
+    v = np.linalg.solve(a, [np.cos(0.3), np.sin(0.3)])
+    np.testing.assert_allclose(axis[0], v / np.linalg.norm(v), atol=1e-3)
+    assert stretch[0] == pytest.approx(1 / s, abs=1e-3)
+    assert np.isnan(axis[1]).all() and np.isnan(stretch[1])
+    rigid, st = _consensus_axes(
+        TrialWarp.from_shifts(shifts), shifts, 0, cen, theta, np.ones(2, bool)
+    )
+    np.testing.assert_allclose(rigid[0], [np.cos(0.3), np.sin(0.3)])
+    np.testing.assert_allclose(st, 1.0)

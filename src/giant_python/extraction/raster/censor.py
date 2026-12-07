@@ -495,8 +495,11 @@ def _wide_thresholds(us, stats, narrow, params, state, data):
         )
         return edges, np.asarray(t, float), counts, thr_e
     edges_f, thr = file_thresholds(params.censor_thresholds, edges)
-    if thr_e is not None and not np.array_equal(edges_f, edges):
-        thr_e = None  # the file's bins differ: elongation not judged
+    if params.censor_elongation and not np.array_equal(edges_f, edges):
+        # the file's own bins: the elongation is calibrated on them too
+        ok_f = (~narrow) & (us >= edges_f[0])
+        elong = stats["m_major"] - stats["m_minor"]
+        thr_e, _ = self_thresholds(us[ok_f], elong[ok_f], params, edges_f)
     return edges_f, thr, None, thr_e
 
 

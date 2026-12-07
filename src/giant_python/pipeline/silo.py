@@ -800,7 +800,8 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int):
     )
 
     def path_records(d2):
-        """Records of path ``d2``'s trials (None where not kept)."""
+        """Records of path ``d2``'s trials (None where not kept); every kept
+        trial's must exist and be of the recording scope."""
         return read_records(
             [
                 (
@@ -809,15 +810,15 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int):
                     else None
                 )
                 for t in range(session.n_trials)
-            ]
+            ],
+            scope="recording",
         )
 
     lp = params.localization_params(session.align_hz)
-    every = []
-    for d2 in range(session.n_paths):
-        every += path_records(d2)
+    by_path = [path_records(d2) for d2 in range(session.n_paths)]
+    every = [r for recs in by_path for r in recs]
     return {
-        "records": path_records(d),
+        "records": by_path[d],
         "pooled": pooled_thresholds(every, lp),
         "params": lp,
     }
@@ -2224,6 +2225,16 @@ def _solve_span(p: _Pending, clock0: float) -> tuple:
     return p.submitted, end - clock0
 
 
+def _plan_ready(pending: dict, d: int, whole: bool) -> bool:
+    """Whether path ``d``'s plan can start, given the localizations still
+    ``pending`` per path: its own trials done, or with ``whole`` (the
+    recording-scope censor, whose plan pools every path's records) all
+    paths' trials done."""
+    if whole:
+        return not any(pending.values())
+    return not pending[d]
+
+
 def _ready_paths(  # noqa: C901
     session,
     params,
@@ -2238,7 +2249,8 @@ def _ready_paths(  # noqa: C901
     """Localize and plan the paths; yield each path once it is planned.
 
     With several workers a path's plan starts as soon as its own trials
-    are localized, and its per-trial peak fits go to ``peak_pool``
+    are localized (every path's with the recording-scope censor, whose plan
+    pools all of them), and its per-trial peak fits go to ``peak_pool``
     (``peak_futures``) then; paths are yielded in the order their plans
     finish, so the first planned path is extracted while the other is
     still planned. With one worker everything runs here, in order.
@@ -2278,11 +2290,12 @@ def _ready_paths(  # noqa: C901
     for job in jobs:
         pending[job["unit"][0]] += 1
         futures[loc_pool.submit(_localize_job, job)] = job["unit"][0]
-    planned = {}
+    planned, started = {}, set()
     timer["plan_paths"] = {}
 
     def start(d):
         """Plan path ``d`` and fit its trials' peaks in the background."""
+        started.add(d)
         planned[
             plan_pool.submit(
                 _plan_job,
@@ -2303,16 +2316,17 @@ def _ready_paths(  # noqa: C901
             for job in peaks_jobs(session, params, units):
                 peak_futures.append(peak_pool.submit(_peaks_job, job))
 
+    whole = params.censor_in_plan
     for d in paths:
-        if not pending[d]:
+        if _plan_ready(pending, d, whole):
             start(d)
     timer["localize_trials"] = []
     for f in cf.as_completed(futures):
         timer["localize_trials"].append(f.result())
-        d = futures[f]
-        pending[d] -= 1
-        if not pending[d]:
-            start(d)
+        pending[futures[f]] -= 1
+        for d in paths:
+            if d not in started and _plan_ready(pending, d, whole):
+                start(d)
     timer["localize"] = time.perf_counter() - t0
     if loc_pool is not None:
         loc_pool.shutdown()

@@ -446,3 +446,29 @@ def test_narrow_rule_needs_a_measured_decay():
     )
     got = narrow_flags(np.full(4, 10.0), st, p)
     assert got.tolist() == [True, False, False, False]
+
+
+def test_elongation_is_judged_with_a_files_own_bins(tmp_path):
+    """A thresholds file with other strength bins keeps the elongation
+    condition: it is calibrated on the file's bins from the trial's maxima."""
+    from giant_python.extraction.raster.censor import _wide_thresholds
+
+    f = tmp_path / "t.json"
+    f.write_text('{"u_edges": [4, 1e9], "m_major": [1.5]}')
+    p = RasterLocalizationParams(
+        censor="wide",
+        censor_calibration="file",
+        censor_thresholds=str(f),
+        censor_elongation=True,
+    )
+    rng = np.random.default_rng(3)
+    n = 200
+    us = rng.uniform(8, 30, n)
+    m_major = rng.normal(1.40, 0.04, n)
+    stats = {"m_major": m_major, "m_minor": m_major - 0.02}
+    edges, thr, _, thr_e = _wide_thresholds(
+        us, stats, np.zeros(n, bool), p, {}, True
+    )
+    assert edges.tolist() == [4.0, 1e9] and thr.tolist() == [1.5]
+    assert thr_e is not None and thr_e.size == 1
+    assert 0.0 < thr_e[0] < 0.1
