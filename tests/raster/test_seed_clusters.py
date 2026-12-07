@@ -281,12 +281,20 @@ def test_bad_cluster_settings_are_refused(name, value):
 
 
 def test_hdbscan_needs_the_recording_scope():
-    """Clustering needs the recording-scope records; with them the plan
-    stage's settings carry its settings (and only then)."""
+    """Clustering needs the recording-scope records of a censor that
+    censors; with them the plan stage's settings carry its settings (and
+    only then)."""
     with pytest.raises(ValueError, match="recording"):
         SiloParams(peak_method="hdbscan")
     with pytest.raises(ValueError, match="recording"):
         SiloParams(peak_method="hdbscan", localization_censor="both")
+    # 'record' censors nothing, so the plan stage does not read the records
+    with pytest.raises(ValueError, match="recording"):
+        SiloParams(
+            peak_method="hdbscan",
+            localization_censor="record",
+            localization_censor_scope="recording",
+        )
     p = SiloParams(
         peak_method="hdbscan",
         localization_censor="both",

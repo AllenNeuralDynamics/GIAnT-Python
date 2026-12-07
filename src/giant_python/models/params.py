@@ -671,8 +671,9 @@ class SiloParams:
         ``'hdbscan'`` (not in MATLAB) seeds at HDBSCAN clusters of the kept
         recorded events of the combined trials, weighted by their squared
         strengths; it needs the recording-scope censor
-        (``localization_censor_scope='recording'``) and the fast-hdbscan
-        package (see
+        (``localization_censor_scope='recording'`` with
+        ``localization_censor`` 'narrow', 'wide' or 'both') and the
+        fast-hdbscan package (see
         :mod:`~giant_python.extraction.raster.seed_clusters`). Like WMF's
         seeds, every source it seeds faces the evidence test.
     seed_fit : {'local', 'matlab'}, optional
@@ -1093,14 +1094,12 @@ class SiloParams:
 
         _choice("peak_method", self.peak_method, PEAK_METHODS)
         PlanParams._check_hdbscan(self)
-        if self.peak_method == "hdbscan" and (
-            self.localization_censor == "none"
-            or self.localization_censor_scope != "recording"
-        ):
+        if self.peak_method == "hdbscan" and not self.censor_in_plan:
+            # the plan reads the records only where it decides the censor
             raise ValueError(
                 "peak_method='hdbscan' clusters the recording-scope "
-                "censor's records: set localization_censor (not 'none') "
-                "and localization_censor_scope='recording'"
+                "censor's records: set localization_censor to 'narrow', "
+                "'wide' or 'both' and localization_censor_scope='recording'"
             )
         for name in ("seed_fit", "seed_merge_px"):
             if getattr(self, name) is None:
