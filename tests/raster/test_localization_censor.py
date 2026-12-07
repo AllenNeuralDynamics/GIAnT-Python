@@ -36,6 +36,28 @@ def test_point_event_statistics():
     )
 
 
+def test_decay_needs_all_four_frames():
+    """The decay ratio is measured on the pixels imaged in frames 0, 1, 3
+    and 4: with frame 3 (or 1) missing it would come from the others and
+    read faster than it is, and with frame 4 missing slower, so then it is
+    not measured (NaN); a pixel never imaged beside the centre only leaves
+    the ratio's pixels."""
+    P, s, tau = 11, 1.33, 1.92
+    img = _gauss(P, 5, 5, s)
+    full = np.stack([img * np.exp(-k / tau) for k in range(5)])
+    stack = np.repeat(full[None], 5, axis=0).astype(np.float32)
+    stack[1, 3] = np.nan  # frame 3 discarded
+    stack[2, 1, 5, 5] = np.nan  # the centre pixel of frame 1 not imaged
+    stack[3, 4] = np.nan  # the trial ends after frame 3
+    stack[4, :, 4, 4] = np.nan  # a corner pixel never imaged (rim)
+    st = event_statistics(stack, s)
+    expect = (np.exp(-3 / tau) + np.exp(-4 / tau)) / (1 + np.exp(-1 / tau))
+    assert st["decay"][0] == pytest.approx(expect, rel=1e-3)
+    assert np.isnan(st["decay"][1:4]).all()
+    assert st["decay"][4] == pytest.approx(expect, rel=1e-3)
+    assert np.isfinite(st["m_major"]).all()
+
+
 def test_spike_is_sharp_and_two_sources_are_wide():
     """One bright pixel is far sharper than a point event; two point events
     3 px apart have a larger major-axis moment than one."""
@@ -106,6 +128,12 @@ def test_silo_params_reject_bad_censor_settings():
             localization_censor_calibration="file",
         ),
         dict(localization_censor_null="yes"),
+        # text from --set that is not JSON: never read as true
+        dict(
+            localization_censor="both", localization_censor_elongation="False"
+        ),
+        dict(localization_censor="both", localization_censor_pattern="false"),
+        dict(localization_censor_scope="session"),
     ):
         with pytest.raises(ValueError):
             SiloParams(baseline_source="network", **bad)

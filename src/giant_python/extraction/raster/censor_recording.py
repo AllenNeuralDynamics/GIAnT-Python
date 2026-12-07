@@ -175,15 +175,27 @@ def pooled_thresholds(records, params) -> dict:
     )
 
 
-def to_consensus(warp, shifts, trial: int, rc, iters: int = 5):
+def to_consensus(warp, shifts, trial: int, rc, iters: int = 30, tol=1e-6):
     """Consensus-frame positions of points ``rc`` (n x 2) of a trial's
     registered image (the warp maps consensus points into the trial; its
-    inverse by fixed-point iteration from the rigid shift)."""
+    inverse by fixed-point iteration from the rigid shift, until every
+    point maps back within ``tol`` px or after ``iters`` steps; a point
+    that does not get within 0.01 px is NaN)."""
     pos = np.asarray(rc, float).reshape(-1, 2)
     x = pos - np.asarray(shifts[trial], float)[None, :]
+    err = np.full(len(pos), np.inf)
     for _ in range(iters):
         r, c = warp.coords(trial, x[:, 0], x[:, 1])
-        x = x + (pos - np.column_stack([r, c]))
+        res = pos - np.column_stack([r, c])
+        err = np.hypot(res[:, 0], res[:, 1])
+        if not np.any(err > tol):
+            break
+        x = x + res
+    else:
+        r, c = warp.coords(trial, x[:, 0], x[:, 1])
+        res = pos - np.column_stack([r, c])
+        err = np.hypot(res[:, 0], res[:, 1])
+    x[~(err <= 0.01)] = np.nan
     return x
 
 

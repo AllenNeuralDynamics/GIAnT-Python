@@ -211,8 +211,11 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
         pixel minus the mean of its 8 neighbours, over ``amp`` (DAOFIND's
         sharpness: about 0.3 for a point event of width 1.33 px at a pixel
         centre, 1 / sum(g^2) for one bright pixel); ``decay``: the centre
-        3 x 3 mean of frames 3-4 over that of frames 0-1 (the sensor's decay
-        keeps about a quarter to a half; NaN when frames 3-4 are missing);
+        3 x 3 mean of frames 3-4 over that of frames 0-1, on the pixels
+        imaged in all four frames (the sensor's decay keeps about a quarter
+        to a half; NaN when the centre pixel is not: a ratio from part of
+        the frames is biased, e.g. toward fast when frame 3 is missing and
+        frame 4 is not);
         ``m_major``, ``m_minor``, ``offset``: :func:`moment_shapes`;
         ``cen_dr``, ``cen_dc``: the centroid's offset from the maximum's
         pixel; ``theta``: the major axis' angle.
@@ -232,9 +235,12 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
         ring = img[:, c - 1 : c + 2, c - 1 : c + 2].astype(np.float64).copy()
         ring[:, 1, 1] = np.nan
         sharp = (img[:, c, c] - _nanmean(ring, (1, 2))) / amp
-        now = _nanmean(img[:, c - 1 : c + 2, c - 1 : c + 2], (1, 2))
-        late = _nanmean(stack[:, 3:5, c - 1 : c + 2, c - 1 : c + 2], (1, 2, 3))
-        decay = np.where(now > 0, late / now, np.nan)
+        core = stack[:, [0, 1, 3, 4], c - 1 : c + 2, c - 1 : c + 2]
+        seen = np.isfinite(core).all(1)  # imaged in all four frames
+        x4 = np.where(seen[:, None], core, 0.0).astype(np.float64)
+        now = x4[:, :2].sum((1, 2, 3))
+        late = x4[:, 2:].sum((1, 2, 3))
+        decay = np.where((now > 0) & seen[:, 1, 1], late / now, np.nan)
     sharp = np.where(amp > 0, sharp, np.nan)
     m = moment_shapes(img)
     return dict(

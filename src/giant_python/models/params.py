@@ -1213,6 +1213,7 @@ class SiloParams:
         from ..extraction.raster.localization import (
             _CENSOR_CALIBRATIONS,
             _CENSOR_RULES,
+            _CENSOR_SCOPES,
         )
 
         _choice("localization_censor", self.localization_censor, _CENSOR_RULES)
@@ -1221,8 +1222,19 @@ class SiloParams:
             self.localization_censor_calibration,
             _CENSOR_CALIBRATIONS,
         )
-        if not isinstance(self.localization_censor_null, bool):
-            raise ValueError("localization_censor_null must be a bool")
+        _choice(
+            "localization_censor_scope",
+            self.localization_censor_scope,
+            _CENSOR_SCOPES,
+        )
+        for name in (
+            "localization_censor_null",
+            "localization_censor_elongation",
+            "localization_censor_pattern",
+        ):
+            # text such as 'False' (from --set, not JSON) would read as true
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a bool")
         if self.localization_censor != "none":
             self.localization_params(80.0)  # the remaining checks
 
@@ -1379,10 +1391,10 @@ class SiloParams:
             censor_thresholds=self.localization_censor_thresholds,
             censor_sharp=float(self.localization_censor_sharp),
             censor_decay=float(self.localization_censor_decay),
-            censor_null=bool(self.localization_censor_null),
+            censor_null=self.localization_censor_null,
             censor_scope=self.localization_censor_scope,
-            censor_elongation=bool(self.localization_censor_elongation),
-            censor_pattern=bool(self.localization_censor_pattern),
+            censor_elongation=self.localization_censor_elongation,
+            censor_pattern=self.localization_censor_pattern,
         )
 
     def stage_settings(self, stage: str) -> dict:
