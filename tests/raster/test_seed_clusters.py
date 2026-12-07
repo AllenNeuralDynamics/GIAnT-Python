@@ -181,6 +181,51 @@ def test_shape_features_scale_and_orientation():
     assert scaled_features(np.ones((2, 2))).shape == (2, 2)
 
 
+def test_ellipticity_scale_does_not_depend_on_the_axes_direction():
+    """Turning every axis by one angle leaves the scaled distances alone
+    (ellipticities 0, 0.1 and 0.2 on one axis, turned by 22.5 degrees)."""
+    ell = np.r_[0.0, 0.1, 0.2]
+    m_major = 1.4 * np.sqrt((1 + ell) / (1 - ell))
+    m_minor = 1.4 * np.sqrt((1 - ell) / (1 + ell))
+    dists = []
+    for a in (0.0, np.pi / 8):
+        axis = np.tile([np.cos(a), np.sin(a)], (3, 1))
+        f = shape_features(np.full(3, 0.3), m_major, m_minor, axis)
+        x = scaled_features(np.zeros((3, 2)), f, 0.5)
+        dists.append(np.linalg.norm(x[:, None] - x[None], axis=-1))
+    np.testing.assert_allclose(dists[0], dists[1], atol=1e-12)
+    assert dists[0][0, 2] > 0
+
+
+def test_merged_duplicates_keep_their_labels_and_weights():
+    """A cluster whose seed falls within seed_merge_px of a heavier one's
+    gives no seed; its events keep its label, the diagnostics agree with
+    the labels, and it records the cluster it merged into."""
+    rng = np.random.default_rng(2)
+    ev = _join(
+        _events(_cloud(rng, (30, 30), 40, 0.5), 9.0, size=1.2, ell=0.0),
+        _events(_cloud(rng, (30, 30), 30, 0.5), 9.0, size=2.0, ell=0.5),
+    )
+    p = PlanParams(
+        peak_method="hdbscan",
+        hdbscan_features="shape",
+        hdbscan_shape_px=3.0,
+    )
+    seeds, info = cluster_seeds(ev, np.zeros((60, 60)), None, p, 6.0)
+    lab = info["label"]
+    assert len(seeds) == 1 and info["cluster_seeded"].tolist()[:2] == [
+        True,
+        False,
+    ]
+    assert info["cluster_merged_into"].tolist()[:2] == [-1, 0]
+    for k in range(info["cluster_weight"].size):
+        np.testing.assert_allclose(
+            info["cluster_weight"][k], info["weight"][lab == k].sum()
+        )
+        assert info["cluster_events"][k] == np.count_nonzero(lab == k)
+    assert np.count_nonzero(lab == 1) > 0
+
+
 def test_too_few_events_are_noise():
     """Fewer than two events: no clustering, all noise."""
     lab = cluster_events(np.zeros((1, 2)), np.ones(1), 4, 4)

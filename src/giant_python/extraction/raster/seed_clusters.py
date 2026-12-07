@@ -59,6 +59,23 @@ def _robust(x: np.ndarray) -> tuple[float, float]:
     return med, sd if sd > 0 else 1.0
 
 
+def _robust_vectors(e: np.ndarray) -> tuple[np.ndarray, float]:
+    """Centre (mean) and robust per-component SD of 2-D vectors from their
+    distances to the centre (the median distance over its value for an
+    isotropic Gaussian, ``sqrt(2 ln 2)`` SDs; the RMS per component when it
+    is 0, 1 when both are), so that it does not depend on the vectors'
+    directions."""
+    v = e[np.isfinite(e).all(1)]
+    if v.shape[0] == 0:
+        return np.zeros(2), 1.0
+    centre = v.mean(0)
+    r = np.hypot(*(v - centre).T)
+    sd = float(np.median(r)) / np.sqrt(2 * np.log(2))
+    if not sd > 0:
+        sd = float(np.sqrt(0.5 * np.mean(r**2)))
+    return centre, sd if sd > 0 else 1.0
+
+
 def shape_features(sharp, m_major, m_minor, axis) -> np.ndarray:
     """The events' shape statistics as features before scaling: size
     ``sqrt(m_major * m_minor)``, ellipticity ``(m_major - m_minor) /
@@ -78,17 +95,19 @@ def shape_features(sharp, m_major, m_minor, axis) -> np.ndarray:
 
 def scaled_features(pos, shape=None, shape_px=0.5) -> np.ndarray:
     """The clustering's coordinates: the positions (px) and, if given, the
-    shape features centred on their medians and in robust SDs times
-    ``shape_px`` (the two ellipticity components share one scale, so the
-    distance does not depend on the axes' directions); a feature that is
-    not measured sits at its median."""
+    shape features centred and in robust SDs times ``shape_px``: size and
+    sharpness about their medians; the ellipticity vector about its mean,
+    both components in one robust SD of the vectors' distances to it, so
+    the distances do not depend on the axes' directions. A feature that is
+    not measured sits at the centre."""
     if shape is None:
         return np.asarray(pos, float)
     shape = np.asarray(shape, float)
     out = np.empty(shape.shape)
     centre = [_robust(shape[:, k])[0] for k in range(shape.shape[1])]
     sds = [_robust(shape[:, k])[1] for k in range(shape.shape[1])]
-    sd_e = float(np.sqrt(0.5 * (sds[1] ** 2 + sds[2] ** 2)))
+    c_e, sd_e = _robust_vectors(shape[:, 1:3])
+    centre[1], centre[2] = float(c_e[0]), float(c_e[1])
     sds[1] = sds[2] = sd_e
     for k in range(shape.shape[1]):
         z = (shape[:, k] - centre[k]) / sds[k]
@@ -215,13 +234,15 @@ def cluster_seeds(events, act_im, soma, p, cut) -> tuple[np.ndarray, dict]:
     combined activity image at the seed's pixel) from HDBSCAN clusters of
     ``events`` (:func:`path_events`), in decreasing order of their weight,
     and the clustering's information: each event's ``label`` and
-    ``weight``, and per cluster its weight and number of events. Weights
+    ``weight``, and per cluster its weight, its number of events and the
+    cluster whose seed it merged into (``cluster_merged_into``). Weights
     are ``(u / cut)**2`` (capped in the clustering at ``WEIGHT_CAP`` times
     ``hdbscan_min_cluster_size``). A cluster whose centroid rounds into the
     soma mask or onto a pixel without a combined value gives no seed, nor
     one closer than ``p.seed_merge_px`` to a heavier seed (the Gaussian
-    seeding's rule against duplicates; its events join that seed's
-    cluster).
+    seeding's rule against duplicates; its events keep their cluster's
+    label, and ``cluster_merged_into`` gives the heavier one's index, -1
+    for clusters not merged).
 
     ``p`` holds ``hdbscan_features``, ``hdbscan_min_cluster_size``,
     ``hdbscan_min_samples``, ``hdbscan_selection``, ``hdbscan_shape_px``,
@@ -264,6 +285,7 @@ def cluster_seeds(events, act_im, soma, p, cut) -> tuple[np.ndarray, dict]:
             cluster_weight=np.zeros(0),
             cluster_events=np.zeros(0, np.int64),
             cluster_seeded=np.zeros(0, bool),
+            cluster_merged_into=np.zeros(0, np.int64),
         )
         return np.zeros((0, 4)), info
     tot = np.array([w[labels == k].sum() for k in ids])
@@ -291,23 +313,22 @@ def cluster_seeds(events, act_im, soma, p, cut) -> tuple[np.ndarray, dict]:
     if soma is not None:
         keep[keep] &= ~soma[rr[keep], cc[keep]]
     # the seeding's rule against duplicates: a cluster whose centroid lies
-    # within seed_merge_px of a heavier kept one gives no seed (its events
-    # count toward that one's)
+    # within seed_merge_px of a heavier kept one gives no seed
+    merged_into = np.full(len(cen), -1, np.int64)
     merge = float(getattr(p, "seed_merge_px", 0.0))
     if merge > 0:
         for j in np.flatnonzero(keep):
             heavier = np.flatnonzero(keep[:j])
-            if heavier.size and (
-                np.hypot(*(cen[heavier] - cen[j]).T).min() < merge
-            ):
-                keep[j] = False
-                into = heavier[np.argmin(np.hypot(*(cen[heavier] - cen[j]).T))]
-                labels[labels == j] = into
-        info["label"] = labels
+            if heavier.size:
+                dist = np.hypot(*(cen[heavier] - cen[j]).T)
+                if dist.min() < merge:
+                    keep[j] = False
+                    merged_into[j] = heavier[np.argmin(dist)]
     info.update(
         cluster_weight=tot,
         cluster_events=cnt,
         cluster_seeded=keep,
+        cluster_merged_into=merged_into,
     )
     value = np.zeros(len(cen))
     value[keep] = act_im[rr[keep], cc[keep]]

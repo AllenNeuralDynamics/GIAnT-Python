@@ -1158,6 +1158,7 @@ def _cluster_plan_seeds(
             hdbscan_cluster_weight=info["cluster_weight"],
             hdbscan_cluster_events=info["cluster_events"],
             hdbscan_cluster_seeded=info["cluster_seeded"],
+            hdbscan_cluster_merged_into=info["cluster_merged_into"],
         )
     return seeds
 
