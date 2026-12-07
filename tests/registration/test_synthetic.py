@@ -142,14 +142,18 @@ def line_group_sums(recording, monkeypatch):
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_frame_sums_do_not_depend_on_the_line_groups(line_group_sums, device):
     """The sums of lines taken in groups (the default bound, groups of
-    several lines, one line per group) are those of all lines at once, to
-    the last bit of float64: the BLAS may order a product's additions
-    differently for another number of lines in the batch (here about half
-    of the sums differ in the last bit on a GPU when 7 lines are taken as
-    2, 3 and 2). The frames are float32. On the CPU the frame former takes
-    all lines at once (:func:`test_cpu_frame_sums_match_ungrouped_products`);
-    here its grouping is forced."""
+    several lines, one line per group) equal those of all lines at once to
+    a relative 1e-12: the BLAS may order a product's additions differently
+    for another number of lines in a batch (on a GPU about half of these
+    sums differ in their last bit when 7 lines are taken as 2, 3 and 2).
+    The frames are float32. On the CPU the frame former takes all lines at
+    once (:func:`test_cpu_frame_sums_match_ungrouped_products`); here its
+    grouping is forced. The batches are those the bounds ask for, on both
+    devices."""
     results = line_group_sums(device)
+    spread = [batches for _, batches in results["several"]][0]
+    assert results["all"][0][1] == [(7, 12, 100)] * 2
+    assert spread == [(2, 12, 100), (3, 12, 100), (2, 12, 100)] * 2
     for cases in results.values():
         for (sums, _), (reference, _) in zip(cases, results["all"]):
             torch.testing.assert_close(sums, reference, rtol=1e-12, atol=0)

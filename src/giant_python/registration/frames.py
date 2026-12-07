@@ -246,11 +246,12 @@ class FrameFormer:
         more). The 40 initial frames of a trial reach all its cycles, and
         with 1,001 lines of up to 652 slots and 200 cycles the samples and
         their validity took 1 GB each in double precision, next to the
-        int16 samples and the sums' own copies. On the device the sums are
-        bit for bit those of all lines at once. On the CPU the BLAS splits
-        a batch of products by thread count, so that grouping changed the
-        last bit of some sums with many threads: there all lines are taken
-        at once (``line_bytes`` None), as before.
+        int16 samples and the sums' own copies. A group's sums can differ
+        from those of all lines at once in the last bits of float64: the
+        BLAS may order a product's additions differently for another
+        number of matrices in a batch (on a GPU this depends on the
+        shapes; on the CPU on the number of threads). On the CPU all lines
+        are therefore taken at once (``line_bytes`` None), as before.
 
         Parameters
         ----------
@@ -280,8 +281,7 @@ class FrameFormer:
             nf, p * width, dtype=torch.float64, device=self.device
         )
         s_den = torch.empty_like(s_num)
-        # groups of equal size (to one line), so that none is a single
-        # line unless every one is
+        # groups of equal size to within one line
         edges = np.linspace(0, p, n_groups + 1).round().astype(int)
         for a, b in zip(edges[:-1], edges[1:]):
             cols = slice(a * width, b * width)
