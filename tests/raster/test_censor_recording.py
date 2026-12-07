@@ -233,6 +233,47 @@ def test_consensus_axes_follow_an_affine_warp():
     np.testing.assert_allclose(st, 1.0)
 
 
+def test_to_consensus_inverts_a_rotated_affine_plane():
+    """A plane rotated by 90 degrees and scaled (where plain fixed-point
+    steps from the shift diverge) is inverted exactly."""
+    a = 1.2 * np.array([[0.0, -1.0], [1.0, 0.0]])
+    affine = np.zeros((1, 2, 3))
+    affine[0, :, :2] = a
+    affine[0, :, 2] = [50.0, 5.0]
+    warp = TrialWarp(affine)
+    pos = np.array([[10.0, 20.0], [33.3, 41.7]])
+    cons = to_consensus(warp, np.array([[50.0, 5.0]]), 0, pos)
+    r, c = warp.coords(0, cons[:, 0], cons[:, 1])
+    np.testing.assert_allclose(np.column_stack([r, c]), pos, atol=1e-9)
+
+
+def test_short_candidates_are_kept():
+    """A wide candidate whose implied half separation is under
+    PATTERN_MIN_HALF_PX (two sources within 1.2 px: no seed could lie
+    between them) is kept, without the pattern test."""
+    from giant_python.extraction.raster.censor_recording import (
+        PATTERN_SHORT,
+    )
+
+    rng = np.random.default_rng(4)
+    p = RasterLocalizationParams(censor="both", censor_scope="recording")
+    bg = _background(rng)
+    pooled = pooled_thresholds([_concat(bg)], p)
+    k = int(np.searchsorted(pooled["edges"], 15.0, side="right")) - 1
+    m = float(pooled["thr"][k]) + 0.005
+    assert np.sqrt(m**2 - pooled["m_point"][k] ** 2) < 0.6
+    short = _events([40], [40], 15, m, 1.3, theta=0.0)
+    rec = _concat(bg, short)
+    shifts = np.zeros((1, 2))
+    d = decide_path(
+        [rec], TrialWarp.from_shifts(shifts), shifts, pooled, p
+    )
+    i = bg["u"].size
+    assert d["table"]["candidate"][i]
+    assert d["table"]["pattern"][i] == PATTERN_SHORT
+    assert d["codes"][0][i] == 0
+
+
 def test_read_records_checks_hash_and_cut(tmp_path):
     """A record must carry its localization file's settings hash and hold
     every maximum from the plan's cut; empty records only the hash."""

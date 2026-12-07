@@ -51,8 +51,10 @@ from .censor import (
 PATTERN_PERP_PX = 1.0
 # beyond the candidate's ends along the axis (px)
 PATTERN_REACH_PX = 1.5
-# a half separation shorter than this cannot be told from one source: the
-# width decides (px)
+# a half separation shorter than this: two such sources would lie within
+# 1.2 px, so a seed between them would be within 0.6 px of both (no seed
+# between members) and the test cannot tell their ends from its middle; the
+# candidate is kept (px)
 PATTERN_MIN_HALF_PX = 0.6
 # fewer events centred on a candidate than this: no evidence of one source
 PATTERN_MIN_EVENTS = 3
@@ -204,12 +206,21 @@ def pooled_thresholds(records, params) -> dict:
 
 def to_consensus(warp, shifts, trial: int, rc, iters: int = 30, tol=1e-6):
     """Consensus-frame positions of points ``rc`` (n x 2) of a trial's
-    registered image (the warp maps consensus points into the trial; its
-    inverse by fixed-point iteration from the rigid shift, until every
-    point maps back within ``tol`` px or after ``iters`` steps; a point
-    that does not get within 0.01 px is NaN)."""
+    registered image (the warp maps consensus points into the trial). Its
+    inverse: the exact inverse of the warp's affine plane (the rigid shift
+    when the plane is not invertible), then fixed-point steps through that
+    plane's inverse for a patchwise field, until every point maps back
+    within ``tol`` px or after ``iters`` steps; a point that does not get
+    within 0.01 px is NaN."""
     pos = np.asarray(rc, float).reshape(-1, 2)
-    x = pos - np.asarray(shifts[trial], float)[None, :]
+    plane = np.asarray(warp.affine[trial], float)
+    lin, off = plane[:, :2], plane[:, 2]
+    if np.isfinite(plane).all() and abs(np.linalg.det(lin)) > 1e-9:
+        inv = np.linalg.inv(lin)
+        x = (pos - off[None, :]) @ inv.T
+    else:
+        inv = np.eye(2)
+        x = pos - np.asarray(shifts[trial], float)[None, :]
     err = np.full(len(pos), np.inf)
     for _ in range(iters):
         r, c = warp.coords(trial, x[:, 0], x[:, 1])
@@ -217,7 +228,7 @@ def to_consensus(warp, shifts, trial: int, rc, iters: int = 30, tol=1e-6):
         err = np.hypot(res[:, 0], res[:, 1])
         if not np.any(err > tol):
             break
-        x = x + res
+        x = x + res @ inv.T
     else:
         r, c = warp.coords(trial, x[:, 0], x[:, 1])
         res = pos - np.column_stack([r, c])
@@ -242,7 +253,7 @@ def _consensus_axes(warp, shifts, trial: int, cen, theta, which):
     a = np.column_stack([np.cos(theta[idx]), np.sin(theta[idx])])
     tips = np.vstack([cen[idx] + 0.5 * a, cen[idx] - 0.5 * a])
     ends = to_consensus(warp, shifts, trial, tips)
-    d = ends[: idx.size] - ends[idx.size:]
+    d = ends[: idx.size] - ends[idx.size :]
     length = np.hypot(d[:, 0], d[:, 1])
     good = np.isfinite(length) & (length > 0)
     axis[idx[good]] = d[good] / length[good, None]
@@ -274,6 +285,32 @@ def _pattern(i, pos, axis, h, tree, point_like, usable):
     if mid_all >= PATTERN_MIN_EVENTS and mid_all >= left + right:
         return PATTERN_ONE, counts
     return PATTERN_UNCLEAR, counts
+
+
+def _verdicts(a, m_pt, pattern, counts, half) -> None:
+    """The pattern test of every wide candidate of the path's pooled maxima
+    ``a`` (``m_pt``: the point events' median moment at each one's
+    strength); fills ``pattern``, ``counts`` and ``half`` in place."""
+    usable = np.isfinite(a["cons"]).all(1) & ~a["narrow"]
+    point_like = usable & ~a["cand"]
+    pos = np.where(np.isfinite(a["cons"]), a["cons"], -1e6)
+    tree = cKDTree(pos)
+    for i in np.flatnonzero(a["cand"]):
+        # the half separation measured in the trial, along the axis as the
+        # warp carries it into the consensus frame
+        h = float(np.sqrt(max(a["m_major"][i] ** 2 - m_pt[i] ** 2, 0.0)))
+        h *= float(a["stretch"][i]) if np.isfinite(a["stretch"][i]) else 1.0
+        half[i] = h
+        if h < PATTERN_MIN_HALF_PX:
+            pattern[i] = PATTERN_SHORT
+        elif not (
+            np.isfinite(a["cons"][i]).all() and np.isfinite(a["axis"][i]).all()
+        ):
+            pattern[i] = PATTERN_UNCLEAR  # not mapped: no evidence
+        else:
+            pattern[i], counts[i] = _pattern(
+                i, pos, a["axis"][i], h, tree, point_like, usable
+            )
 
 
 def decide_path(records, warp, shifts, pooled, params) -> dict:
@@ -344,33 +381,19 @@ def decide_path(records, warp, shifts, pooled, params) -> dict:
         return dict(codes=[None] * len(records), table={})
     a = {k: np.concatenate([r[k] for r in rows]) for k in rows[0]}
     n_all = a["u"].size
-    usable = np.isfinite(a["cons"]).all(1) & ~a["narrow"]
-    point_like = usable & ~a["cand"]
     pattern = np.zeros(n_all, np.int8)
     counts = np.zeros((n_all, 4), np.int32)
     half = np.full(n_all, np.nan)
     censor_wide = a["cand"].copy()
     if wide_on and params.censor_pattern and a["cand"].any():
-        pos = np.where(np.isfinite(a["cons"]), a["cons"], -1e6)
-        tree = cKDTree(pos)
-        m_pt = pooled["m_point"][_bin_index(a["u"], edges)]
-        for i in np.flatnonzero(a["cand"]):
-            # the half separation measured in the trial, along the axis as
-            # the warp carries it into the consensus frame
-            h = float(np.sqrt(max(a["m_major"][i] ** 2 - m_pt[i] ** 2, 0.0)))
-            h *= float(a["stretch"][i]) if np.isfinite(a["stretch"][i]) else 1
-            half[i] = h
-            if (
-                not np.isfinite(a["cons"][i]).all()
-                or not np.isfinite(a["axis"][i]).all()
-                or h < PATTERN_MIN_HALF_PX
-            ):
-                pattern[i] = PATTERN_SHORT
-                continue
-            pattern[i], counts[i] = _pattern(
-                i, pos, a["axis"][i], h, tree, point_like, usable
-            )
-        censor_wide &= pattern != PATTERN_ONE
+        _verdicts(
+            a,
+            pooled["m_point"][_bin_index(a["u"], edges)],
+            pattern,
+            counts,
+            half,
+        )
+        censor_wide &= (pattern != PATTERN_ONE) & (pattern != PATTERN_SHORT)
     code = np.zeros(n_all, np.int8)
     if narrow_on:
         code[a["narrow"]] = RULE_NARROW
