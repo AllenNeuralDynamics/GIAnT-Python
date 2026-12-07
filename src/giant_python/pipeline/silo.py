@@ -893,7 +893,9 @@ def _prepare_hash(
     raw recording's files, the trial's lines and its alignment file, and
     the network baseline file mapped into it (when the solver uses one)."""
     from ..extraction.raster.baseline_map import MIN_WEIGHT
+    from ..extraction.raster.trial_data import regstats_sidecar
 
+    adata = session.alignment(d, t)
     record = {
         "stage": "prepare",
         "settings": params.stage_settings("prepare"),
@@ -904,8 +906,11 @@ def _prepare_hash(
             float(session.first_line[d, t]),
             float(session.last_line[d, t]),
         ],
-        "alignment": _file_id(session.alignment(d, t)),
+        "alignment": _file_id(adata),
     }
+    if params.photon_scale == "auto":
+        rs = regstats_sidecar(adata, channel=params.activity_channel - 1)
+        record["regstats"] = None if rs is None else _file_id(rs)
     if baseline is not None:
         record["baseline"] = {
             "file": _file_id(baseline),
@@ -994,7 +999,7 @@ def load_trial_baseline(
         trial.photon_scale,
         spatial_interp=params.warp_interp,
     )
-    if params.uses_noise_law and params.baseline_mode != "fit":
+    if params.needs_noise_law and params.baseline_mode != "fit":
         # from the unscaled finv (solver_sd is not allowed with it)
         trial_noise_slope(
             trial,
@@ -1024,20 +1029,47 @@ def load_trial_baseline(
     return tb
 
 
+def _attach_trial_extras(subs: list, groups: list, trial) -> list:
+    """Attach physical trial metadata and ``finv_ch2`` to subproblems."""
+    from ..extraction.raster.container import _build_finv_ch2, _infer_fill_finv
+
+    ch2 = getattr(trial, "ch2_filled", None)
+    fv = getattr(trial, "_fill_finv", None)
+    if fv is None and ch2 is not None:
+        fv = _infer_fill_finv(trial.finv)
+    psk = getattr(trial, "pulse_skew", None)
+    dt_l = getattr(trial, "dt_lines", None)
+    lpc = getattr(trial, "lines_per_cycle", None)
+    for sub, g in zip(subs, groups):
+        if psk is not None:
+            sub.pulse_skew = float(psk)
+        if dt_l is not None:
+            sub.dt_lines = float(dt_l)
+        if lpc is not None:
+            sub.lines_per_cycle = int(lpc)
+        if ch2 is not None:
+            sub.finv_ch2 = _build_finv_ch2(
+                trial.finv[g.pixels], ch2[g.pixels], fv
+            )
+    return subs
+
+
 def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
     """The plan's subproblems on a loaded trial.
 
     With a solver mode that uses an external baseline, each gets the
     network's (``baseline``, a
     :class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`)
-    and the slope of its noise law (``TrialBaseline.noise_slope``): the
+    and the slope and intercept of its noise law
+    (``TrialBaseline.noise_slope``, ``TrialBaseline.noise_intercept``): the
     same as a container of the trial gives
     (:meth:`~giant_python.extraction.raster.container.Container.subproblem`).
     """
     from ..extraction.raster.baseline_map import subproblem_baseline
 
     if solver_params.baseline_mode == "fit":
-        return [g.subproblem(trial.y, trial.finv) for g in plan.groups]
+        subs = [g.subproblem(trial.y, trial.finv) for g in plan.groups]
+        return _attach_trial_extras(subs, plan.groups, trial)
     if baseline is None:
         raise ValueError(
             f"the solver's baseline mode {solver_params.baseline_mode!r} "
@@ -1059,9 +1091,11 @@ def trial_subproblems(plan, trial, solver_params, baseline=None) -> list:
         for g in plan.groups
     ]
     slope = getattr(baseline, "noise_slope", None)
+    intercept = getattr(baseline, "noise_intercept", None)
     for sub in subs:
         sub.noise_slope = slope
-    return subs
+        sub.noise_intercept = intercept
+    return _attach_trial_extras(subs, plan.groups, trial)
 
 
 def _path_plan(session: SiloSession, params: SiloParams, plans: dict, d):
@@ -1151,6 +1185,7 @@ def _prepare_unit(
             "trial": t + 1,
         },
         baseline=tb,
+        sources_rc_sub=getattr(p, "sources_rc_sub", None),
     )
     # the hash of the settings (not of the params JSON, see settings_hash)
     with h5py.File(out, "a") as f:
@@ -1494,6 +1529,7 @@ def _save_container(
         params=_container_params(params, ph, d, t, baseline),
         source={"raw": session.raw(d, t).name, "path": d + 1, "trial": t + 1},
         baseline=baseline,
+        sources_rc_sub=getattr(plan, "sources_rc_sub", None),
     )
     with h5py.File(path, "a") as f:
         f.attrs["settings_hash"] = chash

@@ -34,14 +34,19 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Optional, Sequence, Union
 
 import h5py
 import numpy as np
 import torch
 from scipy.interpolate import PchipInterpolator
 
-from ...io.slap2_raster import RasterLayout, raster_layout, read_raster_samples
+from ...io.slap2_raster import (
+    INVALID_SAMPLE,
+    RasterLayout,
+    raster_layout,
+    read_raster_samples,
+)
 from ...registration.compensation import LineOffsets, line_offsets
 from ...registration.frames import PixelFormer
 from ...registration.multiroi import matlab_colon
@@ -66,8 +71,10 @@ class TrialLoadParams:
     activity_channel : int
         One-based channel of the activity signal (``activityChannel``); it
         becomes channel 0 of the data.
-    photon_scale : float
+    photon_scale : float or None
         Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
+        ``None`` measures the trial's physical single-photon pulse gain
+        ``g2 = E[A^2] / E[A]`` on the activity channel.
     baseline_window_s : float
         Window of the moving mean that fills missing samples
         (``baselineWindow_Glu_s``; ``baselineWindow_samps`` frames).
@@ -85,19 +92,31 @@ class TrialLoadParams:
 
     analyze_hz: float = 200.0
     activity_channel: int = 1
-    photon_scale: float = 25.0
+    photon_scale: Optional[float] = 25.0
     baseline_window_s: float = 4.0
     nan_thresh: float = 0.33
     block_frames: int = 600
     variance_mode: str = "freshness"
 
     def __post_init__(self) -> None:
-        """Validate ``variance_mode``."""
+        """Validate ``variance_mode`` and ``photon_scale``."""
         if self.variance_mode not in ("freshness", "kernel"):
             raise ValueError(
                 "variance_mode must be 'freshness' or 'kernel', not "
                 f"{self.variance_mode!r}"
             )
+        if self.photon_scale is not None:
+            if isinstance(self.photon_scale, bool):
+                raise ValueError(
+                    "photon_scale must be positive and finite, not "
+                    f"{self.photon_scale!r}"
+                )
+            ps = float(self.photon_scale)
+            if not (math.isfinite(ps) and ps > 0):
+                raise ValueError(
+                    "photon_scale must be positive and finite, not "
+                    f"{self.photon_scale!r}"
+                )
 
     @property
     def baseline_window_samps(self) -> float:
@@ -1159,13 +1178,23 @@ def _drop_outliers(part: np.ndarray, common: np.ndarray, window: float):
     return _fill_passes(ok[other], window), not other.all()
 
 
-def _fill_rows(part, finv_part, passes: int, window: float, fill_finv):
+def _fill_rows(
+    part,
+    finv_part,
+    passes: int,
+    window: float,
+    fill_finv,
+    filled_out: Optional[np.ndarray] = None,
+):
     """Fill a block of rows' missing samples, in place.
 
     ``finv_part`` (the rows' variance multiplier, or None for channels
-    other than the activity channel) gets ``fill_finv`` where missing.
+    other than the activity channel) gets ``fill_finv`` where missing;
+    ``filled_out``, when given, records the missing-sample mask.
     """
     nans = np.isnan(part)
+    if filled_out is not None:
+        filled_out[...] = nans
     if finv_part is not None:
         finv_part[nans] = fill_finv
     if not nans.any():
@@ -1177,12 +1206,27 @@ def _fill_rows(part, finv_part, passes: int, window: float, fill_finv):
     part[nans] = v[nans]
 
 
+def _compute_fill_finv(
+    finv: np.ndarray, rows: int = 512
+) -> Optional[float]:
+    """``1000 * mean(finv)`` over valid samples, summed in row blocks."""
+    n_px = finv.shape[0]
+    total, count = 0.0, 0
+    for a in range(0, n_px, rows):
+        part = finv[a : a + rows]
+        total += float(np.nansum(part, dtype=np.float64))
+        count += int((~np.isnan(part)).sum())
+    return None if count == 0 else 1000.0 * total / count
+
+
 def finish_pixels(
     y: np.ndarray,
     finv: np.ndarray,
     discard: np.ndarray,
     window: float,
     rows: int = 512,
+    *,
+    extra_filled: Optional[np.ndarray] = None,
 ) -> None:
     """The end of ``loadTrial``, in place: discards, outliers, gap filling.
 
@@ -1205,6 +1249,9 @@ def finish_pixels(
         Length of the moving mean in frames.
     rows : int
         Pixels processed at a time.
+    extra_filled : ndarray of bool, shape (n_ch - 1, pixels, frames), optional
+        Receives the missing-sample mask (after discards and outlier drops,
+        before filling) of each non-activity channel ``ch >= 1``.
 
     Raises
     ------
@@ -1213,7 +1260,13 @@ def finish_pixels(
         variance multiplier), or if the window is too short to fill the
         gaps (MATLAB's loop would not end).
     """
-    n_ch, n_px, _ = y.shape
+    n_ch, n_px, n_f = y.shape
+    if extra_filled is not None and n_ch > 1:
+        if extra_filled.shape != (n_ch - 1, n_px, n_f):
+            raise ValueError(
+                f"extra_filled must have shape {(n_ch - 1, n_px, n_f)}, "
+                f"not {extra_filled.shape}"
+            )
     y[:, :, discard] = np.nan
     if n_px == 0:
         return
@@ -1225,14 +1278,9 @@ def finish_pixels(
     # most pixels miss only the discarded frames: count their passes once
     common = _start_at_zero(~np.asarray(discard, dtype=bool)[None, :])
     common_passes = _fill_passes(common, window)
-    total, count = 0.0, 0
-    for a in range(0, n_px, rows):
-        part = finv[a : a + rows]
-        total += float(np.nansum(part, dtype=np.float64))
-        count += int((~np.isnan(part)).sum())
-    if count == 0:
+    fill_finv = _compute_fill_finv(finv, rows)
+    if fill_finv is None:
         raise ValueError("none of the selected pixels has a sample")
-    fill_finv = 1000.0 * total / count
     with ThreadPoolExecutor(_threads()) as pool:
         found = list(
             pool.map(
@@ -1251,6 +1299,11 @@ def finish_pixels(
                     passes,
                     window,
                     fill_finv,
+                    (
+                        extra_filled[b[0] - 1, b[1]]
+                        if extra_filled is not None and b[0] >= 1
+                        else None
+                    ),
                 ),
                 blocks,
             )
@@ -1469,6 +1522,19 @@ class TrialData:
         Wall time in seconds of each phase (``setup``, ``frames``,
         ``roi_svd``, ``finish``; ``layout``, the part of ``setup`` spent
         reading the recording's layout).
+    q_spatial : ndarray, optional
+        Mean 2-D bilinear variance attenuation per pixel.
+    kernel_scale : float
+        Temporal kernel variance calibration factor.
+    pulse_skew : float
+        Dimensionless pulse-height skewness ``g3 / g2^2`` clipped to
+        ``[1.0, 3.0]``.
+    dt_lines : float, optional
+        Extraction frame spacing / kernel time constant in lines.
+    lines_per_cycle : int, optional
+        Raster lines per cycle of the recording.
+    ch2_filled : ndarray of bool, optional
+        ``(pixels, frames)`` mask of filled samples on channel 2.
     """
 
     y: np.ndarray
@@ -1486,6 +1552,11 @@ class TrialData:
     timings: dict = field(default_factory=dict)
     q_spatial: Optional[np.ndarray] = None
     kernel_scale: float = 1.0
+    pulse_skew: float = 1.35
+    dt_lines: Optional[float] = None
+    lines_per_cycle: Optional[int] = None
+    ch2_filled: Optional[np.ndarray] = None
+    _fill_finv: Optional[float] = field(default=None, repr=False)
 
 
 class _Traces:
@@ -1702,6 +1773,333 @@ def _check_layout(layout: RasterLayout) -> None:
         raise ValueError("only single-plane acquisitions are supported")
 
 
+def _regstats_candidates(
+    alignment_path: Optional[Union[str, Path]],
+) -> list[Path]:
+    """Ordered candidate ``*_REGSTATS*.h5`` files for ``alignment_path``."""
+    if alignment_path is None or not isinstance(alignment_path, (str, Path)):
+        return []
+    ap = Path(alignment_path)
+    if ap.name.endswith("_ALIGNMENTDATA.h5"):
+        stem = ap.name[: -len("_ALIGNMENTDATA.h5")]
+        cands: list[Path] = []
+        cand80 = ap.with_name(f"{stem}_REGSTATS-80Hz.h5")
+        if cand80.is_file():
+            cands.append(cand80)
+        if ap.parent.is_dir():
+            for m in sorted(ap.parent.glob(f"{stem}_REGSTATS-*.h5")):
+                if m not in cands and m.is_file():
+                    cands.append(m)
+        plain = ap.with_name(f"{stem}_REGSTATS.h5")
+        if plain.is_file():
+            cands.append(plain)
+        return cands
+    if ap.is_file() and "_REGSTATS" in ap.name and ap.suffix == ".h5":
+        return [ap]
+    from ...registration.stats.io import stats_path
+
+    sp = stats_path(ap)
+    return [sp] if sp.is_file() else []
+
+
+def _verify_regstats_digest(sf: h5py.File, alignment_path: Path) -> bool:
+    """Verify ``sf``'s ``alignment_digest`` attribute against alignment."""
+    if "alignment_digest" not in sf.attrs:
+        return False
+    if not alignment_path.is_file():
+        return False
+    if alignment_path.resolve() == Path(sf.filename).resolve():
+        return True
+    got = sf.attrs["alignment_digest"]
+    if isinstance(got, bytes):
+        got = got.decode("utf-8", "replace")
+    from ...registration.stats.io import alignment_digest
+
+    with h5py.File(alignment_path, "r") as af:
+        ds = np.asarray(af["DSframes"], np.float64).ravel()
+        mr = np.asarray(af["motionDSr"], np.float64).ravel()
+        mc = np.asarray(af["motionDSc"], np.float64).ravel()
+    return str(got) == alignment_digest(ds, mr, mc)
+
+
+def _channel_curve(ds: h5py.Dataset, channel: int) -> Optional[np.ndarray]:
+    """Read 1-D gain curve for ``channel`` from a 1-D or 2-D dataset."""
+    arr = np.asarray(ds[()], dtype=np.float64)
+    if arr.ndim == 1:
+        return arr if channel == 0 else None
+    if arr.ndim == 2 and 0 <= channel < arr.shape[0]:
+        return arr[channel]
+    return None
+
+
+def _weighted_mid_gain(
+    g2_c: np.ndarray, g3_c: np.ndarray, ns_c: np.ndarray
+) -> Optional[tuple[float, float]]:
+    """Weighted mean ``(g2, pulse_skew)`` over the middle 50% of groups."""
+    has_slots = np.isfinite(ns_c) & (ns_c > 0)
+    g2_c, g3_c, ns_c = g2_c[has_slots], g3_c[has_slots], ns_c[has_slots]
+    n = g2_c.size
+    if n == 0:
+        return None
+    lo, hi = n // 4, max(n // 4 + 1, (3 * n) // 4)
+    g2_m, g3_m, ns_m = g2_c[lo:hi], g3_c[lo:hi], ns_c[lo:hi]
+    ok = np.isfinite(g2_m) & (g2_m > 0) & (ns_m > 0)
+    if not ok.any():
+        return None
+    w = ns_m[ok]
+    g2_val = float((w * g2_m[ok]).sum() / w.sum())
+    if not (math.isfinite(g2_val) and g2_val > 0):
+        return None
+    ok3 = ok & np.isfinite(g3_m)
+    g3_val = (
+        float((ns_m[ok3] * g3_m[ok3]).sum() / ns_m[ok3].sum())
+        if ok3.any()
+        else float("nan")
+    )
+    skew = (
+        float(np.clip(g3_val / (g2_val * g2_val), 1.0, 3.0))
+        if math.isfinite(g3_val) and g3_val > 0
+        else 1.35
+    )
+    return g2_val, skew
+
+
+def _gain_from_regstats_file(
+    sf: h5py.File, channel: int
+) -> Optional[tuple[float, float]]:
+    """Extract ``(g2, pulse_skew)`` for ``channel`` from open regstats."""
+    grp = sf["gain"]
+    g2_c = _channel_curve(grp["g2"], channel)
+    g3_c = _channel_curve(grp["g3"], channel)
+    ns_c = _channel_curve(grp["n_slots"], channel)
+    if g2_c is None or g3_c is None or ns_c is None:
+        return None
+    return _weighted_mid_gain(g2_c, g3_c, ns_c)
+
+
+def _select_regstats_gain(
+    alignment_path: Optional[Union[str, Path]], channel: int = 0
+) -> tuple[Optional[Path], Optional[tuple[float, float]]]:
+    """First sidecar verified for ``alignment_path`` and ``channel``."""
+    if alignment_path is None or not isinstance(alignment_path, (str, Path)):
+        return None, None
+    ap = Path(alignment_path)
+    for sp in _regstats_candidates(ap):
+        try:
+            with h5py.File(sp, "r") as sf:
+                if not _verify_regstats_digest(sf, ap):
+                    continue
+                gain = _gain_from_regstats_file(sf, channel)
+                if gain is not None:
+                    return sp, gain
+        except (OSError, KeyError, ValueError):
+            continue
+    return None, None
+
+
+def regstats_sidecar(
+    alignment_path: Optional[Union[str, Path]], channel: int = 0
+) -> Optional[Path]:
+    """Verified ``*_REGSTATS*.h5`` sidecar used for ``channel``, or None."""
+    return _select_regstats_gain(alignment_path, channel)[0]
+
+
+def _read_regstats_gain(
+    alignment_path: Optional[Union[str, Path]], channel: int
+) -> Optional[tuple[float, float]]:
+    """Read ``(g2, pulse_skew)`` for ``channel`` from verified regstats."""
+    return _select_regstats_gain(alignment_path, channel)[1]
+
+
+def _raw_cycle_range(
+    layout: RasterLayout,
+    first_line: Optional[float],
+    last_line: Optional[float],
+    max_cycles: int,
+) -> tuple[int, int]:
+    """Fully illuminated cycle range ``[c0, c1)`` for raw gain measurement."""
+    p_cyc = max(1, int(layout.lines_per_cycle))
+    c0 = (
+        max(0, int(math.ceil((float(first_line) - 1.0) / p_cyc)))
+        if first_line is not None
+        else 0
+    )
+    c_lim = layout.num_cycles
+    if last_line is not None:
+        c_end = int(float(last_line) // p_cyc)
+        c_lim = min(c_lim, max(0, c_end))
+    c1 = min(c_lim, c0 + int(max_cycles))
+    if c1 - c0 < 3:
+        # Fallback for short synthetic test layouts spanning partial cycles
+        c0_fb = (
+            max(0, int((float(first_line) - 1.0) // p_cyc))
+            if first_line is not None
+            else 0
+        )
+        c1_fb = min(layout.num_cycles, c0_fb + int(max_cycles))
+        if last_line is not None:
+            c_fb_end = int((float(last_line) - 1.0) // p_cyc) + 1
+            c1_fb = min(c1_fb, max(0, c_fb_end))
+        return c0_fb, c1_fb
+    return c0, c1
+
+
+def _lit_cycles_mask(raw: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Boolean mask over cycles excluding shutter/illumination drop-outs."""
+    n_v = valid.sum(axis=0)
+    has_v = n_v > 0
+    if not has_v.any():
+        return has_v
+    means = np.zeros(raw.shape[1], dtype=np.float64)
+    means[has_v] = np.where(valid, raw.astype(np.float64), 0.0)[
+        :, has_v
+    ].sum(axis=0) / n_v[has_v]
+    pos = means[has_v & (means > 0)]
+    if pos.size == 0:
+        return has_v
+    return has_v & (means >= 0.5 * float(np.median(pos)))
+
+
+def _measure_raw_photon_scale(
+    layout: RasterLayout,
+    channel: int,
+    first_line: Optional[float],
+    last_line: Optional[float],
+    max_cycles: int,
+) -> Optional[tuple[float, float]]:
+    """Measure ``(g2, pulse_skew)`` from raw raster second differences."""
+    n_slots = layout.slot_line.size
+    if (
+        n_slots == 0
+        or layout.lines_per_cycle <= 0
+        or not (0 <= channel < layout.num_channels)
+        or max_cycles < 3
+    ):
+        return None
+    c0, c1 = _raw_cycle_range(layout, first_line, last_line, max_cycles)
+    if c1 - c0 < 3:
+        return None
+    cnt = np.zeros(n_slots, dtype=np.int64)
+    s1 = np.zeros(n_slots, dtype=np.float64)
+    d2_s = np.zeros(n_slots, dtype=np.float64)
+    d3_s = np.zeros(n_slots, dtype=np.float64)
+    for a in range(0, n_slots, 8192):
+        b = min(n_slots, a + 8192)
+        raw = read_raster_samples(layout, (c0, c1), slots=np.arange(a, b))[
+            channel
+        ]
+        valid = raw != INVALID_SAMPLE
+        lit = _lit_cycles_mask(raw, valid)
+        valid = valid & lit[None, :]
+        ok3 = valid[:, 2:] & valid[:, 1:-1] & valid[:, :-2]
+        x = raw.astype(np.float64)
+        d = np.where(ok3, 2.0 * x[:, 1:-1] - x[:, :-2] - x[:, 2:], 0.0)
+        cnt[a:b] = ok3.sum(axis=1)
+        s1[a:b] = np.where(ok3, x[:, 1:-1], 0.0).sum(axis=1)
+        d2_s[a:b] = (d * d).sum(axis=1)
+        d3_s[a:b] = (d * d * d).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(cnt >= 10, s1 / cnt, np.nan)
+    usable = (cnt >= 10) & np.isfinite(mean) & (mean > 0)
+    if not usable.any():
+        return None
+    lo, hi = np.percentile(mean[usable], [25.0, 75.0])
+    mid = usable & (mean >= lo) & (mean <= hi)
+    denom = 6.0 * float(s1[mid].sum())
+    if not (denom > 0):
+        return None
+    g2 = float(d2_s[mid].sum()) / denom
+    g3 = float(d3_s[mid].sum()) / denom
+    if not (np.isfinite(g2) and g2 > 0):
+        return None
+    skew = (
+        float(np.clip(g3 / (g2 * g2), 1.0, 3.0))
+        if np.isfinite(g3) and g3 > 0
+        else 1.35
+    )
+    return float(g2), skew
+
+
+def measure_trial_photon_scale(
+    layout: RasterLayout,
+    alignment_path: Optional[Union[str, Path]] = None,
+    channel: int = 0,
+    first_line: Optional[float] = None,
+    last_line: Optional[float] = None,
+    max_cycles: int = 500,
+) -> tuple[float, float]:
+    """Measure physical single-photon pulse gain and skewness for a trial.
+
+    Reads from the sibling ``*_REGSTATS-80Hz.h5`` file when present and
+    digest-verified, else measures directly from drift-immune second
+    differences across cycles of ``layout``'s raw raster samples.
+
+    Parameters
+    ----------
+    layout : RasterLayout
+        The recording's layout.
+    alignment_path : str or Path, optional
+        The trial's ``*_ALIGNMENTDATA.h5`` (used to find and verify the
+        sibling ``*_REGSTATS*.h5`` file).
+    channel : int
+        Zero-based file channel to measure.
+    first_line, last_line : float, optional
+        One-based line range of the trial.
+    max_cycles : int
+        Maximum cycles read when measuring directly from raw samples.
+
+    Returns
+    -------
+    photon_scale : float
+        ``g2 = E[A^2] / E[A]`` in raw counts per noise-equivalent photon
+        (``NaN`` when unavailable).
+    pulse_skew : float
+        Dimensionless ``g3 / g2^2`` clipped to ``[1.0, 3.0]`` (``1.35``
+        when unavailable).
+    """
+    reg = _read_regstats_gain(alignment_path, int(channel))
+    if reg is not None:
+        return reg
+    try:
+        raw = _measure_raw_photon_scale(
+            layout, int(channel), first_line, last_line, max_cycles
+        )
+    except OSError:
+        raw = None
+    if raw is not None:
+        return raw
+    return float("nan"), 1.35
+
+
+def _resolve_trial_photon_scale(
+    params: TrialLoadParams,
+    layout: RasterLayout,
+    align_path: Optional[Path],
+    channel: int,
+    first_line: float,
+    last_line: float,
+    y: np.ndarray,
+    finv: np.ndarray,
+    q_sp: np.ndarray,
+    k_scale: float,
+) -> tuple[float, float]:
+    """Resolve ``(photon_scale, pulse_skew)`` for :func:`load_trial`."""
+    if params.photon_scale is not None:
+        return float(params.photon_scale), 1.35
+    scale, skew = measure_trial_photon_scale(
+        layout, align_path, channel, first_line, last_line
+    )
+    if not (np.isfinite(scale) and scale > 0) and y.shape[1] > 0:
+        from .solver import estimate_photon_scale
+
+        scale = estimate_photon_scale(
+            y[0], finv, q_sp, kernel_scale=k_scale, deattenuate=True
+        )
+    if not (np.isfinite(scale) and scale > 0):
+        scale = 25.0
+    return float(scale), float(skew)
+
+
 def load_trial(  # noqa: C901
     dat_path,
     first_line: float,
@@ -1770,8 +2168,11 @@ def load_trial(  # noqa: C901
     layout = recording_layout(dat_path)
     timings["layout"] = time.perf_counter() - t0
     _check_layout(layout)
+    align_path = (
+        Path(alignment) if isinstance(alignment, (str, Path)) else None
+    )
     if not isinstance(alignment, TrialAlignment):
-        alignment = read_alignment(Path(alignment))
+        alignment = read_alignment(align_path)
     n_ch = layout.num_channels
     order = p.ordered_channels(n_ch)
     mean_image = np.asarray(mean_image, dtype=np.float64)
@@ -1855,18 +2256,43 @@ def load_trial(  # noqa: C901
 
     t0 = time.perf_counter()
     discard = upsample_discard(discard_frames, n_f)
-    finish_pixels(y, finv, discard, p.baseline_window_samps)
-    y /= p.photon_scale
-    for a in (traces.global_f, traces.roi_f, roi_fsvd):
-        a[..., discard] = np.nan
-    timings["finish"] = time.perf_counter() - t0
-
     pixel_rc = np.stack([rows_s, cols_s], 1)
     r_t, c_t = warp(rows_s.astype(np.float64), cols_s.astype(np.float64))
     q_idx = qpos[rows_s, cols_s]
     q_sp = _mean_bilinear_q(
         r_d[q_idx], c_d[q_idx], motion_r, motion_c, ~discard
     )
+    k_scale = (
+        _kernel_scale(dtk, layout.lines_per_cycle, exclusive=True)
+        if p.variance_mode == "kernel"
+        else _freshness_scale(dtk, layout.lines_per_cycle, exclusive=True)
+    )
+    extra_filled = (
+        np.zeros((n_ch - 1, rows_s.size, n_f), dtype=bool)
+        if n_ch > 1
+        else None
+    )
+    fill_finv = _compute_fill_finv(finv)
+    finish_pixels(
+        y, finv, discard, p.baseline_window_samps, extra_filled=extra_filled
+    )
+    scale, pulse_skew = _resolve_trial_photon_scale(
+        p,
+        layout,
+        align_path,
+        order[0],
+        first_line,
+        last_line,
+        y,
+        finv,
+        q_sp,
+        k_scale,
+    )
+    y /= scale
+    for a in (traces.global_f, traces.roi_f, roi_fsvd):
+        a[..., discard] = np.nan
+    timings["finish"] = time.perf_counter() - t0
+
     return TrialData(
         y=y,
         finv=finv,
@@ -1879,12 +2305,13 @@ def load_trial(  # noqa: C901
         roi_fsvd=roi_fsvd,
         pixel_rc=pixel_rc,
         trial_rc=np.stack([np.asarray(r_t), np.asarray(c_t)], 1),
-        photon_scale=float(p.photon_scale),
+        photon_scale=float(scale),
         timings=timings,
         q_spatial=q_sp,
-        kernel_scale=(
-            _kernel_scale(dtk, layout.lines_per_cycle, exclusive=True)
-            if p.variance_mode == "kernel"
-            else _freshness_scale(dtk, layout.lines_per_cycle, exclusive=True)
-        ),
+        kernel_scale=k_scale,
+        pulse_skew=float(pulse_skew),
+        dt_lines=float(dt),
+        lines_per_cycle=int(layout.lines_per_cycle),
+        ch2_filled=extra_filled[0] if extra_filled is not None else None,
+        _fill_finv=fill_finv,
     )
