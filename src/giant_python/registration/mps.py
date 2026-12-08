@@ -38,7 +38,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
 
 log = logging.getLogger(__name__)
 
@@ -78,14 +77,14 @@ class Unavailable(RuntimeError):
     Linux, no control program) and False where it should have worked.
     """
 
-    def __init__(self, message: str, expected: bool = False):
+    def __init__(self, message: str, expected: bool = False) -> None:
         """Keep the reason and whether it is the machine's normal state."""
         super().__init__(message)
         self.expected = expected
 
 
-def external() -> Optional[str]:
-    """A daemon that the processes of this run would use anyway.
+def external() -> str | None:
+    """Find a daemon that the processes of this run would use anyway.
 
     Returns
     -------
@@ -106,8 +105,9 @@ def external() -> Optional[str]:
 
 
 class Daemon:
-    """A control daemon of the Multi-Process Service that belongs to one
-    run. Use :func:`start`.
+    """A control daemon of the Multi-Process Service that belongs to one run.
+
+    Use :func:`start`.
 
     Attributes
     ----------
@@ -115,19 +115,21 @@ class Daemon:
         The pipe and log variables with which a process uses this daemon.
     """
 
-    def __init__(self, process: subprocess.Popen, folder: Path, program: str):
+    def __init__(self, process: subprocess.Popen, folder: Path, program: str) -> None:
         """Keep the started daemon."""
         self._process = process
         self._folder = folder
         self._program = program
-        self._saved: Optional[dict] = None
+        self._saved: dict[str, str | None] | None = None
         self.environment = {
             PIPE_VARIABLE: str(folder / "pipe"),
             LOG_VARIABLE: str(folder / "log"),
         }
 
     def enter(self) -> None:
-        """Set the daemon's variables and unset the client GPU mask until
+        """Prepare the environment for the daemon's clients.
+
+        Set the daemon's variables and unset the client GPU mask until
         :meth:`stop`, so that processes started here use its devices.
         """
         if self._saved is None:
@@ -145,9 +147,14 @@ class Daemon:
                     os.environ[key] = value
             self._saved = None
 
-    def servers(self) -> list:
-        """Process numbers of the servers the daemon has started (one per
-        user whose processes use it); empty if it cannot be asked.
+    def servers(self) -> list[int]:
+        """List the daemon's server process IDs.
+
+        Returns
+        -------
+        list[int]
+            Process numbers of the servers the daemon has started (one per
+            user whose processes use it); empty if it cannot be asked.
         """
         try:
             done = subprocess.run(
@@ -162,7 +169,13 @@ class Daemon:
         return [int(x) for x in done.stdout.split() if x.isdigit()]
 
     def log_tail(self, lines: int = 5) -> str:
-        """The last lines of the daemon's logs (for messages)."""
+        """Collect the end of each daemon log.
+
+        Returns
+        -------
+        str
+            The last lines of the daemon's logs (for messages).
+        """
         out = []
         # in the foreground the daemon and its server write to the output
         for name in ("daemon.out", "control.log", "server.log"):
@@ -175,8 +188,9 @@ class Daemon:
         return "\n".join(out)
 
     def stop(self) -> None:
-        """End the daemon and remove its folder. The processes that used it
-        must have ended. Never raises.
+        """End the daemon and remove its folder.
+
+        The processes that used it must have ended. Never raises.
         """
         self._leave()
         try:
@@ -239,7 +253,13 @@ def _probe(daemon: Daemon, device: str) -> None:
 
 
 def _wait_for_socket(process: subprocess.Popen, path: Path) -> None:
-    """Wait for the control socket while the daemon is still running."""
+    """Wait for the control socket while the daemon is still running.
+
+    Raises
+    ------
+    Unavailable
+        If the daemon exits or does not open its socket before the deadline.
+    """
     deadline = time.monotonic() + START_TIMEOUT
     while not path.exists():
         if process.poll() is not None:
@@ -250,8 +270,13 @@ def _wait_for_socket(process: subprocess.Popen, path: Path) -> None:
 
 
 def _control_program() -> str:
-    """The control program, where this machine can run the service for the
-    run.
+    """Find the control program for this run.
+
+    Returns
+    -------
+    str
+        The control program, where this machine can run the service for the
+        run.
 
     Raises
     ------
