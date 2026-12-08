@@ -149,6 +149,7 @@ def test_brightness_bands_follow_where_the_noise_is():
     bright += rng.uniform(0, 1e-3, bright.shape)
 
     def noise(n):
+        """Events scattered over the bright half."""
         return np.column_stack([rng.uniform(0, 59, n), rng.uniform(30, 59, n)])
 
     ev = _join(
@@ -170,14 +171,17 @@ class _Identity:
     """A warp that leaves every trial where it is."""
 
     def __init__(self, n):
+        """Every trial aligned."""
         self.aligned = np.ones(n, bool)
         self.affine = np.tile([[1.0, 0, 0], [0, 1.0, 0]], (n, 1, 1))
 
     def coords(self, t, r, c):
+        """Identity mapping of trial ``t``'s coordinates."""
         return np.asarray(r, float), np.asarray(c, float)
 
 
 def _null_record(rows, cols, narrow, draws=1):
+    """A null record of maxima at ``rows, cols`` (``narrow`` flags)."""
     n = len(rows)
     return dict(
         null_draws=np.asarray(draws),
@@ -392,14 +396,16 @@ def test_recorded_nulls_have_a_seed_per_trial_path(monkeypatch):
     from giant_python.pipeline import silo
 
     class _Seen(Exception):
-        pass
+        """Raised with the null seed the localization got."""
 
     def fake_localize_trial(moco_dir, movie, num_channels, lp, **kw):
+        """Stops the localization, reporting its null seed."""
         raise _Seen(lp.null_seed)
 
     monkeypatch.setattr(trial_mod, "localize_trial", fake_localize_trial)
 
     def seed(params, unit):
+        """The null seed of one trial-path job."""
         job = dict(
             unit=unit,
             params=asdict(params),
@@ -462,7 +468,7 @@ def test_plan_settings_hold_only_the_settings_in_use():
         (fixed, "hdbscan_test_px", "hdbscan_max_core_px"),
         (bg, "hdbscan_min_cluster_size", "hdbscan_test_px"),
         (bg, "hdbscan_max_core_px", "hdbscan_precision_c"),
-        (pos, "hdbscan_shape_px", "hdbscan_epsilon_px"),
+        (pos, "hdbscan_shape_scale", "hdbscan_epsilon_px"),
     ):
         for name, same in ((unused, True), (used, False)):
             q = replace(p, **{name: getattr(p, name) * 2})
@@ -471,6 +477,7 @@ def test_plan_settings_hold_only_the_settings_in_use():
             ) == same, name
 
         class _Plan:
+            """A plan with these settings."""
             params = p.plan_params()
 
         check_plan_seeding("plan", _Plan, replace(p, **{unused: 99}))

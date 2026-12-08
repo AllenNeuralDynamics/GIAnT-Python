@@ -77,7 +77,7 @@ HDBSCAN_FIELDS = (
     "hdbscan_min_cluster_size",
     "hdbscan_min_samples",
     "hdbscan_selection",
-    "hdbscan_shape_px",
+    "hdbscan_shape_scale",
     "hdbscan_max_core_px",
     "hdbscan_epsilon_px",
     "hdbscan_weight",
@@ -96,7 +96,7 @@ def hdbscan_fields_used(params) -> tuple:
     unused one does not redo the plan (the plan file stores them all)."""
     unused = set()
     if params.hdbscan_features != "shape":
-        unused.add("hdbscan_shape_px")
+        unused.add("hdbscan_shape_scale")
     if params.hdbscan_weight != "precision":
         unused |= {"hdbscan_precision_c", "hdbscan_precision_floor_px"}
     if params.hdbscan_threshold == "background":
@@ -176,19 +176,25 @@ class PlanParams:
         :mod:`~giant_python.extraction.raster.seed_clusters`).
     hdbscan_features : str
         The clustering's distances: ``"position"`` (consensus centroids,
-        px) or ``"shape"`` (those and the events' shape statistics). The
-        defaults of the clustering's settings are the best of a grid on
-        the local injected sets (seeds against truth, 2026-12-07): shape
-        statistics, smallest cluster and core neighbourhood 8, a core
-        within 0.75 px, epsilon 0.5 px, leaf selection.
+        px) or ``"shape"`` (those and the events' log size and log axis
+        ratio, as overlap-equivalent offsets shrunk by their noise). The
+        defaults of the other settings are the best of a grid on the
+        local injected sets (seeds against truth, 2026-12-07): smallest
+        cluster and core neighbourhood 8, a core within 0.75 px, epsilon
+        0.5 px, leaf selection. That grid's shape statistics (in robust
+        SDs of the path's events) were mostly noise, and their gain on
+        co-active GFP pairs came from it: shapes shuffled among events of
+        one strength gave the same. The shrunk shape counts only where
+        the sources' shapes differ: on GFP it clusters as position does.
     hdbscan_min_cluster_size, hdbscan_min_samples : int
         HDBSCAN's smallest cluster and its core neighbourhood, in event
         weights (an event of the record's cut weighs 1).
     hdbscan_selection : str
         HDBSCAN's cluster selection, ``"eom"`` or ``"leaf"``.
-    hdbscan_shape_px : float
-        Pixels one robust SD of a shape statistic counts as
-        (``hdbscan_features="shape"``).
+    hdbscan_shape_scale : float
+        Weight of the shape distance, 1 the overlap-equivalent offset (see
+        :mod:`~giant_python.extraction.raster.seed_clusters`;
+        ``hdbscan_features="shape"``).
     hdbscan_max_core_px : float
         The floor of density: an event is clustered only if events
         weighing ``hdbscan_min_samples`` lie within this many pixels of it.
@@ -285,7 +291,7 @@ class PlanParams:
     hdbscan_min_cluster_size: int = 8
     hdbscan_min_samples: int = 8
     hdbscan_selection: str = "leaf"
-    hdbscan_shape_px: float = 0.5
+    hdbscan_shape_scale: float = 1.0
     hdbscan_max_core_px: float = 0.75
     hdbscan_epsilon_px: float = 0.5
     hdbscan_weight: str = "u2"
@@ -322,7 +328,7 @@ class PlanParams:
         for names, positive in (
             (
                 (
-                    "hdbscan_shape_px",
+                    "hdbscan_shape_scale",
                     "hdbscan_max_core_px",
                     "hdbscan_epsilon_px",
                     "hdbscan_precision_floor_px",
@@ -1242,6 +1248,9 @@ def _cluster_seed_info(events, info, null) -> dict:
         "cluster_background",
         "cluster_tail",
         "cluster_accepted",
+        "shape_reference_px",
+        "shape_response",
+        "shape_signal_sd",
     ):
         if k in info:
             out[f"hdbscan_{k}"] = info[k]

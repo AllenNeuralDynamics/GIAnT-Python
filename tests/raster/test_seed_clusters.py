@@ -12,8 +12,11 @@ from giant_python.extraction.raster.seed_clusters import (
     NOT_CLUSTERED,
     cluster_events,
     cluster_seeds,
-    scaled_features,
+    shape_coordinates,
     shape_features,
+    shape_noise,
+    signal_variance,
+    size_response,
 )
 from giant_python.extraction.raster.localization import (
     RasterLocalizationParams,
@@ -159,7 +162,6 @@ def test_shape_statistics_separate_co_located_sources():
         PlanParams(
             peak_method="hdbscan",
             hdbscan_features="shape",
-            hdbscan_shape_px=3.0,
             seed_merge_px=0.0,
         ),
         6.0,
@@ -172,39 +174,128 @@ def test_shape_statistics_separate_co_located_sources():
     )
 
 
-def test_shape_features_scale_and_orientation():
-    """Shape features: centred robust units times shape_px; the
-    ellipticity vector turns with twice the axis angle, so opposite axes
-    agree; unmeasured values sit at the median."""
+def test_shape_features_log_size_and_axis_ratio_vector():
+    """Shape features: log size and the log axis ratio at twice the axis
+    angle, so opposite axes agree; unmeasured shapes are NaN and sit at
+    the reference in the coordinates."""
     f = shape_features(
-        [0.3, 0.3, 0.3],
-        [2.0, 2.0, np.nan],
-        [1.0, 1.0, 1.0],
-        np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]]),
+        [2.0, 2.0, np.nan, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+        np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]),
     )
+    np.testing.assert_allclose(f[0], [0.5 * np.log(2), np.log(2), 0])
     assert np.allclose(f[0], f[1])
-    assert np.isnan(f[2, 0])
-    x = scaled_features(np.zeros((3, 2)), f, 0.5)
-    assert x.shape == (3, 6)
-    assert np.all(np.isfinite(x))
-    assert np.allclose(x[:, :2], 0)
-    assert scaled_features(np.ones((2, 2))).shape == (2, 2)
+    assert np.isnan(f[2]).all()
+    np.testing.assert_allclose(f[3], 0, atol=1e-12)
+    x, info = shape_coordinates(f, np.full(4, 9.0))
+    assert x.shape == (4, 3) and np.all(np.isfinite(x))
+    assert np.allclose(x[2], 0)
 
 
 def test_ellipticity_scale_does_not_depend_on_the_axes_direction():
-    """Turning every axis by one angle leaves the scaled distances alone
-    (ellipticities 0, 0.1 and 0.2 on one axis, turned by 22.5 degrees)."""
-    ell = np.r_[0.0, 0.1, 0.2]
-    m_major = 1.4 * np.sqrt((1 + ell) / (1 - ell))
-    m_minor = 1.4 * np.sqrt((1 - ell) / (1 + ell))
+    """Turning every axis by one angle leaves the shape distances alone
+    (axis ratios 1, 1.2 and 1.5, turned by 22.5 degrees)."""
+    ratio = np.r_[1.0, 1.2, 1.5]
+    m_major = 1.4 * np.sqrt(ratio)
+    m_minor = 1.4 / np.sqrt(ratio)
     dists = []
     for a in (0.0, np.pi / 8):
         axis = np.tile([np.cos(a), np.sin(a)], (3, 1))
-        f = shape_features(np.full(3, 0.3), m_major, m_minor, axis)
-        x = scaled_features(np.zeros((3, 2)), f, 0.5)
+        f = shape_features(m_major, m_minor, axis)
+        x, _ = shape_coordinates(f, np.full(3, 30.0))
         dists.append(np.linalg.norm(x[:, None] - x[None], axis=-1))
     np.testing.assert_allclose(dists[0], dists[1], atol=1e-12)
     assert dists[0][0, 2] > 0
+
+
+def test_size_response_is_monotone_and_flattens_for_wide_footprints():
+    """The moments of pixel-integrated Gaussians rise with their SD, about
+    as fast as it for narrow ones and much slower in the 3.5 px window for
+    wide ones."""
+    sig, meas, slope = size_response()
+    assert np.all(np.diff(meas) >= 0)
+    assert np.interp(0.8, sig, slope) > 0.8
+    assert np.interp(1.4, sig, slope) == pytest.approx(0.6, abs=0.1)
+    assert np.interp(2.0, sig, slope) < 0.4
+
+
+def test_shape_distance_is_the_overlap_equivalent_offset():
+    """Without noise, a difference in log size of two shapes at the
+    reference counts as sqrt(2) s / slope px (s the reference size's SD),
+    the offset that costs two equal Gaussians the overlap a size ratio
+    costs at one place; the axis ratio vector as s / (sqrt(2) slope)."""
+    rng = np.random.default_rng(0)
+    n = 200
+    size = 1.3 * np.exp(rng.normal(0, 0.15, n))
+    ratio = np.exp(np.abs(rng.normal(0, 0.3, n)))
+    f = shape_features(
+        size * np.sqrt(ratio),
+        size / np.sqrt(ratio),
+        np.tile([1.0, 0.0], (n, 1)),
+    )
+    # so strong that only the noise's floor shrinks them
+    u = np.full(n, 1e6)
+    x, info = shape_coordinates(f, u)
+    s, slope = info["shape_reference_px"], info["shape_response"]
+    k_g, k_v = [
+        sd**2 / (sd**2 + shape_noise(u[:1], w)[0])
+        for sd, w in zip(info["shape_signal_sd"], ("size", "axes"))
+    ]
+    g0 = np.median(f[:, 0])
+    np.testing.assert_allclose(
+        x[:, 0], k_g * np.sqrt(2) * s / slope * (f[:, 0] - g0), rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        x[:, 1],
+        k_v * s / (np.sqrt(2) * slope) * (f[:, 1] - f[:, 1].mean()),
+        rtol=1e-6,
+    )
+    sig, meas, _ = size_response()
+    assert s == pytest.approx(np.interp(np.exp(g0), meas, sig))
+    # a scale of 2 doubles the distances
+    x2, _ = shape_coordinates(f, np.full(n, 1e6), 2.0)
+    np.testing.assert_allclose(x2, 2 * x)
+
+
+def test_signal_variance_is_not_biased_by_unequal_noise():
+    """Sources' spread under noise that differs between events: about
+    right for 1-D and 2-D values, 0 for noise alone."""
+    rng = np.random.default_rng(4)
+    n = 20000
+    nv = rng.uniform(0.2, 3.0, n) ** 2
+    for s2 in (0.0, 0.25, 1.0):
+        x = rng.normal(0, 1, n) * np.sqrt(s2 + nv)
+        assert signal_variance(x, nv) == pytest.approx(s2, abs=0.05)
+        v = rng.normal(0, 1, (n, 2)) * np.sqrt(s2 + nv)[:, None]
+        assert signal_variance(v, nv, vector=True) == pytest.approx(
+            s2, abs=0.05
+        )
+
+
+def test_noisy_shapes_of_one_footprint_collapse_to_the_reference():
+    """Events of one footprint whose shapes scatter as SHAPE_NOISE says
+    (as on GFP recordings) have no spread of sources: every event sits at
+    the reference; a real spread keeps the strong events' shapes and
+    shrinks the weak ones' more."""
+    rng = np.random.default_rng(1)
+    n = 2000
+    u = rng.uniform(6, 60, n)
+    g = 0.25 + rng.normal(0, 1, n) * np.sqrt(shape_noise(u, "size"))
+    v = rng.normal(0, 1, (n, 2)) * np.sqrt(shape_noise(u, "axes"))[:, None]
+    x, info = shape_coordinates(np.column_stack([g, v]), u)
+    assert np.all(info["shape_signal_sd"] < 0.02)
+    assert np.abs(x).max() < 0.1
+    # two kinds of sources, log sizes 0.25 apart
+    g2 = g + np.where(rng.random(n) < 0.5, -0.125, 0.125)
+    x2, info2 = shape_coordinates(np.column_stack([g2, v]), u)
+    assert info2["shape_signal_sd"][0] > 0.08
+    d = g2 - np.median(g2[u >= 15])
+    far = np.abs(d) > 0.05
+    k = x2[far, 0] / d[far] / (
+        np.sqrt(2) * info2["shape_reference_px"] / info2["shape_response"]
+    )
+    uf = u[far]
+    assert 1 > np.median(k[uf > 40]) > np.median(k[uf < 8]) + 0.05 > 0.5
 
 
 def test_merged_duplicates_keep_their_labels_and_weights():
@@ -219,7 +310,6 @@ def test_merged_duplicates_keep_their_labels_and_weights():
     p = PlanParams(
         peak_method="hdbscan",
         hdbscan_features="shape",
-        hdbscan_shape_px=3.0,
     )
     seeds, info = cluster_seeds(ev, np.zeros((60, 60)), None, p, 6.0)
     lab = info["label"]
@@ -281,8 +371,8 @@ def test_seeds_skip_soma_and_unimaged_pixels():
         # too large to use in the clustering
         ("hdbscan_min_cluster_size", 1e30),
         ("hdbscan_min_samples", 2**60),
-        ("hdbscan_shape_px", -1.0),
-        ("hdbscan_shape_px", float("nan")),
+        ("hdbscan_shape_scale", -1.0),
+        ("hdbscan_shape_scale", float("nan")),
         ("hdbscan_max_core_px", -0.5),
         ("hdbscan_epsilon_px", float("inf")),
     ],

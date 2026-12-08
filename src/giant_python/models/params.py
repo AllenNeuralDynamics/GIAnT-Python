@@ -721,9 +721,10 @@ class SiloParams:
         :class:`~giant_python.extraction.raster.plan.PlanParams`.
     hdbscan_min_cluster_size, hdbscan_min_samples : int
         Its smallest cluster and core neighbourhood in event weights.
-    hdbscan_shape_px, hdbscan_max_core_px, hdbscan_epsilon_px : float
-        Pixels one robust SD of a shape statistic counts as; the floor of
-        density (an event is clustered only with events weighing
+    hdbscan_shape_scale, hdbscan_max_core_px, hdbscan_epsilon_px : float
+        Weight of the shape distance (1: the position offset that costs
+        two footprints the same overlap); the floor of density (an event
+        is clustered only with events weighing
         ``hdbscan_min_samples`` within this many pixels); clusters that
         split closer than ``hdbscan_epsilon_px`` stay one.
     hdbscan_weight, hdbscan_threshold : str
@@ -942,7 +943,7 @@ class SiloParams:
     hdbscan_min_cluster_size: int = 8
     hdbscan_min_samples: int = 8
     hdbscan_selection: str = "leaf"
-    hdbscan_shape_px: float = 0.5
+    hdbscan_shape_scale: float = 1.0
     hdbscan_max_core_px: float = 0.75
     hdbscan_epsilon_px: float = 0.5
     hdbscan_weight: str = "u2"
@@ -1387,7 +1388,7 @@ class SiloParams:
             hdbscan_min_cluster_size=self.hdbscan_min_cluster_size,
             hdbscan_min_samples=self.hdbscan_min_samples,
             hdbscan_selection=self.hdbscan_selection,
-            hdbscan_shape_px=float(self.hdbscan_shape_px),
+            hdbscan_shape_scale=float(self.hdbscan_shape_scale),
             hdbscan_max_core_px=float(self.hdbscan_max_core_px),
             hdbscan_epsilon_px=float(self.hdbscan_epsilon_px),
             hdbscan_weight=self.hdbscan_weight,

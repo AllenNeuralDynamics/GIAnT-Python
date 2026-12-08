@@ -11,11 +11,27 @@ cluster becomes a seed at its events' weighted centroid.
 
 Distances are Euclidean in pixels of the consensus frame
 (``features="position"``) or in those pixels and the events' shape
-statistics (``"shape"``): their size (the geometric mean of the SDs along
-the major and minor axes), their ellipticity as a vector of twice the
-major axis' angle in the consensus frame, and their sharpness, each in its
-robust SDs over the path's events times ``shape_px``, the pixels one robust
-SD counts as.
+(``"shape"``): the log of their size (the geometric mean of the SDs along
+the major and minor axes) and their log axis ratio as a vector at twice
+the major axis' angle in the consensus frame. A shape difference counts as
+the offset of the position that costs two Gaussian footprints the same
+overlap (cosine), at the path's reference size ``s`` (the strong events'
+median, its true SD through the moments' response to pixel-integrated
+Gaussians): ``sqrt(2) s`` px per unit of log size and ``s / sqrt(2)`` px
+per unit of each component of the log axis ratio vector, both divided by
+the response's slope there (the 3.5 px window shrinks a wide footprint's
+moments), times ``shape_scale``. No spread of the events sets the scale,
+so the path's noise does not.
+
+Each event's shape is shrunk toward the path's reference by the share of
+its variance that the sources' shapes explain, ``s2 / (s2 + n2(u))``: its
+measurement noise ``n2(u) = floor**2 + (c / u)**2`` (``SHAPE_NOISE``,
+measured on injected sources) and the sources' spread ``s2``, the variance
+at which the strong events' residuals over ``sqrt(s2 + n2(u))`` have a
+robust SD of 1 (:func:`signal_variance`). Weak events, whose shapes are
+mostly noise, cluster by position; where the sources' shapes do not
+differ (GFP), every event does. Sharpness is left out: on Gaussian
+footprints it ranks as size does (rank correlation -0.97).
 
 HDBSCAN finds clusters relative to their surroundings, also among scattered
 events far apart; a floor of density makes them absolute: an event takes
@@ -69,6 +85,8 @@ it merged a fifth of the injected pair members on GFP.
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 
 CLUSTER_FEATURES = ("position", "shape")
@@ -85,75 +103,177 @@ NOISE = -1  # an event HDBSCAN leaves out of every cluster
 NOT_CLUSTERED = -2  # censored, of a trial not combined, or not mapped
 # an event's most weight in the clustering, in min_cluster_size
 WEIGHT_CAP = 0.99
+# the shape's measurement noise, (floor, c) of the SD sqrt(floor**2 +
+# (c / u)**2) of the log size and of each component of the log axis ratio
+# vector at strength u: fitted on isolated injected sources of one
+# footprint (sigma 1.33 px) in GFP recordings (10108 events); the injected
+# sources in 780125, 885233 and WISC recordings scatter 0.8-1.2 times that
+SHAPE_NOISE = dict(size=(0.045, 0.55), axes=(0.09, 1.3))
+# events at least this strong give the reference shape and the sources'
+# spread (all events when fewer than SHAPE_MIN_STRONG are)
+SHAPE_STRONG_U = 15.0
+SHAPE_MIN_STRONG = 20
+# the least slope of the moments' response used (wide references)
+SHAPE_MIN_RESPONSE = 0.25
 
 
-def _robust(x: np.ndarray) -> tuple[float, float]:
-    """Median and robust SD (1.4826 MAD; the SD when the MAD is 0, 1 when
-    both are) of the finite values."""
-    v = x[np.isfinite(x)]
-    if v.size == 0:
-        return 0.0, 1.0
-    med = float(np.median(v))
-    sd = 1.4826 * float(np.median(np.abs(v - med)))
-    if not sd > 0:
-        sd = float(np.std(v))
-    return med, sd if sd > 0 else 1.0
-
-
-def _robust_vectors(e: np.ndarray) -> tuple[np.ndarray, float]:
-    """Centre (mean) and robust per-component SD of 2-D vectors from their
-    distances to the centre (the median distance over its value for an
-    isotropic Gaussian, ``sqrt(2 ln 2)`` SDs; the RMS per component when it
-    is 0, 1 when both are), so that it does not depend on the vectors'
-    directions."""
-    v = e[np.isfinite(e).all(1)]
-    if v.shape[0] == 0:
-        return np.zeros(2), 1.0
-    centre = v.mean(0)
-    r = np.hypot(*(v - centre).T)
-    sd = float(np.median(r)) / np.sqrt(2 * np.log(2))
-    if not sd > 0:
-        sd = float(np.sqrt(0.5 * np.mean(r**2)))
-    return centre, sd if sd > 0 else 1.0
-
-
-def shape_features(sharp, m_major, m_minor, axis) -> np.ndarray:
-    """The events' shape statistics as features before scaling: size
-    ``sqrt(m_major * m_minor)``, ellipticity ``(m_major - m_minor) /
-    (m_major + m_minor)`` times ``(cos 2a, sin 2a)`` with ``a`` the angle
-    of the major axis (``axis``: unit ``(row, col)`` vectors in the
-    consensus frame), and sharpness; ``(n, 4)``, NaN where not measured."""
+def shape_features(m_major, m_minor, axis) -> np.ndarray:
+    """The events' shape before scaling: the log size ``log sqrt(m_major *
+    m_minor)`` and the log axis ratio ``log(m_major / m_minor)`` times
+    ``(cos 2a, sin 2a)`` with ``a`` the angle of the major axis (``axis``:
+    unit ``(row, col)`` vectors in the consensus frame), so that opposite
+    axes agree; ``(n, 3)``, NaN where not measured."""
     m_major = np.asarray(m_major, float)
     m_minor = np.asarray(m_minor, float)
+    axis = np.asarray(axis, float).reshape(-1, 2)
+    good = (m_major > 0) & (m_minor > 0)
     with np.errstate(invalid="ignore", divide="ignore"):
-        size = np.sqrt(m_major * m_minor)
-        ell = (m_major - m_minor) / (m_major + m_minor)
+        g = np.where(good, 0.5 * np.log(m_major * m_minor), np.nan)
+        h = np.where(good, np.log(m_major / m_minor), np.nan)
     a = np.arctan2(axis[:, 1], axis[:, 0])
-    return np.column_stack(
-        [size, ell * np.cos(2 * a), ell * np.sin(2 * a), np.asarray(sharp)]
+    return np.column_stack([g, h * np.cos(2 * a), h * np.sin(2 * a)])
+
+
+@functools.lru_cache(maxsize=1)
+def size_response() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The events' moments on pixel-integrated isotropic Gaussians: their
+    SDs (px), the measured size (:func:`~.censor.moment_shapes`' geometric
+    mean of the SDs, mean over a 4 x 4 grid of sub-pixel centres) and the
+    slope ``d log measured / d log true``. The 3.5 px window flattens it
+    for wide footprints (about 0.6 at an SD of 1.4 px, 0.3 at 2 px)."""
+    from .censor import moment_shapes
+
+    sig = np.linspace(0.5, 3.0, 26)
+    P, c = 11, 5
+    sub = (np.arange(5) + 0.5) / 5 - 0.5
+    offs = (np.arange(4) + 0.5) / 4 - 0.5
+    rr = np.arange(P)[:, None, None, None] + sub[None, None, :, None]
+    cc = np.arange(P)[None, :, None, None] + sub[None, None, None, :]
+    imgs = []
+    for s in sig:
+        for dr in offs:
+            for dc in offs:
+                d2 = (rr - c - dr) ** 2 + (cc - c - dc) ** 2
+                imgs.append(np.exp(-d2 / (2 * s * s)).mean((2, 3)))
+    m = moment_shapes(np.stack(imgs))
+    meas = np.sqrt(m["m_major"] * m["m_minor"]).reshape(sig.size, -1)
+    meas = np.maximum.accumulate(meas.mean(1))
+    slope = np.gradient(np.log(meas), np.log(sig))
+    return sig, meas, slope
+
+
+def _spread(x: np.ndarray) -> float:
+    """Robust SD of the finite values (1.4826 MAD; the SD when the MAD is
+    0), 0 for none."""
+    v = x[np.isfinite(x)]
+    if v.size == 0:
+        return 0.0
+    sd = 1.4826 * float(np.median(np.abs(v - np.median(v))))
+    return sd if sd > 0 else float(np.std(v))
+
+
+def _vector_spread(e: np.ndarray) -> float:
+    """Robust per-component SD of 2-D vectors about their mean, from their
+    distances to it (the median distance over its value for an isotropic
+    Gaussian, ``sqrt(2 ln 2)`` SDs, so that it does not depend on the
+    vectors' directions; the RMS per component when the median is 0), 0
+    for none."""
+    v = e[np.isfinite(e).all(1)]
+    if v.shape[0] == 0:
+        return 0.0
+    r = np.hypot(*(v - v.mean(0)).T)
+    sd = float(np.median(r)) / np.sqrt(2 * np.log(2))
+    return sd if sd > 0 else float(np.sqrt(0.5 * np.mean(r**2)))
+
+
+def signal_variance(x, noise_var, vector=False) -> float:
+    """The variance of the sources' values under the events' noise: the
+    ``s2`` at which ``(x - centre) / sqrt(s2 + noise_var)`` has a robust SD
+    of 1 (:func:`_spread`, or :func:`_vector_spread` per component for 2-D
+    ``x``); 0 when the noise alone explains the spread. Unlike the robust
+    SD less the median noise, it is not biased by events whose noise
+    differs."""
+    x = np.asarray(x, float)
+    nv = np.asarray(noise_var, float)
+    if vector:
+        ok = np.isfinite(x).all(1)
+        d = x[ok] - x[ok].mean(0)
+    else:
+        ok = np.isfinite(x)
+        d = x[ok] - np.median(x[ok])
+    nv = nv[ok]
+    if d.shape[0] < 2:
+        return 0.0
+    spread = _vector_spread if vector else _spread
+
+    def sd(s2):
+        """Robust SD of the residuals standardized at ``s2``."""
+        z = d / np.sqrt(s2 + nv)[(slice(None),) + (None,) * (d.ndim - 1)]
+        return spread(z)
+
+    if sd(0.0) <= 1.0:
+        return 0.0
+    lo, hi = 0.0, float(spread(d) ** 2)
+    while sd(hi) > 1.0:
+        hi *= 2.0
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if sd(mid) > 1.0 else (lo, mid)
+    return 0.5 * (lo + hi)
+
+
+def shape_noise(u, which: str) -> np.ndarray:
+    """The shape's measurement noise variance at strengths ``u``
+    (``which``: ``"size"``, the log size, or ``"axes"``, each component of
+    the log axis ratio vector; ``SHAPE_NOISE``)."""
+    floor, c = SHAPE_NOISE[which]
+    u = np.maximum(np.asarray(u, float), 1e-6)
+    return floor**2 + (c / u) ** 2
+
+
+def shape_coordinates(shape, u, scale=1.0) -> tuple[np.ndarray, dict]:
+    """The clustering's shape coordinates (px; ``(n, 3)``) of features
+    ``shape`` (:func:`shape_features`) of events of strengths ``u``, and
+    the scale's information: the reference size's SD
+    (``shape_reference_px``), the moments' slope there
+    (``shape_response``) and the sources' spread in log size and per
+    component of the log axis ratio (``shape_signal_sd``). See the
+    module's notes; an event without a measured shape sits at the
+    reference."""
+    shape = np.asarray(shape, float).reshape(-1, 3)
+    u = np.asarray(u, float).ravel()
+    out = np.zeros(shape.shape)
+    ok = np.isfinite(shape).all(1)
+    strong = ok & (u >= SHAPE_STRONG_U)
+    if np.count_nonzero(strong) < SHAPE_MIN_STRONG:
+        strong = ok
+    info = dict(
+        shape_reference_px=np.nan,
+        shape_response=np.nan,
+        shape_signal_sd=np.full(2, np.nan),
     )
-
-
-def scaled_features(pos, shape=None, shape_px=0.5) -> np.ndarray:
-    """The clustering's coordinates: the positions (px) and, if given, the
-    shape features centred and in robust SDs times ``shape_px``: size and
-    sharpness about their medians; the ellipticity vector about its mean,
-    both components in one robust SD of the vectors' distances to it, so
-    the distances do not depend on the axes' directions. A feature that is
-    not measured sits at the centre."""
-    if shape is None:
-        return np.asarray(pos, float)
-    shape = np.asarray(shape, float)
-    out = np.empty(shape.shape)
-    centre = [_robust(shape[:, k])[0] for k in range(shape.shape[1])]
-    sds = [_robust(shape[:, k])[1] for k in range(shape.shape[1])]
-    c_e, sd_e = _robust_vectors(shape[:, 1:3])
-    centre[1], centre[2] = float(c_e[0]), float(c_e[1])
-    sds[1] = sds[2] = sd_e
-    for k in range(shape.shape[1]):
-        z = (shape[:, k] - centre[k]) / sds[k]
-        out[:, k] = np.where(np.isfinite(z), z, 0.0) * shape_px
-    return np.column_stack([np.asarray(pos, float), out])
+    if not strong.any():
+        return out, info
+    g0 = float(np.median(shape[strong, 0]))
+    v0 = shape[strong, 1:3].mean(0)
+    n_g, n_v = shape_noise(u, "size"), shape_noise(u, "axes")
+    s2_g = signal_variance(shape[strong, 0], n_g[strong])
+    s2_v = signal_variance(shape[strong, 1:3], n_v[strong], vector=True)
+    sig, meas, slope = size_response()
+    s_ref = float(np.interp(np.exp(g0), meas, sig))
+    resp = max(float(np.interp(s_ref, sig, slope)), SHAPE_MIN_RESPONSE)
+    k_g = s2_g / (s2_g + n_g)
+    k_v = s2_v / (s2_v + n_v)
+    px_g = scale * np.sqrt(2.0) * s_ref / resp
+    px_v = scale * s_ref / (np.sqrt(2.0) * resp)
+    out[ok, 0] = px_g * k_g[ok] * (shape[ok, 0] - g0)
+    out[ok, 1:3] = px_v * k_v[ok, None] * (shape[ok, 1:3] - v0)
+    info.update(
+        shape_reference_px=s_ref,
+        shape_response=resp,
+        shape_signal_sd=np.sqrt([s2_g, s2_v]),
+    )
+    return out, info
 
 
 def core_distances(pos: np.ndarray, weight: np.ndarray, need: float):
@@ -648,19 +768,20 @@ def cluster_seeds(
     """
     from .alignment import matlab_round
 
-    pos = events["pos"]
+    pos = np.asarray(events["pos"], float).reshape(-1, 2)
     w = event_weights(events["u"], cut, p)
-    shape = None
+    info = dict(weight=w)
+    x = pos
     if p.hdbscan_features == "shape":
         shape = shape_features(
-            events["sharp"],
-            events["m_major"],
-            events["m_minor"],
-            events["axis"],
+            events["m_major"], events["m_minor"], events["axis"]
         )
-    x = scaled_features(pos, shape, p.hdbscan_shape_px)
+        xs, shape_info = shape_coordinates(
+            shape, events["u"], p.hdbscan_shape_scale
+        )
+        x = np.column_stack([pos, xs])
+        info.update(shape_info)
     background = getattr(p, "hdbscan_threshold", "fixed") == "background"
-    info = dict(weight=w)
     if background:
         bg = _background_test(pos, w, act_im, bright, p, null)
         mcs = ms = bg["size"]
