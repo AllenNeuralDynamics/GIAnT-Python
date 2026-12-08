@@ -371,9 +371,7 @@ def test_short_candidates_are_kept():
     short = _events([40], [40], 15, m, 1.3, theta=0.0)
     rec = _concat(bg, short)
     shifts = np.zeros((1, 2))
-    d = decide_path(
-        [rec], TrialWarp.from_shifts(shifts), shifts, pooled, p
-    )
+    d = decide_path([rec], TrialWarp.from_shifts(shifts), shifts, pooled, p)
     i = bg["u"].size
     assert d["table"]["candidate"][i]
     assert d["table"]["pattern"][i] == PATTERN_SHORT
@@ -455,3 +453,51 @@ def test_records_and_plans_follow_their_localizations(
         h.attrs["settings_hash"] = "localized again"
     with pytest.raises(ValueError, match="path 2, trial 1"):
         silo.check_plan_localizations(s, 0)
+
+
+def test_model_calibrated_plan_follows_the_model_inputs(
+    tmp_path, fake  # noqa: F811
+):
+    """With the model calibration the plan's thresholds follow tau_s and
+    the surround: a staged plan with other values of these (localizations
+    not redone) is a new plan, not the old one reused, and its thresholds
+    are the model's for the values given."""
+    from dataclasses import replace
+
+    from giant_python.pipeline import silo
+    from giant_python.pipeline.silo_session import SiloSession
+
+    from .test_raster_silo_stages import EX, PARAMS, make_session
+
+    def read(f):
+        with h5py.File(f, "r") as h:
+            return h.attrs["settings_hash"], h["censor/thresholds/thr"][()]
+
+    s = SiloSession.open(make_session(tmp_path))
+    p = replace(
+        PARAMS,
+        localization_censor="both",
+        localization_censor_scope="recording",
+        localization_censor_calibration="model",
+    )
+    silo.localize(s, p, EX)
+    h0, thr0 = read(silo.plan_one(s, p, 0))
+    for name, new in (
+        ("tau_s", 2 * p.tau_s),
+        ("localization_surround", not p.localization_surround),
+    ):
+        q = replace(p, **{name: new})
+        assert q.stage_settings("plan") != p.stage_settings("plan")
+        h1, thr1 = read(silo.plan_one(s, q, 0))
+        assert h1 != h0 and not np.array_equal(thr1, thr0)
+        assert read(silo.plan_one(s, p, 0))[0] == h0
+    # the other calibrations do not take them into the plan's settings
+    for cal in ("self", "model"):
+        r = replace(p, localization_censor_calibration=cal)
+        r2 = replace(r, tau_s=2 * p.tau_s)
+        same = r.stage_settings("plan") == r2.stage_settings("plan")
+        assert same == (cal == "self")
+    narrow = replace(p, localization_censor="narrow")
+    assert narrow.stage_settings("plan") == replace(
+        narrow, tau_s=2 * p.tau_s
+    ).stage_settings("plan")
