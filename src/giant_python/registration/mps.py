@@ -128,12 +128,10 @@ class Daemon:
 
     def enter(self) -> None:
         """Set the daemon's variables and unset the client GPU mask until
-        :meth:`stop`, so that processes started here use its devices."""
+        :meth:`stop`, so that processes started here use its devices.
+        """
         if self._saved is None:
-            self._saved = {
-                k: os.environ.get(k)
-                for k in (*self.environment, VISIBLE_DEVICES)
-            }
+            self._saved = {k: os.environ.get(k) for k in (*self.environment, VISIBLE_DEVICES)}
             os.environ.update(self.environment)
             os.environ.pop(VISIBLE_DEVICES, None)
 
@@ -149,7 +147,8 @@ class Daemon:
 
     def servers(self) -> list:
         """Process numbers of the servers the daemon has started (one per
-        user whose processes use it); empty if it cannot be asked."""
+        user whose processes use it); empty if it cannot be asked.
+        """
         try:
             done = subprocess.run(
                 [self._program],
@@ -177,7 +176,8 @@ class Daemon:
 
     def stop(self) -> None:
         """End the daemon and remove its folder. The processes that used it
-        must have ended. Never raises."""
+        must have ended. Never raises.
+        """
         self._leave()
         try:
             if self._process.poll() is None:
@@ -231,8 +231,7 @@ def _probe(daemon: Daemon, device: str) -> None:
     if done.returncode != 0 or b"giant-mps-probe" not in done.stdout:
         last = done.stderr.decode(errors="replace").strip().splitlines()
         raise Unavailable(
-            "a process could not use the device through it"
-            + (f" ({last[-1]})" if last else "")
+            "a process could not use the device through it" + (f" ({last[-1]})" if last else "")
         )
     if not daemon.servers():
         # the process reached the device, but not through this daemon
@@ -244,9 +243,7 @@ def _wait_for_socket(process: subprocess.Popen, path: Path) -> None:
     deadline = time.monotonic() + START_TIMEOUT
     while not path.exists():
         if process.poll() is not None:
-            raise Unavailable(
-                f"{CONTROL} ended at once (exit {process.returncode})"
-            )
+            raise Unavailable(f"{CONTROL} ended at once (exit {process.returncode})")
         if time.monotonic() > deadline:
             raise Unavailable(f"{CONTROL} did not open its socket")
         time.sleep(0.05)
@@ -264,9 +261,7 @@ def _control_program() -> str:
         state).
     """
     if not sys.platform.startswith("linux"):
-        raise Unavailable(
-            "the Multi-Process Service needs Linux", expected=True
-        )
+        raise Unavailable("the Multi-Process Service needs Linux", expected=True)
     program = shutil.which(CONTROL)
     if program is None:
         raise Unavailable(f"{CONTROL} is not installed", expected=True)
