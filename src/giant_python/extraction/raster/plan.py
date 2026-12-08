@@ -1075,8 +1075,17 @@ _PLAN_FIELDS_ADDED = {
 
 def _saved_params(text: str) -> dict:
     """A plan file's saved PlanParams; fields it predates get the values
-    it was made with, not today's defaults."""
+    it was made with, not today's defaults. A plan seeded with the HDBSCAN
+    shape statistics of the method's first version (``hdbscan_shape_px``,
+    in robust SDs of the path's events) is refused: its seeds came from
+    other distances than ``hdbscan_shape_scale``'s, under the same
+    ``hdbscan_features``."""
     saved = json.loads(text)
+    if "hdbscan_shape_px" in saved:
+        raise ValueError(
+            "the plan was seeded with the first version's HDBSCAN shape "
+            "statistics (hdbscan_shape_px); plan it again"
+        )
     for name, before in _PLAN_FIELDS_ADDED.items():
         saved.setdefault(name, before)
     return saved

@@ -585,3 +585,21 @@ def test_whole_number_sizes_are_accepted():
     assert p.hdbscan_min_cluster_size == 8 and p.hdbscan_min_samples == 4
     assert type(p.hdbscan_min_cluster_size) is int
     assert type(p.hdbscan_min_samples) is int
+
+
+def test_plans_with_the_first_shape_statistics_are_refused():
+    """A plan file whose HDBSCAN seeding used the first version's shape
+    statistics (``hdbscan_shape_px``) is refused when read, so its seeds
+    are not taken for those of ``hdbscan_shape_scale`` with the same
+    ``hdbscan_features``; today's plans read back."""
+    from dataclasses import asdict
+
+    from giant_python.extraction.raster.plan import _saved_params
+
+    p = PlanParams(peak_method="hdbscan")
+    saved = asdict(p)
+    assert PlanParams(**_saved_params(json.dumps(saved))) == p
+    old = {k: v for k, v in saved.items() if k != "hdbscan_shape_scale"}
+    old["hdbscan_shape_px"] = 0.5
+    with pytest.raises(ValueError, match="hdbscan_shape_px"):
+        _saved_params(json.dumps(old))
