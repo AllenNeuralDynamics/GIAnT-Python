@@ -340,7 +340,9 @@ def smallest_significant(mean, var, alpha: float) -> np.ndarray:
 
 def path_events(censor, table, warp, shifts, valid) -> dict:
     """The path's events for the clustering: the kept recorded maxima of
-    the combined trials (``valid``) with a consensus centroid. ``table``
+    the combined trials (``valid``) with a consensus centroid, from the
+    censor's current cut on (a record made with a lower cut, which the plan
+    accepts, gives the same events as one made at this cut). ``table``
     is :func:`~.censor_recording.decide_path`'s; the shape statistics come
     from the trials' records, the major axes are mapped to the consensus
     frame.
@@ -351,6 +353,7 @@ def path_events(censor, table, warp, shifts, valid) -> dict:
         ``rows`` (indices into the table), ``pos`` (n, 2), ``u``,
         ``sharp``, ``m_major``, ``m_minor``, ``axis`` (n, 2).
     """
+    from .censor import censor_cut
     from .censor_recording import _consensus_axes
 
     n = len(table.get("u", ()))
@@ -368,6 +371,7 @@ def path_events(censor, table, warp, shifts, valid) -> dict:
     use = np.isin(table["trial"], np.asarray(valid, int).ravel())
     pos = np.column_stack([table["cons_row"], table["cons_col"]]).astype(float)
     use &= (np.asarray(table["censored"]) == 0) & np.isfinite(pos).all(1)
+    use &= np.asarray(table["u"], float) >= censor_cut(censor["params"])
     rows = np.flatnonzero(use)
     if rows.size == 0:
         return empty
@@ -405,18 +409,21 @@ def null_events(censor, warp, shifts, valid) -> dict | None:
     (``valid``), in the consensus frame: ``pos``, ``u``, ``draws`` (null
     movies per trial) and the record's ``cut``. The censor's narrow rule
     leaves out the maxima it flags, as in the data (its wide rule removes
-    hardly any noise maxima), applied here with the current settings
-    (``censor_u``, ``censor_sharp``, ``censor_decay``) to the recorded
-    statistics: in the recording scope the sharpness and decay thresholds
-    are the plan's, so the flags made in the localization may be stale.
+    hardly any noise maxima), and so are those below the censor's current
+    cut (a record made with a lower cut). The rule is applied with the
+    current settings (``censor_u``, ``censor_sharp``, ``censor_decay``) to
+    the recorded statistics: in the recording scope the sharpness and decay
+    thresholds are the plan's, so the flags made in the localization may be
+    stale.
     None when a combined trial's record holds no null maxima (localized
     without ``localization_censor_record_null``) or none with their decay
     (recorded before it was kept).
     """
-    from .censor import narrow_flags
+    from .censor import censor_cut, narrow_flags
     from .censor_recording import to_consensus
 
     params = censor["params"]
+    cut = censor_cut(params)
     narrow_on = str(params.censor) in ("narrow", "both")
     pos, u, draws = [], [], set()
     for t in np.asarray(valid, int).ravel():
@@ -426,7 +433,7 @@ def null_events(censor, warp, shifts, valid) -> dict | None:
         if "null_u" not in rec or "null_decay" not in rec:
             return None
         nu = np.asarray(rec["null_u"], float)
-        keep = np.ones(nu.size, bool)
+        keep = nu >= cut
         if narrow_on:
             stats = {
                 k: np.asarray(rec[f"null_{k}"], float)
@@ -446,13 +453,11 @@ def null_events(censor, warp, shifts, valid) -> dict | None:
         draws.add(int(rec["null_draws"]))
     if len(draws) > 1:
         raise ValueError(f"the trials' nulls differ in draws: {draws}")
-    from .censor import censor_cut
-
     return dict(
         pos=np.concatenate(pos) if pos else np.zeros((0, 2)),
         u=np.concatenate(u) if u else np.zeros(0),
         draws=draws.pop() if draws else 1,
-        cut=censor_cut(censor["params"]),
+        cut=cut,
     )
 
 

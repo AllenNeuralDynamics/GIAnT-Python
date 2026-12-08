@@ -477,3 +477,48 @@ def test_plan_settings_hold_only_the_settings_in_use():
         with pytest.raises(ValueError, match=used):
             check_plan_seeding("plan", _Plan, replace(p, **{used: 99}))
     assert "localization_censor_record_null" not in bg.stage_settings("plan")
+
+
+def test_events_from_the_plans_cut():
+    """A record made with a lower cut (which the plan accepts) gives the
+    clustering and the background only the maxima from the plan's cut on,
+    as a localization at that cut would."""
+    from giant_python.extraction.raster.seed_clusters import path_events
+
+    low = RasterLocalizationParams(censor="both", censor_scope="recording")
+    high = RasterLocalizationParams(
+        censor="both", censor_scope="recording", censor_u=8.0
+    )
+    u = np.array([6.5, 7.5, 9.0])
+    rec = dict(
+        row=np.array([5, 9, 12]),
+        col=np.array([7, 3, 11]),
+        cen_dr=np.zeros(3),
+        cen_dc=np.zeros(3),
+        theta=np.zeros(3),
+        sharp=np.full(3, 0.3),
+        m_major=np.full(3, 1.4),
+        m_minor=np.full(3, 1.38),
+    )
+    table = dict(
+        trial=np.zeros(3, int),
+        index=np.arange(3),
+        cons_row=rec["row"].astype(float),
+        cons_col=rec["col"].astype(float),
+        censored=np.zeros(3, np.int8),
+        u=u,
+    )
+    for lp, n in ((low, 3), (high, 1)):
+        ev = path_events(
+            dict(records=[rec], params=lp),
+            table,
+            _Identity(1),
+            np.zeros((1, 2)),
+            [0],
+        )
+        assert len(ev["u"]) == n and ev["u"].min() >= 6.0
+    nulls = [_null_record([5, 6], [7, 8], [False, False])]  # u 6.5
+    args = (_Identity(1), np.zeros((1, 2)), [0])
+    assert len(null_events(dict(records=nulls, params=low), *args)["u"]) == 2
+    out = null_events(dict(records=nulls, params=high), *args)
+    assert len(out["u"]) == 0 and out["cut"] == 8.0
