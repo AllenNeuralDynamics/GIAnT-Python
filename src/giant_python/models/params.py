@@ -1265,6 +1265,13 @@ class SiloParams:
                     if n.startswith("localization_censor")
                 }
             )
+            if self._censor_uses_model():
+                # the model's thresholds also follow the sensor's decay and
+                # the surround, which the plan otherwise sees only through
+                # the localization files' hashes (a staged silo-plan with
+                # other values would reuse or overwrite the plan)
+                out["tau_s"] = self.tau_s
+                out["localization_surround"] = self.localization_surround
         if stage in ("localize", "plan") and self._censor_reads_file():
             if (stage == "localize") != self.censor_in_plan:
                 # by its contents, so that editing it in place redoes them
@@ -1279,6 +1286,14 @@ class SiloParams:
         return (
             self.localization_censor not in ("none", "record")
             and self.localization_censor_scope == "recording"
+        )
+
+    def _censor_uses_model(self) -> bool:
+        """Whether the localization's wide rule takes its thresholds from
+        the point-event model (``localization_censor_calibration='model'``)."""
+        return (
+            self.localization_censor in ("wide", "both")
+            and self.localization_censor_calibration == "model"
         )
 
     def _censor_reads_file(self) -> bool:
