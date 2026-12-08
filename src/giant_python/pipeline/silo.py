@@ -211,9 +211,9 @@ def check_plan_seeding(what: str, plan, params: SiloParams) -> None:
     if plan.params.peak_method == "wmf":
         fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")
     if plan.params.peak_method == "hdbscan":
-        from ..extraction.raster.plan import HDBSCAN_FIELDS
+        from ..extraction.raster.plan import hdbscan_fields_used
 
-        fields += HDBSCAN_FIELDS
+        fields += hdbscan_fields_used(plan.params)
     for name in fields:
         used, given = getattr(plan.params, name), getattr(params, name)
         if used != given:
@@ -239,7 +239,8 @@ def check_plan_support(what: str, plan, params: SiloParams) -> None:
 
 def trial_null_seed(base: int, d: int, t: int, draws: int = 1) -> int:
     """The first null seed of trial-path ``(d, t)`` (zero-based) when the
-    run keeps its null images: ``base`` plus a trial-path offset, so that
+    run keeps its null images or records the null's maxima (the HDBSCAN
+    background test): ``base`` plus a trial-path offset, so that
     the trials' null movies are independent draws (with one seed for all
     trials the same random stream recurs in every trial, and the combined
     null keeps much of one trial's spread). A trial-path's ``draws`` seeds
@@ -294,7 +295,7 @@ def _localize_job(job: dict) -> dict:
     t0 = time.perf_counter()
     p = SiloParams(**job["params"])
     lp = p.localization_params(job["align_hz"])
-    if p.localization_keep_null:
+    if p.localization_keep_null or p.localization_censor_record_null:
         lp = replace(
             lp,
             null_seed=trial_null_seed(

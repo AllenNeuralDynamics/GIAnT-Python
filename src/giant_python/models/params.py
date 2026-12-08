@@ -653,8 +653,9 @@ class SiloParams:
     localization_censor_record_null : bool or None
         Record the bootstrap null's strong maxima beside the data's (the
         recording-scope censor's records), the background of
-        ``hdbscan_threshold='background'``. None: exactly with that test.
-        Not a MATLAB option.
+        ``hdbscan_threshold='background'``. As with kept nulls, each
+        trial-path's null movies are then drawn with its own seed. None:
+        exactly with that test. Not a MATLAB option.
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
@@ -1258,11 +1259,14 @@ class SiloParams:
             for n in _CENSOR_PLAN_ONLY:
                 out.pop(n, None)
         if stage == "plan" and self.censor_in_plan:
+            # (not localization_censor_record_null: it only says what the
+            # localization records, and the plan reads that record)
             out.update(
                 {
                     n: getattr(self, n)
                     for n in _STAGE_FIELDS_ADDED["localize"]
                     if n.startswith("localization_censor")
+                    and n != "localization_censor_record_null"
                 }
             )
             if self._censor_uses_model():
@@ -1538,9 +1542,11 @@ class SiloParams:
                 wmf_deblend_th=self.wmf_deblend_th,
             )
         if stage == "plan" and self.peak_method == "hdbscan":
-            from ..extraction.raster.plan import HDBSCAN_FIELDS
+            from ..extraction.raster.plan import hdbscan_fields_used
 
-            out.update({n: getattr(self, n) for n in HDBSCAN_FIELDS})
+            out.update(
+                {n: getattr(self, n) for n in hdbscan_fields_used(self)}
+            )
         self._censor_stage_settings(stage, out)
         if stage == "localize" and self.localization_baseline == "network":
             # before /sd was wired in, network localization behaved as

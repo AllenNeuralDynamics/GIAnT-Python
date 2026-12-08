@@ -1,6 +1,8 @@
 """The HDBSCAN seeding's background test (hdbscan_threshold='background')
 and its weights, against the bootstrap null's recorded maxima."""
 
+from dataclasses import asdict
+
 import numpy as np
 import pytest
 from scipy import stats
@@ -380,3 +382,98 @@ def test_localization_records_the_null_maxima():
     assert rec["null_decay"].shape == rec["null_u"].shape
     np.testing.assert_array_equal(on["u"], off["u"])
     np.testing.assert_array_equal(out[True].act_im, out[False].act_im)
+
+
+def test_recorded_nulls_have_a_seed_per_trial_path(monkeypatch):
+    """With the null's maxima recorded (the background test) each
+    trial-path's null gets its own seeds (trial_null_seed), as with
+    localization_keep_null; without either all share the base seed."""
+    from giant_python.extraction.raster import trial as trial_mod
+    from giant_python.pipeline import silo
+
+    class _Seen(Exception):
+        pass
+
+    def fake_localize_trial(moco_dir, movie, num_channels, lp, **kw):
+        raise _Seen(lp.null_seed)
+
+    monkeypatch.setattr(trial_mod, "localize_trial", fake_localize_trial)
+
+    def seed(params, unit):
+        job = dict(
+            unit=unit,
+            params=asdict(params),
+            moco_dir="",
+            movie="",
+            num_channels=1,
+            baseline_dir=None,
+            align_hz=80.0,
+            fit_peaks=False,
+        )
+        with pytest.raises(_Seen) as got:
+            silo._localize_job(job)
+        return got.value.args[0]
+
+    kw = dict(
+        peak_method="hdbscan",
+        localization_censor="both",
+        localization_censor_scope="recording",
+        localization_null="bootstrap",
+    )
+    bg = SiloParams(**kw, hdbscan_threshold="background")
+    assert bg.localization_censor_record_null
+    base = bg.localization_null_seed
+    seeds = {seed(bg, (d, t)) for d in range(2) for t in range(3)}
+    assert len(seeds) == 6 and base not in seeds
+    assert seed(bg, (1, 2)) == silo.trial_null_seed(
+        base, 1, 2, draws=bg.localization_null_draws
+    )
+    fixed = SiloParams(**kw)
+    assert {seed(fixed, (d, 0)) for d in range(2)} == {base}
+
+
+def test_plan_settings_hold_only_the_settings_in_use():
+    """The plan's settings (its hash) and the check of a plan's seeding
+    take only the clustering settings that its features, weight and
+    threshold use, and never localization_censor_record_null (a record's
+    contents, which the plan reads)."""
+    from dataclasses import replace
+
+    from giant_python.pipeline.silo import check_plan_seeding
+
+    censor = dict(
+        localization_censor="both",
+        localization_censor_scope="recording",
+        localization_null="bootstrap",
+    )
+    # a recording-scope plan without HDBSCAN: as before record_null existed
+    gaip = SiloParams(**censor)
+    assert "localization_censor_record_null" not in gaip.stage_settings("plan")
+    fixed = SiloParams(**censor, peak_method="hdbscan")
+    bg = replace(
+        fixed,
+        hdbscan_threshold="background",
+        hdbscan_weight="precision",
+        localization_censor_record_null=True,
+    )
+    pos = replace(fixed, hdbscan_features="position")
+    for p, unused, used in (
+        (fixed, "hdbscan_precision_c", "hdbscan_min_cluster_size"),
+        (fixed, "hdbscan_test_px", "hdbscan_max_core_px"),
+        (bg, "hdbscan_min_cluster_size", "hdbscan_test_px"),
+        (bg, "hdbscan_max_core_px", "hdbscan_precision_c"),
+        (pos, "hdbscan_shape_px", "hdbscan_epsilon_px"),
+    ):
+        for name, same in ((unused, True), (used, False)):
+            q = replace(p, **{name: getattr(p, name) * 2})
+            assert (
+                q.stage_settings("plan") == p.stage_settings("plan")
+            ) == same, name
+
+        class _Plan:
+            params = p.plan_params()
+
+        check_plan_seeding("plan", _Plan, replace(p, **{unused: 99}))
+        with pytest.raises(ValueError, match=used):
+            check_plan_seeding("plan", _Plan, replace(p, **{used: 99}))
+    assert "localization_censor_record_null" not in bg.stage_settings("plan")

@@ -89,6 +89,48 @@ HDBSCAN_FIELDS = (
 )
 
 
+def hdbscan_fields_used(params) -> tuple:
+    """The clustering's settings that its chosen features, weight and
+    threshold use (``HDBSCAN_FIELDS`` in that order): the plan's settings
+    hash and the check of a plan's seeding take only these, so changing an
+    unused one does not redo the plan (the plan file stores them all)."""
+    unused = set()
+    if params.hdbscan_features != "shape":
+        unused.add("hdbscan_shape_px")
+    if params.hdbscan_weight != "precision":
+        unused |= {"hdbscan_precision_c", "hdbscan_precision_floor_px"}
+    if params.hdbscan_threshold == "background":
+        # the sizes come from the background, and no density floor
+        unused |= {
+            "hdbscan_min_cluster_size",
+            "hdbscan_min_samples",
+            "hdbscan_max_core_px",
+        }
+    else:
+        unused |= {"hdbscan_test_px", "hdbscan_false_per_field"}
+    return tuple(n for n in HDBSCAN_FIELDS if n not in unused)
+
+
+MAX_CLUSTER_SIZE = 2**53
+"""The largest HDBSCAN size setting accepted (floats are exact integers up
+to it; fast-hdbscan's int64 sizes hold it)."""
+
+
+def _positive_int(name: str, v) -> int:
+    """``v`` as an int, checked a whole number from 1 to
+    ``MAX_CLUSTER_SIZE`` (an int, or a float that is one: JSON's 8.0)."""
+    ok = not isinstance(v, (bool, np.bool_)) and isinstance(
+        v, (int, float, np.integer, np.floating)
+    )
+    if ok and isinstance(v, (float, np.floating)):
+        ok = math.isfinite(v) and float(v).is_integer()
+    if not (ok and 1 <= v <= MAX_CLUSTER_SIZE):
+        raise ValueError(
+            f"{name} must be a whole number from 1 to 2**53, not {v!r}"
+        )
+    return int(v)
+
+
 def _finite_float(name: str, v, positive: bool) -> float:
     """``v`` as a float, checked finite and nonnegative (or positive)."""
     ok = not isinstance(v, bool) and isinstance(v, (int, float))
@@ -274,10 +316,9 @@ class PlanParams:
                     f"not {getattr(self, name)!r}"
                 )
         for name in ("hdbscan_min_cluster_size", "hdbscan_min_samples"):
-            v = getattr(self, name)
-            if isinstance(v, bool) or int(v) != v or v < 1:
-                raise ValueError(f"{name} must be a positive integer")
-            object.__setattr__(self, name, int(v))
+            object.__setattr__(
+                self, name, _positive_int(name, getattr(self, name))
+            )
         for names, positive in (
             (
                 (

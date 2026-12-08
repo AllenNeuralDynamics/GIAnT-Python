@@ -134,15 +134,24 @@ def test_weights_count_as_multiplicities():
 
 def test_shape_statistics_separate_co_located_sources():
     """Two populations at one place, round and elongated: one cluster by
-    position, two with the shape statistics (without the rule against
+    position, two with the shape statistics (both without the rule against
     seeds closer than seed_merge_px, which would merge their seeds)."""
     rng = np.random.default_rng(2)
     a = _events(_cloud(rng, (30, 30), 40, 0.5), 9.0, size=1.2, ell=0.0)
     b = _events(_cloud(rng, (30, 30), 40, 0.5), 9.0, size=2.0, ell=0.5)
     ev = _join(a, b)
-    one, _ = cluster_seeds(
-        ev, np.zeros((60, 60)), None, PlanParams(peak_method="hdbscan"), 6.0
+    one, info1 = cluster_seeds(
+        ev,
+        np.zeros((60, 60)),
+        None,
+        PlanParams(
+            peak_method="hdbscan",
+            hdbscan_features="position",
+            seed_merge_px=0.0,
+        ),
+        6.0,
     )
+    assert info1["cluster_weight"].size == 1
     two, info = cluster_seeds(
         ev,
         np.zeros((60, 60)),
@@ -156,6 +165,7 @@ def test_shape_statistics_separate_co_located_sources():
         6.0,
     )
     assert len(one) == 1 and len(two) == 2
+    assert info["cluster_weight"].size == 2
     la, lb = info["label"][:40], info["label"][40:]
     assert (
         np.bincount(la[la >= 0]).argmax() != np.bincount(lb[lb >= 0]).argmax()
@@ -261,6 +271,16 @@ def test_seeds_skip_soma_and_unimaged_pixels():
         ("hdbscan_min_cluster_size", 0),
         ("hdbscan_min_samples", 2.5),
         ("hdbscan_min_samples", True),
+        # what giant silo-plan --set gives for null, [8], abc, NaN, 1e400
+        ("hdbscan_min_cluster_size", None),
+        ("hdbscan_min_cluster_size", [8]),
+        ("hdbscan_min_cluster_size", "abc"),
+        ("hdbscan_min_cluster_size", float("nan")),
+        ("hdbscan_min_cluster_size", float("inf")),
+        ("hdbscan_min_samples", None),
+        # too large to use in the clustering
+        ("hdbscan_min_cluster_size", 1e30),
+        ("hdbscan_min_samples", 2**60),
         ("hdbscan_shape_px", -1.0),
         ("hdbscan_shape_px", float("nan")),
         ("hdbscan_max_core_px", -0.5),
@@ -268,7 +288,9 @@ def test_seeds_skip_soma_and_unimaged_pixels():
     ],
 )
 def test_bad_cluster_settings_are_refused(name, value):
-    """Each clustering setting is checked by the plan and silo settings."""
+    """Each clustering setting is checked by the plan and silo settings,
+    with a ValueError that names it (wrong types and sizes too large to use
+    included)."""
     with pytest.raises(ValueError, match=name):
         PlanParams(peak_method="hdbscan", **{name: value})
     with pytest.raises(ValueError, match=name):
@@ -366,18 +388,61 @@ def test_plan_seeds_at_clusters_of_the_recorded_events():
     assert details["seed_info"]["hdbscan_seeded"] == len(SOURCES)
 
 
+def _records_at_the_sources(s, rng):
+    """Replace each kept trial-path's (empty) record of the stage tests'
+    fake localization with clouds of point-like events at its sources (the
+    trial's shift applied) and a few scattered ones, bound to its
+    localization file."""
+    import h5py
+
+    from giant_python.pipeline.silo import maxima_record_path
+
+    from .test_censor_recording import _events as rec_events
+    from .test_raster_silo_stages import H, SHIFTS, SOURCES, W
+
+    for d in range(s.n_paths):
+        for t in np.flatnonzero(s.keep[d]):
+            f = s.localize_file(d, int(t))
+            with h5py.File(f, "r") as h:
+                made = h.attrs["settings_hash"]
+            pos = np.vstack(
+                [
+                    _cloud(rng, src + np.asarray(SHIFTS[int(t)]), 10, 0.3)
+                    for src in SOURCES
+                ]
+                + [rng.uniform([2, 2], [H - 2, W - 2], (6, 2))]
+            )
+            n = len(pos)
+            m = rng.normal(1.40, 0.03, n)
+            rec = rec_events(
+                pos[:, 0], pos[:, 1], rng.uniform(8, 14, n), m, m - 0.02
+            )
+            rec.update(
+                frame=rng.integers(0, 200, n).astype(np.int32),
+                weight=np.full((H, W), 0.01, np.float32),
+                scope=np.asarray("recording"),
+                cut=np.asarray(6.0),
+                sd_u=np.asarray(1.0),
+                settings_hash=np.asarray(made),
+            )
+            np.savez(maxima_record_path(f), **rec)
+
+
 def test_stages_run_with_cluster_seeding(tmp_path, fake):  # noqa: F811
     """localize -> plan -> prepare -> solve -> collect with
-    peak_method='hdbscan' on the stage tests' session: the plans store the
-    clustering's settings and their censor tables the clusters, and
-    collect accepts the plans' seeding."""
+    peak_method='hdbscan' on the stage tests' session, with records of
+    events at its sources: the plans store the clustering's settings, their
+    censor tables the clusters and seeds at the sources, and the HDBSCAN
+    sources come out of collect."""
     import h5py
     from dataclasses import replace
 
     from giant_python.pipeline import silo, silo_collect, silo_solve
     from giant_python.pipeline.silo_session import SiloSession
 
-    from .test_raster_silo_stages import EX, PARAMS, make_session
+    from scipy.spatial import cKDTree
+
+    from .test_raster_silo_stages import EX, PARAMS, SOURCES, make_session
 
     s = SiloSession.open(make_session(tmp_path))
     p = replace(
@@ -387,16 +452,46 @@ def test_stages_run_with_cluster_seeding(tmp_path, fake):  # noqa: F811
         peak_method="hdbscan",
     )
     silo.localize(s, p, EX)
+    _records_at_the_sources(s, np.random.default_rng(5))
     silo.plan(s, p, EX)
+    n_plan = []
     for d in range(s.n_paths):
         with h5py.File(s.plan_file(d), "r") as h:
             stored = json.loads(h.attrs["params"])
             assert stored["peak_method"] == "hdbscan"
             assert stored["hdbscan_features"] == "shape"
-            # the fake movies may record no maxima: then no table rows
-            assert ("u" in h["censor"]) == ("cluster" in h["censor"])
+            cluster = h["censor/cluster"][()]
+            assert np.unique(cluster[cluster >= 0]).size >= 4
+            got = np.column_stack(
+                [h["sources/rows"][()], h["sources/cols"][()]]
+            )
+            n_plan.append(len(got))
+        # one source at each of the session's (the consensus frame is
+        # trial 1's, without a shift)
+        assert len(got) == len(SOURCES)
+        d_px, _ = cKDTree(got).query(SOURCES)
+        assert d_px.max() <= 1.0
+    assert n_plan == [len(SOURCES)] * s.n_paths
     silo.prepare(s, p, EX)
     for job in silo_solve.dispatch(s, p, 1, EX):
         silo_solve.solve_job(job, execution=EX)
     silo_collect.collect(s, p, EX)
-    assert (s.out_dir / "experiment_summary.h5").exists()
+    with h5py.File(s.out_dir / "experiment_summary.h5", "r") as h:
+        for d in range(s.n_paths):
+            g = h[f"Path{d + 1}/sources"]
+            # the plan's four sources, with traces
+            assert g["temporal/dF_ls"].shape[-1] == len(SOURCES)
+            assert np.isfinite(g["temporal/dF_ls"][()]).any()
+
+
+def test_whole_number_sizes_are_accepted():
+    """Sizes given as whole floats (JSON's 8.0) or numpy integers are
+    stored as ints."""
+    p = PlanParams(
+        peak_method="hdbscan",
+        hdbscan_min_cluster_size=8.0,
+        hdbscan_min_samples=np.int64(4),
+    )
+    assert p.hdbscan_min_cluster_size == 8 and p.hdbscan_min_samples == 4
+    assert type(p.hdbscan_min_cluster_size) is int
+    assert type(p.hdbscan_min_samples) is int
