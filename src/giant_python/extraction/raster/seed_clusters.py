@@ -66,8 +66,9 @@ tissue:
   of the mean image's brightness (noise maxima follow the tissue: on GFP
   recordings about ten times more per pixel on bright dendrites than in the
   dark), from the events outside the accepted clusters (two passes);
-* a cluster is kept if the weight of the events within ``test_px`` of its
-  centroid exceeds the background expected there, with
+* a cluster is kept if the weight of its own and the unclustered events
+  within ``test_px`` of its centroid (not a neighbouring cluster's) exceeds
+  the background expected there, with
   ``false_per_field`` false clusters expected per path (the weight's tail
   is that of a Poisson number of events of the background's mean weight
   ratio, ``var / mean``, which matches its mean and variance), and if it
@@ -613,10 +614,6 @@ def _background_test(pos, w, act_im, bright, p, null=None) -> dict:
         smallest_significant(r1[dim] * disc_px, r2[dim] * disc_px, alpha)
     )
     size = max(2, int(np.ceil(least)))
-    ev_w = np.zeros(act_im.shape)
-    ev_n = np.zeros(act_im.shape)
-    np.add.at(ev_w, (r[ok], c[ok]), w[ok])
-    np.add.at(ev_n, (r[ok], c[ok]), 1.0)
     return dict(
         imaged=imaged,
         bands=bands,
@@ -624,16 +621,40 @@ def _background_test(pos, w, act_im, bright, p, null=None) -> dict:
         alpha=alpha,
         size=size,
         least=least,
-        ev_w=ev_w,
-        ev_n=ev_n,
+        px=(r, c, ok),
         rates=rates,
     )
 
 
-def _accept(bg, pos, w, cen, p, use_px):
-    """Per cluster: the events' weight and number within ``test_px`` of its
-    centroid, the background's mean and variance there (the null's rates,
-    else those of the events on ``use_px``) and the tail probability."""
+def _test_sums(bg, w, labels, cen, radius):
+    """Per cluster (``labels`` index ``cen``): the weight and number of the
+    events within ``radius`` of its centroid's pixel that are its own or in
+    no cluster. A neighbour's events are not its evidence: with all events
+    counted, a weak cluster beside a stronger one (far enough apart to keep
+    both seeds) passed on the stronger one's events."""
+    r, c, ok = bg["px"]
+    unclustered = ok & (labels < 0)
+    noise_w = np.zeros(bg["imaged"].shape)
+    noise_n = np.zeros(bg["imaged"].shape)
+    np.add.at(noise_w, (r[unclustered], c[unclustered]), w[unclustered])
+    np.add.at(noise_n, (r[unclustered], c[unclustered]), 1.0)
+    tw, tn = disc_sums(cen, np.stack([noise_w, noise_n], -1), radius).T
+    cr, cc, cok = _pixels(cen, bg["imaged"].shape)
+    own = np.flatnonzero(ok & (labels >= 0))
+    k = labels[own]
+    near = cok[k] & (
+        np.hypot(r[own] - cr[k], c[own] - cc[k]) <= radius + 1e-9
+    )
+    tw += np.bincount(k[near], w[own[near]], minlength=len(cen))
+    tn += np.bincount(k[near], minlength=len(cen))
+    return tw, tn
+
+
+def _accept(bg, pos, w, labels, cen, p, use_px):
+    """Per cluster: the weight and number of its own and the unclustered
+    events within ``test_px`` of its centroid (:func:`_test_sums`), the
+    background's mean and variance there (the null's rates, else those of
+    the events on ``use_px``) and the tail probability."""
     if bg["rates"] is not None:
         r1, r2 = bg["rates"]
     else:
@@ -641,12 +662,10 @@ def _accept(bg, pos, w, cen, p, use_px):
     band = bg["bands"]
     rate1 = np.where(band >= 0, r1[np.maximum(band, 0)], 0.0)
     rate2 = np.where(band >= 0, r2[np.maximum(band, 0)], 0.0)
-    sums = disc_sums(
-        cen,
-        np.stack([bg["ev_w"], bg["ev_n"], rate1, rate2], -1),
-        p.hdbscan_test_px,
-    )
-    tw, tn, mean, var = sums.T
+    mean, var = disc_sums(
+        cen, np.stack([rate1, rate2], -1), p.hdbscan_test_px
+    ).T
+    tw, tn = _test_sums(bg, w, labels, cen, p.hdbscan_test_px)
     tail = excess_tail(tw, mean, var)
     return tw, tn, mean, var, tail
 
@@ -672,12 +691,12 @@ def _empty_info(info, background):
     return info
 
 
-def _background_keep(bg, pos, w, cen, keep, p):
-    """The background test of the clusters (``keep`` updated): the first
-    pass's background from every event, the second's from those outside
-    the clusters that passed the first. Returns the per-cluster
-    information."""
-    tw, tn, mean, var, tail = _accept(bg, pos, w, cen, p, bg["imaged"])
+def _background_keep(bg, pos, w, labels, cen, keep, p):
+    """The background test of the clusters (``keep`` updated; ``labels``
+    index ``cen``): the first pass's background from every event, the
+    second's from those outside the clusters that passed the first. Returns
+    the per-cluster information."""
+    tw, tn, mean, var, tail = _accept(bg, pos, w, labels, cen, p, bg["imaged"])
     if bg["rates"] is None:  # the events' own background: a second pass
         passed = (tail <= bg["alpha"]) & (tn >= 2)
         out_px = bg["imaged"] & ~disc_mask(
@@ -685,7 +704,7 @@ def _background_keep(bg, pos, w, cen, keep, p):
             p.hdbscan_test_px + EXCLUDE_EXTRA_PX,
             bg["imaged"].shape,
         )
-        tw, tn, mean, var, tail = _accept(bg, pos, w, cen, p, out_px)
+        tw, tn, mean, var, tail = _accept(bg, pos, w, labels, cen, p, out_px)
     accepted = (tail <= bg["alpha"]) & (tn >= 2)
     keep &= accepted
     return dict(
@@ -844,7 +863,7 @@ def cluster_seeds(
         keep[keep] &= ~soma[rr[keep], cc[keep]]
     merged_into = np.full(len(cen), -1, np.int64)
     if background:
-        info.update(_background_keep(bg, pos, w, cen_test, keep, p))
+        info.update(_background_keep(bg, pos, w, labels, cen_test, keep, p))
     _merge_close(cen, keep, merged_into, getattr(p, "seed_merge_px", 0.0))
     info.update(
         cluster_weight=tot,

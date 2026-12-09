@@ -167,6 +167,35 @@ def test_brightness_bands_follow_where_the_noise_is():
     assert len(flat) > len(seeds)
 
 
+def test_background_test_counts_no_neighbour_events():
+    """Two sources 2.5 px apart: each cluster's test weight and count are
+    those of its own and the unclustered events within test_px of its
+    members' centroid, never the neighbour's (some of which lie in its
+    disc)."""
+    rng = np.random.default_rng(7)
+    act = np.zeros((60, 60))
+    ev, null = _scene(rng, 20)
+    other = _events(_cloud(rng, (30, 32.5), 120, 0.6), 0)
+    other["u"] = rng.uniform(7.0, 9.0, 120)
+    ev = _join(ev, other)
+    p = PlanParams(hdbscan_weight="precision", **BG)
+    _, info = cluster_seeds(ev, act, None, p, 6.0, None, null)
+    labels, w = info["label"], info["weight"]
+    n = len(info["cluster_test_weight"])
+    assert n >= 2
+    px = np.rint(ev["pos"]).astype(int)
+    borrowed = 0
+    for j in range(n):
+        m = labels == j
+        cen = (w[m, None] * ev["pos"][m]).sum(0) / w[m].sum()
+        near = np.hypot(*(px - np.rint(cen)).T) <= p.hdbscan_test_px + 1e-9
+        mine = near & ((labels == j) | (labels < 0))
+        assert info["cluster_test_weight"][j] == pytest.approx(w[mine].sum())
+        assert info["cluster_test_events"][j] == np.count_nonzero(mine)
+        borrowed += np.count_nonzero(near & (labels >= 0) & (labels != j))
+    assert borrowed > 0  # the neighbours' discs do overlap
+
+
 class _Identity:
     """A warp that leaves every trial where it is."""
 
