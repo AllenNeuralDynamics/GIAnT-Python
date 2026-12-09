@@ -285,6 +285,9 @@ def core_distances(pos: np.ndarray, weight: np.ndarray, need: float):
     n = len(pos)
     if n == 0:
         return np.zeros(0)
+    # no event reaches the need: all infinite, without querying every pair
+    if float(np.sum(weight)) < need - 1e-9:
+        return np.full(n, np.inf)
     k = int(min(n, max(1, np.ceil(need / max(weight.min(), 1e-12)))))
     d, j = cKDTree(pos).query(pos, k=k)
     d, j = d.reshape(n, k), j.reshape(n, k)

@@ -12,6 +12,7 @@ from giant_python.extraction.raster.seed_clusters import (
     NOT_CLUSTERED,
     cluster_events,
     cluster_seeds,
+    core_distances,
     shape_coordinates,
     shape_features,
     shape_noise,
@@ -603,3 +604,18 @@ def test_plans_with_the_first_shape_statistics_are_refused():
     old["hdbscan_shape_px"] = 0.5
     with pytest.raises(ValueError, match="hdbscan_shape_px"):
         _saved_params(json.dumps(old))
+
+
+def test_core_distances_reach_the_needed_weight():
+    """Each event's distance to the nearest events (itself first) whose
+    weights add up to the need; infinite for all events when the path's
+    whole weight is short of it (returned without querying every pair)."""
+    pos = np.array([[0.0, 0.0], [0.0, 1.0], [0.0, 3.0], [0.0, 7.0]])
+    w = np.array([1.0, 2.0, 1.0, 1.0])
+    np.testing.assert_allclose(
+        core_distances(pos, w, 3.0), [1.0, 1.0, 2.0, 6.0]
+    )
+    assert np.all(np.isinf(core_distances(pos, w, 5.5)))
+    many = core_distances(np.zeros((1000, 2)), np.ones(1000), 2e5)
+    assert np.all(np.isinf(many))
+    assert core_distances(np.zeros((0, 2)), np.zeros(0), 3.0).size == 0
