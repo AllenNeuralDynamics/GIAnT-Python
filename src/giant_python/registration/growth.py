@@ -68,8 +68,9 @@ class FrameCache:
         Frame times.
     chunk : int
         Frames formed at a time.
-    max_device_bytes : float
-        Larger caches are kept in CPU memory and moved per batch.
+    max_device_bytes : float, optional
+        Larger caches are kept in CPU memory and moved per batch. Defaults
+        to at most 3 GB, capped at 16% of CUDA device memory.
     """
 
     def __init__(
@@ -77,16 +78,24 @@ class FrameCache:
         source: PlainFrames | CompensatedFrames,
         ds: np.ndarray,
         chunk: int = 64,
-        max_device_bytes: float = 3e9,
+        max_device_bytes: float | None = None,
     ) -> None:
         """Form and store all frames."""
         self.window = source.window
         self.device = source.former.device
+        if max_device_bytes is None:
+            if self.device.type == "cuda":
+                total = float(torch.cuda.get_device_properties(self.device).total_memory)
+                limit = min(3e9, 0.16 * total)
+            else:
+                limit = 3e9
+        else:
+            limit = float(max_device_bytes)
         n = ds.size
         n_pix = self.window.rows.numel()
         n_ch = source.former.layout.num_channels
         size = (n_ch + 1) * n * n_pix * 4
-        store = self.device if size <= max_device_bytes else "cpu"
+        store = self.device if size <= limit else "cpu"
         self.values = torch.empty(n_ch, n, n_pix, device=store)
         self.freshness = torch.empty(n, n_pix, device=store)
         for a in range(0, n, chunk):

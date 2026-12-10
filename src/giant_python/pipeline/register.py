@@ -166,12 +166,15 @@ def _register_job(job: dict) -> dict:
         failed: the trial's registration_failed; error: the
         repr of the exception that was raised, or None.
     """
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
 
     from ..registration.multiroi import register_trial
 
     if job["threads"]:
         torch.set_num_threads(job["threads"])
+    elif torch.device(job["device"]).type == "cuda":
+        torch.set_num_threads(min(4, os.cpu_count() or 1))
     fraction = job.get("gpu_fraction")
     if fraction:
         torch.cuda.set_per_process_memory_fraction(
@@ -193,7 +196,7 @@ def _register_job(job: dict) -> dict:
         log.exception("registration failed for %s", job["dat"])
         return {"failed": True, "error": repr(exc)}
     finally:
-        if fraction:
+        if fraction or (torch.device(job["device"]).type == "cuda" and torch.cuda.is_available()):
             torch.cuda.empty_cache()
 
 
@@ -223,6 +226,118 @@ def _retry_alone(jobs: list, results: list) -> list:
             log.info("registering %s again, alone", Path(job["dat"]).name)
             out[i] = _register_job({**job, "threads": None, "gpu_fraction": None})
     return out
+
+
+def _is_oom(exc: BaseException) -> bool:
+    """Return whether ``exc`` is an out-of-memory error.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Exception raised while computing trial statistics.
+
+    Returns
+    -------
+    bool
+        True if ``exc`` indicates device or host memory exhaustion.
+    """
+    import torch
+
+    oom_types: tuple[type[BaseException], ...] = (MemoryError,)
+    cuda_oom = getattr(torch, "OutOfMemoryError", None)
+    if isinstance(cuda_oom, type) and issubclass(cuda_oom, BaseException):
+        oom_types = (*oom_types, cuda_oom)
+    return isinstance(exc, oom_types) or "out of memory" in repr(exc).lower()
+
+
+def _backfill_one_stats(job: dict) -> None:
+    """Compute a registered trial's missing ``REGSTATS`` sidecar.
+
+    Clears the CUDA allocator cache first when available, and retries once on
+    the CPU if CUDA runs out of memory. Logs a warning if computing the
+    sidecar still fails, leaving the registered outputs intact.
+
+    Parameters
+    ----------
+    job : dict
+        Trial job dictionary naming ``dat``, ``first``, ``last``, ``movie``,
+        ``adata``, and ``device``.
+    """
+    import torch
+
+    from ..registration.stats.io import stats_path
+    from . import reg_stats
+
+    out = stats_path(job["movie"])
+    dev = str(job["device"])
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    try:
+        reg_stats.trial_stats(
+            job["dat"],
+            job["first"],
+            job["last"],
+            job["movie"],
+            job["adata"],
+            out,
+            device=dev,
+        )
+        return
+    except Exception as exc:
+        out.with_name(out.name + ".partial").unlink(missing_ok=True)
+        if torch.device(dev).type != "cuda" or not _is_oom(exc):
+            log.warning(
+                "failed to backfill summary statistics for %s: %r",
+                Path(job["movie"]).name,
+                exc,
+            )
+            return
+        log.info("CUDA out of memory backfilling %s; retrying on CPU", out.name)
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    try:
+        reg_stats.trial_stats(
+            job["dat"],
+            job["first"],
+            job["last"],
+            job["movie"],
+            job["adata"],
+            out,
+            device="cpu",
+        )
+    except Exception as exc:
+        out.with_name(out.name + ".partial").unlink(missing_ok=True)
+        log.warning(
+            "CPU fallback failed to backfill summary statistics for %s: %r",
+            Path(job["movie"]).name,
+            exc,
+        )
+
+
+def _backfill_missing_stats(jobs: list[dict], results: list[dict]) -> None:
+    """Backfill missing ``REGSTATS`` sidecars for succeeded registrations.
+
+    Parameters
+    ----------
+    jobs : list of dict
+        Trial registration jobs.
+    results : list of dict
+        Per-job outcomes from :func:`_register_job`.
+    """
+    from ..registration.stats.io import stats_path
+
+    for job, res in zip(jobs, results):
+        if (
+            bool(job.get("stats"))
+            and not res["failed"]
+            and res["error"] is None
+            and not stats_path(job["movie"]).is_file()
+        ):
+            log.info(
+                "backfilling missing summary statistics for %s",
+                Path(job["movie"]).name,
+            )
+            _backfill_one_stats(job)
 
 
 def _reusable(movie: Path, adata: Path, settings: dict) -> bool | None:
@@ -390,7 +505,8 @@ def register_multiroi(
         Also write each registered trial's summary statistics
         (<stem>_REGSTATS-<hz>Hz.h5 next to its movie, see
         :mod:`giant_python.registration.stats`). Trials whose outputs are
-        kept are not changed; giant reg-stats adds their statistics.
+        kept are not re-registered; any missing statistics file of a
+        succeeded trial is backfilled.
 
     Returns
     -------
@@ -409,6 +525,8 @@ def register_multiroi(
     """
     from ..registration.multiroi import resolve_device
     from ..registration.outputs import settings_record
+    from ..registration.stats.io import stats_path
+    from .reg_stats import _up_to_date as _stats_up_to_date
 
     params, execution = resolve_registration_options(params, execution)
     path = Path(trial_table)
@@ -431,6 +549,7 @@ def register_multiroi(
     present = recorded_cells(files)
     failed = ~present  # cells without a recording, as verifyFiles does
     jobs, where = [], []
+    reused_jobs: list[dict] = []
     for d in range(n_dmd):
         for t in range(n_trials):
             if not present[d, t]:
@@ -442,6 +561,22 @@ def register_multiroi(
                 if saved is not None:
                     log.info("%s is already registered; skipping", adata)
                     failed[d, t] = saved  # as recorded when registered
+                    if (
+                        bool(stats)
+                        and not saved
+                        and not _stats_up_to_date(
+                            stats_path(moco / movie), moco / adata, moco / movie
+                        )
+                    ):
+                        reused_jobs.append({
+                            "dat": Path(tt.datadr) / str(files[d, t]),
+                            "first": float(first[d, t]),
+                            "last": float(last[d, t]),
+                            "movie": moco / movie,
+                            "adata": moco / adata,
+                            "device": str(device),
+                            "stats": True,
+                        })
                     continue
             jobs.append({
                 "dat": Path(tt.datadr) / str(files[d, t]),
@@ -472,6 +607,9 @@ def register_multiroi(
     )
     if shared:
         results = _retry_alone(jobs, results)
+    _backfill_missing_stats(jobs, results)
+    if reused_jobs:
+        _backfill_missing_stats(reused_jobs, [{"failed": False, "error": None}] * len(reused_jobs))
     _record(results, where, failed, fn_reg, fn_adata)
     align = params.to_matlab()
     align["nWorkers"] = float(workers)
