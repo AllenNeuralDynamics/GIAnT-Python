@@ -554,15 +554,22 @@ def register_grow(
     m = int(params.maxshift)
     j = np.cumsum(present) - 1  # index of each frame in the cache
     for k in range(ds.size):
+        last = k == ds.size - 1
         if not present[k]:
+            if last:
+                cache = None
+                if source.former.device.type == "cuda":
+                    torch.cuda.empty_cache()
             sink.add_missing(k)
             continue
+        assert cache is not None
         regs = cache.registered(int(j[k]), motion[k], m)
+        if last:
+            cache = None
+            if source.former.device.type == "cuda":
+                torch.cuda.empty_cache()
         sink.add(k, [r for r, _ in regs], regs[0][1], motion[k])
     timer.mark("render")
-    del cache
-    if source.former.device.type == "cuda":
-        torch.cuda.empty_cache()
     return motion[:, 0].copy(), motion[:, 1].copy(), qc.peak.copy(), qc
 
 
