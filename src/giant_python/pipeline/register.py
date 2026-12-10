@@ -250,8 +250,22 @@ def _is_oom(exc: BaseException) -> bool:
     return isinstance(exc, oom_types) or "out of memory" in repr(exc).lower()
 
 
+def _cleanup_partial_stats(out: Path) -> None:
+    """Best-effort removal of a temporary ``.partial`` statistics file.
+
+    Parameters
+    ----------
+    out : Path
+        Target statistics file whose ``.partial`` sibling may exist.
+    """
+    try:
+        out.with_name(out.name + ".partial").unlink(missing_ok=True)
+    except OSError:
+        log.debug("could not remove temporary statistics file for %s", out.name)
+
+
 def _backfill_one_stats(job: dict) -> None:
-    """Compute a registered trial's missing ``REGSTATS`` sidecar.
+    """Compute a registered trial's missing or stale ``REGSTATS`` sidecar.
 
     Clears the CUDA allocator cache first when available, and retries once on
     the CPU if CUDA runs out of memory. Logs a warning if computing the
@@ -284,7 +298,7 @@ def _backfill_one_stats(job: dict) -> None:
         )
         return
     except Exception as exc:
-        out.with_name(out.name + ".partial").unlink(missing_ok=True)
+        _cleanup_partial_stats(out)
         if torch.device(dev).type != "cuda" or not _is_oom(exc):
             log.warning(
                 "failed to backfill summary statistics for %s: %r",
@@ -306,7 +320,7 @@ def _backfill_one_stats(job: dict) -> None:
             device="cpu",
         )
     except Exception as exc:
-        out.with_name(out.name + ".partial").unlink(missing_ok=True)
+        _cleanup_partial_stats(out)
         log.warning(
             "CPU fallback failed to backfill summary statistics for %s: %r",
             Path(job["movie"]).name,
@@ -315,7 +329,7 @@ def _backfill_one_stats(job: dict) -> None:
 
 
 def _backfill_missing_stats(jobs: list[dict], results: list[dict]) -> None:
-    """Backfill missing ``REGSTATS`` sidecars for succeeded registrations.
+    """Backfill missing or stale ``REGSTATS`` sidecars for succeeded trials.
 
     Parameters
     ----------
@@ -325,18 +339,18 @@ def _backfill_missing_stats(jobs: list[dict], results: list[dict]) -> None:
         Per-job outcomes from :func:`_register_job`.
     """
     from ..registration.stats.io import stats_path
+    from .reg_stats import _up_to_date as _stats_up_to_date
 
     for job, res in zip(jobs, results):
+        movie = Path(job["movie"])
+        adata = Path(job["adata"])
         if (
             bool(job.get("stats"))
             and not res["failed"]
             and res["error"] is None
-            and not stats_path(job["movie"]).is_file()
+            and not _stats_up_to_date(stats_path(movie), adata, movie)
         ):
-            log.info(
-                "backfilling missing summary statistics for %s",
-                Path(job["movie"]).name,
-            )
+            log.info("backfilling summary statistics for %s", movie.name)
             _backfill_one_stats(job)
 
 

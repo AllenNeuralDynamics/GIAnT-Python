@@ -436,6 +436,33 @@ def test_register_multiroi_backfills_dropped_and_reused_regstats(
             err_msg=key,
         )
 
+    # Corrupt existing REGSTATS on disk -> reused run repairs it via backfill
+    stats_file.write_bytes(b"corrupt-not-hdf5")
+    fields_repaired = register.register_multiroi(table, **run_opts)
+    assert not fields_repaired["registration_failed"][0, 0]
+    assert reg_calls == 1
+    assert backfill_calls == ["cpu", "cpu", "cpu"]
+    repaired_stats = read_stats(stats_file)
+    np.testing.assert_array_equal(
+        repaired_stats["maps"]["mean"],
+        first_stats["maps"]["mean"],
+    )
+
+    # _cleanup_partial_stats swallows OSError from locked .partial files
+    def broken_unlink(_self: Path, missing_ok: bool = False) -> None:
+        """Simulate a locked partial file raising PermissionError.
+
+        Raises
+        ------
+        PermissionError
+            Always.
+        """
+        _ = missing_ok
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", broken_unlink)
+    register._cleanup_partial_stats(stats_file)
+
 
 def test_backfill_missing_stats_cuda_oom_falls_back_to_cpu(
     tmp_path: Path,
