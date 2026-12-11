@@ -5,12 +5,18 @@ load.
 """
 
 import json
+from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
 from giant_python.extraction.raster.peaks import get_act_im_peaks
-from giant_python.extraction.raster.plan import PlanParams, _saved_params
+from giant_python.extraction.raster.plan import (
+    PlanParams,
+    _saved_params,
+    removed_seed_acceptance,
+)
 from giant_python.models.params import SiloParams
 
 
@@ -152,3 +158,23 @@ def test_plans_and_jobs_with_the_removed_null_thresholds_load() -> None:
     params = asdict(SiloParams())
     params.update(seed_acceptance="null", seed_false_per_field=2.0, localization_keep_null=True)
     assert job_params({"params": params}) == SiloParams()
+
+
+def test_collect_refuses_plans_seeded_with_the_removed_null_thresholds(tmp_path: Path) -> None:
+    """A plan seeded with the null thresholds is named, so collection can refuse it.
+
+    The evidence test judged all of its sources; today it would exempt the strong ones.
+    """
+    from dataclasses import asdict
+
+    for value, expected in (("null", "null"), ("null_sd", "null_sd"), ("image", None)):
+        saved = asdict(PlanParams())
+        saved.update(seed_acceptance=value)
+        f = tmp_path / f"plan_{value}.h5"
+        with h5py.File(f, "w") as h:
+            h.attrs["params"] = json.dumps(saved)
+        assert removed_seed_acceptance(f) == expected
+    f = tmp_path / "plan_new.h5"
+    with h5py.File(f, "w") as h:
+        h.attrs["params"] = json.dumps(asdict(PlanParams()))
+    assert removed_seed_acceptance(f) is None

@@ -224,8 +224,10 @@ def path_result(
         If a valid trial has neither a skip marker of the current plan nor
         results files made from the current plan with the current
         scientific solve settings (solve_science).
+    ValueError
+        If the plan was seeded with the removed null seed thresholds.
     """
-    from ..extraction.raster.plan import read_plan
+    from ..extraction.raster.plan import read_plan, removed_seed_acceptance
     from ..extraction.raster.stage_files import read_localization
     from ..extraction.raster.summary import PathResult, read_alignment_record
     from .silo import (
@@ -248,6 +250,15 @@ def path_result(
         params.baseline_source,
         "baseline_source",
     )
+    legacy = removed_seed_acceptance(pf)
+    if legacy is not None:
+        # the evidence test judged every source of such a plan; today it would exempt the
+        # strong ones (evidence_judge_below)
+        raise ValueError(
+            f"the plan {pf.name} was seeded with the removed null seed thresholds "
+            f"(seed_acceptance={legacy!r}): make the plan again with these settings "
+            "(giant silo redoes it)"
+        )
     plan = read_plan(pf)
     check_plan_seeding(f"the plan {pf.name}", plan, params)
     check_plan_support(f"the plan {pf.name}", plan, params)

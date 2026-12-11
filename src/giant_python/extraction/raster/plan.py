@@ -964,6 +964,32 @@ def _saved_params(text: str) -> dict:
     return saved
 
 
+def removed_seed_acceptance(path: str | Path, group: str = "/") -> str | None:
+    """Return the removed null seed acceptance a plan file was seeded with, if any.
+
+    Plans written before the null seed thresholds were removed (2026-12-11) could seed with
+    ``seed_acceptance`` 'null' or 'null_sd', whose sources the evidence test judged all;
+    :func:`read_plan` leaves the field out.
+
+    Parameters
+    ----------
+    path : str or Path
+        The plan file.
+    group : str
+        The plan's group in the file.
+
+    Returns
+    -------
+    str or None
+        The saved ``seed_acceptance`` when it is not 'image'; None otherwise.
+    """
+    with h5py.File(path, "r") as f:
+        g = f[group] if group not in ("", "/") else f
+        saved = json.loads(g.attrs["params"])
+    value = saved.get("seed_acceptance", "image")
+    return None if value == "image" else str(value)
+
+
 def _soma_canvas(
     soma_mask: np.ndarray | None,
     shape: tuple[int, int],
