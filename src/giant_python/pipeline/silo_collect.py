@@ -419,6 +419,15 @@ def collect(
         session.num_channels,
         params.activity_channel,
     )
+    with h5py.File(session.out_dir / "experiment_summary.h5", "a") as f:
+        # the plan each path was collected from (what later readers of the
+        # plan, such as the spots' censor evidence, check against)
+        for d, r in enumerate(results):
+            name = f"Path{d + 1}"
+            if r is not None and name in f:
+                f[name].attrs["plan_hash"] = str(
+                    attr(session.plan_file(d), "settings_hash") or ""
+                )
     localized = localization_baselines(session)
     if params.needs_network_baseline or params.baseline_source != "median":
         # MATLAB's algorithm leaves the file as MATLAB writes it

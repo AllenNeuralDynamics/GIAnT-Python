@@ -13,6 +13,7 @@ import math
 import re
 from dataclasses import asdict, dataclass, fields
 from numbers import Integral, Real
+from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
@@ -729,6 +730,16 @@ class SiloParams:
         Use /sd from ``*_BASELINE-80Hz.h5`` (scaled by
         sqrt(varFacDS_t / mean_t(varFacDS))) in localization when
         present (default True; False keeps the fitted Vk slope).
+    localization_censor, localization_censor_u, localization_censor_wide_u,
+    localization_censor_level, localization_censor_calibration,
+    localization_censor_thresholds, localization_censor_sharp,
+    localization_censor_decay, localization_censor_null,
+    localization_censor_scope, localization_censor_elongation,
+    localization_censor_pattern
+        The localization's shape censor (prototype, off by default:
+        ``"none"``); see ``RasterLocalizationParams.censor`` and its
+        ``censor_*`` fields. With it on, each localization file gets a
+        record of its strong maxima (``*_maxima.npz`` beside it).
     localization_keep_null : bool or None
         Keep each trial's calibrated null images (the bootstrap null's
         activity images) in its localization file, for the null seed
@@ -967,6 +978,18 @@ class SiloParams:
     localization_peak_th: float | None = None
     localization_sd: bool = True
     localization_keep_null: bool | None = None
+    localization_censor: str = "none"
+    localization_censor_u: float = 6.0
+    localization_censor_wide_u: float = 8.0
+    localization_censor_level: float = 0.1
+    localization_censor_calibration: str = "self"
+    localization_censor_thresholds: str = ""
+    localization_censor_sharp: float = 0.8
+    localization_censor_decay: float = 0.3
+    localization_censor_null: bool = True
+    localization_censor_scope: str = "trial"
+    localization_censor_elongation: bool = False
+    localization_censor_pattern: bool = True
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
@@ -1283,6 +1306,113 @@ class SiloParams:
         seed = self.localization_null_seed
         if isinstance(seed, bool) or not isinstance(seed, Integral) or seed < 0:
             raise ValueError("localization_null_seed must be a nonnegative integer")
+        self._check_censor()
+
+    def _censor_stage_settings(self, stage: str, out: dict) -> None:
+        """Update a stage's settings (``out``) with the censor's part.
+
+        In the recording scope its plan-only fields leave the localize stage's settings (that
+        localization only records) and the censor's fields enter the plan stage's; the
+        thresholds file's contents where it is read.
+        """
+        if stage == "localize" and self.censor_in_plan:
+            for n in _CENSOR_PLAN_ONLY:
+                out.pop(n, None)
+        if stage == "plan" and self.censor_in_plan:
+            out.update(
+                {
+                    n: getattr(self, n)
+                    for n in _STAGE_FIELDS_ADDED["localize"]
+                    if n.startswith("localization_censor")
+                }
+            )
+            if self._censor_uses_model():
+                # the model's thresholds also follow the sensor's decay and
+                # the surround, which the plan otherwise sees only through
+                # the localization files' hashes (a staged silo-plan with
+                # other values would reuse or overwrite the plan)
+                out["tau_s"] = self.tau_s
+                out["localization_surround"] = self.localization_surround
+        if stage in ("localize", "plan") and self._censor_reads_file():
+            if (stage == "localize") != self.censor_in_plan:
+                # by its contents, so that editing it in place redoes them
+                out["localization_censor_thresholds_sha256"] = _sha256_file(
+                    self.localization_censor_thresholds
+                )
+
+    @property
+    def censor_in_plan(self) -> bool:
+        """Whether the plan stage decides the localization's censor (the recording scope)."""
+        return (
+            self.localization_censor not in ("none", "record")
+            and self.localization_censor_scope == "recording"
+        )
+
+    def _censor_uses_model(self) -> bool:
+        """Return whether the localization's wide rule takes its thresholds from the model.
+
+        Returns
+        -------
+        bool
+            True with the wide rule and ``localization_censor_calibration='model'`` (the
+            point-event model).
+        """
+        return (
+            self.localization_censor in ("wide", "both")
+            and self.localization_censor_calibration == "model"
+        )
+
+    def _censor_reads_file(self) -> bool:
+        """Return whether the localization's wide rule reads its thresholds from a file.
+
+        Returns
+        -------
+        bool
+            True with the wide rule and ``localization_censor_calibration='file'``
+            (``localization_censor_thresholds``).
+        """
+        return (
+            self.localization_censor in ("wide", "both")
+            and self.localization_censor_calibration == "file"
+        )
+
+    def _check_censor(self) -> None:
+        """Check the localization's shape censor settings.
+
+        The rest are made by ``RasterLocalizationParams`` when a stage uses them.
+
+        Raises
+        ------
+        ValueError
+            If a censor setting is not one of its choices or a flag is not a bool.
+        """
+        from ..extraction.raster.localization import (
+            _CENSOR_CALIBRATIONS,
+            _CENSOR_RULES,
+            _CENSOR_SCOPES,
+        )
+
+        _choice("localization_censor", self.localization_censor, _CENSOR_RULES)
+        _choice(
+            "localization_censor_calibration",
+            self.localization_censor_calibration,
+            _CENSOR_CALIBRATIONS,
+        )
+        _choice(
+            "localization_censor_scope",
+            self.localization_censor_scope,
+            _CENSOR_SCOPES,
+        )
+        for name in (
+            "localization_censor_null",
+            "localization_censor_elongation",
+            "localization_censor_pattern",
+        ):
+            # text such as 'False' (from --set, not JSON) would read as true
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a bool")
+        if self.localization_censor != "none":
+            self.localization_params(80.0)  # the remaining checks
 
     @property
     def uses_noise_law(self) -> bool:
@@ -1479,6 +1609,18 @@ class SiloParams:
             score=self.localization_score,
             soft_th=self.localization_soft_th,
             use_baseline_sd=self.localization_sd,
+            censor=self.localization_censor,
+            censor_u=float(self.localization_censor_u),
+            censor_wide_u=float(self.localization_censor_wide_u),
+            censor_level=float(self.localization_censor_level),
+            censor_calibration=self.localization_censor_calibration,
+            censor_thresholds=self.localization_censor_thresholds,
+            censor_sharp=float(self.localization_censor_sharp),
+            censor_decay=float(self.localization_censor_decay),
+            censor_null=self.localization_censor_null,
+            censor_scope=self.localization_censor_scope,
+            censor_elongation=self.localization_censor_elongation,
+            censor_pattern=self.localization_censor_pattern,
         )
 
     def stage_settings(self, stage: str) -> dict:
@@ -1510,6 +1652,7 @@ class SiloParams:
                 wmf_dip=self.wmf_dip,
                 wmf_deblend_th=self.wmf_deblend_th,
             )
+        self._censor_stage_settings(stage, out)
         if stage == "localize" and self.localization_baseline == "network":
             # before /sd was wired in, network localization behaved as
             # localization_sd=False; median localization never reads /sd
@@ -1705,6 +1848,41 @@ class SiloParams:
         return True
 
 
+# the censor's settings that only the plan uses in the recording scope
+_CENSOR_PLAN_ONLY = (
+    "localization_censor_level",
+    "localization_censor_calibration",
+    "localization_censor_thresholds",
+    "localization_censor_sharp",
+    "localization_censor_decay",
+    "localization_censor_null",
+    "localization_censor_elongation",
+    "localization_censor_pattern",
+)
+
+
+def _sha256_file(path: str | Path) -> str:
+    """Return the SHA-256 of a file's contents.
+
+    Parameters
+    ----------
+    path : str or Path
+        The file.
+
+    Returns
+    -------
+    str
+        The digest in hex.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 _STAGE_FIELDS = {
     "localize": (
         "activity_channel",
@@ -1784,6 +1962,18 @@ _STAGE_FIELDS_ADDED = {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
         "localization_keep_null": False,
+        "localization_censor": "none",
+        "localization_censor_u": 6.0,
+        "localization_censor_wide_u": 8.0,
+        "localization_censor_level": 0.1,
+        "localization_censor_calibration": "self",
+        "localization_censor_thresholds": "",
+        "localization_censor_sharp": 0.8,
+        "localization_censor_decay": 0.3,
+        "localization_censor_null": True,
+        "localization_censor_scope": "trial",
+        "localization_censor_elongation": False,
+        "localization_censor_pattern": True,
     },
     "plan": {
         "seed_fit": "matlab",
@@ -1894,6 +2084,21 @@ _PYTHON_ONLY = {
     "seed_fit": ("seedFit", "matlab"),
     "seed_merge_px": ("seedMergePx", 0.0),
     "localization_keep_null": ("localizationKeepNull", False),
+    "localization_censor": ("localizationCensor", "none"),
+    "localization_censor_u": ("localizationCensorU", 6.0),
+    "localization_censor_wide_u": ("localizationCensorWideU", 8.0),
+    "localization_censor_level": ("localizationCensorLevel", 0.1),
+    "localization_censor_calibration": (
+        "localizationCensorCalibration",
+        "self",
+    ),
+    "localization_censor_thresholds": ("localizationCensorThresholds", ""),
+    "localization_censor_sharp": ("localizationCensorSharp", 0.8),
+    "localization_censor_decay": ("localizationCensorDecay", 0.3),
+    "localization_censor_null": ("localizationCensorNull", True),
+    "localization_censor_scope": ("localizationCensorScope", "trial"),
+    "localization_censor_elongation": ("localizationCensorElongation", False),
+    "localization_censor_pattern": ("localizationCensorPattern", True),
     "min_source_snr": ("minSourceSNR", 0.0),
     "min_source_event_rate": ("minSourceEventRate", 0.0),
     "seed_acceptance": ("seedAcceptance", "image"),

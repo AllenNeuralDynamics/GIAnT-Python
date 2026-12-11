@@ -207,6 +207,106 @@ SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
 a much brighter one mostly have no maximum of their own in the activity
 image, and no threshold seeds them.
 
+Shape censor of the localization (opt-in)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When two sources 3 to 4 px apart are active in the same frame, the
+localization's filtered movie has one maximum between them, and the
+plan can seed a third source there. ``localization_censor`` (off by
+default, ``'none'``) leaves such maxima out of the activity image
+instead of splitting them
+(:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least
+``localization_censor_u`` robust SDs of the trial's filtered movie (6)
+gets shape statistics from the movie minus its baseline (the mean of the
+maximum's frame and the next): the second moments along its major and
+minor axes about the image's centroid, a sharpness (the centre pixel
+minus its 8 neighbours, over the amplitude of a Gaussian of
+``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1).
+Two rules use them:
+
+* ``'narrow'``: sharper than ``localization_censor_sharp`` (0.8) and
+  measured to decay faster than ``localization_censor_decay`` (0.3),
+  which point events of the sensor are not (single large photon pulses
+  are); an event whose decay ratio is missing (at a trial's end, next to
+  frames without data) is not judged fast;
+* ``'wide'``: from ``localization_censor_wide_u`` (8), a major-axis moment
+  above the threshold of its strength bin that point events exceed with
+  probability ``localization_censor_level`` (0.1). By default
+  (``localization_censor_calibration='self'``) the thresholds come from
+  the trial's own strong maxima that pass the narrow rule (median plus the
+  normal quantile times the robust SD), on the premise that most strong
+  events are isolated; ``'model'`` simulates a point source in white
+  noise, ``'file'`` reads them from ``localization_censor_thresholds``.
+
+With ``localization_censor_elongation`` the wide rule also needs an
+elongation (major minus minor moment) above its bin's threshold, so that
+round wide events, such as those of a source wider than the PSF, are not
+judged wide.
+
+``localization_censor_scope='recording'`` decides on the whole recording
+instead of each trial (:mod:`~giant_python.extraction.raster.
+censor_recording`): the localization only records the maxima (with their
+centroids, major axes and each pixel's weight in the calibrated image), and
+the plan stage pools every trial-path's records to calibrate the
+thresholds, maps the path's events to its consensus frame and, with
+``localization_censor_pattern``, judges each wide candidate by the
+recording's other events around it. Two sources active at once leave
+point-like events of each source at both ends of the candidate's major
+axis, so the candidate is censored; a source as large as the candidate
+leaves its other events centred on it, so the candidate is kept; a
+candidate whose width implies sources less than 1.2 px apart is kept too
+(no seed could lie between them); without such evidence its width
+decides. Only the trials the plan combines take part. The censored maxima leave the trials'
+activity images before they are combined; the plan keeps the decisions
+(``/censor``), and the spot annotation counts them per spot
+(``rec_events``, ``rec_wide``, ``rec_joint``, ``rec_two``, ``rec_one``).
+In this scope the bootstrap null is not censored.
+
+``'both'`` applies the two, ``'record'`` only records. The bootstrap null's
+movies get the trial's rule, scale and thresholds
+(``localization_censor_null``). Each localization file then has a record
+of its strong maxima beside it (``*_maxima.npz``: frame, position,
+strength, statistics, the rule that censored it), the input of a later
+clustering of events.
+
+On injected ground truth (GFP 847983 with pairs that share 25-100% of
+their events, 780125 and the existing injected sets; local test of
+2026-12-05/06), ``'both'`` at the defaults removed 7 of 9 final sources
+between the members of 76 pairs 3-4 px apart sharing 25-50% of their
+events and found both members in 71 instead of 69 pairs; pairs that share
+no events and isolated sources in groups of 12 or more were unchanged
+within 2 points of recovery. It lost recovery of small events in the
+brightest groups of 2-6 isolated sources (by 0.1-0.3) and gave up 45% of
+the strong events of sources wider than the PSF (sigma 2 px), which stayed
+seeded. Localization takes about a fifth longer, and while it scores a
+trial or one of its null movies it holds one more copy of the Z-scored
+movie at the valid pixels (the statistics need it before the filters).
+
+Deciding on the whole recording (``localization_censor_scope='recording'``
+with ``localization_censor_elongation`` and the pattern test; full runs on
+13 of the injected sets, 2026-12-06) gave the same result on those pairs
+(between 9 -> 2, both members 69 -> 71) and censored 2% instead of 45% of
+the strong events of the sources wider than the PSF. Of the brightest-group
+losses, the one on 780125's own sources was gone; on a 780125 copy one
+source and on an 885233 copy two sources were still lost at seeding, with
+the activity image at their pixels unchanged and one or two maxima
+censored near them. With 25 bright isolated sources on a 780125 copy
+neither scope lost recovery. Without elongation and the pattern test the
+width alone also censored the events of pairs 2 px apart that are never
+active apart (recovery of their small joint events 1.66 -> 0.95).
+
+On the Code Ocean QC datasets (12 sets: GFP copies, copies of 780125,
+885233 and an external recording, and a real 780125 recording; s8_ft
+baselines; 2026-12-06), the recording scope with elongation and the
+pattern test found the same injected sources within 2 per set, with the
+events of every size class found within 0.02 of the default (the dim
+set's small events 0.02 lower, and 2 of its 72 dim sources beside bright
+ones lost). Sources away from injected ones fell on the GFP copies
+(28 -> 20 over the seven sets) and changed by -11 to +7 on the copies of
+real recordings (their own sources, without truth); the real 780125
+recording kept 366 sources against 369. The run took about the same time
+(70 min against 68).
+
 Footprint support
 ~~~~~~~~~~~~~~~~~
 

@@ -1016,7 +1016,156 @@ def _annotate_path(
             center=s["center"],
         )
     _write(summary, name, lab, out, settings)
+    _add_evidence(session, summary, name, d, rc, members, settings)
     return {k: sum(o.label == k for o in out) for k in sp.LABELS}
+
+
+def _check_plan_provenance(summary: str | Path, name: str, plan_file: str | Path) -> None:
+    """Refuse a plan file other than the one the summary's path was collected from.
+
+    The summary records it as ``plan_hash`` of the path's group (written by collect); another
+    plan's censor table would belong to another run.
+
+    Raises
+    ------
+    ValueError
+        If the summary does not record its plan, or the plan was made again since.
+    """
+    with h5py.File(summary, "r") as f:
+        made = f[name].attrs.get("plan_hash") if name in f else None
+    with h5py.File(plan_file, "r") as f:
+        now = f.attrs.get("settings_hash")
+    if made is None:
+        raise ValueError("the summary does not record the plan it came from")
+    if made != now:
+        raise ValueError("the plan was made again after this summary")
+
+
+def _add_evidence(
+    session: SiloSession,
+    summary: str | Path,
+    name: str,
+    d: int,
+    rc: np.ndarray,
+    members: list[np.ndarray],
+    settings: sp.SpotSettings,
+) -> None:
+    """Add the recording-scope censor's per-spot counts to a path's spot annotation.
+
+    Only when the run's plan has them and is the plan the summary was collected from (a plan
+    made again since would mix another run's decisions into these spots); a failure, or a plan
+    that cannot be verified, only warns (an annotation never stops a run).
+    """
+    plan_file = getattr(session, "plan_file", None)
+    if plan_file is not None:
+        try:
+            pf = Path(plan_file(d))
+            evidence = record_evidence(pf, rc, members, settings)
+            if evidence is not None:
+                _check_plan_provenance(summary, name, pf)
+        except Exception as e:  # noqa: BLE001
+            # an annotation never stops a run (as the event test)
+            warnings.warn(
+                f"spot annotation of path {d + 1}: censor evidence skipped "
+                f"({type(e).__name__}: {e})",
+                UserWarning,
+                stacklevel=2,
+            )
+            evidence = None
+        if evidence is not None:
+            _write_evidence(summary, name, evidence)
+
+
+# the recording-scope censor's table (in the plan) per spot: its column, and
+# what a spot's count of it is
+_EVIDENCE = (
+    ("rec_events", "recorded maxima"),
+    ("rec_wide", "wide candidates"),
+    ("rec_joint", "censored as joint events (wide)"),
+    ("rec_two", "candidates with two clusters of events at their ends"),
+    ("rec_one", "candidates with their events centred on them"),
+)
+
+
+def record_evidence(
+    plan_file: str | Path,
+    rc: np.ndarray,
+    members: list[np.ndarray],
+    settings: sp.SpotSettings,
+) -> dict | None:
+    """Count, per spot, the recording-scope censor's events within ``link_px`` of its sources.
+
+    The events are the plan's ``/censor`` table (consensus frame). A single source with many
+    joint events may be an unresolved pair; a spot of several sources whose wide events show
+    one centred cloud is more likely one large object.
+
+    Parameters
+    ----------
+    plan_file : str or Path
+        The path's plan file.
+    rc : ndarray of shape (n, 2)
+        The sources' positions, px.
+    members : list of ndarray
+        Each spot's source indices.
+    settings : SpotSettings
+        The spot settings (``link_px``).
+
+    Returns
+    -------
+    dict or None
+        Per spot (int32 arrays keyed as ``_EVIDENCE``): recorded maxima, wide candidates,
+        those censored as joint events, and those whose recording showed two clusters at
+        their ends or one centred cloud. None when the plan has no such table (the censor
+        off, or the trial scope).
+    """
+    from ..extraction.raster.censor_recording import (
+        PATTERN_ONE,
+        PATTERN_TWO,
+    )
+
+    plan_file = Path(plan_file)
+    if not plan_file.is_file():
+        return None
+    with h5py.File(plan_file, "r") as f:
+        if "censor" not in f or "cons_row" not in f["censor"]:
+            return None
+        g = f["censor"]
+        pos = np.column_stack([g["cons_row"][()], g["cons_col"][()]])
+        cand = g["candidate"][()].astype(bool)
+        pattern = g["pattern"][()]
+        code = g["censored"][()]
+    ok = np.isfinite(pos).all(1)
+    pos, cand, pattern, code = pos[ok], cand[ok], pattern[ok], code[ok]
+    out = {k: np.zeros(len(members), np.int32) for k, _ in _EVIDENCE}
+    if not pos.size:
+        return out
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(pos)
+    for g_, m in enumerate(members):
+        near = set()
+        for i in tree.query_ball_point(rc[m], settings.link_px):
+            near.update(i)
+        idx = np.fromiter(near, int, len(near))
+        out["rec_events"][g_] = idx.size
+        out["rec_wide"][g_] = int(cand[idx].sum())
+        out["rec_joint"][g_] = int((code[idx] == 2).sum())
+        out["rec_two"][g_] = int((pattern[idx] == PATTERN_TWO).sum())
+        out["rec_one"][g_] = int((pattern[idx] == PATTERN_ONE).sum())
+    return out
+
+
+def _write_evidence(summary: Path, name: str, evidence: dict) -> None:
+    """Add the censor's per-spot counts to a path's spot annotation."""
+    with h5py.File(summary, "a") as f:
+        s = f[f"{name}/sources/spots"]
+        for k, what in _EVIDENCE:
+            if k in s:
+                del s[k]
+            d = s.create_dataset(
+                k, data=np.asarray(evidence[k], np.int32)[None, :]
+            )
+            d.attrs["description"] = what
 
 
 def _write(

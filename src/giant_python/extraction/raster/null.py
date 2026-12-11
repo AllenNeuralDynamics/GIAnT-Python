@@ -959,6 +959,7 @@ def _dark_null_values(
     params: RasterLocalizationParams,
     sd_u: float | None,
     nan_v: np.ndarray | None = None,
+    censor: dict | None = None,
 ) -> np.ndarray:
     """Return null scores on nonpositive-baseline pixels.
 
@@ -1013,7 +1014,17 @@ def _dark_null_values(
                     seed,
                     noise_var=noise_var[:, in_c],
                 )
-                sk_c = activity_score_tiled(z_c, c_nan_v, c_valid, params)
+                if censor is None:
+                    sk_c = activity_score_tiled(z_c, c_nan_v, c_valid, params)
+                else:
+                    sk_c = activity_score_tiled(
+                        z_c,
+                        c_nan_v,
+                        c_valid,
+                        params,
+                        censor=censor,
+                        scale=std[:, in_c],
+                    )
             else:
                 z_c = null_movie(
                     baseline[:, in_c],
@@ -1289,6 +1300,7 @@ def _apply_dark_calibration(
     sd_u: float | None,
     fallback_ms: tuple[float, float] | None,
     nan_v: np.ndarray | None = None,
+    censor: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     """Fill (m_map, s_map) at nonpositive-baseline pixels.
 
@@ -1316,6 +1328,7 @@ def _apply_dark_calibration(
             params,
             sd_u,
             nan_v,
+            censor,
         )
         if scale_div is not None:
             d_vals = d_vals / scale_div[dark_ok]
@@ -1350,6 +1363,7 @@ def null_calibration(
     sd_u: float | None,
     noise_var: np.ndarray | None = None,
     nan_v: np.ndarray | None = None,
+    censor: dict | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Calibrate a trial's activity image per pixel brightness.
 
@@ -1370,6 +1384,10 @@ def null_calibration(
     pixels (:func:`null_movie_valid`,
     :func:`~giant_python.extraction.raster.localization.activity_score_tiled`):
     the same values without whole frames; nans is then not used.
+
+    With ``censor`` (the trial's censor state for the null,
+    :func:`~giant_python.extraction.raster.censor.null_state`) the null
+    movies' maxima get the trial's censor rule, scale and thresholds.
 
     Returns
     -------
@@ -1411,7 +1429,12 @@ def null_calibration(
                 seed,
                 noise_var=noise_var,
             )
-            sk0 = activity_score_tiled(z0, nan_v, valid, params)
+            if censor is None:
+                sk0 = activity_score_tiled(z0, nan_v, valid, params)
+            else:
+                sk0 = activity_score_tiled(
+                    z0, nan_v, valid, params, censor=censor, scale=std
+                )
         else:
             z0 = null_movie(
                 baseline,
@@ -1474,6 +1497,7 @@ def null_calibration(
         sd_u,
         fb,
         nan_v if on_valid else None,
+        censor,
     )
     if m_map is None:
         if dark_fit is None:
@@ -1494,6 +1518,9 @@ def null_calibration(
         # the null movies' activity images, calibrated like the trial's:
         # what the calibrated image would be if the trial held only noise
         "null_im": ((null_ims - m_map) / s_map).astype(np.float32),
+        # the calibration's scale per pixel (the censor removes a maximum's
+        # squared value from the calibrated image through it)
+        "s_map": np.asarray(s_map, np.float32),
         "seconds": time.time() - t0,
     }
     return out, info

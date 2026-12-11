@@ -78,6 +78,7 @@ from .silo_session import file_id as _file_id
 from .silo_session import stage_hash as _hash
 
 if TYPE_CHECKING:
+    from ..extraction.raster.annotations import PathAnnotations
     from ..extraction.raster.baseline_map import TrialBaseline
     from ..extraction.raster.plan import ExtractionPlan
     from ..extraction.raster.results import TrialRecord
@@ -340,6 +341,64 @@ def trial_null_seed(base: int, d: int, t: int, draws: int = 1) -> int:
     return int(base) + width * (1 + int(t) + 100000 * int(d))
 
 
+def maxima_record_path(localize_file: str | Path) -> Path:
+    """Return where the censor records a localization file's strong maxima.
+
+    Parameters
+    ----------
+    localize_file : str or Path
+        The localization file.
+
+    Returns
+    -------
+    Path
+        ``<file stem>_maxima.npz`` beside it.
+    """
+    out = Path(localize_file)
+    return out.with_name(out.stem + "_maxima.npz")
+
+
+def record_hash(path: str | Path) -> Optional[str]:
+    """Return the localization settings hash a censor record was made with.
+
+    Parameters
+    ----------
+    path : str or Path
+        The record.
+
+    Returns
+    -------
+    str or None
+        The hash; None for a missing record or one made before records carried it.
+    """
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            return str(z["settings_hash"]) if "settings_hash" in z else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_maxima_record(localize_file: str | Path, censor_state: dict | None) -> None:
+    """Write the censor's record beside a localization file.
+
+    It is written to a temporary file, then renamed, so a reader never sees a part of it. With
+    ``censor_state`` None, a record an earlier run left there is removed.
+    """
+    path = maxima_record_path(localize_file)
+    if censor_state is None:
+        path.unlink(missing_ok=True)
+        return
+    from ..extraction.raster.censor import record_arrays
+
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.partial")
+    try:
+        with open(tmp, "wb") as fh:
+            np.savez_compressed(fh, **record_arrays(censor_state))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _localize_job(job: dict) -> dict:
     """Localize one trial-path and write its file (a pool task).
 
@@ -387,6 +446,18 @@ def _localize_job(job: dict) -> dict:
     null_im = None
     if p.localization_keep_null:
         null_im = loc.info.get("null", {}).get("null_im")
+    # the censor's record first, so that a published localization file
+    # (whose settings hash marks it current) always has its record
+    record = loc.info.get("censor")
+    if record is None and p.localization_censor != "none":
+        # a trial left out of localization (no valid pixels, no null): an
+        # empty record, so that a rerun keeps it as done
+        record = {"left_out": True, "counts": {}}
+    if record is not None:
+        # binds the record to this localization: if writing the file below
+        # fails, an older file beside it does not pass as its pair
+        record["settings_hash"] = job["attrs"]["settings_hash"]
+    write_maxima_record(job["out"], record)
     write_localization(
         job["out"],
         trial.mean_im,
@@ -499,6 +570,12 @@ def localize_jobs(
             # the patchwise alignment needs the half images, which files
             # localized for another alignment lack
             and (not _needs_halves(params) or _has_halves(out))
+            # a censored localization needs its record of maxima, made with
+            # it (the same settings hash)
+            and (
+                params.localization_censor == "none"
+                or record_hash(maxima_record_path(out)) == h
+            )
         ):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -641,31 +718,68 @@ def _localization_hashes(session: SiloSession, d: int) -> dict:
     return locs
 
 
+def _censor_localizations(session: SiloSession) -> dict:
+    """Return every path's localization hashes (by path, then trial).
+
+    These are what a recording-scope censor's plan pooled.
+
+    Returns
+    -------
+    dict
+        The localization settings hashes by path (as text), then by trial.
+    """
+    return {
+        str(d2): _localization_hashes(session, d2)
+        for d2 in range(session.n_paths)
+        if session.keep[d2].any()
+    }
+
+
+def _json_attr(path: str | Path, name: str) -> dict:
+    """Return a JSON attribute of an HDF5 file as a dict.
+
+    Returns
+    -------
+    dict
+        The attribute's contents ({} when absent).
+    """
+    raw = _attr(path, name)
+    if not raw:
+        return {}
+    return json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+
+
 def check_plan_localizations(session: SiloSession, d: int) -> None:
     """Refuse a plan whose trials were localized again since it was made.
 
     Their peaks and baselines would not be the plan's: the plan records
     its localizations' settings hashes (plans made before that are not
-    checked).
+    checked), and with the recording-scope censor every path's, whose
+    records its thresholds pooled.
 
     Raises
     ------
     ValueError
         If a trial was localized again since the plan was made.
     """
-    made = _attr(session.plan_file(d), "localization_hashes")
+    pf = session.plan_file(d)
+    made = _json_attr(pf, "localization_hashes")
     if not made:
         return
-    if isinstance(made, bytes):
-        made = made.decode()
-    made = {int(k): v for k, v in json.loads(made).items()}
-    for t, h in made.items():
-        now = _attr(session.localize_file(d, t), "settings_hash")
-        if now != h:
-            raise ValueError(
-                f"path {d + 1}, trial {t + 1} was localized again since its "
-                "plan was made: plan again and redo the stages after it"
-            )
+    by_path = {
+        int(k): v for k, v in _json_attr(pf, "censor_localizations").items()
+    }
+    by_path[d] = made
+    for d2, hashes in sorted(by_path.items()):
+        for t, h in hashes.items():
+            now = _attr(session.localize_file(d2, int(t)), "settings_hash")
+            if now != h:
+                whose = "its plan" if d2 == d else f"the plan of path {d + 1}"
+                raise ValueError(
+                    f"path {d2 + 1}, trial {int(t) + 1} was localized again "
+                    f"since {whose} was made: plan again and redo the "
+                    "stages after it"
+                )
 
 
 def _plan_hash(
@@ -695,6 +809,9 @@ def _plan_hash(
         "seeds": None if seeds is None else np.asarray(seeds).tolist(),
         "annotations": annotations,
     }
+    if params.censor_in_plan:
+        # the recording's thresholds pool every path's localizations
+        record["censor_localizations"] = _censor_localizations(session)
     if frame_origins is not None:
         o = np.asarray(frame_origins, dtype=np.float64)[session.keep[d]]
         o = o[np.isfinite(o).all(axis=1)]
@@ -807,7 +924,6 @@ def plan_one(
         The plan file; None for a path without kept trials.
     """
     from ..extraction.raster.annotations import (
-        annotation_trial,
         rois_to_consensus,
         session_annotations,
     )
@@ -831,15 +947,10 @@ def plan_one(
         return out
     recs = _plan_inputs(session, d, _needs_halves(params))
     trials = [None if r is None else r.trial_images() for r in recs]
-    soma, soma_trial = None, None
-    if ann is not None and ann.rois:
-        soma_trial = annotation_trial(ann.fn, session.fn_reg_ds[d])
-        somas = [r.mask for r in ann.rois if r.is_soma and r.mask.size]
-        if somas:
-            shape = np.max([m.shape for m in somas], axis=0)
-            soma = np.zeros(tuple(shape), bool)
-            for m in somas:
-                soma[: m.shape[0], : m.shape[1]] |= m
+    soma, soma_trial = _soma_input(session, ann, d)
+    censor, details = None, None
+    if params.censor_in_plan:
+        censor, details = _recording_censor(session, params, d), {}
     plan = plan_path(
         trials,
         soma_mask=soma,
@@ -848,6 +959,8 @@ def plan_one(
         soma_mask_trial=soma_trial,
         frame_origins=origins,
         workers=refine_workers,
+        censor=censor,
+        details=details,
     )
     _warn_frame_offsets(plan, d)
     rois = (
@@ -864,6 +977,10 @@ def plan_one(
             [r.label for r in rois],
             np.array([r.mask for r in rois]).reshape((len(rois),) + plan.shape),
         )
+        if censor is not None:
+            write_censor_table(
+                tmp, details.get("censor", {}), censor["pooled"]
+            )
         with h5py.File(tmp, "a") as f:
             f.attrs["settings_hash"] = h
             f.attrs["path"] = d + 1
@@ -872,12 +989,114 @@ def plan_one(
             f.attrs["localization_hashes"] = json.dumps(
                 _localization_hashes(session, d), sort_keys=True
             )
+            if censor is not None:
+                # the thresholds pooled every path's localizations
+                f.attrs["censor_localizations"] = json.dumps(
+                    _censor_localizations(session), sort_keys=True
+                )
         os.replace(tmp, out)
     except BaseException:
         if tmp.exists():
             tmp.unlink()
         raise
     return out
+
+
+def _soma_input(
+    session: SiloSession, ann: PathAnnotations | None, d: int
+) -> tuple[np.ndarray | None, int | None]:
+    """Return the user's soma ROIs of path ``d`` as one mask, and the trial they were drawn on.
+
+    Returns
+    -------
+    soma : ndarray of bool or None
+        The soma ROIs' union; None without any.
+    soma_trial : int or None
+        The trial the annotations were drawn on; None without annotations.
+    """
+    from ..extraction.raster.annotations import annotation_trial
+
+    if ann is None or not ann.rois:
+        return None, None
+    soma_trial = annotation_trial(ann.fn, session.fn_reg_ds[d])
+    somas = [r.mask for r in ann.rois if r.is_soma and r.mask.size]
+    if not somas:
+        return None, soma_trial
+    shape = np.max([m.shape for m in somas], axis=0)
+    soma = np.zeros(tuple(shape), bool)
+    for m in somas:
+        soma[: m.shape[0], : m.shape[1]] |= m
+    return soma, soma_trial
+
+
+def _recording_censor(session: SiloSession, params: SiloParams, d: int) -> dict:
+    """Return the recording-scope censor's input for path ``d``'s plan.
+
+    Returns
+    -------
+    dict
+        ``records``: the path's records by trial; ``pooled``: the thresholds pooled over every
+        path's records (all trial-paths of the recording); ``params``: the localization
+        parameters.
+    """
+    from ..extraction.raster.censor import censor_cut
+    from ..extraction.raster.censor_recording import (
+        pooled_thresholds,
+        read_records,
+    )
+
+    lp = params.localization_params(session.align_hz)
+
+    def path_records(d2: int) -> list:
+        """Read the records of path ``d2``'s trials.
+
+        Every kept trial's must exist, be of the recording scope, belong to its localization
+        file and hold every maximum from the censor's cut.
+
+        Returns
+        -------
+        list
+            One record per trial (None where not kept).
+        """
+        files = [
+            session.localize_file(d2, t) if session.keep[d2, t] else None
+            for t in range(session.n_trials)
+        ]
+        return read_records(
+            [None if f is None else maxima_record_path(f) for f in files],
+            scope="recording",
+            hashes=[
+                None if f is None else _attr(f, "settings_hash")
+                for f in files
+            ],
+            cut=censor_cut(lp),
+        )
+
+    by_path = [path_records(d2) for d2 in range(session.n_paths)]
+    every = [r for recs in by_path for r in recs]
+    return {
+        "records": by_path[d],
+        "pooled": pooled_thresholds(every, lp),
+        "params": lp,
+    }
+
+
+def write_censor_table(path: str | Path, table: dict, pooled: dict) -> None:
+    """Add the recording-scope censor's decisions to a plan file.
+
+    ``/censor`` holds one row per recorded maximum of the path, and the pooled thresholds.
+    """
+    with h5py.File(path, "a") as f:
+        if "censor" in f:
+            del f["censor"]
+        g = f.create_group("censor")
+        for k, v in table.items():
+            g.create_dataset(k, data=np.asarray(v))
+        t = g.create_group("thresholds")
+        for k in ("edges", "thr", "thr_e", "m_point", "counts"):
+            if pooled.get(k) is not None:
+                t.create_dataset(k, data=np.asarray(pooled[k]))
+        t.attrs["n_pooled"] = int(pooled.get("n", 0))
 
 
 def _check_localizations(session: SiloSession, params: SiloParams, d: int) -> None:
@@ -2565,6 +2784,20 @@ def _solve_span(p: _Pending, clock0: float) -> tuple:
     return p.submitted, end - clock0
 
 
+def _plan_ready(pending: dict, d: int, whole: bool) -> bool:
+    """Return whether path ``d``'s plan can start, given the localizations still ``pending``.
+
+    Returns
+    -------
+    bool
+        True when its own trials are done, or with ``whole`` (the recording-scope censor,
+        whose plan pools every path's records) when all paths' trials are done.
+    """
+    if whole:
+        return not any(pending.values())
+    return not pending[d]
+
+
 def _ready_paths(
     session: SiloSession,
     params: SiloParams,
@@ -2579,7 +2812,8 @@ def _ready_paths(
     """Localize and plan the paths; yield each path once it is planned.
 
     With several workers a path's plan starts as soon as its own trials
-    are localized, and its per-trial peak fits go to peak_pool
+    are localized (every path's with the recording-scope censor, whose plan
+    pools all of them), and its per-trial peak fits go to peak_pool
     (peak_futures) then; paths are yielded in the order their plans
     finish, so the first planned path is extracted while the other is
     still planned. With one worker everything runs here, in order.
@@ -2620,11 +2854,12 @@ def _ready_paths(
     for job in jobs:
         pending[job["unit"][0]] += 1
         futures[loc_pool.submit(_localize_job, job)] = job["unit"][0]
-    planned = {}
+    planned, started = {}, set()
     timer["plan_paths"] = {}
 
     def start(d: int) -> None:
         """Plan path d and fit its trials' peaks in the background."""
+        started.add(d)
         planned[
             plan_pool.submit(
                 _plan_job,
@@ -2643,16 +2878,17 @@ def _ready_paths(
             for job in peaks_jobs(session, params, units):
                 peak_futures.append(peak_pool.submit(_peaks_job, job))
 
+    whole = params.censor_in_plan
     for d in paths:
-        if not pending[d]:
+        if _plan_ready(pending, d, whole):
             start(d)
     timer["localize_trials"] = []
     for f in cf.as_completed(futures):
         timer["localize_trials"].append(f.result())
-        d = futures[f]
-        pending[d] -= 1
-        if not pending[d]:
-            start(d)
+        pending[futures[f]] -= 1
+        for d in paths:
+            if d not in started and _plan_ready(pending, d, whole):
+                start(d)
     timer["localize"] = time.perf_counter() - t0
     if loc_pool is not None:
         loc_pool.shutdown()
