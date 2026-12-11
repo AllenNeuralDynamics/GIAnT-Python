@@ -66,7 +66,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Optional
 
 import h5py
 import numpy as np
@@ -243,7 +243,10 @@ class Container:
         return len(self.subproblem_pixels)
 
     def subproblem(self, k: int, solver_params: SolverParams | None = None) -> Subproblem:
-        """Subproblem k (zero-based) of a container read with its data.
+        """Return subproblem k (zero-based) of a container read with its data.
+
+        ``k`` must be one of the subproblems: negative indices are not accepted, as when reading
+        from the file (otherwise an ``IndexError`` is raised).
 
         Parameters
         ----------
@@ -271,9 +274,6 @@ class Container:
         ValueError
             If the container was read without its data, or has no network
             baseline for a mode that needs one.
-        IndexError
-            If ``k`` is not one of the subproblems (negative indices are
-            not accepted, as when reading from the file).
         """
         if self.y is None:
             raise ValueError("the container was read without its data")
@@ -297,9 +297,7 @@ class Container:
         if self.ch2_filled is not None:
             if self._fill_finv is None:
                 self._fill_finv = _infer_fill_finv(self.finv)
-            finv_ch2 = _build_finv_ch2(
-                finv_sub, self.ch2_filled[pix], self._fill_finv
-            )
+            finv_ch2 = _build_finv_ch2(finv_sub, self.ch2_filled[pix], self._fill_finv)
         return _subproblem(
             self.y[:, pix],
             finv_sub,
@@ -363,7 +361,13 @@ def crop_of(pixel_rc: np.ndarray) -> np.ndarray:
 
 
 def _infer_fill_finv(finv: Optional[np.ndarray]) -> Optional[float]:
-    """Infer ``1000 * mean(unfilled finv)`` from ``finv``."""
+    """Infer ``1000 * mean(unfilled finv)`` from ``finv``.
+
+    Returns
+    -------
+    float or None
+        The inferred fill value, or None when ``finv`` is None or has no positive finite sample.
+    """
     if finv is None:
         return None
     arr = np.asarray(finv, dtype=np.float64)
@@ -381,7 +385,13 @@ def _build_finv_ch2(
     ch2_sub: Optional[np.ndarray],
     fill_finv: Optional[float],
 ) -> Optional[np.ndarray]:
-    """Per-sample channel-2 variance multiplier for a subproblem."""
+    """Build the per-sample channel-2 variance multiplier for a subproblem.
+
+    Returns
+    -------
+    np.ndarray or None
+        The multiplier, or None when ``ch2_sub`` is None.
+    """
     if ch2_sub is None:
         return None
     mask = np.asarray(ch2_sub, dtype=bool)
@@ -402,14 +412,14 @@ def _subproblem(
     sources: np.ndarray,
     crop: np.ndarray,
     baseline: np.ndarray | None = None,
-    noise_slope=None,
+    noise_slope: float | None = None,
     *,
-    noise_intercept=None,
-    sources_rc_sub=None,
-    finv_ch2=None,
-    pulse_skew=None,
-    dt_lines=None,
-    lines_per_cycle=None,
+    noise_intercept: float | None = None,
+    sources_rc_sub: np.ndarray | None = None,
+    finv_ch2: np.ndarray | None = None,
+    pulse_skew: float | None = None,
+    dt_lines: float | None = None,
+    lines_per_cycle: int | None = None,
 ) -> Subproblem:
     """Assemble a :class:`Subproblem` from its rows and index lists.
 
@@ -456,15 +466,27 @@ def _subproblem(
     )
 
 
-def _read_slope(g) -> Optional[float]:
-    """The noise law's slope of a filled ``/baseline`` group, or None."""
+def _read_slope(g: h5py.Group) -> Optional[float]:
+    """Return the noise law's slope of a filled ``/baseline`` group, or None.
+
+    Returns
+    -------
+    float or None
+        The slope, or None when the group is not filled or has none.
+    """
     if not g.attrs["filled"] or "noise_slope" not in g.attrs:
         return None
     return float(g.attrs["noise_slope"])
 
 
-def _read_intercept(g) -> Optional[float]:
-    """The noise law's intercept of a filled ``/baseline`` group, or None."""
+def _read_intercept(g: h5py.Group) -> Optional[float]:
+    """Return the noise law's intercept of a filled ``/baseline`` group, or None.
+
+    Returns
+    -------
+    float or None
+        The intercept, or None when the group is not filled or has no finite non-negative one.
+    """
     if not g.attrs["filled"] or "noise_intercept" not in g.attrs:
         return None
     val = float(g.attrs["noise_intercept"])
@@ -551,14 +573,23 @@ def _data_kwargs(
 def _check_sources_rc_sub(
     sources_rc_sub: Optional[np.ndarray], n_sources: int
 ) -> Optional[np.ndarray]:
-    """Validate optional continuous source positions ``(n_sources, 2)``."""
+    """Validate optional continuous source positions ``(n_sources, 2)``.
+
+    Returns
+    -------
+    np.ndarray or None
+        The positions as a float64 array, or None when ``sources_rc_sub`` is None.
+
+    Raises
+    ------
+    ValueError
+        If the positions do not have shape ``(n_sources, 2)`` or are not finite.
+    """
     if sources_rc_sub is None:
         return None
     arr = np.asarray(sources_rc_sub, dtype=np.float64)
     if arr.shape != (n_sources, 2):
-        raise ValueError(
-            f"sources_rc_sub must have shape ({n_sources}, 2), not {arr.shape}"
-        )
+        raise ValueError(f"sources_rc_sub must have shape ({n_sources}, 2), not {arr.shape}")
     if not np.isfinite(arr).all():
         raise ValueError("sources_rc_sub must be finite")
     return arr
@@ -569,9 +600,15 @@ def _write_trial_extras(
     trial: TrialData,
     chunk_pixels: int,
     compression: Optional[str],
-    compression_opts,
+    compression_opts: int | None,
 ) -> None:
-    """Write optional trial attributes and ``/data/ch2_filled`` dataset."""
+    """Write optional trial attributes and ``/data/ch2_filled`` dataset.
+
+    Raises
+    ------
+    ValueError
+        If ``ch2_filled`` does not have the shape of ``finv``.
+    """
     for attr_name, cast in (
         ("pulse_skew", float),
         ("dt_lines", float),
@@ -585,16 +622,11 @@ def _write_trial_extras(
         return
     ch2_arr = np.asarray(ch2, dtype=np.uint8)
     if ch2_arr.shape != trial.finv.shape:
-        raise ValueError(
-            f"ch2_filled has shape {ch2_arr.shape}, expected "
-            f"{trial.finv.shape}"
-        )
+        raise ValueError(f"ch2_filled has shape {ch2_arr.shape}, expected {trial.finv.shape}")
     ds = f.create_dataset(
         "data/ch2_filled",
         data=ch2_arr,
-        **_data_kwargs(
-            ch2_arr.shape, chunk_pixels, compression, compression_opts
-        ),
+        **_data_kwargs(ch2_arr.shape, chunk_pixels, compression, compression_opts),
     )
     fv = getattr(trial, "_fill_finv", None)
     if fv is None:
@@ -705,13 +737,9 @@ def write_container(
                 f.create_dataset(
                     f"data/{name}",
                     data=np.asarray(a, dtype=np.float32),
-                    **_data_kwargs(
-                        a.shape, chunk_pixels, compression, compression_opts
-                    ),
+                    **_data_kwargs(a.shape, chunk_pixels, compression, compression_opts),
                 )
-            _write_trial_extras(
-                f, trial, chunk_pixels, compression, compression_opts
-            )
+            _write_trial_extras(f, trial, chunk_pixels, compression, compression_opts)
             f["frames/lines"] = np.asarray(trial.frame_lines, np.int64)
             f["frames/discard"] = np.asarray(trial.discard, np.uint8)
             f["frames/motion_r"] = np.asarray(trial.motion_r, np.float64)
@@ -789,9 +817,7 @@ def _write_baseline(g: h5py.Group, baseline: TrialBaseline) -> None:
     g["frame_lines"].resize(lines.shape)
     g["frame_lines"][...] = lines
     g.attrs["filled"] = 1
-    g.attrs["identity"] = json.dumps(
-        _jsonable(baseline.identity), sort_keys=True
-    )
+    g.attrs["identity"] = json.dumps(_jsonable(baseline.identity), sort_keys=True)
     slope = getattr(baseline, "noise_slope", None)
     if slope is not None:
         g.attrs["noise_slope"] = float(slope)
@@ -834,55 +860,31 @@ def _split(flat: np.ndarray, offsets: np.ndarray) -> list:
 
 
 def _opt_root_attrs(f: h5py.File) -> dict:
-    """Read optional trial attributes stored on the container root."""
+    """Read optional trial attributes stored on the container root.
+
+    Returns
+    -------
+    dict
+        ``pulse_skew``, ``dt_lines`` and ``lines_per_cycle``, each None when absent.
+    """
     return {
-        "pulse_skew": (
-            float(f.attrs["pulse_skew"]) if "pulse_skew" in f.attrs else None
-        ),
-        "dt_lines": (
-            float(f.attrs["dt_lines"]) if "dt_lines" in f.attrs else None
-        ),
+        "pulse_skew": (float(f.attrs["pulse_skew"]) if "pulse_skew" in f.attrs else None),
+        "dt_lines": (float(f.attrs["dt_lines"]) if "dt_lines" in f.attrs else None),
         "lines_per_cycle": (
-            int(f.attrs["lines_per_cycle"])
-            if "lines_per_cycle" in f.attrs
-            else None
+            int(f.attrs["lines_per_cycle"]) if "lines_per_cycle" in f.attrs else None
         ),
     }
 
 
-def _read_ch2_meta(
-    f: h5py.File, data: bool
-) -> tuple[Optional[np.ndarray], Optional[float]]:
-    """Read ``ch2_filled`` (when ``data``) and ``fill_finv`` from ``f``."""
-    if "data/ch2_filled" not in f:
-        return None, None
-    ds = f["data/ch2_filled"]
-    fv = float(ds.attrs["fill_finv"]) if "fill_finv" in ds.attrs else None
-    arr = ds[()].astype(bool) if data else None
-    return arr, fv
+def _read_ch2_meta(f: h5py.File, data: bool) -> tuple[Optional[np.ndarray], Optional[float]]:
+    """Read ``ch2_filled`` (when ``data``) and ``fill_finv`` from ``f``.
 
-
-def _opt_root_attrs(f: h5py.File) -> dict:
-    """Read optional trial attributes stored on the container root."""
-    return {
-        "pulse_skew": (
-            float(f.attrs["pulse_skew"]) if "pulse_skew" in f.attrs else None
-        ),
-        "dt_lines": (
-            float(f.attrs["dt_lines"]) if "dt_lines" in f.attrs else None
-        ),
-        "lines_per_cycle": (
-            int(f.attrs["lines_per_cycle"])
-            if "lines_per_cycle" in f.attrs
-            else None
-        ),
-    }
-
-
-def _read_ch2_meta(
-    f: h5py.File, data: bool
-) -> tuple[Optional[np.ndarray], Optional[float]]:
-    """Read ``ch2_filled`` (when ``data``) and ``fill_finv`` from ``f``."""
+    Returns
+    -------
+    tuple of (np.ndarray or None, float or None)
+        The ``ch2_filled`` mask (None when absent or not ``data``) and ``fill_finv`` (None when
+        absent).
+    """
     if "data/ch2_filled" not in f:
         return None, None
     ds = f["data/ch2_filled"]
@@ -914,9 +916,7 @@ def read_container(path: str | Path, data: bool = True) -> Container:
         filled = bool(g.attrs["filled"])
         ch2_filled, fill_finv = _read_ch2_meta(f, data)
         rc_sub = (
-            np.asarray(f["sources/rc_sub"][()], dtype=np.float64)
-            if "sources/rc_sub" in f
-            else None
+            np.asarray(f["sources/rc_sub"][()], dtype=np.float64) if "sources/rc_sub" in f else None
         )
         return Container(
             y=f["data/y"][()] if data else None,
@@ -976,7 +976,13 @@ def _read_rows(ds: h5py.Dataset, rows: np.ndarray) -> np.ndarray:
 def _read_file_finv_ch2(
     f: h5py.File, finv_sub: np.ndarray, pix: np.ndarray
 ) -> Optional[np.ndarray]:
-    """Read channel-2 ``finv`` slice for ``pix`` from ``f``, when stored."""
+    """Read channel-2 ``finv`` slice for ``pix`` from ``f``, when stored.
+
+    Returns
+    -------
+    np.ndarray or None
+        The channel-2 variance multiplier, or None when ``f`` stores no ``ch2_filled``.
+    """
     if "data/ch2_filled" not in f:
         return None
     ds = f["data/ch2_filled"]
@@ -1045,9 +1051,7 @@ def read_subproblem(
         slope = _read_slope(g)
         intercept = _read_intercept(g)
     rc_sub = (
-        np.asarray(f["sources/rc_sub"][()], dtype=np.float64)
-        if "sources/rc_sub" in f
-        else None
+        np.asarray(f["sources/rc_sub"][()], dtype=np.float64) if "sources/rc_sub" in f else None
     )
     return _subproblem(
         y,

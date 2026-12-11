@@ -279,10 +279,13 @@ def test_container_holds_the_baseline(tmp_path: Path) -> None:
         read_container(bare).subproblem(0, sp)
 
 
-def test_container_holds_the_noise_slope(tmp_path):
-    """A container stores the trial's slope of the noise law with its
+def test_container_holds_the_noise_slope(tmp_path: Path) -> None:
+    """Check that a container holds the noise slope.
+
+    A container stores the trial's slope of the noise law with its
     baseline; its subproblems get it back, from memory or the file, for a
-    mode that uses the baseline; a baseline without a slope gives none."""
+    mode that uses the baseline; a baseline without a slope gives none.
+    """
     trial = fake_load(
         "x_DMD1-TRIAL000001.dat",
         1,
@@ -304,8 +307,14 @@ def test_container_holds_the_noise_slope(tmp_path):
     groups = [np.arange(0, 50), np.arange(40, n_px)]
     sources = np.array([[5, 1], [10, 10]])
 
-    def container(name):
-        """The trial's container with ``tb``."""
+    def container(name: str) -> Path:
+        """Write the trial's container with ``tb``.
+
+        Returns
+        -------
+        Path
+            The container file.
+        """
         return write_container(
             tmp_path / name,
             trial,
@@ -335,9 +344,11 @@ def test_container_holds_the_noise_slope(tmp_path):
 
 
 def _add_sd(folder: Path, a: float = 0.9) -> None:
-    """Give the baseline files ``/sd``: the network's variance in movie
-    counts ``a * 25 * baseline`` (proportional to the baseline, as the
-    network's noise law)."""
+    """Give the baseline files ``/sd``.
+
+    It is the network's variance in movie counts ``a * 25 * baseline``
+    (proportional to the baseline, as the network's noise law).
+    """
     for f in sorted(folder.glob("*_BASELINE-80Hz.h5")):
         with h5py.File(f, "a") as h:
             base = h["baseline"][()].astype(np.float32)
@@ -345,9 +356,16 @@ def _add_sd(folder: Path, a: float = 0.9) -> None:
 
 
 def _add_varfac(root: Path) -> Path:
-    """Give a session's alignment files ``/slap2/varFacDS`` (frame, col,
-    row), the variance multiplier the noise law is measured against; the
-    same values in every session."""
+    """Give a session's alignment files ``/slap2/varFacDS``.
+
+    Its axes are (frame, col, row): the variance multiplier the noise law
+    is measured against; the same values in every session.
+
+    Returns
+    -------
+    Path
+        The session's trial table.
+    """
     for d in range(N_PATHS):
         for t in range(N_TRIALS):
             f = root / "motion_correction" / f"E1T{t + 1}DMD{d + 1}"
@@ -359,15 +377,18 @@ def _add_varfac(root: Path) -> Path:
     return root / "trial_table.h5"
 
 
-def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
-    """With baseline files that have /sd, alignment files with varFacDS
+def test_noise_law_reaches_the_solver_in_both_runs(tmp_path: Path, fake: None) -> None:
+    """Check that the noise law reaches the solver in both runs.
+
+    With baseline files that have /sd, alignment files with varFacDS
     and the network's defaults, prepare stores each trial's slope of the
     noise law in its container, the solve stage hands it to the
     subproblems, and the streamed run, which computes it from the loaded
     trial, gives the same slopes and results; the results files say that
     the law was used, and with which slope; the law changes the solve.
     The job file stores the resolved settings (the legacy defaults of
-    job_params never apply to it)."""
+    job_params never apply to it).
+    """
     table = _add_varfac(make_session(tmp_path / "streamed").parent)
     bdir = write_baselines(tmp_path / "streamed", tmp_path / "baselines")
     _add_sd(bdir)
@@ -377,10 +398,7 @@ def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
     silo.prepare(s, NET, EX, baseline_dir=bdir)
     for path in silo_solve.dispatch(s, NET, 1, EX):
         job = silo_solve.read_job(path)
-        stored = {
-            k: job["params"][k]
-            for k in ("lam_z", "lam_level", "activity_variance")
-        }
+        stored = {k: job["params"][k] for k in ("lam_z", "lam_level", "activity_variance")}
         assert stored == {
             "lam_z": 1.5,
             "lam_level": "law",
@@ -405,9 +423,7 @@ def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
     sub = c.subproblem(0, NET.solver_params())
     assert sub.noise_slope == slopes[(1, 1)]
 
-    silo.run_silo(
-        table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir
-    )
+    silo.run_silo(table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir)
     s2 = SiloSession.open(table)
     streamed = _all_results(s2)
     assert streamed.keys() == staged.keys()
@@ -430,167 +446,7 @@ def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
         assert h.attrs["lam_level"] == "measured"
     measured = stages._data(out)
     law = stages._data(s.results_file(0, 0))
-    assert any(
-        not np.array_equal(measured[k]["events"], law[k]["events"])
-        for k in law
-    )
-
-
-def test_container_holds_the_noise_slope(tmp_path):
-    """A container stores the trial's slope of the noise law with its
-    baseline; its subproblems get it back, from memory or the file, for a
-    mode that uses the baseline; a baseline without a slope gives none."""
-    trial = fake_load(
-        "x_DMD1-TRIAL000001.dat",
-        1,
-        2000,
-        None,
-        np.ones((H, W), bool),
-        None,
-        None,
-        None,
-    )
-    path = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
-    with h5py.File(path, "w") as f:
-        f["baseline"] = _baseline_stack(0, 0, 6).transpose(0, 2, 1)
-    ds_lines = np.linspace(1, FRAMES[0] * 8, 6)
-    tb = read_trial_baseline(path, trial.trial_rc, ds_lines, 25.0)
-    assert tb.noise_slope is None
-    tb.noise_slope = 0.8125
-    n_px = trial.y.shape[1]
-    groups = [np.arange(0, 50), np.arange(40, n_px)]
-    sources = np.array([[5, 1], [10, 10]])
-
-    def container(name):
-        """The trial's container with ``tb``."""
-        return write_container(
-            tmp_path / name,
-            trial,
-            sources,
-            groups,
-            [[0], [1]],
-            (H, W),
-            baseline=tb,
-        )
-
-    out = container("c.h5")
-    sp = SolverParams(baseline_mode="gain")
-    for data in (True, False):
-        assert read_container(out, data=data).noise_slope == 0.8125
-    c = read_container(out)
-    for k in range(len(groups)):
-        assert c.subproblem(k, sp).noise_slope == 0.8125
-        assert read_subproblem(out, k, sp).noise_slope == 0.8125
-        # MATLAB's fit reads no baseline, and no slope
-        assert c.subproblem(k).noise_slope is None
-        assert read_subproblem(out, k, SolverParams()).noise_slope is None
-    tb.noise_slope = None
-    none = container("none.h5")
-    assert read_container(none).noise_slope is None
-    assert read_subproblem(none, 0, sp).noise_slope is None
-    assert read_container(none).subproblem(1, sp).noise_slope is None
-
-
-def _add_sd(folder: Path, a: float = 0.9) -> None:
-    """Give the baseline files ``/sd``: the network's variance in movie
-    counts ``a * 25 * baseline`` (proportional to the baseline, as the
-    network's noise law)."""
-    for f in sorted(folder.glob("*_BASELINE-80Hz.h5")):
-        with h5py.File(f, "a") as h:
-            base = h["baseline"][()].astype(np.float32)
-            h["sd"] = np.sqrt(a * 25.0 * base).astype(np.float16)
-
-
-def _add_varfac(root: Path) -> Path:
-    """Give a session's alignment files ``/slap2/varFacDS`` (frame, col,
-    row), the variance multiplier the noise law is measured against; the
-    same values in every session."""
-    for d in range(N_PATHS):
-        for t in range(N_TRIALS):
-            f = root / "motion_correction" / f"E1T{t + 1}DMD{d + 1}"
-            with h5py.File(f"{f}_ALIGNMENTDATA.h5", "a") as h:
-                n = np.asarray(h["DSframes"]).size
-                rng = np.random.default_rng(10 * d + t)
-                vf = 1.0 + 0.5 * rng.random((n, W, H))
-                h["slap2"].create_dataset("varFacDS", data=vf.astype("f4"))
-    return root / "trial_table.h5"
-
-
-def test_noise_law_reaches_the_solver_in_both_runs(tmp_path, fake):
-    """With baseline files that have /sd, alignment files with varFacDS
-    and the network's defaults, prepare stores each trial's slope of the
-    noise law in its container, the solve stage hands it to the
-    subproblems, and the streamed run, which computes it from the loaded
-    trial, gives the same slopes and results; the results files say that
-    the law was used, and with which slope; the law changes the solve.
-    The job file stores the resolved settings (the legacy defaults of
-    job_params never apply to it)."""
-    table = _add_varfac(make_session(tmp_path / "streamed").parent)
-    bdir = write_baselines(tmp_path / "streamed", tmp_path / "baselines")
-    _add_sd(bdir)
-    s = SiloSession.open(_add_varfac(make_session(tmp_path / "staged").parent))
-    silo.localize(s, NET, EX, baseline_dir=bdir)
-    silo.plan(s, NET, EX, seeds=_seeds(s, tmp_path))
-    silo.prepare(s, NET, EX, baseline_dir=bdir)
-    for path in silo_solve.dispatch(s, NET, 1, EX):
-        job = silo_solve.read_job(path)
-        stored = {
-            k: job["params"][k]
-            for k in ("lam_z", "lam_level", "activity_variance")
-        }
-        assert stored == {
-            "lam_z": 1.5,
-            "lam_level": "law",
-            "activity_variance": "fixed",
-        }
-        assert silo_solve.job_params(job) == NET
-        silo_solve.solve_job(path, execution=EX)
-    staged = _all_results(s)
-    slopes = {}
-    for d in range(N_PATHS):
-        for t in range(N_TRIALS):
-            c = read_container(s.container_file(d, t), data=False)
-            assert c.noise_slope > 0
-            assert c.params["baseline"]["noise_law"]["slope"] == c.noise_slope
-            slopes[(d + 1, t + 1)] = c.noise_slope
-            with h5py.File(s.results_file(d, t), "r") as h:
-                assert h.attrs["noise_slope"] == c.noise_slope
-                level = "law" if h.attrs["extracted"] else "none"
-                assert h.attrs["lam_level"] == level
-    assert len(set(slopes.values())) > 1  # one per trial-path
-    c = read_container(s.container_file(0, 0))
-    sub = c.subproblem(0, NET.solver_params())
-    assert sub.noise_slope == slopes[(1, 1)]
-
-    silo.run_silo(
-        table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir
-    )
-    s2 = SiloSession.open(table)
-    streamed = _all_results(s2)
-    assert streamed.keys() == staged.keys()
-    for key in staged:
-        for name, value in staged[key].items():
-            np.testing.assert_array_equal(value, streamed[key][name])
-    for (d, t), slope in slopes.items():
-        with h5py.File(s2.results_file(d - 1, t - 1), "r") as h:
-            assert h.attrs["noise_slope"] == slope
-
-    # the measured SD solves the same container otherwise
-    out = tmp_path / "measured.h5"
-    silo_solve.solve_container(
-        s.container_file(0, 0),
-        out,
-        replace(NET, lam_level="measured"),
-        EX.solver_options(),
-    )
-    with h5py.File(out, "r") as h:
-        assert h.attrs["lam_level"] == "measured"
-    measured = stages._data(out)
-    law = stages._data(s.results_file(0, 0))
-    assert any(
-        not np.array_equal(measured[k]["events"], law[k]["events"])
-        for k in law
-    )
+    assert any(not np.array_equal(measured[k]["events"], law[k]["events"]) for k in law)
 
 
 def test_network_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:

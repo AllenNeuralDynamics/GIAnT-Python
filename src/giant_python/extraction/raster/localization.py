@@ -240,7 +240,14 @@ class RasterLocalizationParams:
         self._check_censor()
 
     def _check_censor(self) -> None:
-        """Validate the shape censor's options."""
+        """Validate the shape censor's options.
+
+        Raises
+        ------
+        ValueError
+            If an option is not one of its choices, or the censor is on with another score or
+            without the file its calibration needs.
+        """
         if self.censor not in _CENSOR_RULES:
             raise ValueError(
                 f"censor must be one of {_CENSOR_RULES}, not {self.censor!r}"
@@ -267,10 +274,16 @@ class RasterLocalizationParams:
             raise ValueError("censor_calibration 'file' needs a file")
 
     def _check_censor_bounds(self) -> None:
-        """Bounds that keep the censor's rules to the tails they are meant
-        for: the wide rule gives up at most half the point events, the cuts
-        are positive strengths, the narrow rule's thresholds are a
-        sharpness and a decay ratio."""
+        """Keep the censor's rules to the tails they are meant for.
+
+        The wide rule gives up at most half the point events, the cuts are positive strengths,
+        the narrow rule's thresholds are a sharpness and a decay ratio.
+
+        Raises
+        ------
+        ValueError
+            If a bound is broken.
+        """
         if not 0 < self.censor_level <= 0.5:
             raise ValueError("censor_level must lie in (0, 0.5]")
         for name in ("censor_u", "censor_wide_u"):
@@ -751,12 +764,23 @@ POOL_STEP = 11
 POOL_MIN_SAMPLES = 1000
 
 
-def _pool_frames(nan_v, last):
-    """The frames of the filtered movie whose values set the censor's
-    robust SD: every ``POOL_STEP``-th from frame 1 (a slice); when those
-    frames hold fewer than ``POOL_MIN_SAMPLES`` observed values (frames
-    discarded in step with the sampling), every ``POOL_STEP``-th of the
-    frames with data instead, if they hold more."""
+def _pool_frames(nan_v: np.ndarray, last: int) -> slice | np.ndarray:
+    """Return the frames of the filtered movie whose values set the censor's robust SD.
+
+    Parameters
+    ----------
+    nan_v : ndarray of bool, shape (frames, valid pixels)
+        The samples not imaged.
+    last : int
+        The end of the frames the score uses (exclusive).
+
+    Returns
+    -------
+    slice or ndarray of int
+        Every ``POOL_STEP``-th frame from frame 1 (a slice); when those frames hold fewer than
+        ``POOL_MIN_SAMPLES`` observed values (frames discarded in step with the sampling),
+        every ``POOL_STEP``-th of the frames with data instead, if they hold more.
+    """
     regular = slice(1, last, POOL_STEP)
     n_regular = int((~nan_v[regular]).sum())
     if n_regular >= POOL_MIN_SAMPLES:
@@ -766,9 +790,23 @@ def _pool_frames(nan_v, last):
     return other if int((~nan_v[other]).sum()) > n_regular else regular
 
 
-def _pool_sample(imf, frames, own):
-    """The finite values of the filtered tile ``imf`` in ``frames`` (a
-    slice or indices) at its pixels ``own``."""
+def _pool_sample(imf: np.ndarray, frames: slice | np.ndarray, own: np.ndarray) -> np.ndarray:
+    """Return the finite values of the filtered tile ``imf`` in ``frames`` at its pixels ``own``.
+
+    Parameters
+    ----------
+    imf : ndarray of shape (frames, rows, cols)
+        The filtered tile.
+    frames : slice or ndarray of int
+        The frames (:func:`_pool_frames`).
+    own : ndarray of bool, shape (rows, cols)
+        The tile's own pixels.
+
+    Returns
+    -------
+    ndarray
+        The finite values, flattened.
+    """
     if isinstance(frames, slice):
         sample = imf[frames][:, own]
     else:
@@ -777,11 +815,22 @@ def _pool_sample(imf, frames, own):
     return sample[np.isfinite(sample)]
 
 
-def _censor_raw_movie(y, censor, scale):
-    """The Z-scored movie before the filters, for the censor's statistics
-    (the filter in time runs in place): one more copy of the valid pixels
-    while the pass runs; the null's draws reuse one buffer kept in their
-    state (freed after the null). Checks that ``scale`` fits the movie."""
+def _censor_raw_movie(y: np.ndarray, censor: dict, scale: np.ndarray | None) -> np.ndarray:
+    """Return the Z-scored movie before the filters, for the censor's statistics.
+
+    The filter in time runs in place, so this is one more copy of the valid pixels while the
+    pass runs; the null's draws reuse one buffer kept in their state (freed after the null).
+
+    Returns
+    -------
+    ndarray
+        A copy of ``y`` (frames, valid pixels).
+
+    Raises
+    ------
+    ValueError
+        If ``scale`` is missing or does not fit the movie.
+    """
     if scale is None:
         raise ValueError("the censor needs the Z-score's scale")
     if np.shape(scale) != y.shape:
@@ -1077,12 +1126,30 @@ def _left_out(shape2d: tuple[int, ...], find_peaks: bool, reason: object) -> Ras
     return RasterLocalization(empty, empty.copy(), peaks, np.zeros(shape2d, bool))
 
 
-def censor_weights(nan_v, valid, params, scale_map=None) -> np.ndarray:
-    """Per pixel, what one unit of squared filtered value at a maximum adds
-    to the activity image: ``1 / (300 + n_obs)``, over the bootstrap null's
-    scale ``scale_map`` when the image is calibrated (float32, NaN outside
-    ``valid``). ``nan_v`` is the samples not imaged (frames x valid
-    pixels)."""
+def censor_weights(
+    nan_v: np.ndarray,
+    valid: np.ndarray,
+    params: RasterLocalizationParams,
+    scale_map: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return, per pixel, what one unit of squared filtered value at a maximum adds to the image.
+
+    Parameters
+    ----------
+    nan_v : ndarray of bool, shape (frames, valid pixels)
+        The samples not imaged.
+    valid : ndarray of bool, shape (rows, cols)
+        The valid pixels.
+    params : RasterLocalizationParams
+        The localization parameters (``tau_frames``).
+    scale_map : ndarray, optional
+        The bootstrap null's scale, when the image is calibrated.
+
+    Returns
+    -------
+    ndarray of float32, shape (rows, cols)
+        ``1 / (300 + n_obs)``, over ``scale_map`` when given; NaN outside ``valid``.
+    """
     n_t = nan_v.shape[0]
     last = n_t - math.ceil(1.5 * params.tau_frames)
     w = np.full(valid.shape, np.nan, np.float32)

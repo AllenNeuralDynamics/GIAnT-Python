@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -45,6 +46,10 @@ from .censor import (
     self_thresholds,
     wide_flags,
 )
+
+if TYPE_CHECKING:
+    from .alignment import TrialWarp
+    from .localization import RasterLocalizationParams
 
 # events count toward a candidate's pattern within this distance of its
 # major axis (px)
@@ -68,18 +73,42 @@ PATTERN_NONE, PATTERN_TWO, PATTERN_ONE, PATTERN_UNCLEAR, PATTERN_SHORT = (
 )
 
 
-def read_records(files, scope=None, hashes=None, cut=None) -> list:
-    """The censor's records (``*_maxima.npz``) of a path's trials, in order:
-    a dict of arrays per trial, None for a trial not kept (``None`` in
-    ``files``) or left out of localization (an empty record).
+def read_records(
+    files: list[str | Path | None],
+    scope: str | None = None,
+    hashes: list[str | None] | None = None,
+    cut: float | None = None,
+) -> list[dict | None]:
+    """Read the censor's records (``*_maxima.npz``) of a path's trials, in order.
 
-    With ``scope`` every kept trial must have a record made in that scope
-    (or an empty one): a missing record, or one of the trial scope (whose
-    localization already left its censored maxima out), raises
-    ``ValueError`` instead of being read as a trial without events. With
-    ``hashes`` (the localization files' settings hashes, by trial) each
-    record must carry its localization's hash, and with ``cut`` it must
-    hold every maximum from that strength on (made with a cut no higher).
+    With ``scope`` every kept trial must have a record made in that scope (or an empty one): a
+    missing record, or one of the trial scope (whose localization already left its censored
+    maxima out), is refused instead of being read as a trial without events. With ``hashes``
+    (the localization files' settings hashes, by trial) each record must carry its
+    localization's hash, and with ``cut`` it must hold every maximum from that strength on
+    (made with a cut no higher).
+
+    Parameters
+    ----------
+    files : list of (str, Path or None)
+        The records by trial; None for a trial not kept.
+    scope : str, optional
+        The scope every kept trial's record must have been made in.
+    hashes : list of (str or None), optional
+        The localization files' settings hashes, by trial.
+    cut : float, optional
+        The strength from which every record must hold the maxima.
+
+    Returns
+    -------
+    list of (dict or None)
+        A dict of arrays per trial; None for a trial not kept or left out of localization
+        (an empty record).
+
+    Raises
+    ------
+    ValueError
+        If a record is missing, of another scope, of another localization or cut too high.
     """
     out = []
     for i, f in enumerate(files):
@@ -112,10 +141,19 @@ def read_records(files, scope=None, hashes=None, cut=None) -> list:
     return out
 
 
-def _check_record(name, rec, hashes, i, cut) -> None:
-    """Refuse a record that does not belong to its localization file
-    (another settings hash: a localization redone without it, or the
-    reverse) or that was cut at a higher strength than the plan needs."""
+def _check_record(
+    name: str, rec: dict, hashes: list[str | None] | None, i: int, cut: float | None
+) -> None:
+    """Refuse a record of another localization, or one cut higher than the plan needs.
+
+    A record of another settings hash belongs to a localization redone without it (or the
+    reverse).
+
+    Raises
+    ------
+    ValueError
+        If the record does not belong to its localization file or was cut at a higher strength.
+    """
     again = "run the localize stage with these settings (it redoes it)"
     if hashes is not None:
         made = str(rec["settings_hash"]) if "settings_hash" in rec else None
@@ -135,10 +173,20 @@ def _check_record(name, rec, hashes, i, cut) -> None:
         )
 
 
-def pooled_thresholds(records, params) -> dict:
-    """Thresholds of the wide rule per strength bin from every record given
-    (the recording's trial-paths), and the median moment of point events
-    per bin (for the separation a candidate implies).
+def pooled_thresholds(
+    records: list[dict | None], params: RasterLocalizationParams
+) -> dict:
+    """Pool the wide rule's thresholds per strength bin from every record given.
+
+    The records are the recording's trial-paths; the median moment of point events per bin
+    gives the separation a candidate implies.
+
+    Parameters
+    ----------
+    records : list of (dict or None)
+        The records (:func:`read_records`).
+    params : RasterLocalizationParams
+        The localization parameters (the censor's settings).
 
     Returns
     -------
@@ -146,6 +194,11 @@ def pooled_thresholds(records, params) -> dict:
         ``edges``, ``thr`` (major-axis moment), ``thr_e`` (elongation, or
         None), ``m_point`` (median moment of the maxima that pass the narrow
         rule, per bin), ``counts`` (maxima per bin), ``n`` (maxima pooled).
+
+    Raises
+    ------
+    ValueError
+        If the thresholds file's bins are not the censor's.
     """
     from .localization import CENSOR_U_EDGES
 
@@ -204,14 +257,26 @@ def pooled_thresholds(records, params) -> dict:
     )
 
 
-def to_consensus(warp, shifts, trial: int, rc, iters: int = 30, tol=1e-6):
-    """Consensus-frame positions of points ``rc`` (n x 2) of a trial's
-    registered image (the warp maps consensus points into the trial). Its
-    inverse: the exact inverse of the warp's affine plane (the rigid shift
-    when the plane is not invertible), then fixed-point steps through that
-    plane's inverse for a patchwise field, until every point maps back
-    within ``tol`` px or after ``iters`` steps; a point that does not get
-    within 0.01 px is NaN."""
+def to_consensus(
+    warp: TrialWarp,
+    shifts: np.ndarray,
+    trial: int,
+    rc: np.ndarray,
+    iters: int = 30,
+    tol: float = 1e-6,
+) -> np.ndarray:
+    """Map points ``rc`` (n x 2) of a trial's registered image into the consensus frame.
+
+    The warp maps consensus points into the trial; its inverse is the exact inverse of the
+    warp's affine plane (the rigid shift when the plane is not invertible), then fixed-point
+    steps through that plane's inverse for a patchwise field, until every point maps back
+    within ``tol`` px or after ``iters`` steps.
+
+    Returns
+    -------
+    ndarray of shape (n, 2)
+        The consensus-frame positions; NaN for a point that does not get within 0.01 px.
+    """
     pos = np.asarray(rc, float).reshape(-1, 2)
     plane = np.asarray(warp.affine[trial], float)
     lin, off = plane[:, :2], plane[:, 2]
@@ -237,13 +302,27 @@ def to_consensus(warp, shifts, trial: int, rc, iters: int = 30, tol=1e-6):
     return x
 
 
-def _consensus_axes(warp, shifts, trial: int, cen, theta, which):
-    """Major axes of maxima ``which`` in the consensus frame: each trial
-    axis (angle ``theta``, a unit step in ``(row, col)``) mapped through the
-    inverse warp around the maximum's centroid ``cen``, as a unit vector,
-    and how much the warp stretches a length along it (NaN where not
-    mapped). A rigid warp keeps both; an affine or patchwise one can rotate
-    and scale them."""
+def _consensus_axes(
+    warp: TrialWarp,
+    shifts: np.ndarray,
+    trial: int,
+    cen: np.ndarray,
+    theta: np.ndarray,
+    which: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Map the major axes of maxima ``which`` into the consensus frame.
+
+    Each trial axis (angle ``theta``, a unit step in ``(row, col)``) is mapped through the
+    inverse warp around the maximum's centroid ``cen``. A rigid warp keeps axes and lengths;
+    an affine or patchwise one can rotate and scale them.
+
+    Returns
+    -------
+    axis : ndarray of shape (n, 2)
+        The consensus-frame axes as unit vectors (NaN where not mapped).
+    stretch : ndarray of shape (n,)
+        How much the warp stretches a length along each axis (NaN where not mapped).
+    """
     n = len(theta)
     axis = np.full((n, 2), np.nan)
     stretch = np.full(n, np.nan)
@@ -261,11 +340,25 @@ def _consensus_axes(warp, shifts, trial: int, cen, theta, which):
     return axis, stretch
 
 
-def _pattern(i, pos, axis, h, tree, point_like, usable):
-    """The pattern of the events around candidate ``i``: counts of
-    point-like events beyond half the half separation on each side of its
-    centroid along its major axis, of point-like and of all events within
-    it, and the verdict."""
+def _pattern(
+    i: int,
+    pos: np.ndarray,
+    axis: np.ndarray,
+    h: float,
+    tree: cKDTree,
+    point_like: np.ndarray,
+    usable: np.ndarray,
+) -> tuple[int, tuple[int, int, int, int]]:
+    """Judge the pattern of the events around candidate ``i``.
+
+    Returns
+    -------
+    verdict : int
+        ``PATTERN_TWO``, ``PATTERN_ONE`` or ``PATTERN_UNCLEAR``.
+    counts : tuple of int
+        Point-like events beyond half the half separation on each side of the candidate's
+        centroid along its major axis (left, right), and point-like and all events within it.
+    """
     near = tree.query_ball_point(pos[i], h + PATTERN_REACH_PX)
     near = np.array([j for j in near if j != i and usable[j]], dtype=int)
     if near.size == 0:
@@ -287,10 +380,18 @@ def _pattern(i, pos, axis, h, tree, point_like, usable):
     return PATTERN_UNCLEAR, counts
 
 
-def _verdicts(a, m_pt, pattern, counts, half) -> None:
-    """The pattern test of every wide candidate of the path's pooled maxima
-    ``a`` (``m_pt``: the point events' median moment at each one's
-    strength); fills ``pattern``, ``counts`` and ``half`` in place."""
+def _verdicts(
+    a: dict,
+    m_pt: np.ndarray,
+    pattern: np.ndarray,
+    counts: np.ndarray,
+    half: np.ndarray,
+) -> None:
+    """Run the pattern test of every wide candidate of the path's pooled maxima ``a``.
+
+    ``m_pt`` is the point events' median moment at each one's strength; ``pattern``,
+    ``counts`` and ``half`` are filled in place.
+    """
     usable = np.isfinite(a["cons"]).all(1) & ~a["narrow"]
     point_like = usable & ~a["cand"]
     pos = np.where(np.isfinite(a["cons"]), a["cons"], -1e6)
@@ -313,8 +414,14 @@ def _verdicts(a, m_pt, pattern, counts, half) -> None:
             )
 
 
-def decide_path(records, warp, shifts, pooled, params) -> dict:
-    """The censor's decisions on one path's trials.
+def decide_path(
+    records: list[dict | None],
+    warp: TrialWarp,
+    shifts: np.ndarray,
+    pooled: dict,
+    params: RasterLocalizationParams,
+) -> dict:
+    """Decide the censor on one path's trials.
 
     Parameters
     ----------
@@ -327,6 +434,7 @@ def decide_path(records, warp, shifts, pooled, params) -> dict:
     pooled : dict
         :func:`pooled_thresholds` of the recording.
     params : RasterLocalizationParams
+        The localization parameters (the censor's settings).
 
     Returns
     -------
@@ -425,11 +533,28 @@ def decide_path(records, warp, shifts, pooled, params) -> dict:
     return dict(codes=codes, table=table)
 
 
-def censored_images(act_ims, records, codes) -> np.ndarray:
-    """The trials' activity images (``(trials, rows, cols)``, each trial's
-    registered frame at the top left) without their censored maxima: a
-    censored maximum's squared value times its pixel's weight (from the
-    record) is subtracted there."""
+def censored_images(
+    act_ims: np.ndarray, records: list[dict | None], codes: list[np.ndarray | None]
+) -> np.ndarray:
+    """Remove the censored maxima from the trials' activity images.
+
+    A censored maximum's squared value times its pixel's weight (from the record) is
+    subtracted there.
+
+    Parameters
+    ----------
+    act_ims : ndarray of shape (trials, rows, cols)
+        The activity images, each trial's registered frame at the top left.
+    records : list of (dict or None)
+        The records by trial.
+    codes : list of (ndarray or None)
+        :func:`decide_path`'s codes by trial.
+
+    Returns
+    -------
+    ndarray of shape (trials, rows, cols)
+        A copy without the censored maxima.
+    """
     out = np.array(act_ims, dtype=np.float64, copy=True)
     for t, (rec, code) in enumerate(zip(records, codes)):
         if rec is None or code is None or not (code > 0).any():
