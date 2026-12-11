@@ -78,6 +78,7 @@ from .silo_session import file_id as _file_id
 from .silo_session import stage_hash as _hash
 
 if TYPE_CHECKING:
+    from ..extraction.raster.annotations import PathAnnotations
     from ..extraction.raster.baseline_map import TrialBaseline
     from ..extraction.raster.plan import ExtractionPlan
     from ..extraction.raster.results import TrialRecord
@@ -340,16 +341,36 @@ def trial_null_seed(base: int, d: int, t: int, draws: int = 1) -> int:
     return int(base) + width * (1 + int(t) + 100000 * int(d))
 
 
-def maxima_record_path(localize_file) -> Path:
-    """The censor's record of a localization file's strong maxima
-    (``<file stem>_maxima.npz`` beside it)."""
+def maxima_record_path(localize_file: str | Path) -> Path:
+    """Return where the censor records a localization file's strong maxima.
+
+    Parameters
+    ----------
+    localize_file : str or Path
+        The localization file.
+
+    Returns
+    -------
+    Path
+        ``<file stem>_maxima.npz`` beside it.
+    """
     out = Path(localize_file)
     return out.with_name(out.stem + "_maxima.npz")
 
 
-def record_hash(path) -> Optional[str]:
-    """The localization settings hash a censor record was made with (None
-    for a missing record or one made before records carried it)."""
+def record_hash(path: str | Path) -> Optional[str]:
+    """Return the localization settings hash a censor record was made with.
+
+    Parameters
+    ----------
+    path : str or Path
+        The record.
+
+    Returns
+    -------
+    str or None
+        The hash; None for a missing record or one made before records carried it.
+    """
     try:
         with np.load(path, allow_pickle=False) as z:
             return str(z["settings_hash"]) if "settings_hash" in z else None
@@ -357,10 +378,12 @@ def record_hash(path) -> Optional[str]:
         return None
 
 
-def write_maxima_record(localize_file, censor_state) -> None:
-    """Write the censor's record beside a localization file (a temporary
-    file, then renamed, so a reader never sees a part of it), or remove a
-    record an earlier run left there when ``censor_state`` is None."""
+def write_maxima_record(localize_file: str | Path, censor_state: dict | None) -> None:
+    """Write the censor's record beside a localization file.
+
+    It is written to a temporary file, then renamed, so a reader never sees a part of it. With
+    ``censor_state`` None, a record an earlier run left there is removed.
+    """
     path = maxima_record_path(localize_file)
     if censor_state is None:
         path.unlink(missing_ok=True)
@@ -979,9 +1002,18 @@ def plan_one(
     return out
 
 
-def _soma_input(session: SiloSession, ann, d: int):
-    """The user's soma ROIs of path ``d`` as one mask, and the trial they
-    were drawn on (None, None without any)."""
+def _soma_input(
+    session: SiloSession, ann: PathAnnotations | None, d: int
+) -> tuple[np.ndarray | None, int | None]:
+    """Return the user's soma ROIs of path ``d`` as one mask, and the trial they were drawn on.
+
+    Returns
+    -------
+    soma : ndarray of bool or None
+        The soma ROIs' union; None without any.
+    soma_trial : int or None
+        The trial the annotations were drawn on; None without annotations.
+    """
     from ..extraction.raster.annotations import annotation_trial
 
     if ann is None or not ann.rois:
@@ -997,10 +1029,16 @@ def _soma_input(session: SiloSession, ann, d: int):
     return soma, soma_trial
 
 
-def _recording_censor(session: SiloSession, params: SiloParams, d: int):
-    """The recording-scope censor's input for path ``d``'s plan: the
-    path's records by trial and the thresholds pooled over every path's
-    records (all trial-paths of the recording)."""
+def _recording_censor(session: SiloSession, params: SiloParams, d: int) -> dict:
+    """Return the recording-scope censor's input for path ``d``'s plan.
+
+    Returns
+    -------
+    dict
+        ``records``: the path's records by trial; ``pooled``: the thresholds pooled over every
+        path's records (all trial-paths of the recording); ``params``: the localization
+        parameters.
+    """
     from ..extraction.raster.censor import censor_cut
     from ..extraction.raster.censor_recording import (
         pooled_thresholds,
@@ -1009,10 +1047,17 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int):
 
     lp = params.localization_params(session.align_hz)
 
-    def path_records(d2):
-        """Records of path ``d2``'s trials (None where not kept); every kept
-        trial's must exist, be of the recording scope, belong to its
-        localization file and hold every maximum from the censor's cut."""
+    def path_records(d2: int) -> list:
+        """Read the records of path ``d2``'s trials.
+
+        Every kept trial's must exist, be of the recording scope, belong to its localization
+        file and hold every maximum from the censor's cut.
+
+        Returns
+        -------
+        list
+            One record per trial (None where not kept).
+        """
         files = [
             session.localize_file(d2, t) if session.keep[d2, t] else None
             for t in range(session.n_trials)
@@ -1036,10 +1081,11 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int):
     }
 
 
-def write_censor_table(path, table: dict, pooled: dict) -> None:
-    """Add the recording-scope censor's decisions to a plan file
-    (``/censor``: one row per recorded maximum of the path, and the pooled
-    thresholds)."""
+def write_censor_table(path: str | Path, table: dict, pooled: dict) -> None:
+    """Add the recording-scope censor's decisions to a plan file.
+
+    ``/censor`` holds one row per recorded maximum of the path, and the pooled thresholds.
+    """
     with h5py.File(path, "a") as f:
         if "censor" in f:
             del f["censor"]
@@ -2739,10 +2785,14 @@ def _solve_span(p: _Pending, clock0: float) -> tuple:
 
 
 def _plan_ready(pending: dict, d: int, whole: bool) -> bool:
-    """Whether path ``d``'s plan can start, given the localizations still
-    ``pending`` per path: its own trials done, or with ``whole`` (the
-    recording-scope censor, whose plan pools every path's records) all
-    paths' trials done."""
+    """Return whether path ``d``'s plan can start, given the localizations still ``pending``.
+
+    Returns
+    -------
+    bool
+        True when its own trials are done, or with ``whole`` (the recording-scope censor,
+        whose plan pools every path's records) when all paths' trials are done.
+    """
     if whole:
         return not any(pending.values())
     return not pending[d]

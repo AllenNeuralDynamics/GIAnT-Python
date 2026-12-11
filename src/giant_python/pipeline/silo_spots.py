@@ -1020,10 +1020,17 @@ def _annotate_path(
     return {k: sum(o.label == k for o in out) for k in sp.LABELS}
 
 
-def _check_plan_provenance(summary, name, plan_file) -> None:
-    """Refuse a plan file other than the one the summary's path was
-    collected from (``plan_hash`` of the path's group, written by collect):
-    its censor table would belong to another run."""
+def _check_plan_provenance(summary: str | Path, name: str, plan_file: str | Path) -> None:
+    """Refuse a plan file other than the one the summary's path was collected from.
+
+    The summary records it as ``plan_hash`` of the path's group (written by collect); another
+    plan's censor table would belong to another run.
+
+    Raises
+    ------
+    ValueError
+        If the summary does not record its plan, or the plan was made again since.
+    """
     with h5py.File(summary, "r") as f:
         made = f[name].attrs.get("plan_hash") if name in f else None
     with h5py.File(plan_file, "r") as f:
@@ -1034,12 +1041,21 @@ def _check_plan_provenance(summary, name, plan_file) -> None:
         raise ValueError("the plan was made again after this summary")
 
 
-def _add_evidence(session, summary, name, d, rc, members, settings) -> None:
-    """Add the recording-scope censor's per-spot counts when the run's plan
-    has them and is the plan the summary was collected from (a plan made
-    again since would mix another run's decisions into these spots); a
-    failure, or a plan that cannot be verified, only warns (an annotation
-    never stops a run)."""
+def _add_evidence(
+    session: SiloSession,
+    summary: str | Path,
+    name: str,
+    d: int,
+    rc: np.ndarray,
+    members: list[np.ndarray],
+    settings: sp.SpotSettings,
+) -> None:
+    """Add the recording-scope censor's per-spot counts to a path's spot annotation.
+
+    Only when the run's plan has them and is the plan the summary was collected from (a plan
+    made again since would mix another run's decisions into these spots); a failure, or a plan
+    that cannot be verified, only warns (an annotation never stops a run).
+    """
     plan_file = getattr(session, "plan_file", None)
     if plan_file is not None:
         try:
@@ -1071,15 +1087,37 @@ _EVIDENCE = (
 )
 
 
-def record_evidence(plan_file, rc, members, settings) -> Optional[dict]:
-    """Per spot, the recording-scope censor's events within ``link_px`` of
-    its sources (the plan's ``/censor`` table, consensus frame): counts of
-    recorded maxima, wide candidates, those censored as joint events, and
-    those whose recording showed two clusters at their ends or one centred
-    cloud. None when the plan has no such table (the censor off, or the
-    trial scope). A single source with many joint events may be an
-    unresolved pair; a spot of several sources whose wide events show one
-    centred cloud is more likely one large object."""
+def record_evidence(
+    plan_file: str | Path,
+    rc: np.ndarray,
+    members: list[np.ndarray],
+    settings: sp.SpotSettings,
+) -> dict | None:
+    """Count, per spot, the recording-scope censor's events within ``link_px`` of its sources.
+
+    The events are the plan's ``/censor`` table (consensus frame). A single source with many
+    joint events may be an unresolved pair; a spot of several sources whose wide events show
+    one centred cloud is more likely one large object.
+
+    Parameters
+    ----------
+    plan_file : str or Path
+        The path's plan file.
+    rc : ndarray of shape (n, 2)
+        The sources' positions, px.
+    members : list of ndarray
+        Each spot's source indices.
+    settings : SpotSettings
+        The spot settings (``link_px``).
+
+    Returns
+    -------
+    dict or None
+        Per spot (int32 arrays keyed as ``_EVIDENCE``): recorded maxima, wide candidates,
+        those censored as joint events, and those whose recording showed two clusters at
+        their ends or one centred cloud. None when the plan has no such table (the censor
+        off, or the trial scope).
+    """
     from ..extraction.raster.censor_recording import (
         PATTERN_ONE,
         PATTERN_TWO,

@@ -28,9 +28,13 @@ from __future__ import annotations
 import functools
 import json
 import warnings
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.stats import norm
+
+if TYPE_CHECKING:
+    from .localization import RasterLocalizationParams
 
 RULE_NONE, RULE_NARROW, RULE_WIDE = 0, 1, 2
 # the statistics of each strong maximum (event_statistics)
@@ -47,14 +51,24 @@ STAT_KEYS = (
 )
 
 
-def keep_own_maxima(listed, s0: int, t0: int, rect, valid: np.ndarray):
-    """The positive maxima of one tile at its own valid pixels, in frame
-    coordinates: ``(frames, rows, cols, values)``.
+def keep_own_maxima(
+    listed: list,
+    s0: int,
+    t0: int,
+    rect: tuple[int, int, int, int],
+    valid: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the positive maxima of one tile at its own valid pixels, in frame coordinates.
 
     ``listed`` holds what :func:`~giant_python.extraction.raster.
     localization._score_maxima` collected on the tile's part, whose first
     row and column are ``s0`` and ``t0`` of the frame; ``rect`` is the
     tile's own rectangle ``(r0, r1, c0, c1)``.
+
+    Returns
+    -------
+    tuple of ndarray
+        ``(frames, rows, cols, values)``.
     """
     r0, r1, c0, c1 = rect
     if not listed:
@@ -71,7 +85,18 @@ def keep_own_maxima(listed, s0: int, t0: int, rect, valid: np.ndarray):
 
 
 def robust_sd(x: np.ndarray) -> float:
-    """1.4826 x the median absolute deviation (1 when undefined)."""
+    """Return 1.4826 x the median absolute deviation (1 when undefined).
+
+    Parameters
+    ----------
+    x : ndarray
+        The values.
+
+    Returns
+    -------
+    float
+        The robust SD.
+    """
     x = np.asarray(x, np.float64)
     if x.size == 0:
         return 1.0
@@ -79,10 +104,27 @@ def robust_sd(x: np.ndarray) -> float:
     return s if s > 0 else 1.0
 
 
-def gather_stacks(f, r, c, y_raw, scale, nan_v, valid, half, n_frames=5):
-    """The movie minus its baseline (``y_raw * scale``) in frames ``f ..
-    f + n_frames - 1`` and the ``(2 half + 1)``-pixel square around each
-    maximum: ``(n, n_frames, P, P)`` float32, NaN where not imaged."""
+def gather_stacks(
+    f: np.ndarray,
+    r: np.ndarray,
+    c: np.ndarray,
+    y_raw: np.ndarray,
+    scale: np.ndarray,
+    nan_v: np.ndarray,
+    valid: np.ndarray,
+    half: int,
+    n_frames: int = 5,
+) -> np.ndarray:
+    """Gather the movie minus its baseline around each maximum.
+
+    The movie minus its baseline is ``y_raw * scale`` (frames x valid pixels); each stack holds
+    frames ``f .. f + n_frames - 1`` and the ``(2 half + 1)``-pixel square around the maximum.
+
+    Returns
+    -------
+    ndarray of float32, shape (n, n_frames, P, P)
+        The stacks, NaN where not imaged.
+    """
     n_t = y_raw.shape[0]
     rows, cols = valid.shape
     index = np.full(valid.shape, -1, np.int64)
@@ -111,22 +153,51 @@ def gather_stacks(f, r, c, y_raw, scale, nan_v, valid, half, n_frames=5):
     return out
 
 
-def _nanmean(x, axis):
-    """``np.nanmean`` without the warning for all-NaN slices."""
+def _nanmean(x: np.ndarray, axis: int | tuple[int, ...]) -> np.ndarray:
+    """Return ``np.nanmean`` without the warning for all-NaN slices.
+
+    Parameters
+    ----------
+    x : ndarray
+        The values.
+    axis : int or tuple of int
+        The axes to average over.
+
+    Returns
+    -------
+    ndarray
+        The mean, NaN for all-NaN slices.
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         return np.nanmean(x, axis=axis)
 
 
-def image_moments(img: np.ndarray, radius: float = 3.5, background="zero"):
-    """Second moments of event images ``(n, P, P)`` about their centroid:
-    ``m_major, m_minor, offset`` of :func:`moment_shapes`."""
+def image_moments(
+    img: np.ndarray, radius: float = 3.5, background: str = "zero"
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the second moments of event images ``(n, P, P)`` about their centroid.
+
+    Parameters
+    ----------
+    img : ndarray of shape (n, P, P)
+        The event images.
+    radius : float
+        As :func:`moment_shapes`.
+    background : str
+        As :func:`moment_shapes`.
+
+    Returns
+    -------
+    tuple of ndarray
+        ``m_major, m_minor, offset`` of :func:`moment_shapes`.
+    """
     m = moment_shapes(img, radius, background)
     return m["m_major"], m["m_minor"], m["offset"]
 
 
-def moment_shapes(img: np.ndarray, radius: float = 3.5, background="zero"):
-    """Second moments of event images ``(n, P, P)`` about their centroid.
+def moment_shapes(img: np.ndarray, radius: float = 3.5, background: str = "zero") -> dict:
+    """Return the second moments of event images ``(n, P, P)`` about their centroid.
 
     The weights are the image above its background (``"zero"``: the movie
     minus its baseline is already centred; ``"annulus"``: the median of the
@@ -197,11 +268,10 @@ def moment_shapes(img: np.ndarray, radius: float = 3.5, background="zero"):
 
 
 def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
-    """Shape statistics of the events at maxima, from the movie minus its
-    baseline around each (``stack``: ``(n, 5, P, P)``, frames 0..4 from the
-    maximum's frame, the maximum at the centre pixel; NaN not imaged).
+    """Return shape statistics of the events at maxima, from the movie minus its baseline.
 
-    The event image is the mean of frames 0 and 1.
+    ``stack`` is ``(n, 5, P, P)``: frames 0..4 from the maximum's frame, the maximum at the
+    centre pixel, NaN not imaged. The event image is the mean of frames 0 and 1.
 
     Returns
     -------
@@ -256,11 +326,18 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
     )
 
 
-def narrow_flags(u, st, params) -> np.ndarray:
-    """The narrow rule: at least ``censor_u``, sharper than
-    ``censor_sharp`` and measured to decay faster than ``censor_decay`` (a
-    maximum whose decay ratio is missing, at a trial's end or next to
-    frames without data, is not judged fast)."""
+def narrow_flags(u: np.ndarray, st: dict, params: RasterLocalizationParams) -> np.ndarray:
+    """Apply the narrow rule to maxima of strengths ``u`` and statistics ``st``.
+
+    A maximum whose decay ratio is missing (at a trial's end or next to frames without data)
+    is not judged fast.
+
+    Returns
+    -------
+    ndarray of bool
+        True for a maximum of at least ``censor_u``, sharper than ``censor_sharp`` and
+        measured to decay faster than ``censor_decay``.
+    """
     return (
         (u >= params.censor_u)
         & (st["sharp"] > params.censor_sharp)
@@ -268,18 +345,39 @@ def narrow_flags(u, st, params) -> np.ndarray:
     )
 
 
-def _bin_index(u, edges):
-    """The strength bin of each ``u`` (values beyond the edges go to the
-    outer bins)."""
+def _bin_index(u: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Return the strength bin of each ``u``.
+
+    Parameters
+    ----------
+    u : ndarray
+        The strengths.
+    edges : ndarray
+        The bins' edges.
+
+    Returns
+    -------
+    ndarray of int
+        The bins; values beyond the edges go to the outer bins.
+    """
     return np.clip(
         np.searchsorted(edges, u, side="right") - 1, 0, len(edges) - 2
     )
 
 
-def self_thresholds(u, m_major, params, edges):
-    """Per strength bin: median plus z(1 - level) robust SDs of the
-    major-axis moment of the maxima given; bins with fewer than the minimum
-    take the nearest bin's threshold (``inf``: none has enough)."""
+def self_thresholds(
+    u: np.ndarray, m_major: np.ndarray, params: RasterLocalizationParams, edges: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Calibrate the wide rule's thresholds per strength bin on the maxima given.
+
+    Returns
+    -------
+    thresholds : ndarray
+        Per bin, the median plus z(1 - level) robust SDs of the major-axis moment; bins with
+        fewer than the minimum take the nearest bin's threshold (``inf``: none has enough).
+    counts : ndarray of int
+        The maxima per bin.
+    """
     from .localization import _CENSOR_MIN_BIN
 
     z = float(norm.ppf(1.0 - params.censor_level))
@@ -309,18 +407,26 @@ def self_thresholds(u, m_major, params, edges):
 
 @functools.lru_cache(maxsize=16)
 def model_thresholds(
-    tau_frames: float, sigma_px: float, surround: bool, level: float, n=8000
-):
-    """Per strength bin (``CENSOR_U_EDGES``): the major-axis moment that a
-    point event exceeds with probability ``level``, for a Gaussian of
-    ``sigma_px`` at a random sub-pixel position with the sensor's decay
-    (instant rise, frames that integrate the decay, random onset within a
-    frame) in white noise of unit variance, through the localization's
-    filters and :func:`event_statistics`. ``u`` is in robust SDs of the
-    filtered noise. Returns ``(thresholds, counts)``."""
+    tau_frames: float, sigma_px: float, surround: bool, level: float, n: int = 8000
+) -> tuple[tuple[float, ...], tuple[int, ...]]:
+    """Calibrate the wide rule's thresholds per strength bin on simulated point events.
+
+    The events are a Gaussian of ``sigma_px`` at a random sub-pixel position with the sensor's
+    decay (instant rise, frames that integrate the decay, random onset within a frame) in
+    white noise of unit variance, through the localization's filters and
+    :func:`event_statistics`. ``u`` is in robust SDs of the filtered noise.
+
+    Returns
+    -------
+    thresholds : tuple of float
+        Per strength bin (``CENSOR_U_EDGES``), the major-axis moment that a point event exceeds
+        with probability ``level``.
+    counts : tuple of int
+        The simulated events per bin.
+    """
     from .localization import (
-        CENSOR_U_EDGES,
         _CENSOR_HALF,
+        CENSOR_U_EDGES,
         gauss_filter,
         temporal_filter,
     )
@@ -330,8 +436,14 @@ def model_thresholds(
     P = 2 * H + 1
     edges = np.asarray(CENSOR_U_EDGES)
 
-    def filt(m):
-        """The localization's filters on movies ``(n, frames, P, P)``."""
+    def filt(m: np.ndarray) -> np.ndarray:
+        """Apply the localization's filters to movies ``(n, frames, P, P)``.
+
+        Returns
+        -------
+        ndarray
+            The filtered movies, same shape.
+        """
         m = np.ascontiguousarray(np.moveaxis(m, 1, 0))  # frames first
         out = np.empty_like(m)
         for k in range(m.shape[1]):
@@ -407,9 +519,15 @@ def model_thresholds(
     return tuple(thr), tuple(count)
 
 
-def file_thresholds(path: str, edges):
-    """Thresholds from a JSON file: ``u_edges`` (strictly increasing) and
-    ``m_major`` per bin (one fewer; positive, ``inf`` for none).
+def file_thresholds(path: str, edges: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Read the wide rule's thresholds from a JSON file.
+
+    Returns
+    -------
+    edges : ndarray
+        ``u_edges``, strictly increasing.
+    thresholds : ndarray
+        ``m_major`` per bin (one fewer; positive, ``inf`` for none).
 
     Raises
     ------
@@ -440,16 +558,42 @@ def file_thresholds(path: str, edges):
     return e, t
 
 
-def _concat_maxima(found):
-    """The tiles' maxima as one set of ``(frames, rows, cols, values)``."""
+def _concat_maxima(found: list) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Join the tiles' maxima.
+
+    Parameters
+    ----------
+    found : list of tuple
+        Each tile's ``(frames, rows, cols, values)``.
+
+    Returns
+    -------
+    tuple of ndarray
+        One set of ``(frames, rows, cols, values)``.
+    """
     if not found:
         z = np.zeros(0, np.int64)
         return z, z, z, np.zeros(0, np.float32)
     return tuple(np.concatenate([x[i] for x in found]) for i in range(4))
 
 
-def _strong_statistics(f, r, c, y_raw, scale, nan_v, valid, params):
-    """:func:`event_statistics` of the maxima ``(f, r, c)``, in chunks."""
+def _strong_statistics(
+    f: np.ndarray,
+    r: np.ndarray,
+    c: np.ndarray,
+    y_raw: np.ndarray,
+    scale: np.ndarray,
+    nan_v: np.ndarray,
+    valid: np.ndarray,
+    params: RasterLocalizationParams,
+) -> dict:
+    """Return :func:`event_statistics` of the maxima ``(f, r, c)``, computed in chunks.
+
+    Returns
+    -------
+    dict of ndarray
+        The statistics (``STAT_KEYS``), one value per maximum.
+    """
     from .localization import _CENSOR_HALF
 
     chunks = []
@@ -465,12 +609,26 @@ def _strong_statistics(f, r, c, y_raw, scale, nan_v, valid, params):
     return {k: np.concatenate([ch[k] for ch in chunks]) for k in keys}
 
 
-def _wide_thresholds(us, stats, narrow, params, state, data):
-    """The wide rule's strength-bin edges, thresholds of the major-axis
-    moment, calibration counts and (with ``censor_elongation``) thresholds
-    of the elongation (major minus minor moment): the trial's (``data``) by
-    ``params.censor_calibration``, or the ones ``state`` carries (the
-    null). The elongation is calibrated on the trial's own maxima."""
+def _wide_thresholds(
+    us: np.ndarray,
+    stats: dict,
+    narrow: np.ndarray,
+    params: RasterLocalizationParams,
+    state: dict,
+    data: bool,
+) -> tuple:
+    """Return the wide rule's bins and thresholds for a trial or its null.
+
+    The trial's (``data``) follow ``params.censor_calibration``; the null takes the ones
+    ``state`` carries. The elongation is calibrated on the trial's own maxima.
+
+    Returns
+    -------
+    tuple
+        The strength-bin edges, thresholds of the major-axis moment, calibration counts (or
+        None) and, with ``censor_elongation``, thresholds of the elongation (major minus
+        minor moment; else None).
+    """
     from .localization import CENSOR_U_EDGES
 
     if not data:
@@ -509,13 +667,27 @@ def _wide_thresholds(us, stats, narrow, params, state, data):
     return edges_f, thr, None, thr_e
 
 
-def wide_flags(us, stats, narrow, params, edges, thr, thr_e=None):
-    """The wide rule: from ``censor_wide_u`` and the thresholds' first bin
-    (a file's bins may start above the cut), not narrow, a major-axis moment
-    above its bin's threshold and, with elongation thresholds, an
-    elongation (major minus minor moment) above its bin's (a round wide
-    event, such as one of a source wider than the PSF, is not judged
-    wide)."""
+def wide_flags(
+    us: np.ndarray,
+    stats: dict,
+    narrow: np.ndarray,
+    params: RasterLocalizationParams,
+    edges: np.ndarray,
+    thr: np.ndarray,
+    thr_e: np.ndarray | None = None,
+) -> np.ndarray:
+    """Apply the wide rule to maxima of strengths ``us`` and statistics ``stats``.
+
+    A round wide event, such as one of a source wider than the PSF, is not judged wide when
+    elongation thresholds are given.
+
+    Returns
+    -------
+    ndarray of bool
+        True from ``censor_wide_u`` and the thresholds' first bin (a file's bins may start
+        above the cut), not narrow, with a major-axis moment above its bin's threshold and,
+        with ``thr_e``, an elongation (major minus minor moment) above its bin's.
+    """
     k = _bin_index(us, edges)
     wide = (
         (us >= params.censor_wide_u)
@@ -529,8 +701,23 @@ def wide_flags(us, stats, narrow, params, edges, thr, thr_e=None):
     return wide
 
 
-def _without(sk, r, c, v):
-    """``sk`` with the squared values ``v`` at ``(r, c)`` taken out."""
+def _without(sk: np.ndarray, r: np.ndarray, c: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Take the squared values ``v`` at ``(r, c)`` out of the sum ``sk``.
+
+    Parameters
+    ----------
+    sk : ndarray
+        The sum of squared values at the maxima.
+    r, c : ndarray of int
+        The maxima's pixels.
+    v : ndarray
+        Their values.
+
+    Returns
+    -------
+    ndarray
+        ``sk`` without them (a copy; ``sk`` itself when there are none).
+    """
     if not r.size:
         return sk
     out = sk.copy()
@@ -541,9 +728,15 @@ def _without(sk, r, c, v):
     return out
 
 
-def _counts_by_u(u, us, narrow, code):
-    """Per strength cut: all maxima, narrow-flagged, narrow- and
-    wide-censored ones (the last three among the strong maxima)."""
+def _counts_by_u(u: np.ndarray, us: np.ndarray, narrow: np.ndarray, code: np.ndarray) -> dict:
+    """Count the maxima and the censored ones per strength cut.
+
+    Returns
+    -------
+    dict
+        Per strength cut: all maxima, narrow-flagged, narrow- and wide-censored ones (the last
+        three among the strong maxima).
+    """
     by_u = {}
     for lo in (4.0, 6.0, 8.0, 10.0, 14.0, 20.0):
         m = us >= lo
@@ -556,7 +749,7 @@ def _counts_by_u(u, us, narrow, code):
     return by_u
 
 
-def _add_null_counts(state, by_u):
+def _add_null_counts(state: dict, by_u: dict) -> None:
     """Add one null movie's counts to the null's censor state."""
     acc = state.setdefault("counts", {"draws": 0})
     acc["draws"] += 1
@@ -565,24 +758,47 @@ def _add_null_counts(state, by_u):
         acc[key] = [p + q for p, q in zip(prev, val)]
 
 
-def censor_cut(params) -> float:
-    """The strength (robust SDs) from which maxima get statistics and are
-    recorded: ``censor_u``, or ``censor_wide_u`` when lower and the wide rule
-    is on."""
+def censor_cut(params: RasterLocalizationParams) -> float:
+    """Return the strength (robust SDs) from which maxima get statistics and are recorded.
+
+    Parameters
+    ----------
+    params : RasterLocalizationParams
+        The localization parameters.
+
+    Returns
+    -------
+    float
+        ``censor_u``, or ``censor_wide_u`` when lower and the wide rule is on.
+    """
     if params.censor in ("wide", "both"):
         return min(params.censor_u, params.censor_wide_u)
     return params.censor_u
 
 
-def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
-    """Statistics of the strong maxima, the rule, and the activity sum
-    without the censored maxima; the record and counts go into ``state``.
+def apply_censor(
+    sk: np.ndarray,
+    found: list,
+    pool: list,
+    y_raw: np.ndarray,
+    scale: np.ndarray,
+    nan_v: np.ndarray,
+    valid: np.ndarray,
+    params: RasterLocalizationParams,
+    state: dict,
+) -> np.ndarray:
+    """Censor the strong maxima of a trial; the record and counts go into ``state``.
 
     ``sk`` is the sum of the squared values at every maximum (as without the
     censor); a censored maximum's squared value is subtracted from its
     pixel, which leaves it out of the sum. ``pool`` (samples of the filtered
     movie) sets the robust SD in the data role only; the null's state
     carries the data's, and its passes pool nothing.
+
+    Returns
+    -------
+    ndarray
+        The activity sum without the censored maxima.
     """
     f, r, c, v = _concat_maxima(found)
     data = state.get("role", "data") == "data"
@@ -647,8 +863,18 @@ def apply_censor(sk, found, pool, y_raw, scale, nan_v, valid, params, state):
 
 
 def null_state(data_state: dict) -> dict:
-    """The censor state of a trial's bootstrap null: the trial's scale of
-    ``u``, strength bins and thresholds."""
+    """Return the censor state of a trial's bootstrap null.
+
+    Parameters
+    ----------
+    data_state : dict
+        The trial's censor state.
+
+    Returns
+    -------
+    dict
+        The trial's scale of ``u``, strength bins and thresholds, in the null role.
+    """
     return {
         "role": "null",
         "sd_u": data_state["sd_u"],
@@ -659,7 +885,18 @@ def null_state(data_state: dict) -> dict:
 
 
 def record_arrays(state: dict) -> dict:
-    """The record of a trial's strong maxima as arrays (for an ``.npz``)."""
+    """Return the record of a trial's strong maxima as arrays (for an ``.npz``).
+
+    Parameters
+    ----------
+    state : dict
+        The trial's censor state.
+
+    Returns
+    -------
+    dict of ndarray
+        The record.
+    """
     out = {}
     for k in (
         ("frame", "row", "col", "u", "value")

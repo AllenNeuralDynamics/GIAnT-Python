@@ -1239,14 +1239,23 @@ def _wmf_plan_seeds(
 
 
 def _censor_aligned(
-    censor, act_ims, act_aligned, warp, shifts, refined, p, details, valid
-):
-    """Decide the recording-scope censor on a path and replace the aligned
-    activity images of the trials it changes (in place). Only the trials
-    the plan combines (``valid``) take part: a trial it leaves out for its
-    poor alignment would put its events in the wrong places as evidence
-    for the others' (the thresholds, pooled from each trial's own frame,
-    keep every trial)."""
+    censor: dict,
+    act_ims: np.ndarray,
+    act_aligned: np.ndarray,
+    warp: TrialWarp,
+    shifts: np.ndarray,
+    refined: bool,
+    p: PlanParams,
+    details: dict | None,
+    valid: np.ndarray,
+) -> None:
+    """Decide the recording-scope censor on a path and replace the censored trials' images.
+
+    The aligned activity images of the trials it changes are replaced in place. Only the
+    trials the plan combines (``valid``) take part: a trial it leaves out for its poor
+    alignment would put its events in the wrong places as evidence for the others' (the
+    thresholds, pooled from each trial's own frame, keep every trial).
+    """
     from .censor_recording import censored_images, decide_path
 
     use = {int(t) for t in np.asarray(valid).ravel()}
