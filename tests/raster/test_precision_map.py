@@ -211,6 +211,22 @@ def test_mean_shift_moves_a_seed_onto_its_events() -> None:
     assert pm.mean_shift(np.zeros((0, 2)), pos, np.full(3, 0.3)).shape == (0, 2)
 
 
+def test_mean_shift_keeps_a_precise_maximum_beside_a_broad_one() -> None:
+    """A few precise events keep their seed 2 px from many broad ones (no collapse)."""
+    rng = np.random.default_rng(3)
+    precise = np.tile([[10.0, 10.0]], (10, 1))
+    broad = np.array([10.0, 12.0]) + rng.normal(0.0, 0.05, (500, 2))
+    pos = np.vstack([precise, broad])
+    var = np.concatenate([
+        np.full(10, pm.event_variance(np.array([100.0]))[0]),
+        pm.event_variance(np.full(500, 6.0)),
+    ])
+    out = pm.mean_shift(np.array([[10.0, 10.0], [10.0, 12.0]]), pos, var)
+    assert out[0] == pytest.approx([10.0, 10.0], abs=0.1)
+    assert out[1] == pytest.approx([10.0, 12.0], abs=0.1)
+    assert len(pm.merge_seeds(out, np.array([25.0, 118.0]))) == 2
+
+
 def test_place_and_merge() -> None:
     """Badly placed seeds are dropped, and a seed near a higher one is merged into it.
 

@@ -263,7 +263,7 @@ def map_maxima(L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def mean_shift(
     rc: np.ndarray, pos: np.ndarray, var: np.ndarray, steps: int = MEAN_SHIFT_STEPS
 ) -> np.ndarray:
-    """Move seeds to the precision-weighted mean of their events.
+    """Move seeds up the precision map's gradient (fixed-point steps toward its mode).
 
     Parameters
     ----------
@@ -275,7 +275,9 @@ def mean_shift(
         The events' variances, px².
     steps : int
         Mean-shift steps; each moves every seed to the mean of the events within
-        ``MEAN_SHIFT_RADIUS_PX``, each weighted by its Gaussian at the seed.
+        ``MEAN_SHIFT_RADIUS_PX``, each weighted by its Gaussian's density at the seed times
+        its precision (1 / variance), the weights whose mean is the map's gradient fixed
+        point: a seed stays on its own maximum beside a stronger but broader one.
 
     Returns
     -------
@@ -292,7 +294,7 @@ def mean_shift(
                 continue
             idx = np.asarray(idx)
             d2 = ((out[s] - pos[idx]) ** 2).sum(1)
-            w = np.exp(-0.5 * d2 / var[idx]) / var[idx]
+            w = np.exp(-0.5 * d2 / var[idx]) / var[idx] ** 2
             if w.sum() > 0:
                 out[s] = (w[:, None] * pos[idx]).sum(0) / w.sum()
     return out
