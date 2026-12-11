@@ -13,7 +13,8 @@ import math
 import re
 from dataclasses import asdict, dataclass, fields
 from numbers import Integral, Real
-from typing import TYPE_CHECKING, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
 
@@ -1262,18 +1263,22 @@ class SiloParams:
             )
 
     def _solver_defaults(self) -> None:
-        """Take the footprint fit's default from the solver (one default)
-        and the activity fit's variance from the event penalty; check the
-        penalty's settings that the solver's type cannot."""
+        """Take the footprint fit's default from the solver, the activity fit's from the penalty.
+
+        The footprint fit's default comes from the solver (one default) and the activity fit's
+        variance from the event penalty; the penalty's settings that the solver's type cannot
+        check are checked here.
+
+        Raises
+        ------
+        ValueError
+            If a boolean option is not a bool, or ``solver_sd`` is combined with the noise law.
+        """
         if self.footprint_variance is None:
             from ..extraction.raster.solver_setup import SolverParams
 
-            object.__setattr__(
-                self, "footprint_variance", SolverParams.footprint_variance
-            )
-        _choice(
-            "footprint_variance", self.footprint_variance, ("model", "fixed")
-        )
+            object.__setattr__(self, "footprint_variance", SolverParams.footprint_variance)
+        _choice("footprint_variance", self.footprint_variance, ("model", "fixed"))
         _choice("lam_level", self.lam_level, ("measured", "law"))
         _positive("law_correlation", self.law_correlation)
         if self.activity_variance is None:
@@ -1283,14 +1288,10 @@ class SiloParams:
                 "activity_variance",
                 "fixed" if self.lam_z > 0 else "model",
             )
-        _choice(
-            "activity_variance", self.activity_variance, ("model", "fixed")
-        )
+        _choice("activity_variance", self.activity_variance, ("model", "fixed"))
         if self.variance_model is None:
             use_law = self.baseline_source == "network" and not self.solver_sd
-            object.__setattr__(
-                self, "variance_model", "law" if use_law else "legacy"
-            )
+            object.__setattr__(self, "variance_model", "law" if use_law else "legacy")
         _choice("variance_model", self.variance_model, ("legacy", "law"))
         _choice("lam_center", self.lam_center, ("median", "quiet"))
         _choice("lam_skew", self.lam_skew, ("empirical", "campbell"))
@@ -1341,11 +1342,12 @@ class SiloParams:
         self._check_censor()
 
     def _censor_stage_settings(self, stage: str, out: dict) -> None:
-        """The censor's part of a stage's settings (``out``, updated): in
-        the recording scope its plan-only fields leave the localize stage's
-        settings (that localization only records) and the censor's fields
-        enter the plan stage's; the thresholds file's contents where it is
-        read."""
+        """Update a stage's settings (``out``) with the censor's part.
+
+        In the recording scope its plan-only fields leave the localize stage's settings (that
+        localization only records) and the censor's fields enter the plan stage's; the
+        thresholds file's contents where it is read.
+        """
         if stage == "localize" and self.censor_in_plan:
             for n in _CENSOR_PLAN_ONLY:
                 out.pop(n, None)
@@ -1373,32 +1375,50 @@ class SiloParams:
 
     @property
     def censor_in_plan(self) -> bool:
-        """Whether the plan stage decides the localization's censor (the
-        recording scope)."""
+        """Whether the plan stage decides the localization's censor (the recording scope)."""
         return (
             self.localization_censor not in ("none", "record")
             and self.localization_censor_scope == "recording"
         )
 
     def _censor_uses_model(self) -> bool:
-        """Whether the localization's wide rule takes its thresholds from
-        the point-event model (``localization_censor_calibration='model'``)."""
+        """Return whether the localization's wide rule takes its thresholds from the model.
+
+        Returns
+        -------
+        bool
+            True with the wide rule and ``localization_censor_calibration='model'`` (the
+            point-event model).
+        """
         return (
             self.localization_censor in ("wide", "both")
             and self.localization_censor_calibration == "model"
         )
 
     def _censor_reads_file(self) -> bool:
-        """Whether the localization's wide rule takes its thresholds from
-        ``localization_censor_thresholds``."""
+        """Return whether the localization's wide rule reads its thresholds from a file.
+
+        Returns
+        -------
+        bool
+            True with the wide rule and ``localization_censor_calibration='file'``
+            (``localization_censor_thresholds``).
+        """
         return (
             self.localization_censor in ("wide", "both")
             and self.localization_censor_calibration == "file"
         )
 
     def _check_censor(self) -> None:
-        """Checks of the localization's shape censor (the rest are made by
-        ``RasterLocalizationParams`` when a stage uses them)."""
+        """Check the localization's shape censor settings.
+
+        The rest are made by ``RasterLocalizationParams`` when a stage uses them.
+
+        Raises
+        ------
+        ValueError
+            If a censor setting is not one of its choices or a flag is not a bool.
+        """
         from ..extraction.raster.localization import (
             _CENSOR_CALIBRATIONS,
             _CENSOR_RULES,
@@ -1429,26 +1449,18 @@ class SiloParams:
 
     @property
     def uses_noise_law(self) -> bool:
-        """Whether the solver's penalty uses the network's noise law
-        (``lam_z`` above 0 and ``lam_level='law'``)."""
+        """Whether the solver's penalty uses the network's noise law.
+
+        True when ``lam_z`` is above 0 and ``lam_level='law'``.
+        """
         return self.lam_z > 0 and self.lam_level == "law"
 
     @property
     def needs_noise_law(self) -> bool:
-        """Whether extraction needs the trial's noise-law fit (either for
-        the calibrated penalty or for ``variance_model='law'``)."""
-        return self.uses_noise_law or self.variance_model == "law"
+        """Whether extraction needs the trial's noise-law fit.
 
-    @property
-    def uses_noise_law(self) -> bool:
-        """Whether the solver's penalty uses the network's noise law
-        (``lam_z`` above 0 and ``lam_level='law'``)."""
-        return self.lam_z > 0 and self.lam_level == "law"
-
-    @property
-    def needs_noise_law(self) -> bool:
-        """Whether extraction needs the trial's noise-law fit (either for
-        the calibrated penalty or for ``variance_model='law'``)."""
+        Either for the calibrated penalty or for ``variance_model='law'``.
+        """
         return self.uses_noise_law or self.variance_model == "law"
 
     @property
@@ -1711,9 +1723,16 @@ class SiloParams:
                 out["gain_fit_mode"] = self.gain_fit_mode
 
     def _network_prepare_settings(self) -> dict:
-        """The prepare stage's settings of mapping the network's baseline
-        (with a solver mode that reads it), each counted only where it
-        changes the containers."""
+        """Return the prepare stage's settings of mapping the network's baseline.
+
+        The settings are those of mapping the network's baseline (with a solver mode that reads
+        it), each counted only where it changes the containers.
+
+        Returns
+        -------
+        dict
+            The settings that differ from their defaults, by name.
+        """
         out = {}
         if self.warp_interp != "linear":
             out["warp_interp"] = self.warp_interp
@@ -1778,11 +1797,7 @@ class SiloParams:
         ps_val = (
             float(photon_scale)
             if photon_scale is not None
-            else (
-                float("nan")
-                if self.photon_scale == "auto"
-                else float(self.photon_scale)
-            )
+            else (float("nan") if self.photon_scale == "auto" else float(self.photon_scale))
         )
         out = {
             "isSLAP2": np.bool_(True),
@@ -1854,7 +1869,13 @@ class SiloParams:
         return out
 
     def _in_effect(self, name: str) -> bool:
-        """Whether a setting changes the algorithm."""
+        """Whether a setting changes the algorithm.
+
+        Returns
+        -------
+        bool
+            True when the setting ``name`` has an effect with the current parameters.
+        """
         if name in ("lam_level", "lam_center"):
             return self.lam_z > 0
         if name in ("law_correlation", "lam_skew", "lam_corr_mode"):
@@ -1879,8 +1900,19 @@ _CENSOR_PLAN_ONLY = (
 )
 
 
-def _sha256_file(path) -> str:
-    """SHA-256 of a file's contents (hex)."""
+def _sha256_file(path: str | Path) -> str:
+    """Return the SHA-256 of a file's contents.
+
+    Parameters
+    ----------
+    path : str or Path
+        The file.
+
+    Returns
+    -------
+    str
+        The digest in hex.
+    """
     import hashlib
 
     h = hashlib.sha256()

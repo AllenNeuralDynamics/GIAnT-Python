@@ -496,11 +496,7 @@ class ActivityProblem:
         self.ht = h.transpose(1, 2).contiguous()
         # a penalty tensor in the data's type and on its device (one of
         # another type would promote the gradient and the step)
-        self.lam = (
-            lam.to(dtype=z.dtype, device=z.device)
-            if torch.is_tensor(lam)
-            else float(lam)
-        )
+        self.lam = lam.to(dtype=z.dtype, device=z.device) if torch.is_tensor(lam) else float(lam)
         self.s0 = s0
         self.kernel = TimeKernel(k)
         self.kernel_sq = TimeKernel(k * k)
@@ -554,7 +550,13 @@ class ActivityProblem:
         return self._work.loss(self.z, t, order)
 
     def _penalty(self, s: torch.Tensor) -> torch.Tensor:
-        """The L1 term at S, per batch member."""
+        """Return the L1 term at S, per batch member.
+
+        Returns
+        -------
+        torch.Tensor
+            The penalty, of shape (batch,), in float64.
+        """
         if torch.is_tensor(self.lam):
             return (self.lam * s).sum((-2, -1), dtype=torch.float64)
         return self.lam * s.sum((-2, -1), dtype=torch.float64)
@@ -734,14 +736,10 @@ class FootprintProblem:
         act_mask = support.any(dim=2).any(dim=0)
         n_act = int(act_mask.sum())
         if 0 < n_act < g.shape[-1]:
-            self._act_idx = (
-                torch.nonzero(act_mask, as_tuple=False).flatten().to(g.device)
-            )
+            self._act_idx = torch.nonzero(act_mask, as_tuple=False).flatten().to(g.device)
             self._g_act = g[:, :, self._act_idx].contiguous()
             self._gt_act = self._g_act.transpose(1, 2).contiguous()
-            self._g2t_act = (
-                (self._g_act * self._g_act).transpose(1, 2).contiguous()
-            )
+            self._g2t_act = (self._g_act * self._g_act).transpose(1, 2).contiguous()
             sup_act = support.index_select(1, self._act_idx).to(g.dtype)
             reach = self._g_act.abs() @ sup_act
         else:
@@ -760,7 +758,13 @@ class FootprintProblem:
         )
 
     def _scatter_act(self, part: torch.Tensor) -> torch.Tensor:
-        """Scatter active-pixel rows ``part`` into full ``pixels`` layout."""
+        """Scatter active-pixel rows ``part`` into full ``pixels`` layout.
+
+        Returns
+        -------
+        torch.Tensor
+            The rows scattered into a zero tensor of the full pixel layout.
+        """
         out = part.new_zeros((part.shape[0], self.g.shape[-1], part.shape[2]))
         if part.requires_grad:
             return out.index_copy(1, self._act_idx, part)

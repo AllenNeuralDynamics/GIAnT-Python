@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, replace
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -11,6 +12,7 @@ import torch
 
 from giant_python.cli import build_parser
 from giant_python.cli_silo import params_from_args
+from giant_python.extraction.raster.alignment import TrialWarp
 from giant_python.extraction.raster.baseline_map import (
     noise_law_fit,
     read_trial_baseline,
@@ -27,7 +29,6 @@ from giant_python.extraction.raster.plan import (
     read_plan,
     write_plan,
 )
-from giant_python.extraction.raster.alignment import TrialWarp
 from giant_python.extraction.raster.solver import (
     SolverOptions,
     assemble_results,
@@ -61,9 +62,12 @@ from giant_python.pipeline.silo_solve import job_params
 from giant_python.registration.stats.io import alignment_digest
 
 
-def test_usable_noise_intercept_and_correlation_ratios():
-    """usable_noise_intercept accepts >= 0 finite floats; correlation ratios
-    behave monotonically and handle degenerate inputs."""
+def test_usable_noise_intercept_and_correlation_ratios() -> None:
+    """Check the noise-intercept and correlation-ratio helpers.
+
+    usable_noise_intercept accepts >= 0 finite floats; correlation ratios
+    behave monotonically and handle degenerate inputs.
+    """
     assert usable_noise_intercept(0.0) == 0.0
     assert usable_noise_intercept(0.05) == 0.05
     assert usable_noise_intercept(-0.01) is None
@@ -83,9 +87,7 @@ def test_usable_noise_intercept_and_correlation_ratios():
     rows, cols = rr.ravel(), cc.ravel()
     h_sharp = np.zeros((81, 1))
     h_sharp[40, 0] = 1.0
-    h_wide = np.exp(-((rr - 4) ** 2 + (cc - 4) ** 2) / (2 * 2.5**2)).ravel()[
-        :, None
-    ]
+    h_wide = np.exp(-((rr - 4) ** 2 + (cc - 4) ** 2) / (2 * 2.5**2)).ravel()[:, None]
     h_wide /= h_wide.sum()
     h_zero = np.zeros((81, 1))
     ratios = spatial_correlation_ratio(
@@ -96,9 +98,12 @@ def test_usable_noise_intercept_and_correlation_ratios():
     assert ratios[2] == 1.0
 
 
-def test_consistent_subpixel_initial_footprints():
-    """Subpixel cross shifts the initial footprint continuously and discrete
-    g @ hs normalization matches FootprintProblem.footprints."""
+def test_consistent_subpixel_initial_footprints() -> None:
+    """Check that the initial footprints use subpixel cross shifts.
+
+    Subpixel cross shifts the initial footprint continuously and discrete
+    g @ hs normalization matches FootprintProblem.footprints.
+    """
     sel = np.ones((9, 9), dtype=bool)
     p = SolverParams(valid_kernel=5, consistent_init=True)
     g = conv_operator(sel, p.hfilter)
@@ -128,9 +133,12 @@ def test_consistent_subpixel_initial_footprints():
     _ = rc_int
 
 
-def test_footprint_problem_active_support_matches_dense():
-    """Active-column slicing in FootprintProblem matches full-matrix products
-    to machine precision."""
+def test_footprint_problem_active_support_matches_dense() -> None:
+    """Check that active-column slicing matches the dense products.
+
+    Active-column slicing in FootprintProblem matches full-matrix products
+    to machine precision.
+    """
     rng = np.random.default_rng(7)
     sel = np.ones((12, 12), dtype=bool)
     p = SolverParams(valid_kernel=3)
@@ -143,9 +151,7 @@ def test_footprint_problem_active_support_matches_dense():
     x = torch.as_tensor(rng.uniform(0.0, 1.5, (1, n_src, n_t)))
     g = torch.as_tensor(g_sp[None], dtype=torch.float64)
     s0 = b + 1.0
-    _, _, valid = initial_footprints(
-        sel, np.array([[3, 3], [8, 8]]), p.sigma_px, p.valid_kernel
-    )
+    _, _, valid = initial_footprints(sel, np.array([[3, 3], [8, 8]]), p.sigma_px, p.valid_kernel)
     sup_sparse = torch.as_tensor(valid[None], dtype=torch.bool)
     sup_all = torch.ones_like(sup_sparse)
     hs = torch.zeros((1, n_px, n_src), dtype=torch.float64)
@@ -171,9 +177,12 @@ def test_footprint_problem_active_support_matches_dense():
     )
 
 
-def test_measure_trial_photon_scale_from_raw_and_regstats(tmp_path):
-    """measure_trial_photon_scale recovers compound-Poisson g2 and pulse_skew
-    despite slow baseline drift, and prefers verified REGSTATS when present."""
+def test_measure_trial_photon_scale_from_raw_and_regstats(tmp_path: Path) -> None:
+    """Check that the photon scale is measured from raw data and REGSTATS.
+
+    measure_trial_photon_scale recovers compound-Poisson g2 and pulse_skew
+    despite slow baseline drift, and prefers verified REGSTATS when present.
+    """
     rng = np.random.default_rng(42)
     n_slots, n_cycles = 64, 120
     dat = tmp_path / "test_DMD1-TRIAL000001.dat"
@@ -244,9 +253,12 @@ def test_measure_trial_photon_scale_from_raw_and_regstats(tmp_path):
     assert g2_nodig == pytest.approx(g2)
 
 
-def test_ch2_outlier_mask_and_container_roundtrip(tmp_path):
-    """finish_pixels records Channel-2 <-2 std outlier fills in extra_filled,
-    and Container reconstructs finv_ch2 with fill_finv."""
+def test_ch2_outlier_mask_and_container_roundtrip(tmp_path: Path) -> None:
+    """Check the Channel-2 outlier fills and the container round trip.
+
+    finish_pixels records Channel-2 <-2 std outlier fills in extra_filled,
+    and Container reconstructs finv_ch2 with fill_finv.
+    """
     rng = np.random.default_rng(11)
     n_px, n_t = 6, 120
     y = np.ones((2, n_px, n_t), dtype=np.float32)
@@ -304,9 +316,12 @@ def test_ch2_outlier_mask_and_container_roundtrip(tmp_path):
         assert sb.finv_ch2[0, 30] == pytest.approx(sb.finv[0, 30])
 
 
-def test_plan_persists_subpixel_source_coordinates(tmp_path):
-    """ExtractionPlan writes and reads /sources/rc_sub and propagates it to
-    SubproblemGroup."""
+def test_plan_persists_subpixel_source_coordinates(tmp_path: Path) -> None:
+    """Check that the plan persists the subpixel source coordinates.
+
+    ExtractionPlan writes and reads /sources/rc_sub and propagates it to
+    SubproblemGroup.
+    """
     sel = np.zeros((10, 10), dtype=bool)
     sel[2:8, 2:8] = True
     rows, cols = np.array([4]), np.array([5])
@@ -351,14 +366,15 @@ def test_plan_persists_subpixel_source_coordinates(tmp_path):
         del f["sources/rc_sub"]
     got_legacy = read_plan(pf)
     np.testing.assert_allclose(got_legacy.sources_rc_sub, rc_sub)
-    np.testing.assert_allclose(
-        got_legacy.groups[0].sources_rc_sub, expect_sub
-    )
+    np.testing.assert_allclose(got_legacy.groups[0].sources_rc_sub, expect_sub)
 
 
-def test_dimensionless_photon_scale_invariance():
-    """Under variance_model='law', scaling photon_scale (25 vs 133) leaves
-    assembled movie-unit traces, F0, footprints, and SNR invariant."""
+def test_dimensionless_photon_scale_invariance() -> None:
+    """Check that the solver output is invariant to the photon scale.
+
+    Under variance_model='law', scaling photon_scale (25 vs 133) leaves
+    assembled movie-unit traces, F0, footprints, and SNR invariant.
+    """
     rng = np.random.default_rng(19)
     sel = np.ones((7, 7), dtype=bool)
     n_px, n_t = int(sel.sum()), 300
@@ -375,9 +391,7 @@ def test_dimensionless_photon_scale_invariance():
     )
     ev_counts = np.zeros((1, n_t))
     ev_counts[0, [40, 110, 190, 240]] = [600.0, 1200.0, 900.0, 1500.0]
-    x_counts = np.convolve(
-        ev_counts[0], p_net.k, mode="same"
-    )[None, :]
+    x_counts = np.convolve(ev_counts[0], p_net.k, mode="same")[None, :]
     # Compound-Poisson-like counts with true gain g2 = 130 counts/photon
     g2_true = 130.0
     mu_counts = b_counts + h_true @ x_counts
@@ -418,17 +432,18 @@ def test_dimensionless_photon_scale_invariance():
     np.testing.assert_allclose(a25.snr, a130.snr, rtol=2e-3)
 
 
-def test_quiet_centering_recovers_small_events_on_active_source():
-    """On a source with frequent bursts, lam_center='quiet' prevents upward
-    median inflation of lam and recovers small events missed by 'median'."""
+def test_quiet_centering_recovers_small_events_on_active_source() -> None:
+    """Check that quiet centering recovers small events on an active source.
+
+    On a source with frequent bursts, lam_center='quiet' prevents upward
+    median inflation of lam and recovers small events missed by 'median'.
+    """
     rng = np.random.default_rng(23)
     sel = np.ones((7, 7), dtype=bool)
     n_px, n_t = int(sel.sum()), 600
     sp_q = SiloParams(baseline_source="network").solver_params()
     g_op = conv_operator(sel, sp_q.hfilter)
-    _, h0, _ = initial_footprints(
-        sel, np.array([[3, 3]]), sp_q.sigma_px, sp_q.valid_kernel, g=g_op
-    )
+    _, h0, _ = initial_footprints(sel, np.array([[3, 3]]), sp_q.sigma_px, sp_q.valid_kernel, g=g_op)
     b = np.full((n_px, n_t), 3.0)
     ev = np.zeros((1, n_t))
     # Frequent large bursts on ~35% of frames + 4 small probe events
@@ -450,27 +465,22 @@ def test_quiet_centering_recovers_small_events_on_active_source():
         pulse_skew=1.0,
     )
     r_quiet = solve_subproblem(sub, sp_q, SolverOptions())
-    r_med = solve_subproblem(
-        sub, replace(sp_q, lam_center="median"), SolverOptions()
-    )
+    r_med = solve_subproblem(sub, replace(sp_q, lam_center="median"), SolverOptions())
     assert r_quiet.info["lam"][0] < r_med.info["lam"][0]
-    probe_mass_q = sum(
-        r_quiet.events[0, 0, t - 1 : t + 3].sum() for t in probes
-    )
-    probe_mass_m = sum(
-        r_med.events[0, 0, t - 1 : t + 3].sum() for t in probes
-    )
+    probe_mass_q = sum(r_quiet.events[0, 0, t - 1 : t + 3].sum() for t in probes)
+    probe_mass_m = sum(r_med.events[0, 0, t - 1 : t + 3].sum() for t in probes)
     assert probe_mass_q >= probe_mass_m
 
 
-def test_bayesian_gain_shrinkage_and_majority_discard_frames():
-    """gain_prior_sd shrinks noisy dim-pixel gains toward 1.0 and ignores
-    synthetic frames even when >60% of frames are discarded."""
+def test_bayesian_gain_shrinkage_and_majority_discard_frames() -> None:
+    """Check Bayesian gain shrinkage with majority-discarded frames.
+
+    gain_prior_sd shrinks noisy dim-pixel gains toward 1.0 and ignores
+    synthetic frames even when >60% of frames are discarded.
+    """
     rng = np.random.default_rng(31)
     n_px, n_t = 4, 200
-    pred = np.vstack(
-        [np.full((2, n_t), 0.02), np.full((2, n_t), 5.0)]
-    )  # 2 dim, 2 bright
+    pred = np.vstack([np.full((2, n_t), 0.02), np.full((2, n_t), 5.0)])  # 2 dim, 2 bright
     true_g = np.array([1.0, 1.0, 1.3, 0.8])[:, None]
     y = rng.poisson(true_g * pred).astype(np.float64)
     finv = np.ones((n_px, n_t))
@@ -482,28 +492,23 @@ def test_bayesian_gain_shrinkage_and_majority_discard_frames():
     s0_var = finv * (pred + 0.05)
 
     for mode in ("qp", "wls"):
-        _, coef_unreg = fit_gain(
-            pred, y, x, h, finv, pred, 0.001, 0.0, mode, s0_var=s0_var
-        )
-        _, coef_reg = fit_gain(
-            pred, y, x, h, finv, pred, 0.001, 0.25, mode, s0_var=s0_var
-        )
+        _, coef_unreg = fit_gain(pred, y, x, h, finv, pred, 0.001, 0.0, mode, s0_var=s0_var)
+        _, coef_reg = fit_gain(pred, y, x, h, finv, pred, 0.001, 0.25, mode, s0_var=s0_var)
         # Bright pixels recover true gains (1.3, 0.8), ignoring 70% filled tail
         np.testing.assert_allclose(coef_reg[2:, -1], [1.3, 0.8], atol=0.08)
         # Dim pixels are shrunk closer to 1.0 than unregularized fit
-        assert np.max(np.abs(coef_reg[:2, -1] - 1.0)) <= np.max(
-            np.abs(coef_unreg[:2, -1] - 1.0)
-        )
+        assert np.max(np.abs(coef_reg[:2, -1] - 1.0)) <= np.max(np.abs(coef_unreg[:2, -1] - 1.0))
     sp = SiloParams(baseline_source="network").solver_params()
-    b_fit, info = fit_network_gain(
-        pred, pred, y, x, h, finv, sp, s0_var=s0_var
-    )
+    b_fit, info = fit_network_gain(pred, pred, y, x, h, finv, sp, s0_var=s0_var)
     assert b_fit.shape == pred.shape and len(info["gain"]) == n_px
 
 
-def test_noise_law_fit_and_process_result_ch2_blanking(tmp_path):
-    """noise_law_fit recovers (slope, intercept); process_result blanks all
-    channels on discarded frames in principled mode."""
+def test_noise_law_fit_and_process_result_ch2_blanking(tmp_path: Path) -> None:
+    """Check the noise-law fit and the Channel-2 blanking in process_result.
+
+    noise_law_fit recovers (slope, intercept); process_result blanks all
+    channels on discarded frames in principled mode.
+    """
     b = np.geomspace(0.05, 10.0, 2000)
     y = 1.15 * b + 0.08
     slope, intercept, method = noise_law_fit(b, y)
@@ -544,12 +549,13 @@ def test_noise_law_fit_and_process_result_ch2_blanking(tmp_path):
     assert act_leg.events[1, 0, 5] == pytest.approx(200.0)
 
 
-def test_cli_photon_scale_auto_and_legacy_job_compat():
-    """CLI --photon-scale accepts 'auto' and numbers; job_params preserves
-    pre-upgrade job files."""
-    p_auto = params_from_args(
-        build_parser().parse_args(["silo", "t.h5", "--baseline-dir", "b"])
-    )
+def test_cli_photon_scale_auto_and_legacy_job_compat() -> None:
+    """Check the CLI photon-scale option and legacy job compatibility.
+
+    CLI --photon-scale accepts 'auto' and numbers; job_params preserves
+    pre-upgrade job files.
+    """
+    p_auto = params_from_args(build_parser().parse_args(["silo", "t.h5", "--baseline-dir", "b"]))
     assert p_auto.photon_scale == "auto"
     assert p_auto.load_params().photon_scale is None
     assert p_auto.solver_params().photon_scale is None
@@ -557,9 +563,7 @@ def test_cli_photon_scale_auto_and_legacy_job_compat():
     assert pm["photonScale"] == 132.5 and pm["photonScaleMode"] == "auto"
 
     p_num = params_from_args(
-        build_parser().parse_args(
-            ["silo", "t.h5", "--baseline-dir", "b", "--photon-scale", "25"]
-        )
+        build_parser().parse_args(["silo", "t.h5", "--baseline-dir", "b", "--photon-scale", "25"])
     )
     assert p_num.photon_scale == 25.0
     assert "photonScaleMode" not in p_num.to_matlab(2, 80.0)
@@ -590,9 +594,12 @@ def test_cli_photon_scale_auto_and_legacy_job_compat():
     assert restored.ls_mode == "ols"
 
 
-def test_activity_noise_pixel_var_stabilizer_and_wls_return():
-    """activity_noise stabilizes degenerate pixel residuals via pixel_var and
-    returns gap-masked WLS traces when return_wls=True, even with 80% fills."""
+def test_activity_noise_pixel_var_stabilizer_and_wls_return() -> None:
+    """Check the pixel_var stabilizer and the WLS return of activity_noise.
+
+    activity_noise stabilizes degenerate pixel residuals via pixel_var and
+    returns gap-masked WLS traces when return_wls=True, even with 80% fills.
+    """
     y = np.ones((4, 50), dtype=np.float64) * 2.0
     b = np.ones((4, 50), dtype=np.float64) * 1.5  # observed residuals > 0!
     finv = np.ones((4, 50), dtype=np.float64)
@@ -611,11 +618,14 @@ def test_activity_noise_pixel_var_stabilizer_and_wls_return():
 
 
 def test_review_regressions_hashes_prior_var_and_collect_scale(
-    tmp_path, monkeypatch
-):
-    """Regression checks for review findings: NaN-safe _pixel_prior_var,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check the regressions found in review.
+
+    Regression checks for review findings: NaN-safe _pixel_prior_var,
     lazy ch2 fill inference, REGSTATS in _prepare_hash, needs_noise_law,
-    unconditional lam_per_frame solve hash, and shard-safe photonScale."""
+    unconditional lam_per_frame solve hash, and shard-safe photonScale.
+    """
     from types import SimpleNamespace
 
     from giant_python.extraction.raster import container as cont_mod
@@ -674,13 +684,9 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
     assert off.stage_settings("prepare")["variance_model"] == "law"
     assert off.stage_settings("prepare")["motion_thresh"] == off.motion_thresh
     assert off.stage_settings("solve")["lam_per_frame"] is True
-    assert "lam_per_frame" not in replace(
-        off, lam_per_frame=False
-    ).stage_settings("solve")
+    assert "lam_per_frame" not in replace(off, lam_per_frame=False).stage_settings("solve")
     with pytest.raises(ValueError, match="solver_sd"):
-        SiloParams(
-            baseline_source="network", solver_sd=True, variance_model="law"
-        )
+        SiloParams(baseline_source="network", solver_sd=True, variance_model="law")
 
     # 4. _measured_photon_scale counts once per validated trial-path
     f_a1 = tmp_path / "a_s0.h5"
@@ -707,16 +713,15 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
         )
     ]
     # Shards of trial A count once (median of [100, 140] == 120, not 100!)
-    assert silo_collect._measured_photon_scale(res_list, n) == pytest.approx(
-        120.0
-    )
+    assert silo_collect._measured_photon_scale(res_list, n) == pytest.approx(120.0)
 
     # 5. _prepare_hash & regstats_sidecar track verified REGSTATS sidecars,
     # skipping stale digests and selecting verified candidates
-    from .test_raster_silo_stages import make_session
     from giant_python.extraction.raster.trial_data import regstats_sidecar
     from giant_python.pipeline.silo_session import SiloSession
     from giant_python.registration.stats.io import alignment_digest
+
+    from .test_raster_silo_stages import make_session
 
     sess = SiloSession.open(make_session(tmp_path / "sess"))
     ap = sess.alignment(0, 0)
@@ -770,8 +775,15 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
     y_off[1:, 20] += 10.0 * h_off[1:, 0]
     pvar_off = np.full(4, 3.0)
     rv_o, _, _, (z_o, _) = activity_noise(
-        y_off, finv_off, b_off, h_off, np.zeros((1, 40)), 4.8,
-        "projected", pixel_var=pvar_off, return_wls=True,
+        y_off,
+        finv_off,
+        b_off,
+        h_off,
+        np.zeros((1, 40)),
+        4.8,
+        "projected",
+        pixel_var=pvar_off,
+        return_wls=True,
     )
     assert rv_o[0] == pytest.approx(3.0)
     assert z_o[0, 20] == pytest.approx(10.0, rel=1e-2)
@@ -794,16 +806,25 @@ def test_review_regressions_hashes_prior_var_and_collect_scale(
     yb_part[0, 0] = 1.0
     yb_part[1, 0] = 0.0
     _, _, _, (z_part, _) = activity_noise(
-        yb_part, finv_part, np.zeros_like(yb_part), h_part,
-        np.zeros((1, 40)), 4.8, "projected",
-        pixel_var=np.ones(2), return_wls=True,
+        yb_part,
+        finv_part,
+        np.zeros_like(yb_part),
+        h_part,
+        np.zeros((1, 40)),
+        4.8,
+        "projected",
+        pixel_var=np.ones(2),
+        return_wls=True,
     )
     assert z_part[0, 0] == pytest.approx(1.0, rel=1e-6)
 
 
-def test_fisher_observable_frames_and_dim_gain_scale_invariance():
-    """_observable_frames weights coverage by 1 / s0 in law mode, and dim-pixel
-    gain fitting + baseline clamping are exact invariants of photon_scale."""
+def test_fisher_observable_frames_and_dim_gain_scale_invariance() -> None:
+    """Check the Fisher-observable frames and dim-gain scale invariance.
+
+    _observable_frames weights coverage by 1 / s0 in law mode, and dim-pixel
+    gain fitting + baseline clamping are exact invariants of photon_scale.
+    """
     import torch
 
     from giant_python.extraction.raster.solver import _observable_frames
@@ -845,11 +866,7 @@ def test_fisher_observable_frames_and_dim_gain_scale_invariance():
     g2_true = 130.0
     shared_mod = 1.0 + 0.15 * np.sin(np.linspace(0.0, 4.0 * np.pi, n_t))
     y_raw = (
-        rng.poisson(
-            np.maximum(1.2 * b_raw * shared_mod + h_true @ x_raw, 0.0)
-            / g2_true
-        )
-        * g2_true
+        rng.poisson(np.maximum(1.2 * b_raw * shared_mod + h_true @ x_raw, 0.0) / g2_true) * g2_true
     )
     finv = np.ones((n_px, n_t), dtype=np.float64)
 
@@ -895,8 +912,6 @@ def test_fisher_observable_frames_and_dim_gain_scale_invariance():
             atol=1e-4,
         )
         np.testing.assert_allclose(t25.f0, t130.f0, rtol=1e-4, atol=1e-4)
-        np.testing.assert_allclose(
-            t25.events, t130.events, rtol=2e-3, atol=0.5
-        )
+        np.testing.assert_allclose(t25.events, t130.events, rtol=2e-3, atol=0.5)
         # Giant >80x dF/F0 burst at frame 210 is preserved (not masked out!)
         assert t130.events[0, 0, 209:212].sum() > 25000.0
