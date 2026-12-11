@@ -478,6 +478,7 @@ baseline; any of them can still be set:
 ============================  ===============  ======================
 setting                       ``'median'``     ``'network'``
 ============================  ===============  ======================
+``photon_scale``              25               ``'auto'`` (:math:`g_2`)
 ``localization_baseline``     ``'median'``     ``'network'``
 ``localization_surround``     True             False
 ``localization_null``         ``'none'``       ``'bootstrap'``
@@ -486,20 +487,38 @@ setting                       ``'median'``     ``'network'``
 ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
 ``lam_z``                     0                1.5
 ``lam_level``                 ``'measured'``   ``'law'``
+``variance_model``            ``'legacy'``     ``'law'``
+``lam_per_frame``             False            True
+``lam_center``                ``'median'``     ``'quiet'``
+``lam_skew``                  ``'empirical'``  ``'campbell'``
+``lam_corr_mode``             ``'constant'``   ``'footprint'``
+``gain_prior_sd``             0.0              0.25
+``skip_activity_floor``       False            True
+``consistent_init``           False            True
+``ls_mode``                   ``'ols'``        ``'wls'``
+``debias_support``            ``'floor'``      ``'positive'``
 ============================  ===============  ======================
 
 ``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` above 0,
-``'model'`` (MATLAB's) otherwise. With the network's baseline the solver's
-event penalty is therefore the calibrated one (since 2026-12-05): each
-source's median fit statistic plus 1.5 normal-equivalent SDs, the SD
-predicted from the network's noise law (the slope of its variance against
-the baseline, fitted per trial from the baseline file's ``/sd`` against the
-registration's ``varFacDS``) instead of the fixed ``lam``; trials whose
+``'model'`` (MATLAB's) otherwise. With the network's baseline, ``photon_scale``
+defaults to ``'auto'`` (measuring each trial's single-photon pulse gain
+:math:`g_2 = \mathbb{E}[A^2]/\mathbb{E}[A]` from ``*_REGSTATS-80Hz.h5`` or raw
+second differences; ``--photon-scale 25`` restores MATLAB's fixed scale), the
+held variance denominator follows the trial's affine noise law
+:math:`a T_0 + c` (``variance_model='law'``), and the calibrated penalty
+evaluates per-frame noise SDs with Campbell skewness and leave-one-out quiet
+centering (``lam_per_frame=True``, ``lam_skew='campbell'``,
+``lam_center='quiet'``, ``lam_corr_mode='footprint'``), alongside sub-pixel
+``G @ hs`` footprint initialization (``consistent_init=True``), regularized
+pixel gains (``gain_prior_sd=0.25``), and gap-masked WLS traces
+(``ls_mode='wls'``). Trials whose
 baseline file has no ``/sd``, or whose alignment file has no ``varFacDS``,
-use the SD measured below the median, with a warning. ``--set lam_z=0``
-restores the fixed
-penalty ``lam`` (the setting for comparisons with GIAnT-MATLAB). See "A
-calibrated event penalty" in :doc:`variance_and_interpolation`.
+use the SD measured below the median, with a warning. ``--photon-scale 25
+--set lam_z=0 --set variance_model=legacy`` restores the fixed
+penalty ``lam`` on MATLAB's 25-count scale (for comparisons with
+GIAnT-MATLAB). See "A calibrated event penalty" and "Physical
+``photon_scale`` and unified noise-law extraction" in
+:doc:`variance_and_interpolation`.
 
 The localization settings are those recommended for the network's baseline
 (slap2-F0-network#6: no surround, the bootstrap null, the variance floor

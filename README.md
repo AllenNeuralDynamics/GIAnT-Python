@@ -1,7 +1,12 @@
 # GIAnT-Python
 
+![Version](https://img.shields.io/badge/version-0.1.14-black)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+![Interrogate](https://img.shields.io/badge/interrogate-100.0%25-brightgreen)
+![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)
 [![License](https://img.shields.io/badge/license-MIT-brightgreen)](LICENSE)
 ![Python](https://img.shields.io/badge/python->=3.10-blue?logo=python)
+![support](https://img.shields.io/badge/support-supported-brightgreen) 
 
 GIAnT-Python is a Python package for processing glutamate imaging data, with advanced capabilities for SLAP2 recordings.
 
@@ -30,15 +35,19 @@ Not supported: SILo for recordings other than SLAP2 raster, standalone deconvolu
 
 ## Installation
 
-From the repository root, with Python 3.10 or later:
+If you choose to clone the repository, you can install the package by running the following command from the root directory of the repository:
 
 ```bash
-pip install -e .
+uv sync
 ```
 
-Installation requires Git/network access for the `slap2_utils` dependency. Interactive ROI drawing uses OpenCV and tkinter; tkinter must be available in the Python installation. Headless extraction does not need a display.
-
-For development setup and documentation builds, see [CONTRIBUTING.md](CONTRIBUTING.md).
+## Development
+Please test your changes using linting and testing:
+```bash
+uv run interrogate --verbose # Checks docstring coverage
+uv run ruff check # Runs format checks
+uv run pytest # Check tests and test coverage 
+```
 
 ## Build SLAP2 trial tables
 
@@ -66,7 +75,7 @@ register_multiroi(
 )
 ```
 
-or `giant register path/to/trial_table.h5 --device cuda`. On the CPU, trials run in `max_workers` parallel processes; on a GPU, one at a time unless `--gpu-workers N` is given (N processes sharing the GPU's memory in equal parts; 6 were 1.7 times as fast as 1 on a 48 GB card, with the same results). The command lists trials flagged `registrationFailed` and exits with status 1 if the registration of any trial raised (those trials get no outputs and empty filenames). Cells of a ragged trial table without a recording are skipped: their filenames stay empty and they are flagged `registration_failed`.
+or `giant register path/to/trial_table.h5 --device cuda`. On the CPU, trials run in `max_workers` parallel processes; on a GPU, one at a time unless `--gpu-workers N` is given (N processes sharing the GPU's memory in equal parts). Processes that share a GPU take turns on it, so several workers gain little by themselves (6 were 1.7 times as fast as 1 on a 48 GB card). `giant register` therefore starts NVIDIA's Multi-Process Service for the run where it can (`--mps auto`, the default; `--mps on` requires it, `--mps off` never starts it): its daemon listens in a temporary folder of its own, serves only this run's workers and ends with the run, and the workers' calls then run side by side. If MPS startup fails in `--mps auto`, registration continues and logs the reason at INFO (shown with `--verbose`) on non-Linux systems, when the control program is missing or when several CUDA devices are visible (`CUDA_VISIBLE_DEVICES` chooses one), or at WARNING if the installed service fails to start or serve the GPU. The results are the same either way; on the same card 24 trial-paths took 40 s with 4 workers taking turns and 17 s with 8 workers through the service. The command lists trials flagged `registrationFailed` and exits with status 1 if the registration of any trial raised (those trials get no outputs and empty filenames). Cells of a ragged trial table without a recording are skipped: their filenames stay empty and they are flagged `registration_failed`.
 
 - By default frames are registered sequentially, in MATLAB's order, so results match GIAnT-MATLAB within single-precision rounding. `schedule="grow"` instead matches frames in batches, growing outward from seed frames spread over the trial (see `giant_python.registration.growth`); it is experimental and gives slightly different motion.
 - By default (`compensate_online=True`, since 2026-12-04) registration undoes the online motion correction line by line, as MATLAB's `compensateOnline` does; the alignment file then records each frame's reference offset (`slap2/onlineCompensation`). `--no-compensate-online` (`compensate_online=False`) is GIAnT-MATLAB's default, for comparisons with it. Trials registered earlier without compensation are registered again when `giant register` runs with the new default (existing outputs are kept only when their settings match).
@@ -114,7 +123,7 @@ or `run_silo(table, SiloParams(), SiloExecution(...))` from `giant_python.pipeli
 
 The stages also run on their own, for any subset of their units, with file contracts between them, so that a pipeline can scatter them over machines: `giant silo-localize`, `silo-plan`, `silo-prepare` (one container per trial-path), `silo-dispatch --machines N` (job files of about equal work), `silo-solve JOB` (needs only the job file and its containers) and `silo-collect`. Every output records a settings hash; units whose outputs exist with the same settings are skipped. Results do not depend on how the work is split. On a single many-core workstation, `giant silo --prepare-workers N --trial-workers M` (or the same options on `silo-prepare` and `silo-solve`) prepares N trials and solves M trials at once in processes of their own, which is several times faster than the streamed run and gives the same files. See [SILo for SLAP2 raster recordings](docs/source/silo.rst).
 
-With the F0 network's baselines (slap2-F0-network) the run localizes and extracts with them instead of the moving median and the fitted baseline: `giant silo TABLE --baseline-dir DIR` (baselines made beforehand), or `--f0-ckpt PATH` to predict the missing ones with `slap2-f0 predict-registered` (on the GPU; GIAnT-Python calls its command line and does not import it). This sets `baseline_source='network'`: no surround and the bootstrap null in localization, the network's baseline times one gain per pixel in the solver (`baseline_mode='gain'`), the calibrated event penalty in place of the fixed `lam` (`lam_z=1.5`: each source's penalty 1.5 normal-equivalent SDs of its fit statistic's noise above the statistic's median, the SD predicted from the network's noise law, `lam_level='law'`, with the activity fit's variance held, `activity_variance='fixed'`; since 2026-12-05), and removal of sources seeded less than 2 robust SDs above the threshold that have fewer than 2 events per minute in the kinetics test (`--min-source-event-rate`; stronger seeds are kept); the seed threshold is 3 as with the moving median. Each can still be set: `--peak-th 8 --min-source-event-rate 0` gives the defaults before 2026-11-28, and `--set lam_z=0` the fixed penalty `lam` (the setting for comparisons with GIAnT-MATLAB). The summary records the baseline files and the checkpoint. See [SILo for SLAP2 raster recordings](docs/source/silo.rst).
+With the F0 network's baselines (slap2-F0-network) the run localizes and extracts with them instead of the moving median and the fitted baseline: `giant silo TABLE --baseline-dir DIR` (baselines made beforehand), or `--f0-ckpt PATH` to predict the missing ones with `slap2-f0 predict-registered` (on the GPU; GIAnT-Python calls its command line and does not import it). This sets `baseline_source='network'`: automatic physical single-photon pulse-gain scaling (`photon_scale='auto'`, measuring $g_2 = \mathbb{E}[A^2]/\mathbb{E}[A]$ per trial from `*_REGSTATS-80Hz.h5` or raw second differences; `--photon-scale 25` restores MATLAB's fixed 25-count scale), no surround and the bootstrap null in localization, the network's baseline times one regularized gain per pixel in the solver (`baseline_mode='gain'`, `gain_prior_sd=0.25`), the unified affine noise-law variance denominator (`variance_model='law'`), the per-frame calibrated event penalty (`lam_z=1.5`, `lam_level='law'`, `lam_per_frame=True`, Campbell skewness `lam_skew='campbell'`, leave-one-out quiet centering `lam_center='quiet'`, and footprint/rate correlation `lam_corr_mode='footprint'`), sub-pixel `G @ hs` footprint initialization (`consistent_init=True`), gap-masked WLS least-squares traces (`ls_mode='wls'`), and removal of sources seeded less than 2 robust SDs above the threshold that have fewer than 2 events per minute in the kinetics test (`--min-source-event-rate`; stronger seeds are kept); the seed threshold is 3 as with the moving median. Each can still be set: `--peak-th 8 --min-source-event-rate 0` gives the localization defaults before 2026-11-28, and `--photon-scale 25 --set lam_z=0 --set variance_model=legacy` gives the fixed penalty `lam` on MATLAB's 25-count scale. The summary records the baseline files and the checkpoint. See [SILo for SLAP2 raster recordings](docs/source/silo.rst).
 
 The trained networks are public: the current one, `s8_ft` ([release `s8_ft`](https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s8_ft)), and the earlier `s7_ft` and `s6_ft` ([release `s7_ft`](https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft)) are assets of slap2-F0-network. `slap2-f0 checkpoint s8_ft` downloads the file once, checks its SHA-256 and prints its path, so `giant silo TABLE --f0-ckpt "$(slap2-f0 checkpoint s8_ft)"` runs with the current network (`s8_ft` reads `<stem>_REGSTATS-80Hz.h5`, written by `giant register` or `giant reg-stats`; use `s7_ft` for movies without registration statistics). `--f0-ckpt` now passes `--fast` and `--sd` to `predict-registered` automatically (~3x faster streaming prediction, with `/sd` saved for localization and extraction). You can still predict beforehand with `slap2-f0 predict-registered MOCO_DIR --ckpt s8_ft --out DIR --sd --fast --prefetch 2` (with `--channel` set to the run's activity channel) and pass `giant silo TABLE --baseline-dir DIR`.
 
@@ -493,3 +502,12 @@ For SLAP2 recordings, please also cite the microscope:
 **Occasional updates:** no fixed update schedule. Community involvement through issues and pull requests is welcome.
 
 [^documentation]: Current documentation has been generated by large language models (LLMs) from human-verified code.
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## Template
+
+Generated from [python-templates](https://github.com/AllenNeuralDynamics/python-templates) (`{{ template_type }}` @ `{{ _copier_answers._commit | default('unknown') }}`).
+The template version is also recorded in `.copier-answers.yml`. To pull in template changes, run `uvx copier update`.
