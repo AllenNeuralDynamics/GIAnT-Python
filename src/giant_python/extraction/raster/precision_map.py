@@ -15,8 +15,9 @@ recording's localized events pile up, each counted by how well it is localized:
    height and whose height reaches ``threshold * (REFERENCE_TRIALS / trials) **
    TRIAL_EXPONENT`` (with the default threshold 1.1: 1.1 events / px² / min at 5 trials,
    0.59 at 40). Each moves ``MEAN_SHIFT_STEPS`` mean-shift steps toward its events; a seed on
-   a pixel without data or in the soma is dropped, and so is one closer than ``MERGE_PX`` to
-   a higher seed.
+   a pixel outside the combined activity image (one that a combined trial did not image, as
+   for the Gaussian seeding) or in the soma is dropped, and so is one closer than
+   ``MERGE_PX`` to a higher seed.
 
 The threshold falls with the number of trials so that the seeds follow the evidence: a
 fixed rate threshold keeps the seed count of short sessions but loses rare real sources as
@@ -305,14 +306,15 @@ def place_ok(rc: np.ndarray, act_im: np.ndarray, soma: np.ndarray | None) -> np.
     rc : ndarray of shape (n, 2)
         The seeds, px.
     act_im : ndarray
-        The combined activity image (NaN where not imaged).
+        The combined activity image (NaN where a combined trial did not image the pixel).
     soma : ndarray of bool, optional
         Pixels where no source is seeded.
 
     Returns
     -------
     ndarray of bool, shape (n,)
-        True for a seed whose nearest pixel is in the image, imaged and outside the soma.
+        True for a seed whose nearest pixel is in the image, imaged by every combined trial
+        (as the Gaussian seeding requires) and outside the soma.
     """
     rr = np.floor(np.asarray(rc)[:, 0] + 0.5).astype(np.int64)
     cc = np.floor(np.asarray(rc)[:, 1] + 0.5).astype(np.int64)

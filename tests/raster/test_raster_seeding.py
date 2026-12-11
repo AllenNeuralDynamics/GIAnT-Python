@@ -133,5 +133,7 @@ def test_seed_sources() -> None:
     assert seed_sources(im, 8.0, np.ones(im.shape, bool)).shape == (0, 4)
     with pytest.raises(ValueError, match="WMF needs aligned per-trial"):
         seed_sources(im, 8.0, method="wmf")
+    with pytest.raises(ValueError, match="needs the recorded events"):
+        seed_sources(im, 8.0, method="precision_map")
     with pytest.raises(ValueError, match="method"):
         seed_sources(im, 8.0, method="other")
