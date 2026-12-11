@@ -68,17 +68,32 @@ class StatsWorker:
         self._done = None
         self._pool = None
         self._stream = None
+        self._setup_done = threading.Event()
         device = torch.device(device)
         if THREADED.get(device.type, False):
             self._slots = threading.Semaphore(BACKLOG)
             self._pool = ThreadPoolExecutor(1, thread_name_prefix="reg-stats")
             if device.type == "cuda":
                 self._stream = torch.cuda.Stream(device)
-        self._submit(self._setup, None, setup)
+        try:
+            self._submit(self._setup, None, setup)
+        except BaseException:
+            self._setup_done.set()
+            raise
 
     def _setup(self, setup: Callable[[], "TrialStatsAccumulator"]) -> None:
         """Make the accumulator."""
-        self._acc = setup()
+        try:
+            self._acc = setup()
+        except BaseException:
+            self.failed = True
+            raise
+        finally:
+            self._setup_done.set()
+
+    def wait_setup(self) -> None:
+        """Wait until accumulator setup has finished reading raw samples."""
+        self._setup_done.wait()
 
     def _call(self, name: str, *args: object) -> object:
         """Call the accumulator's method name.
@@ -157,6 +172,8 @@ class StatsWorker:
             finally:
                 self.seconds += time.perf_counter() - t0
         finally:
+            if fn == self._setup:
+                self._setup_done.set()
             if self._pool is not None:
                 self._slots.release()
 
@@ -203,5 +220,6 @@ class StatsWorker:
         A running one completes on its own.
         """
         self.failed = True
+        self._setup_done.set()
         if self._pool is not None:
             self._pool.shutdown(wait=False, cancel_futures=True)

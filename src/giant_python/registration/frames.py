@@ -160,7 +160,13 @@ class FrameFormer:
         self._line_slots = torch.from_numpy(line_slots).to(self.device)
         pix_flat = np.where(table >= 0, flat_of[np.maximum(table, 0)], -1)
         self._pix_flat = torch.from_numpy(pix_flat).to(self.device)
-        self._samples = torch.from_numpy(np.ascontiguousarray(samples)).to(self.device)
+        self._samples: torch.Tensor | None = torch.from_numpy(np.ascontiguousarray(samples)).to(
+            self.device
+        )
+
+    def release_samples(self) -> None:
+        """Drop the raw sample tensor once frames and gains are formed."""
+        self._samples = None
 
     @property
     def n_pixels(self) -> int:
@@ -296,7 +302,14 @@ class FrameFormer:
             (channels, frames, pixels) sums of weighted samples, updated.
         den : torch.Tensor
             (channels, frames, pixels) sums of weights, updated.
+
+        Raises
+        ------
+        RuntimeError
+            If the raw samples have been released.
         """
+        if self._samples is None:
+            raise RuntimeError("raw samples have been released")
         dev = self.device
         if not used.any():
             return
@@ -721,7 +734,14 @@ class PixelFormer(FrameFormer):
         den2 : torch.Tensor, optional
             (pixels, frames) channel 0 sums of squared weights, updated
             when given.
+
+        Raises
+        ------
+        RuntimeError
+            If the raw samples have been released.
         """
+        if self._samples is None:
+            raise RuntimeError("raw samples have been released")
         if not used.any() or self._slot_pix.numel() == 0:
             return
         c0 = int(local[used].min())

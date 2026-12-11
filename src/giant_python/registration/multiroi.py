@@ -401,6 +401,11 @@ class OutputSink:
         """Time the statistics' worker spent on them."""
         return 0.0 if self.stats is None else self.stats.seconds
 
+    def wait_stats_setup(self) -> None:
+        """Wait until the statistics worker has finished reading raw samples."""
+        if self.stats is not None:
+            self.stats.wait_setup()
+
     def mean_image(self) -> np.ndarray:
         """Per-channel mean of the registered frames (meanIM).
 
@@ -600,12 +605,17 @@ def register_grow(
     """
     timer = timer or Timer(source.former.device)
     cache = FrameCache(source, ds)
+    sink.wait_stats_setup()
+    source.former.release_samples()
+    if source.former.device.type == "cuda":
+        torch.cuda.empty_cache()
     present = cache.present()
     if not present.all():  # frames without samples are left out
         cache.keep(present)
     timer.mark("frames")
     motion = np.full((ds.size, 2), np.nan)
     qc = GrowthQC.missing(ds.size)
+    grower: Grower | None = None
     if present.any():
         reach = 2 * max(3 * source.dt, source.former.layout.lines_per_cycle)
         seeds, candidates, independent = seeds_from_consensus(cons, init, ds[present], reach)
@@ -617,13 +627,26 @@ def register_grow(
             timer.mark("polish")
         motion[present] = grown
         qc = qc.expanded(present)
+    grower = None
+    if source.former.device.type == "cuda":
+        torch.cuda.empty_cache()
     m = int(params.maxshift)
     j = np.cumsum(present) - 1  # index of each frame in the cache
     for k in range(ds.size):
+        last = k == ds.size - 1
         if not present[k]:
+            if last:
+                cache = None
+                if source.former.device.type == "cuda":
+                    torch.cuda.empty_cache()
             sink.add_missing(k)
             continue
+        assert cache is not None
         regs = cache.registered(int(j[k]), motion[k], m)
+        if last:
+            cache = None
+            if source.former.device.type == "cuda":
+                torch.cuda.empty_cache()
         sink.add(k, [r for r, _ in regs], regs[0][1], motion[k])
     timer.mark("render")
     return motion[:, 0].copy(), motion[:, 1].copy(), qc.peak.copy(), qc
@@ -758,7 +781,9 @@ def open_trial(
     c0, c1 = (lo - 1) // p, (hi - 1) // p + 1
     # samples behind the DMD curtain get no weight (see io.slap2_raster)
     samples = read_raster_samples(layout, (c0, c1), mask_unlit=mask_unlit)
-    return layout, FrameFormer(layout, samples, c0, 1, device), init, ds, dtk
+    former = FrameFormer(layout, samples, c0, 1, device)
+    del samples
+    return layout, former, init, ds, dtk
 
 
 def trial_stats(
