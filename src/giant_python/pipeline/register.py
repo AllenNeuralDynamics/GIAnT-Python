@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -187,6 +188,7 @@ def _register_job(job: dict) -> dict:
             job["params"],
             device=job["device"],
             stats=job.get("stats", True),
+            layout=job.get("layout"),
         )
         return {"failed": res.registration_failed, "error": None}
     except Exception as exc:  # reported per trial, as MATLAB continues
@@ -300,10 +302,23 @@ def _check_column_major(f: h5py.File) -> None:
         raise ValueError("only MATLAB-written (column-major) trial tables can be updated")
 
 
-def _check_recordings(jobs: list) -> None:
+def _check_recordings(jobs: list) -> dict:
     """Reject the request if a recording to register is not supported.
 
     Each data file is checked once, before anything is written.
+
+    Returns
+    -------
+    dict
+        The layout of each data file that two or more pending jobs name,
+        as read for the check. Those jobs take it with them
+        (``job["layout"]``), so that a recording's layout is read once for
+        all its trials: reading it opens every file of a CYCLE-split
+        recording and parses the metadata for each, which took 7 and 27
+        seconds for the two paths of a 48-minute recording of 145 files per
+        path, for every trial. The job of a file that only it names reads
+        the layout itself, as before, so that no layout is held for the
+        whole run to be used once.
 
     Raises
     ------
@@ -313,9 +328,13 @@ def _check_recordings(jobs: list) -> None:
     from ..registration.multiroi import check_recording
 
     problems = {}
-    for dat in dict.fromkeys(job["dat"] for job in jobs):
+    layouts = {}
+    for dat, count in Counter(job["dat"] for job in jobs).items():
         try:
-            check_recording(dat)
+            if count > 1:
+                layouts[dat] = check_recording(dat)
+            else:
+                check_recording(dat)
         except (OSError, ValueError) as exc:
             problems[dat] = exc
     if problems:
@@ -323,6 +342,7 @@ def _check_recordings(jobs: list) -> None:
         raise ValueError(
             f"{len(problems)} recording(s) cannot be registered, so nothing was written: {listed}"
         )
+    return layouts
 
 
 def _stage(grp: h5py.Group, fields: dict) -> dict:
@@ -375,6 +395,8 @@ def register_multiroi(
     stats: bool = True,
 ) -> dict:
     """Register all trials of a trial table (MultiRoiRegistration).
+
+    Pending trials naming the same data file share its preflight layout.
 
     Parameters
     ----------
@@ -457,13 +479,14 @@ def register_multiroi(
                 "stats": bool(stats),
             })
             where.append((d, t))
-    _check_recordings(jobs)
+    layouts = _check_recordings(jobs)
     moco.mkdir(parents=True, exist_ok=True)
     workers, threads = job_workers(device.type, execution, len(jobs), os.cpu_count() or 1)
     shared = device.type == "cuda" and workers > 1
     for job in jobs:
         job["threads"] = threads
         job["gpu_fraction"] = GPU_MEMORY_SHARE / workers if shared else None
+        job["layout"] = layouts.get(job["dat"])
     results = map_trials(
         _register_job,
         jobs,

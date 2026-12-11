@@ -164,9 +164,19 @@ def check_layout(layout: RasterLayout) -> None:
         raise ValueError("only one- or two-channel recordings are supported")
 
 
-def check_recording(dat_path: str | Path) -> None:
-    """Read a recording's layout and reject it if it is not supported."""
-    check_layout(raster_layout(dat_path))
+def check_recording(dat_path: str | Path) -> RasterLayout:
+    """Read a recording's layout and reject it if it is not supported.
+
+    Returns
+    -------
+    RasterLayout
+        The layout, for the recording's trials (``register_trial(...,
+        layout=...)``): reading it opens every file of a CYCLE-split
+        recording, which takes seconds to tens of seconds.
+    """
+    layout = raster_layout(dat_path)
+    check_layout(layout)
+    return layout
 
 
 def frame_times(
@@ -632,6 +642,7 @@ def open_trial(
     params: MultiRoiRegistrationParams,
     device: str | torch.device,
     mask_unlit: bool = True,
+    layout: RasterLayout | None = None,
 ) -> tuple[RasterLayout, FrameFormer, np.ndarray, np.ndarray, int]:
     """Read a trial's samples and frame times.
 
@@ -639,6 +650,11 @@ def open_trial(
     invalid (see :func:`giant_python.io.slap2_raster.unlit_samples`), as
     registration does since slap2/unlitMasked; False keeps them, as in
     registrations made before.
+
+    ``layout`` is the recording's layout if the caller has read it (the
+    trials of a continuous recording are line ranges of one recording, and
+    reading its layout opens every file of it); by default it is read from
+    ``dat_path``. A supplied layout must include ``dat_path`` among its files.
 
     Returns
     -------
@@ -650,8 +666,18 @@ def open_trial(
         Initial and registered frame times.
     dtk : int
         Kernel time constant in lines.
+
+    Raises
+    ------
+    ValueError
+        If a supplied layout does not include ``dat_path``.
     """
-    layout = raster_layout(dat_path)
+    if layout is None:
+        layout = raster_layout(dat_path)
+    elif str(dat_path) not in layout.files:
+        resolved = Path(dat_path).resolve()
+        if not any(resolved == Path(file).resolve() for file in layout.files):
+            raise ValueError(f"{dat_path} is not in the supplied layout")
     check_layout(layout)
     p = layout.lines_per_cycle
     dt = (1.0 / layout.line_period_s) / params.align_hz
@@ -753,6 +779,7 @@ def register_trial(
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
     stats: bool = True,
+    layout: RasterLayout | None = None,
 ) -> TrialRegistration:
     """Register the lines first_line .. last_line of a recording.
 
@@ -777,6 +804,12 @@ def register_trial(
         the movie is written, into <stem>_REGSTATS-<hz>Hz.h5 next to
         it (:func:`.stats.stats_path`). Without, an existing statistics
         file of the trial is removed.
+    layout : RasterLayout, optional
+        The layout of the recording of ``dat_path``
+        (:func:`check_recording`), when the caller has read it; by default
+        it is read here. Registering the trials of one recording with its
+        layout read once gives the same outputs and saves that read for
+        every trial.
 
     Returns
     -------
@@ -788,7 +821,12 @@ def register_trial(
     device = torch.device(device)
     timer = Timer(device)
     layout, former, init, ds, dtk = open_trial(
-        dat_path, float(first_line), float(last_line), params, device
+        dat_path,
+        float(first_line),
+        float(last_line),
+        params,
+        device,
+        layout=layout,
     )
     timer.mark("read")
     log.info("%s: %d frames", Path(dat_path).name, ds.size)
