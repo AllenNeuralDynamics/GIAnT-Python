@@ -8,7 +8,9 @@ same files: ``source_extraction/experiment_summary.h5``,
 ``source_extraction`` group, in MATLAB's schema (names, sizes as MATLAB's
 ``h5read`` sees them, classes, ``/row_major = 0``). MATLAB's algorithm is the
 default (moving-median localization, the fitted baseline,
-``getActImPeaks`` seeding, the kinetics test). The alternative
+``getActImPeaks`` seeding, the kinetics test). With the F0 network's
+baselines (``--baseline network``) the plan seeds at the maxima of the
+recorded events' precision map instead (below). The alternative
 ``peak_method='wmf'`` seeds sources from the aligned trial images with
 MATLAB's whitened matched filter. By default the trials are aligned with
 patchwise displacement fields
@@ -121,19 +123,59 @@ these options existed (with MATLAB's fit); ``seed_fit='matlab'`` with
 :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`, and the
 standalone per-trial localization, keep MATLAB's fit as their own default.
 
+Seeding from the precision map (the network baseline's default)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``peak_method='precision_map'``
+(:mod:`~giant_python.extraction.raster.precision_map`) seeds where the
+recording's localized events pile up rather than at the peaks of the
+combined activity image. Its events are the maxima that the shape censor
+records and keeps (below; both rules, decided on the recording, with the
+elongation test: the network baseline's defaults, which it needs), from the
+censor's strength cut on, at their consensus centroids. Each is a Gaussian
+whose variance is its localization error, ``0.162**2 + (4.83 / u)**2`` px²
+(at least ``0.25**2``), counted only on the pixels its own trial imaged; the
+sum over each pixel's imaging time is the map, in events per px² per
+minute on a 0.25 px grid. Seeds are the map's maxima whose prominence is at
+least 10% of their height and whose height reaches ``seed_threshold`` x
+(5 / trials)\ :sup:`0.3` (``--seed-threshold``, default 1.1 events per px²
+per minute at five trials: 0.59 at 40), moved three mean-shift steps toward
+their events; a seed on a pixel without data or in a soma is dropped, and
+so is one within 1.5 px of a higher seed. A seed's amplitude in the plan is
+the map's height.
+
+The threshold falls with the number of trials so that the seeds follow the
+evidence: a fixed rate keeps the seed count of short sessions but loses
+rare real sources as sessions grow (on 40-trial sessions of 885233 with
+injected sources at five event rates, a fixed threshold found none of the
+sources with about 0.5 events per trial, the falling one all of them when
+isolated and 6 to 7 of 8 when 3-6 px from an active source). The uninjected
+copy of the same trials puts 0.2-0.4 seeds per path at the 40 injected
+places, and the six GFP sets get 2 false seeds at five trials and 11 at two.
+Counting each event only where its trial imaged keeps the rate right at the
+edge of the imaged area: pixels imaged by a few trials would otherwise
+divide the tails of other trials' events by a small imaging time and seed
+there (with it, the seeds grow 1.2-1.5 times from 5 to 40 trials on two
+recordings, without it 1.5-2.1 times, mostly at the edge).
+
+The evidence test (``min_source_event_rate``, below) is off with the
+network baseline since this seeding: the map's threshold is the evidence,
+and the test would remove the rare sources it finds. ``getactimpeaks``
+stays the median baseline's (MATLAB's) seeding, and ``--set
+peak_method=getactimpeaks`` gives it with the network baseline.
+
 Seed thresholds for dim sources
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 MATLAB's seed threshold counts in robust SDs of the combined activity
 image itself (``peak_th``), so it rises with the number of pixels that
-carry real activity. GIAnT-Python#51 added options for seeding more of the
-dim sources; none is MATLAB's. Since 2026-11-28 the network baseline
-seeds at MATLAB's threshold 3 (it was 8) with the evidence test
-``min_source_event_rate`` 2 for the sources seeded below ``peak_th`` + 2
-(``evidence_margin``; below); ``--peak-th 8 --min-source-event-rate 0``
-gives the earlier defaults. With the moving
-median (MATLAB's SILo) the evidence test is off, and the other options
-are off with either baseline:
+carry real activity. GIAnT-Python#51 added options for the Gaussian seeding
+of more of the dim sources; none is MATLAB's. From 2026-11-28 until the
+precision map the network baseline seeded at MATLAB's threshold 3 (it was
+8) with the evidence test ``min_source_event_rate`` 2 for the sources
+seeded below ``peak_th`` + 2 (``evidence_margin``; below). The evidence test
+is now off with both baselines, and the other options are off with either
+baseline:
 
 * ``seed_acceptance='null'`` sets the plan's threshold from the null of
   the combined image instead: each trial's bootstrap null image (the noise
@@ -175,9 +217,9 @@ are off with either baseline:
   (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
   seeds are kept whatever their evidence. With the null seed thresholds or
   ``peak_method='wmf'``, the test judges every source, including on a path
-  that used the four-trial fallback. ``min_source_event_rate`` is 2
-  by default with the network baseline (0, off, with the moving median);
-  ``min_source_snr`` is off with both.
+  that used the four-trial fallback. ``min_source_event_rate`` is off
+  (0) by default with both baselines (it was 2 with the network baseline's
+  Gaussian seeding); ``min_source_snr`` is off with both.
 
 The bootstrap null holds the photon noise of each trial's model only: on
 the GFP control (no activity, registered with older code) the calibrated
@@ -207,13 +249,15 @@ SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
 a much brighter one mostly have no maximum of their own in the activity
 image, and no threshold seeds them.
 
-Shape censor of the localization (opt-in)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Shape censor of the localization
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 When two sources 3 to 4 px apart are active in the same frame, the
 localization's filtered movie has one maximum between them, and the
-plan can seed a third source there. ``localization_censor`` (off by
-default, ``'none'``) leaves such maxima out of the activity image
+plan can seed a third source there. ``localization_censor`` (``'both'``
+decided on the recording with the elongation test by default with the
+network baseline, whose precision map maps the events it records; off,
+``'none'``, with the moving median) leaves such maxima out of the activity image
 instead of splitting them
 (:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least
 ``localization_censor_u`` robust SDs of the trial's filtered movie (6)

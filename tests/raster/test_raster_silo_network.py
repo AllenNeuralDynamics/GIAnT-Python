@@ -137,7 +137,16 @@ def test_params_baseline_source() -> None:
     assert not m.needs_network_baseline
     n = SiloParams(baseline_source="network")
     assert n.peak_th == 3.0 and n.localization_baseline == "network"
-    assert n.min_source_event_rate == 2.0 and n.min_source_snr == 0
+    assert n.min_source_event_rate == 0 and n.min_source_snr == 0
+    # the precision map's seeding and its censor (2026-12-11); MATLAB's otherwise
+    assert (n.peak_method, n.localization_censor, n.localization_censor_scope) == (
+        "precision_map",
+        "both",
+        "recording",
+    )
+    assert (m.peak_method, m.localization_censor) == ("getactimpeaks", "none")
+    assert n.stage_settings("plan")["seed_threshold"] == 1.1
+    assert "seed_threshold" not in m.stage_settings("plan")
     assert not n.localization_surround and n.localization_null == "bootstrap"
     assert n.localization_variance_floor
     assert n.baseline_mode == "gain" == n.solver_params().baseline_mode
@@ -148,7 +157,7 @@ def test_params_baseline_source() -> None:
     old = SiloParams(baseline_source="network", peak_th=8, min_source_event_rate=0)
     assert old.min_source_event_rate == 0
     assert "min_source_event_rate" not in old.stage_settings("collect")
-    assert n.stage_settings("collect")["min_source_event_rate"] == 2.0
+    assert "min_source_event_rate" not in n.stage_settings("collect")
     assert n.stage_settings("plan")["peak_th"] == 3.0
     assert SiloParams(**asdict(n)) == n
     assert SiloParams(**json.loads(json.dumps(asdict(n)))) == n
@@ -162,7 +171,8 @@ def test_params_baseline_source() -> None:
     pn = n.to_matlab(2, 80.0)
     assert pn["baselineSource"] == "network" and pn["baselineMode"] == "gain"
     assert pn["peakth"] == 3.0 and pn["localizationNull"] == "bootstrap"
-    assert pn["minSourceEventRate"] == 2.0
+    assert "minSourceEventRate" not in pn and pn["seedThreshold"] == 1.1
+    assert "seedThreshold" not in pm
     with pytest.raises(ValueError, match="baseline_source"):
         SiloParams(baseline_source="spline")
     with pytest.raises(ValueError, match="baseline_mode"):
@@ -588,7 +598,9 @@ def test_cli_baseline_default() -> None:
     assert p.baseline_source == "median" and p.peak_th == 3.0
     p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b"))
     assert p.baseline_source == "network" and p.peak_th == 3.0
-    assert p.min_source_event_rate == 2.0
+    assert p.min_source_event_rate == 0.0 and p.peak_method == "precision_map"
+    p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b", "--seed-threshold", "1.5"))
+    assert p.seed_threshold == 1.5
     p = params_from_args(
         _args(
             "silo",
@@ -839,7 +851,11 @@ def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> 
         peak_th=3.0,
         baseline_mode="gain",
         min_kinetic_score=0.0,
-        min_source_event_rate=2.0,
+        min_source_event_rate=0.0,
+        localization_censor="both",
+        localization_censor_scope="recording",
+        localization_censor_elongation=True,
+        peak_method="precision_map",
         lam_z=1.5,
         lam_level="law",
         variance_model="law",
@@ -876,19 +892,28 @@ def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> 
 def test_earlier_network_defaults_are_localized_again(tmp_path: Path, fake: None) -> None:
     """Files made with the network's defaults before 2026-11-28 are localized again.
 
-    Those defaults are peak_th 8 and no evidence test. The files are localized again with the
-    current ones (peak_th is also the per-trial peaks' threshold, and every later stage checks
-    the hash of the one before), so a run never mixes the two; the earlier defaults given as
-    options keep the files.
+    Those defaults are peak_th 8, no evidence test, the Gaussian seeding and no censor. The
+    files are localized again with the current ones (peak_th is also the per-trial peaks'
+    threshold, the censor records the maxima the precision map seeds from, and every later
+    stage checks the hash of the one before), so a run never mixes the two; the earlier
+    defaults given as options keep the files.
     """
-    old = replace(NET, peak_th=8.0, min_source_event_rate=0.0)
+    old = replace(
+        NET,
+        peak_th=8.0,
+        min_source_event_rate=0.0,
+        peak_method="getactimpeaks",
+        localization_censor="none",
+        localization_censor_scope="trial",
+        localization_censor_elongation=False,
+    )
     s = SiloSession.open(make_session(tmp_path / "s"))
     bdir = write_baselines(tmp_path / "s", tmp_path / "b")
     silo.localize(s, old, EX, baseline_dir=bdir)
     assert silo.localize_jobs(s, old, baseline_dir=bdir) == []
     every = silo.localize_jobs(s, NET, baseline_dir=bdir, overwrite=True)
     assert len(silo.localize_jobs(s, NET, baseline_dir=bdir)) == len(every)
-    assert old.stage_settings("collect") != NET.stage_settings("collect")
+    assert old.stage_settings("plan") != NET.stage_settings("plan")
     assert old.stage_settings("solve") == NET.stage_settings("solve")
 
 

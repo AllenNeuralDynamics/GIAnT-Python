@@ -58,6 +58,7 @@ from .alignment import (
 )
 from .localization import RasterLocalization, nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
+from .precision_map import DEFAULT_THRESHOLD, precision_map_seeds
 from .seeding import (
     SEED_ACCEPTANCE,
     SEEDING_METHODS,
@@ -102,9 +103,17 @@ class PlanParams:
     align_patch_px : float
         Imaged pixels per patch of the patchwise field (alignPatchPx).
     peak_method : str
-        "getactimpeaks" fits Gaussian peaks in the combined image.
-        "wmf" uses whitened matched filtering of the aligned activity
-        images when at least four valid trials have data (peakMethod).
+        "precision_map" seeds at the maxima of the recorded events'
+        precision map (needs the recording-scope censor; see
+        :mod:`~giant_python.extraction.raster.precision_map`).
+        "getactimpeaks" fits Gaussian peaks in the combined image
+        (MATLAB's; the default here). "wmf" uses whitened matched filtering
+        of the aligned activity images when at least four valid trials
+        have data (peakMethod).
+    seed_threshold : float
+        peak_method="precision_map": the map's seed threshold at five
+        trials, events / px² / min (1.1); it falls as
+        (5 / trials) ** 0.3 with the trials the plan combines.
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -157,6 +166,7 @@ class PlanParams:
     inter_trial_alignment: str = "patchwise"
     align_patch_px: float = 1500.0
     peak_method: str = "getactimpeaks"
+    seed_threshold: float = DEFAULT_THRESHOLD
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
@@ -199,6 +209,9 @@ class PlanParams:
             raise ValueError(f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}")
         if not self.seed_merge_px >= 0:
             raise ValueError("seed_merge_px must be nonnegative")
+        if isinstance(self.seed_threshold, bool) or not 0 < self.seed_threshold < math.inf:
+            raise ValueError("seed_threshold must be finite and positive")
+        object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
         self._check_acceptance()
         for name in (
             "d_xy",
@@ -1248,13 +1261,19 @@ def _censor_aligned(
     p: PlanParams,
     details: dict | None,
     valid: np.ndarray,
-) -> None:
+) -> dict:
     """Decide the recording-scope censor on a path and replace the censored trials' images.
 
     The aligned activity images of the trials it changes are replaced in place. Only the
     trials the plan combines (``valid``) take part: a trial it leaves out for its poor
     alignment would put its events in the wrong places as evidence for the others' (the
     thresholds, pooled from each trial's own frame, keep every trial).
+
+    Returns
+    -------
+    dict
+        The censor's decisions on the path (one row per recorded maximum,
+        :func:`~giant_python.extraction.raster.censor_recording.decide_path`'s table).
     """
     from .censor_recording import censored_images, decide_path
 
@@ -1277,6 +1296,7 @@ def _censor_aligned(
         )
     if details is not None:
         details["censor"] = decision["table"]
+    return decision["table"]
 
 
 def _unique_seeds(seeds: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
@@ -1422,8 +1442,15 @@ def plan_path(  # noqa: C901
         mean_aligned[t] = warp_trial_image(mean_ims[t], warp, t, method=p.warp_interp, coords=grid)
         del grid
 
+    if p.peak_method == "precision_map" and seeds is None and censor is None:
+        raise ValueError(
+            "peak_method='precision_map' maps the recorded events of the recording-scope "
+            "censor: set localization_censor (not 'none' or 'record') and "
+            "localization_censor_scope='recording'"
+        )
+    table = None
     if censor is not None:
-        _censor_aligned(
+        table = _censor_aligned(
             censor,
             act_ims,
             act_aligned,
@@ -1438,6 +1465,21 @@ def plan_path(  # noqa: C901
     act_im, med_im, nan_frac = combined_activity_image(act_valid, p.nan_thresh)
     soma = _soma_canvas(soma_mask, shape, warp, soma_mask_trial)
     seed_info = {} if details is not None else None
+    if seeds is None and p.peak_method == "precision_map":
+        from .censor import censor_cut
+
+        seeds = precision_map_seeds(
+            table,
+            censor_cut(censor["params"]),
+            act_aligned,
+            valid,
+            [None if t is None else t.discard for t in trials],
+            censor["params"].align_hz,
+            act_im,
+            soma,
+            p.seed_threshold,
+            seed_info,
+        )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
     if seeds is None and valid.size == 0:
@@ -1626,6 +1668,8 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
         params = asdict(plan.params)
+        if plan.params.peak_method != "precision_map":
+            del params["seed_threshold"]
         if plan.params.peak_method != "wmf":
             del params["wmf_peak_th"]
             del params["wmf_dip"]

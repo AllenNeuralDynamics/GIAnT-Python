@@ -35,7 +35,11 @@ from scipy.signal import convolve2d
 from .alignment import matlab_round
 from .peaks import _MAD_SCALE, get_act_im_peaks, ordfilt3x3
 
-SEEDING_METHODS = ("getactimpeaks", "wmf")
+#: How the plan seeds: at the maxima of the recorded events' precision map
+#: (``"precision_map"``, :mod:`~giant_python.extraction.raster.precision_map`), at Gaussian
+#: peaks of the combined activity image (``"getactimpeaks"``, MATLAB's) or by whitened
+#: matched filtering (``"wmf"``).
+SEEDING_METHODS = ("precision_map", "getactimpeaks", "wmf")
 #: How a seed's threshold is set: robust SDs of the image (``"image"``,
 #: MATLAB's), false seeds per field under the image's null (``"null"``), or
 #: robust SDs of the image's null (``"null_sd"``).
@@ -347,7 +351,9 @@ def seed_sources(
     method : str
         "getactimpeaks" (maxima fitted with Gaussians). WMF requires
         the aligned trials, passed to
-        :func:`~giant_python.extraction.raster.wmf.find_sources_wmf`.
+        :func:`~giant_python.extraction.raster.wmf.find_sources_wmf`; the
+        precision map requires the recorded events, passed to
+        :func:`~giant_python.extraction.raster.precision_map.precision_map_seeds`.
     fit : {'matlab', 'local'}
         The Gaussian fits (:func:`~giant_python.extraction.raster.peaks.
         get_act_im_peaks`): MATLAB's, or the faster local ones.
@@ -382,8 +388,9 @@ def seed_sources(
     Raises
     ------
     ValueError
-        If method is unknown or "wmf" (which needs the aligned
-        trials), or acceptance is invalid.
+        If method is unknown, "wmf" (which needs the aligned trials) or
+        "precision_map" (which needs the recorded events), or acceptance is
+        invalid.
     """
     method = str(method).lower()
     if method not in SEEDING_METHODS:
@@ -391,6 +398,11 @@ def seed_sources(
     if method == "wmf":
         raise ValueError(
             "WMF needs aligned per-trial activity images; use find_sources_wmf or plan_path"
+        )
+    if method == "precision_map":
+        raise ValueError(
+            "the precision map needs the recorded events of the recording-scope censor; use "
+            "precision_map_seeds or plan_path"
         )
     _check_acceptance(acceptance, null_im)
     act_im = np.asarray(act_im, dtype=np.float64)

@@ -354,6 +354,20 @@ def test_collect_checks_wmf_settings_against_the_saved_plan() -> None:
             check_plan_seeding("plan", plan, replace(p, **{name: 10.0}))
 
 
+def test_collect_checks_the_precision_maps_threshold_against_the_saved_plan() -> None:
+    """A collection with another precision-map threshold than the plan's is refused."""
+    p = SiloParams(baseline_source="network")
+    plan = SimpleNamespace(params=p.plan_params())
+    check_plan_seeding("plan", plan, p)
+    with pytest.raises(ValueError, match="seed_threshold=1.1"):
+        check_plan_seeding("plan", plan, replace(p, seed_threshold=1.5))
+    # the threshold does not matter to a plan seeded otherwise
+    gauss = replace(p, peak_method="getactimpeaks")
+    check_plan_seeding(
+        "plan", SimpleNamespace(params=gauss.plan_params()), replace(gauss, seed_threshold=2.0)
+    )
+
+
 def test_collect_suggests_parseable_infinite_wmf_threshold() -> None:
     """The collection recovery setting parses when deblending was off."""
     p = SiloParams(peak_method="wmf", wmf_deblend_th=np.inf)

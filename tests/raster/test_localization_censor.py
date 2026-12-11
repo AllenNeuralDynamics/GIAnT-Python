@@ -118,19 +118,24 @@ def test_params_reject_censor_with_soft_threshold() -> None:
 
 
 def test_silo_params_censor_off_keeps_the_stage_settings() -> None:
-    """Off (the default), the censor's fields do not enter the localize stage's settings.
+    """Off (the median baseline's default), the censor's fields stay out of the localize stage.
 
-    So stage files made before them stay current. With the censor on, they
-    do enter.
+    So stage files made before them stay current; on (the network baseline's default, for the
+    precision map), they enter.
     """
     from giant_python.models.params import SiloParams
 
-    off = SiloParams(baseline_source="network").stage_settings("localize")
+    off = SiloParams().stage_settings("localize")
     assert not any(k.startswith("localization_censor") for k in off)
-    on = SiloParams(baseline_source="network", localization_censor="both").stage_settings(
-        "localize"
-    )
+    net = SiloParams(baseline_source="network")
+    assert (
+        net.localization_censor,
+        net.localization_censor_scope,
+        net.localization_censor_elongation,
+    ) == ("both", "recording", True)
+    on = net.stage_settings("localize")
     assert on["localization_censor"] == "both"
+    assert on["localization_censor_scope"] == "recording"
 
 
 def test_silo_params_reject_bad_censor_settings() -> None:
@@ -182,7 +187,9 @@ def test_threshold_file_contents_enter_the_stage_settings(tmp_path: Path) -> Non
     f.write_text('{"u_edges": [4, 1e9], "m_major": [1.5]}')
     p = SiloParams(
         baseline_source="network",
+        peak_method="getactimpeaks",
         localization_censor="wide",
+        localization_censor_scope="trial",
         localization_censor_calibration="file",
         localization_censor_thresholds=str(f),
     )

@@ -1,0 +1,342 @@
+"""Tests of the precision-map seeding (peak_method="precision_map")."""
+
+import numpy as np
+import pytest
+
+from giant_python.extraction.raster import precision_map as pm
+
+
+def _table(
+    pos: np.ndarray, u: float, trial: np.ndarray, censored: np.ndarray | None = None
+) -> dict:
+    """Return a censor table with events at ``pos`` (consensus frame).
+
+    Returns
+    -------
+    dict
+        cons_row, cons_col, u, trial and censored, as decide_path's table.
+    """
+    pos = np.asarray(pos, float).reshape(-1, 2)
+    n = pos.shape[0]
+    return {
+        "cons_row": pos[:, 0],
+        "cons_col": pos[:, 1],
+        "u": np.broadcast_to(np.asarray(u, float), (n,)).copy(),
+        "trial": np.broadcast_to(np.asarray(trial, int), (n,)).copy(),
+        "censored": np.zeros(n, int) if censored is None else np.asarray(censored, int),
+    }
+
+
+def _union_find_maxima(L: np.ndarray, floor: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the maxima and prominences of a map by union-find (the reference).
+
+    Returns
+    -------
+    rc : ndarray
+        Maxima, px.
+    height, prominence : ndarray
+        Their heights and prominences (height minus the saddle to higher ground, or minus
+        ``floor``).
+    """
+    gh, gw = L.shape
+    flat = L.ravel()
+    cand = np.flatnonzero(flat > floor)
+    order = cand[np.argsort(-flat[cand], kind="stable")]
+    parent = -np.ones(flat.size, int)
+    peak = -np.ones(flat.size, int)
+    prom = np.full(flat.size, -1.0)
+
+    def root(k: int) -> int:
+        """Return the root of k's component.
+
+        Returns
+        -------
+        int
+            The root.
+        """
+        while parent[k] != k:
+            k = parent[k]
+        return k
+
+    for idx in order:
+        i, j = divmod(int(idx), gw)
+        roots = []
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                ii, jj = i + di, j + dj
+                if (di or dj) and 0 <= ii < gh and 0 <= jj < gw and parent[ii * gw + jj] >= 0:
+                    r = root(ii * gw + jj)
+                    if r not in roots:
+                        roots.append(r)
+        if not roots:
+            parent[idx] = peak[idx] = idx
+            continue
+        best = max(roots, key=lambda r: flat[peak[r]])
+        for r in roots:
+            if r != best:
+                prom[peak[r]] = flat[peak[r]] - flat[idx]
+                parent[r] = best
+        parent[idx] = best
+    for k in range(flat.size):
+        if parent[k] == k:
+            prom[peak[k]] = flat[peak[k]] - floor
+    pk = np.flatnonzero(prom >= 0)
+    rc = -0.5 + (np.column_stack(np.divmod(pk, gw)) + 0.5) * pm.GRID_STEP
+    return rc, flat[pk], prom[pk]
+
+
+def test_event_variance_follows_the_strength_law_with_a_floor() -> None:
+    """Weak events are less precise; strong ones reach the floor."""
+    v = pm.event_variance(np.array([6.0, 12.0, 1000.0]))
+    floor, c = pm.STRENGTH_LAW
+    assert v[0] == pytest.approx(floor**2 + (c / 6.0) ** 2)
+    assert v[0] > v[1]
+    assert v[2] == pytest.approx(pm.VARIANCE_FLOOR)
+
+
+def test_threshold_falls_with_the_number_of_trials() -> None:
+    """The threshold is its value at five trials, scaled by (5 / trials)^0.3."""
+    assert pm.threshold_at(1.1, 5) == pytest.approx(1.1)
+    assert pm.threshold_at(1.1, 40) == pytest.approx(1.1 * (5 / 40) ** 0.3)
+    assert pm.threshold_at(1.1, 40) == pytest.approx(0.5895, abs=1e-4)
+    with pytest.raises(ValueError):
+        pm.threshold_at(1.1, 0)
+
+
+def test_render_matches_the_direct_sum() -> None:
+    """The chunked render equals each event's Gaussian summed at the cell centres."""
+    rng = np.random.default_rng(1)
+    shape = (12, 15)
+    pos = rng.uniform([1, 1], [11, 14], (30, 2))
+    var = rng.uniform(0.07, 0.6, 30)
+    out = pm.render_events(shape, pos, var)
+    gy = -0.5 + (np.arange(shape[0] * pm.GRID) + 0.5) * pm.GRID_STEP
+    gx = -0.5 + (np.arange(shape[1] * pm.GRID) + 0.5) * pm.GRID_STEP
+    want = np.zeros_like(out)
+    for (r, c), v in zip(pos, var):
+        q = ((gy[:, None] - r) ** 2 + (gx[None, :] - c) ** 2) / v
+        g = np.exp(-0.5 * q) / (2 * np.pi * v)
+        # each Gaussian is drawn out to 3.5 SDs, within its window
+        rad = pm.KERNEL_RADIUS_SD * np.sqrt(v)
+        rows = (gy >= -0.5 + np.trunc((r - rad + 0.5) / pm.GRID_STEP) * pm.GRID_STEP) & (
+            gy < r + rad + 0.5
+        )
+        cols = (gx >= -0.5 + np.trunc((c - rad + 0.5) / pm.GRID_STEP) * pm.GRID_STEP) & (
+            gx < c + rad + 0.5
+        )
+        want += np.where(rows[:, None] & cols[None, :] & (q < 12.25), g, 0.0)
+    assert np.allclose(out, want)
+    # the Gaussians integrate to about one event each
+    assert out.sum() * pm.GRID_STEP**2 == pytest.approx(30, rel=0.02)
+
+
+def test_events_count_only_where_their_trial_imaged() -> None:
+    """An event adds nothing on pixels its own trial did not image."""
+    shape = (10, 10)
+    coverage = np.ones((2, 10, 10), bool)
+    coverage[0, :, 5:] = False  # trial 0 did not image the right half
+    pos = np.array([[5.0, 4.6], [5.0, 4.6]])
+    out = pm.render_events(shape, pos, np.array([0.5, 0.5]), coverage, np.array([0, 1]))
+    alone = pm.render_events(shape, pos[1:], np.array([0.5]))
+    right = np.repeat(np.repeat(~coverage[0], pm.GRID, 0), pm.GRID, 1)
+    assert np.allclose(out[right], alone[right])  # only trial 1's event there
+    assert np.allclose(out[~right], 2 * alone[~right])
+
+
+def test_map_is_a_rate_over_each_pixels_imaging_time() -> None:
+    """Many events at one place give their number over the imaging time and the kernel area."""
+    shape = (20, 20)
+    n = 60
+    pos = np.tile([[10.0, 10.0]], (n, 1))
+    u = np.full(n, 1000.0)  # at the variance floor
+    trial = np.arange(n) % 3
+    coverage = np.ones((3,) + shape, bool)
+    minutes = np.array([0.5, 0.5, 1.0])
+    L = pm.precision_map(shape, pos, u, trial, coverage, minutes, np.arange(3))
+    peak = n / (2 * np.pi * pm.VARIANCE_FLOOR) / minutes.sum()
+    # the cell centres sit an eighth of a pixel off the events
+    off = np.exp(-0.5 * 2 * (pm.GRID_STEP / 2) ** 2 / pm.VARIANCE_FLOOR)
+    assert L.max() == pytest.approx(peak * off, rel=1e-9)
+
+
+def test_pixels_imaged_by_few_trials_are_not_inflated() -> None:
+    """Pixels imaged by few trials are not inflated.
+
+    At the edge of the imaged area, a pixel imaged by one trial of many does not take the
+    tails of the other trials' events over its own small imaging time.
+    """
+    shape = (12, 12)
+    trials = 20
+    coverage = np.zeros((trials,) + shape, bool)
+    coverage[:, :, :8] = True
+    coverage[0, :, 8:10] = True  # only trial 0 imaged columns 8-9
+    rng = np.random.default_rng(0)
+    pos = np.column_stack([np.full(200, 6.0), rng.normal(7.0, 0.3, 200)])
+    trial = np.arange(200) % trials
+    trial[trial == 0] = 1  # trial 0 holds no event
+    L = pm.precision_map(
+        shape, pos, np.full(200, 8.0), trial, coverage, np.ones(trials), np.arange(trials)
+    )
+    fringe = np.repeat(np.repeat(coverage[0] & ~coverage[1], pm.GRID, 0), pm.GRID, 1)
+    assert L[fringe].max() == 0.0
+    rc, height = pm.map_maxima(L)
+    assert len(rc) == 1 and rc[0, 1] < 7.6
+
+
+def test_prominent_maxima_match_union_find() -> None:
+    """The h-maxima of the log map are the prominent union-find maxima.
+
+    Those are the maxima whose prominence is at least 10% of their height.
+    """
+    rng = np.random.default_rng(2)
+    shape = (16, 20)
+    pos = rng.uniform([1, 1], [15, 19], (120, 2))
+    L = pm.render_events(shape, pos, pm.event_variance(rng.uniform(6, 30, 120)))
+    rc, height = pm.map_maxima(L)
+    ref_rc, ref_h, ref_p = _union_find_maxima(L, pm.MAP_FLOOR)
+    keep = ref_p >= pm.PROMINENCE_SHARE * ref_h
+    order = np.lexsort((rc[:, 1], rc[:, 0]))
+    ref_order = np.lexsort((ref_rc[keep, 1], ref_rc[keep, 0]))
+    assert np.allclose(rc[order], ref_rc[keep][ref_order])
+    assert np.allclose(height[order], ref_h[keep][ref_order])
+    # some maxima fail the prominence test
+    assert keep.sum() < keep.size
+
+
+def test_mean_shift_moves_a_seed_onto_its_events() -> None:
+    """Three steps move a seed half a pixel off its events onto their weighted mean."""
+    pos = np.array([[5.0, 5.0], [5.2, 5.0], [4.8, 5.0]])
+    out = pm.mean_shift(np.array([[5.5, 5.0]]), pos, np.full(3, 0.3))
+    assert out[0] == pytest.approx([5.0, 5.0], abs=0.02)
+    assert pm.mean_shift(np.zeros((0, 2)), pos, np.full(3, 0.3)).shape == (0, 2)
+
+
+def test_mean_shift_keeps_a_precise_maximum_beside_a_broad_one() -> None:
+    """A few precise events keep their seed 2 px from many broad ones (no collapse)."""
+    rng = np.random.default_rng(3)
+    precise = np.tile([[10.0, 10.0]], (10, 1))
+    broad = np.array([10.0, 12.0]) + rng.normal(0.0, 0.05, (500, 2))
+    pos = np.vstack([precise, broad])
+    var = np.concatenate([
+        np.full(10, pm.event_variance(np.array([100.0]))[0]),
+        pm.event_variance(np.full(500, 6.0)),
+    ])
+    out = pm.mean_shift(np.array([[10.0, 10.0], [10.0, 12.0]]), pos, var)
+    assert out[0] == pytest.approx([10.0, 10.0], abs=0.1)
+    assert out[1] == pytest.approx([10.0, 12.0], abs=0.1)
+    assert len(pm.merge_seeds(out, np.array([25.0, 118.0]))) == 2
+
+
+def test_place_and_merge() -> None:
+    """Badly placed seeds are dropped, and a seed near a higher one is merged into it.
+
+    Seeds off the image, on unimaged pixels or in the soma are dropped.
+    """
+    act = np.ones((6, 6))
+    act[0, 0] = np.nan
+    soma = np.zeros((6, 6), bool)
+    soma[5, 5] = True
+    rc = np.array([[0.2, 0.1], [5.0, 5.4], [-0.6, 3.0], [3.0, 3.0]])
+    assert pm.place_ok(rc, act, soma).tolist() == [False, False, False, True]
+    keep = pm.merge_seeds(np.array([[1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]), np.array([1.0, 3.0, 2.0]))
+    assert keep.tolist() == [1]
+
+
+def test_seeds_follow_the_threshold() -> None:
+    """A cluster above the threshold is seeded, a sparser one below it is not.
+
+    Censored events and trials the plan does not combine count for nothing.
+    """
+    shape = (20, 30)
+    trials = 5
+    act_aligned = np.zeros((trials,) + shape)
+    discard = [np.zeros(4800, bool) for _ in range(trials)]  # one minute at 80 Hz
+    rng = np.random.default_rng(3)
+    dense = rng.normal([6.0, 8.0], 0.3, (60, 2))
+    sparse = rng.normal([12.0, 20.0], 0.3, (6, 2))
+    pos = np.vstack([dense, sparse])
+    trial = np.arange(pos.shape[0]) % trials
+    table = _table(pos, 10.0, trial)
+    act_im = np.zeros(shape)
+    info = {}
+    seeds = pm.precision_map_seeds(
+        table, 6.0, act_aligned, np.arange(trials), discard, 80.0, act_im, None, 1.1, info
+    )
+    assert seeds.shape == (1, 4)
+    assert seeds[0, 1:3] == pytest.approx([6.0, 8.0], abs=0.3)
+    assert np.isnan(seeds[0, 3])
+    assert info["seeds"] == 1 and info["events"] == pos.shape[0]
+    assert info["threshold"] == pytest.approx(1.1)
+    # the same events censored, or of trials not combined, give no seed
+    none = pm.precision_map_seeds(
+        _table(pos, 10.0, trial, censored=np.ones(pos.shape[0])),
+        6.0,
+        act_aligned,
+        np.arange(trials),
+        discard,
+        80.0,
+        act_im,
+        None,
+    )
+    assert none.shape == (0, 4)
+    assert pm.precision_map_seeds(
+        table, 6.0, act_aligned, np.array([], int), discard, 80.0, act_im, None
+    ).shape == (0, 4)
+    # a lower threshold seeds the sparse cluster too
+    low = pm.precision_map_seeds(
+        table, 6.0, act_aligned, np.arange(trials), discard, 80.0, act_im, None, 0.05
+    )
+    assert len(low) == 2
+
+
+def test_seeds_need_the_trials_discarded_frames() -> None:
+    """Without a combined trial's discarded frames its imaging time is unknown."""
+    with pytest.raises(ValueError, match="discarded frames"):
+        pm.precision_map_seeds(
+            _table([[1.0, 1.0]], 10.0, 0),
+            6.0,
+            np.zeros((1, 4, 4)),
+            np.array([0]),
+            [None],
+            80.0,
+            np.zeros((4, 4)),
+            None,
+        )
+
+
+def test_plan_seeds_from_the_precision_map() -> None:
+    """Through plan_path, events recorded at one place in every trial give one seed there.
+
+    Each trial's events are in its own frame; they meet in the consensus frame. The precision
+    map needs the recording-scope censor.
+    """
+    from giant_python.extraction.raster.censor_recording import pooled_thresholds
+    from giant_python.extraction.raster.localization import RasterLocalizationParams
+    from giant_python.extraction.raster.plan import PlanParams, plan_path
+
+    from .test_censor_recording import _events
+    from .test_raster_plan import SHIFTS, SOURCES, _synthetic_trials
+
+    trials = _synthetic_trials()
+    shape = trials[0].act_im.shape
+    p = RasterLocalizationParams(censor="both", censor_scope="recording")
+    rng = np.random.default_rng(4)
+    records = []
+    for t, shift in enumerate(SHIFTS):
+        at = SOURCES[2] + shift + rng.normal(0, 0.2, (40, 2))
+        m = rng.normal(1.40, 0.04, 40)
+        rec = _events(at[:, 0], at[:, 1], 12.0, m, m - 0.02)
+        rec["weight"] = np.full(shape, 0.01, np.float32)
+        records.append(rec)
+    censor = dict(records=records, pooled=pooled_thresholds(records, p), params=p)
+    params = PlanParams(peak_method="precision_map", seed_threshold=1.1)
+    details = {}
+    plan = plan_path(trials, params=params, censor=censor, details=details)
+    assert details["seed_info"]["seeds"] == 1
+    table = details["censor"]
+    at = [np.mean(table["cons_row"]), np.mean(table["cons_col"])]  # the events' consensus place
+    assert np.ptp(table["cons_row"]) < 2 and np.ptp(table["cons_col"]) < 2
+    assert plan.seeds[0, 1:3] == pytest.approx(at, abs=0.3)
+    assert plan.seeds[0, 0] >= details["seed_info"]["threshold"]
+    with pytest.raises(ValueError, match="recording-scope censor"):
+        plan_path(trials, params=params)
