@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NoReturn
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import h5py
 import numpy as np
@@ -19,11 +19,13 @@ from numpy.typing import ArrayLike
 from giant_python.io.hdf5 import load_struct_h5, save_struct_h5
 from giant_python.io.slap2 import is_cycle_split
 from giant_python.io.slap2_raster import (
+    INVALID_SAMPLE,
     RasterLayout,
     read_line_offsets,
     read_raster_samples,
 )
 from giant_python.io.trial_table import read_trial_table
+from giant_python.registration import frames as frames_module
 from giant_python.registration import multiroi
 from giant_python.registration.frames import FrameFormer
 
@@ -109,6 +111,176 @@ def test_frame_former_matches_definition(recording: Recording) -> None:
     np.testing.assert_allclose(part.sums([700], 20)[0].numpy(), former.sums([700], 20)[0].numpy())
     with pytest.raises(ValueError):
         part.sums([20], 20)
+
+
+@pytest.fixture
+def line_group_sums(
+    recording: Recording, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str], dict[str, list]]:
+    """Run frame sums and record the batches for each grouping limit.
+
+    Returns
+    -------
+    Callable
+        ``run(device)``: for each limit (``"all"``, ``"default"``, ``"several"``,
+        ``"singleton"``) the sums and the ``bmm`` batch shapes of the spread and the close
+        frames.
+    """
+    layout, _ = recording
+    samples = read_raster_samples(layout, (0, 100))
+    layout = dataclasses.replace(layout, file_cycles=np.array([100]))
+    spread = np.linspace(40, layout.total_lines - 40, 12).astype(int)
+    close = np.arange(300, 300 + 16 * 20, 20)
+
+    def run(device: str) -> dict[str, list]:
+        """Use the CUDA limit or explicitly enable grouping on CPU.
+
+        Returns
+        -------
+        dict
+            Per limit, ``(sums, batch shapes)`` of the spread and the close frames.
+        """
+        if device == "cuda" and not torch.cuda.is_available():
+            pytest.skip("needs CUDA")
+        former = FrameFormer(layout, samples, 0, device=device)
+        if device == "cpu":
+            original = former._line_sums
+
+            def force_grouping(
+                wt: torch.Tensor, samples: torch.Tensor, *, line_bytes: int | None
+            ) -> tuple[torch.Tensor, torch.Tensor]:
+                """Pass the test limit through the private override.
+
+                Returns
+                -------
+                tuple of torch.Tensor
+                    The line sums with the test limit.
+                """
+                return original(wt, samples, line_bytes=frames_module.LINE_BYTES)
+
+            monkeypatch.setattr(former, "_line_sums", force_grouping)
+
+        results = {}
+        several = 3 * 8 * former._line_width * layout.num_cycles
+        for case, limit in (
+            ("all", 2**40),
+            ("default", frames_module.LINE_BYTES),
+            ("several", several),
+            ("singleton", 1),
+        ):
+            monkeypatch.setattr(frames_module, "LINE_BYTES", limit)
+            results[case] = []
+            for times in (spread, close):
+                with patch.object(torch, "bmm", wraps=torch.bmm) as bmm:
+                    sums = former.sums(times, 20)
+                batches = [tuple(call.args[0].shape) for call in bmm.call_args_list[::2]]
+                results[case].append((sums, batches))
+        return results
+
+    return run
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_frame_sums_do_not_depend_on_the_line_groups(
+    line_group_sums: Callable[[str], dict[str, list]], device: str
+) -> None:
+    """Sum lines in groups as all lines at once, to a relative 1e-12.
+
+    The sums of lines taken in groups (the default bound, groups of several lines, one line per
+    group) equal those of all lines at once to a relative 1e-12: the BLAS may order a product's
+    additions differently for another number of lines in a batch (on a GPU about half of these
+    sums differ in their last bit when 7 lines are taken as 2, 3 and 2). The frames are float32.
+    On the CPU the frame former takes all lines at once
+    (:func:`test_cpu_frame_sums_match_ungrouped_products`); here its grouping is forced. The
+    batches are those the bounds ask for, on both devices.
+    """
+    results = line_group_sums(device)
+    spread = [batches for _, batches in results["several"]][0]
+    assert results["all"][0][1] == [(7, 12, 100)] * 2
+    assert spread == [(2, 12, 100), (3, 12, 100), (2, 12, 100)] * 2
+    for cases in results.values():
+        for (sums, _), (reference, _) in zip(cases, results["all"]):
+            torch.testing.assert_close(sums, reference, rtol=1e-12, atol=0)
+
+
+def test_frame_bands_exercise_multiline_groups(
+    line_group_sums: Callable[[str], dict[str, list]],
+) -> None:
+    """Check that spread frames span one band with several multiline groups."""
+    results = line_group_sums("cpu")
+    (_, spread), (_, close) = results["several"]
+    for case in ("all", "default"):
+        assert results[case][0][1] == [(7, 12, 100)] * 2
+    assert spread == [(2, 12, 100), (3, 12, 100), (2, 12, 100)] * 2
+    assert close == [(4, 16, 61), (3, 16, 61)] * 2
+    assert results["singleton"][0][1] == [(1, 12, 100)] * 14
+
+
+def test_line_groups_respect_the_byte_bound() -> None:
+    """Fit whole lines under the cap and allow an oversized line by itself."""
+    layout = make_layout(Path("unused"), n_cycles=2, p=5)
+    samples = np.ones((2, layout.slot_line.size, 2), dtype=np.int16)
+    former = FrameFormer(layout, samples, 0)
+    weights = torch.ones((5, 1, 2), dtype=torch.float64)
+    per_line = 8 * former._line_width * 2
+    for limit, expected in ((5 * per_line // 2, [2, 1, 2]), (1, [1] * 5)):
+        with patch.object(torch, "bmm", wraps=torch.bmm) as bmm:
+            former._line_sums(weights, former._samples[0], line_bytes=limit)
+        assert [call.args[0].shape[0] for call in bmm.call_args_list[::2]] == expected
+
+
+def test_cpu_frame_sums_match_ungrouped_products(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Preserve the original CPU reduction exactly, even near cancellation."""
+    layout = SimpleNamespace(
+        lines_per_cycle=2,
+        line_fast_z=np.array([1, 1]),
+        slot_line=np.array([1, 2]),
+        slot_pixel=np.array([1, 2]),
+        total_lines=400,
+        n_cols=2,
+        num_channels=1,
+    )
+    distance = np.arange(1, 401) - 19
+    signed = np.where(abs(distance) <= 18, distance, 0).astype(np.int16)
+    samples = signed.reshape(200, 2).T[None]
+    former = FrameFormer(layout, samples, 0)
+    times, dt = np.array([19, 400]), 7
+    monkeypatch.setattr(frames_module, "LINE_BYTES", 1)
+
+    # One band over the full trial, using the original all-lines products.
+    local, w, _, _ = former._tables(times, dt)
+    weights = np.zeros((2, 2, 200))
+    fi, li, ki = np.nonzero(w > 0)
+    weights[fi, li, local[fi, li, ki]] = w[fi, li, ki]
+    wt = torch.from_numpy(weights).permute(1, 0, 2)
+    x = former._samples[0][former._line_slots]
+    valid = x != INVALID_SAMPLE
+    threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(64)
+        reference = tuple(
+            torch
+            .bmm(wt, values.to(torch.float64).transpose(1, 2))
+            .permute(1, 0, 2)
+            .reshape(1, 2, -1)
+            for values in (torch.where(valid, x, 0), valid)
+        )
+        torch.testing.assert_close(former.sums(times, dt), reference, rtol=0, atol=0)
+    finally:
+        torch.set_num_threads(threads)
+
+
+def test_one_line_group_returns_products_without_copying(recording: Recording) -> None:
+    """Reuse both product buffers when a one-frame reshape can be a view."""
+    layout, _ = recording
+    samples = read_raster_samples(layout, (0, 8))
+    former = FrameFormer(layout, samples, 0)
+    p, width = layout.lines_per_cycle, former._line_width
+    weights = torch.ones((p, 1, 8), dtype=torch.float64)
+    products = [torch.empty((p, 1, width), dtype=torch.float64) for _ in range(2)]
+    with patch.object(torch, "bmm", side_effect=products):
+        sums = former._line_sums(weights, former._samples[0], line_bytes=frames_module.LINE_BYTES)
+    assert [s.data_ptr() for s in sums] == [part.data_ptr() for part in products]
 
 
 def test_register_trial_recovers_motion(
