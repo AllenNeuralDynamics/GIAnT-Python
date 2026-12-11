@@ -35,7 +35,11 @@ from scipy.signal import convolve2d
 from .alignment import matlab_round
 from .peaks import _MAD_SCALE, get_act_im_peaks, ordfilt3x3
 
-SEEDING_METHODS = ("getactimpeaks", "wmf")
+#: How the plan seeds: at the maxima of the recorded events' precision map
+#: (``"precision_map"``, :mod:`~giant_python.extraction.raster.precision_map`), at Gaussian
+#: peaks of the combined activity image (``"getactimpeaks"``, MATLAB's) or by whitened
+#: matched filtering (``"wmf"``).
+SEEDING_METHODS = ("precision_map", "getactimpeaks", "wmf")
 #: How a seed's threshold is set: robust SDs of the image (``"image"``,
 #: MATLAB's), false seeds per field under the image's null (``"null"``), or
 #: robust SDs of the image's null (``"null_sd"``).

@@ -122,11 +122,11 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         choices=("median", "network"),
         default=None,
         help="Baseline of the run (SiloParams.baseline_source): MATLAB's "
-        "moving median and baseline fit, or the F0 network's baselines "
-        "(no surround, bootstrap null, min-source-event-rate 2 for seeds "
-        "below peak-th + 2, network baseline times one gain per pixel, "
-        "calibrated event penalty lam_z 1.5 with the noise law's SD; "
-        "--set lam_z=0 gives the fixed penalty lam). "
+        "moving median, seeding and baseline fit, or the F0 network's baselines "
+        "(no surround, bootstrap null, the shape censor decided on the recording, "
+        "seeds at the maxima of the recorded events' precision map, network "
+        "baseline times one gain per pixel, calibrated event penalty lam_z 1.5 "
+        "with the noise law's SD; --set lam_z=0 gives the fixed penalty lam). "
         "Default: network with --baseline-dir or --f0-ckpt, median "
         "otherwise.",
     )
@@ -134,8 +134,17 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         "--peak-th",
         type=float,
         default=None,
-        help="Seed threshold, robust SDs (MATLAB peakth; default 3; 8 was "
-        "the network baseline's default until 2026-11-28).",
+        help="Threshold of the Gaussian seeding (the median baseline's) and of "
+        "each trial's peaks, robust SDs (MATLAB peakth; default 3).",
+    )
+    g.add_argument(
+        "--seed-threshold",
+        type=float,
+        default=None,
+        help="Threshold of the precision map's seeds (the network baseline's "
+        "seeding) at five trials, events per px^2 per minute (default 1.1; it "
+        "falls as (5 / trials)^0.3, 0.59 at 40 trials). Lower finds rarer sources "
+        "and more false ones.",
     )
     g.add_argument(
         "--min-kinetic-score",
@@ -148,10 +157,8 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="Remove sources seeded below peak-th + 2 (evidence_margin) "
-        "with fewer kinetics-test events per minute (default 0, off; 2 "
-        "with the network's baseline). --peak-th 8 "
-        "--min-source-event-rate 0 gives the network's defaults before "
-        "2026-11-28.",
+        "with fewer kinetics-test events per minute (default 0, off; it was 2 "
+        "with the network's baseline before the precision map's seeding).",
     )
     g.add_argument(
         "--footprint-variance",
@@ -609,6 +616,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     for name in (
         "activity_channel",
         "peak_th",
+        "seed_threshold",
         "photon_scale",
         "min_kinetic_score",
         "min_source_event_rate",

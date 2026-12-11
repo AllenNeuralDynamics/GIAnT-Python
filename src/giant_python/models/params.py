@@ -603,8 +603,12 @@ class SiloParams:
     ``localization_baseline``     ``'median'``     ``'network'``
     ``localization_surround``     True             False
     ``localization_null``         ``'none'``       ``'bootstrap'``
+    ``peak_method``               'getactimpeaks'  ``'precision_map'``
+    ``localization_censor``       ``'none'``       ``'both'``
+    ``localization_censor_scope`` ``'trial'``      ``'recording'``
+    ``localization_censor_elongation`` False       True
     ``peak_th``                   3                3
-    ``min_source_event_rate``     0                2
+    ``min_source_event_rate``     0                0
     ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
     ``lam_z``                     0                1.5
     ``lam_level``                 ``'measured'``   ``'law'``
@@ -629,12 +633,15 @@ class SiloParams:
     'median' is MATLAB's SILo. 'network' uses the F0 network's
     baselines (slap2-f0 predict-registered): localization with the
     settings recommended in slap2-F0-network#6 (no surround, the bootstrap
-    null, the variance floor kept), seeding at peak_th 3 with the
-    evidence test min_source_event_rate 2 events per minute for the
-    sources seeded below peak_th + evidence_margin (2)
-    (GIAnT-Python#51: more of the dim sources; until 2026-11-28 peak_th
-    was 8 with no evidence test, peak_th=8, min_source_event_rate=0),
-    and
+    null, the variance floor kept) and the shape censor of co-active and
+    noise maxima decided on the whole recording (both rules, with the
+    elongation test), seeding at the maxima of the recorded events'
+    precision map (:mod:`~giant_python.extraction.raster.precision_map`;
+    since 2026-12-11: it finds rare real sources as sessions grow and
+    seeds none where nothing was injected; until then Gaussian peaks of the
+    activity image at peak_th 3 with the evidence test
+    min_source_event_rate 2, which would remove the rare sources the map
+    finds), and
     extraction with the network's baseline times one gain per pixel (N1),
     the variant that the baseline test of the SILo port (WP6) found within
     tolerance of refitting the baseline from the network's, and with the
@@ -735,10 +742,15 @@ class SiloParams:
     localization_censor_decay, localization_censor_null,
     localization_censor_scope, localization_censor_elongation,
     localization_censor_pattern
-        The localization's shape censor (prototype, off by default:
-        ``"none"``); see ``RasterLocalizationParams.censor`` and its
-        ``censor_*`` fields. With it on, each localization file gets a
-        record of its strong maxima (``*_maxima.npz`` beside it).
+        The localization's shape censor; see
+        ``RasterLocalizationParams.censor`` and its ``censor_*`` fields.
+        localization_censor, localization_censor_scope and
+        localization_censor_elongation None take the default of
+        baseline_source: off with the median baseline, both rules decided
+        on the recording with the elongation test with the network (the
+        precision map maps the events it records). With it on, each
+        localization file gets a record of its strong maxima
+        (``*_maxima.npz`` beside it).
     localization_keep_null : bool or None
         Keep each trial's calibrated null images (the bootstrap null's
         activity images) in its localization file, for the null seed
@@ -762,10 +774,20 @@ class SiloParams:
         localize stage also stores each trial's half images.
     align_patch_px : int
         Imaged pixels per patch of the patchwise field (alignPatchPx).
-    peak_method : {'getactimpeaks', 'wmf'}
-        Seed the combined activity image with Gaussian fits or the aligned
-        trials with a whitened matched filter (peakMethod). WMF falls
-        back to Gaussian seeding with fewer than four imaged valid trials.
+    peak_method : {'precision_map', 'getactimpeaks', 'wmf'} or None
+        Seed at the maxima of the recorded events' precision map
+        ('precision_map', the network's default; needs the recording-scope
+        censor, :mod:`~giant_python.extraction.raster.precision_map`), the
+        combined activity image with Gaussian fits ('getactimpeaks',
+        MATLAB's and the median baseline's default) or the aligned trials
+        with a whitened matched filter ('wmf'; it falls back to Gaussian
+        seeding with fewer than four imaged valid trials) (peakMethod).
+        None takes the default of baseline_source.
+    seed_threshold : float
+        The precision map's seed threshold at five trials, events per px²
+        per minute (1.1); it falls as (5 / trials) ** 0.3 with the trials
+        the plan combines (0.59 at 40). Lower finds rarer sources and
+        more false ones. Not a MATLAB option.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence ('local', the default: seconds per path
@@ -880,7 +902,9 @@ class SiloParams:
         this (events over the minutes of the trace's frames that were not
         discarded) are removed. A rate, so that it means the same in short
         and long recordings. None takes the default of baseline_source
-        (0, or 2 with the network, where it goes with the seed threshold).
+        (0 with both; it was 2 with the network's Gaussian seeding before
+        the precision map, whose threshold is the evidence and whose rare
+        sources the test would remove).
     evidence_margin : float or None
         The evidence test judges only the sources seeded below peak_th
         + evidence_margin robust SDs (their seed height,
@@ -977,7 +1001,7 @@ class SiloParams:
     localization_peak_th: float | None = None
     localization_sd: bool = True
     localization_keep_null: bool | None = None
-    localization_censor: str = "none"
+    localization_censor: str | None = None
     localization_censor_u: float = 6.0
     localization_censor_wide_u: float = 8.0
     localization_censor_level: float = 0.1
@@ -986,13 +1010,14 @@ class SiloParams:
     localization_censor_sharp: float = 0.8
     localization_censor_decay: float = 0.3
     localization_censor_null: bool = True
-    localization_censor_scope: str = "trial"
-    localization_censor_elongation: bool = False
+    localization_censor_scope: str | None = None
+    localization_censor_elongation: bool | None = None
     localization_censor_pattern: bool = True
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
-    peak_method: str = "getactimpeaks"
+    peak_method: str | None = None
+    seed_threshold: float = 1.1
     seed_fit: str | None = None
     seed_merge_px: float | None = None
     seed_acceptance: str = "image"
@@ -1193,6 +1218,14 @@ class SiloParams:
         from ..extraction.raster.seeding import SEEDING_METHODS
 
         _choice("peak_method", self.peak_method, SEEDING_METHODS)
+        _positive("seed_threshold", self.seed_threshold)
+        object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
+        if self.peak_method == "precision_map" and not self.censor_in_plan:
+            raise ValueError(
+                "peak_method='precision_map' maps the events that the recording-scope censor "
+                "records: set localization_censor to 'narrow', 'wide' or 'both' and "
+                "localization_censor_scope='recording'"
+            )
         for name in ("seed_fit", "seed_merge_px"):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, getattr(PlanParams, name))
@@ -1431,11 +1464,12 @@ class SiloParams:
         """Seed height below which the evidence test judges a source.
 
         The height is peak_th + evidence_margin; None judges every source: without
-        a margin, with WMF, or with the null seed thresholds.
+        a margin, with the precision map or WMF (their seeds do not come from the
+        activity image's threshold), or with the null seed thresholds.
         """
         if (
             self.evidence_margin is None
-            or self.peak_method == "wmf"
+            or self.peak_method in ("wmf", "precision_map")
             or self.seed_acceptance != "image"
         ):
             return None
@@ -1461,6 +1495,7 @@ class SiloParams:
             inter_trial_alignment=self.inter_trial_alignment,
             align_patch_px=float(self.align_patch_px),
             peak_method=self.peak_method,
+            seed_threshold=self.seed_threshold,
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
             wmf_deblend_th=self.wmf_deblend_th,
@@ -1634,6 +1669,8 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "plan" and self.peak_method == "precision_map":
+            out["seed_threshold"] = self.seed_threshold
         if stage == "plan" and self.peak_method == "wmf":
             out.update(
                 wmf_peak_th=self.wmf_peak_th,
@@ -1824,6 +1861,8 @@ class SiloParams:
             return self.uses_noise_law
         if name in ("gain_prior_sd", "gain_fit_mode"):
             return self.baseline_mode in ("gain", "gain_shared")
+        if name == "seed_threshold":
+            return self.peak_method == "precision_map"
         return True
 
 
@@ -1991,6 +2030,10 @@ BASELINE_SOURCE_DEFAULTS = {
         "localization_baseline": "median",
         "localization_surround": True,
         "localization_null": "none",
+        "localization_censor": "none",
+        "localization_censor_scope": "trial",
+        "localization_censor_elongation": False,
+        "peak_method": "getactimpeaks",
         "peak_th": 3.0,
         "min_source_event_rate": 0.0,
         "baseline_mode": "fit",
@@ -2012,8 +2055,15 @@ BASELINE_SOURCE_DEFAULTS = {
         "localization_baseline": "network",
         "localization_surround": False,
         "localization_null": "bootstrap",
+        # the precision map's seeding and the censor it maps the events of (2026-12-11)
+        "localization_censor": "both",
+        "localization_censor_scope": "recording",
+        "localization_censor_elongation": True,
+        "peak_method": "precision_map",
         "peak_th": 3.0,
-        "min_source_event_rate": 2.0,
+        # off: the map's own threshold is the evidence (the test would remove the rare
+        # sources it finds); 2 with the Gaussian seeding until 2026-12-11
+        "min_source_event_rate": 0.0,
         "baseline_mode": "gain",
         # the calibrated penalty with the network's noise law (2026-12-05)
         "lam_z": 1.5,
@@ -2072,6 +2122,7 @@ _PYTHON_ONLY = {
     "seed_acceptance": ("seedAcceptance", "image"),
     "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
     "seed_false_per_field": ("seedFalsePerField", 1.0),
+    "seed_threshold": ("seedThreshold", None),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),

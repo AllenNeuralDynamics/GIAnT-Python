@@ -273,19 +273,21 @@ def test_silo_params_null_acceptance() -> None:
 
 
 def test_silo_params_evidence_test() -> None:
-    """The evidence test is off by default with MATLAB's baseline.
+    """The evidence test is off by default with both baselines.
 
-    It is on with the network's (min_source_event_rate 2 per minute) and
-    reaches only the collect stage's settings when on.
+    It was on with the network's (min_source_event_rate 2 per minute) until its seeding
+    became the precision map, and reaches only the collect stage's settings when on.
     """
     default = SiloParams()
     assert default.min_source_snr == 0 and default.min_source_event_rate == 0
     assert "min_source_snr" not in default.stage_settings("collect")
     assert "min_source_event_rate" not in default.stage_settings("collect")
     net = SiloParams(baseline_source="network")
-    assert net.min_source_snr == 0 and net.min_source_event_rate == 2.0
-    assert net.stage_settings("collect")["min_source_event_rate"] == 2.0
-    assert "min_source_event_rate" not in net.stage_settings("plan")
+    assert net.min_source_snr == 0 and net.min_source_event_rate == 0
+    assert "min_source_event_rate" not in net.stage_settings("collect")
+    rate = SiloParams(baseline_source="network", min_source_event_rate=2.0)
+    assert rate.stage_settings("collect")["min_source_event_rate"] == 2.0
+    assert "min_source_event_rate" not in rate.stage_settings("plan")
     on = SiloParams(min_source_snr=2.0, min_source_event_rate=1.5)
     assert on.stage_settings("collect")["min_source_snr"] == 2.0
     assert on.to_matlab(2, 80.0)["minSourceSNR"] == 2.0
@@ -332,11 +334,17 @@ def test_silo_params_evidence_margin() -> None:
     assert m.evidence_margin == 2.0 and not m.evidence_test
     assert "evidence_margin" not in m.stage_settings("collect")
     assert "evidenceMargin" not in m.to_matlab(2, 80.0)
-    net = SiloParams(baseline_source="network")
+    assert not SiloParams(baseline_source="network").evidence_test
+    # the Gaussian seeding with the test on (the network's defaults until the precision map)
+    gauss = dict(peak_method="getactimpeaks", min_source_event_rate=2.0)
+    net = SiloParams(baseline_source="network", **gauss)
     assert net.evidence_test and net.evidence_judge_below == 5.0
     assert net.stage_settings("collect")["evidence_margin"] == 2.0
     assert net.to_matlab(2, 80.0)["evidenceMargin"] == 2.0
-    every = SiloParams(baseline_source="network", evidence_margin=None)
+    # the precision map's seeds are not the activity image's: every source is judged
+    pmap = SiloParams(baseline_source="network", min_source_event_rate=2.0)
+    assert pmap.evidence_test and pmap.evidence_judge_below is None
+    every = SiloParams(baseline_source="network", evidence_margin=None, **gauss)
     assert every.evidence_judge_below is None
     assert every.to_matlab(2, 80.0)["evidenceMargin"] == np.inf
     assert every.stage_settings("collect") != net.stage_settings("collect")
@@ -345,7 +353,7 @@ def test_silo_params_evidence_margin() -> None:
     # the null seed thresholds do not count in the image's robust SDs
     # above peak_th: the evidence test then judges every source
     for mode in ("null", "null_sd"):
-        p = SiloParams(baseline_source="network", seed_acceptance=mode)
+        p = SiloParams(baseline_source="network", seed_acceptance=mode, **gauss)
         assert p.evidence_test and p.evidence_judge_below is None
 
 
