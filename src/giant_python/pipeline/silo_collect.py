@@ -24,7 +24,7 @@ import os
 import time
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import h5py
 import numpy as np
@@ -319,10 +319,14 @@ def update_trial_table(session: SiloSession, params_matlab: dict) -> None:
     )
 
 
-def _measured_photon_scale(
-    results: list, params: SiloParams
-) -> Optional[float]:
-    """Median ``photon_scale`` across the collected trial-paths."""
+def _measured_photon_scale(results: list, params: SiloParams) -> Optional[float]:
+    """Return the median ``photon_scale`` across the collected trial-paths.
+
+    Returns
+    -------
+    float or None
+        The median, or None when ``params.photon_scale`` is not ``"auto"`` or no trial has one.
+    """
     if params.photon_scale != "auto":
         return None
     scales = []
