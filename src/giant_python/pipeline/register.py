@@ -22,8 +22,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import Counter
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -39,6 +42,11 @@ from ..models.params import (
     resolve_registration_options,
 )
 from ..parallel import map_trials
+
+if TYPE_CHECKING:
+    import torch
+
+    from ..registration.mps import Daemon
 
 log = logging.getLogger(__name__)
 
@@ -166,7 +174,9 @@ def _register_job(job: dict) -> dict:
         failed: the trial's registration_failed; error: the
         repr of the exception that was raised, or None.
     """
-    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    fraction = job.get("gpu_fraction")
+    if not fraction and "CUDA_MPS_PIPE_DIRECTORY" not in os.environ:
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
 
     from ..registration.multiroi import register_trial
@@ -175,12 +185,11 @@ def _register_job(job: dict) -> dict:
         torch.set_num_threads(job["threads"])
     elif torch.device(job["device"]).type == "cuda":
         torch.set_num_threads(min(4, os.cpu_count() or 1))
-    fraction = job.get("gpu_fraction")
-    if fraction:
-        torch.cuda.set_per_process_memory_fraction(
-            float(fraction), torch.device(job["device"]).index or 0
-        )
     try:
+        if fraction:
+            torch.cuda.set_per_process_memory_fraction(
+                float(fraction), torch.device(job["device"]).index or 0
+            )
         res = register_trial(
             job["dat"],
             job["first"],
@@ -190,6 +199,7 @@ def _register_job(job: dict) -> dict:
             job["params"],
             device=job["device"],
             stats=job.get("stats", True),
+            layout=job.get("layout"),
         )
         return {"failed": res.registration_failed, "error": None}
     except Exception as exc:  # reported per trial, as MATLAB continues
@@ -197,16 +207,22 @@ def _register_job(job: dict) -> dict:
         return {"failed": True, "error": repr(exc)}
     finally:
         if fraction or (torch.device(job["device"]).type == "cuda" and torch.cuda.is_available()):
-            torch.cuda.empty_cache()
+            with suppress(Exception):
+                torch.cuda.empty_cache()
 
 
-def _retry_alone(jobs: list, results: list) -> list:
+def _retry_alone(jobs: list, results: list, device_errors: bool = False) -> list:
     """Register again, one at a time, the trials that lacked device memory.
 
     These lacked memory while several trials shared the device. Those are
     the trials whose registration raised an out-of-memory error and the
     registered trials without the statistics file they were to get
-    (registration skips the statistics when computing them fails).
+    (registration skips the statistics when computing them fails). With
+    ``device_errors`` (the processes shared the device through the
+    Multi-Process Service, where a fault of one process can end the
+    others' work on the device), also the trials whose registration raised
+    any error of the device. Alone, no other process's fault can end the
+    trial's work, also where a daemon that was there before still serves.
 
     Returns
     -------
@@ -219,7 +235,10 @@ def _retry_alone(jobs: list, results: list) -> list:
     out = list(results)
     for i, (job, res) in enumerate(zip(jobs, results)):
         if res["error"] is not None:
-            again = "out of memory" in res["error"].lower()
+            error = res["error"].lower()
+            again = "out of memory" in error or (
+                device_errors and any(k in error for k in ("cuda", "cudnn", "cufft", "cublas"))
+            )
         else:
             again = bool(job.get("stats")) and not stats_path(job["movie"]).is_file()
         if again:
@@ -341,6 +360,7 @@ def _backfill_missing_stats(jobs: list[dict], results: list[dict]) -> None:
     from ..registration.stats.io import stats_path
     from .reg_stats import _up_to_date as _stats_up_to_date
 
+    ended_workers = False
     for job, res in zip(jobs, results):
         movie = Path(job["movie"])
         adata = Path(job["adata"])
@@ -350,8 +370,122 @@ def _backfill_missing_stats(jobs: list[dict], results: list[dict]) -> None:
             and res["error"] is None
             and not _stats_up_to_date(stats_path(movie), adata, movie)
         ):
+            if not ended_workers:
+                _end_idle_workers()
+                ended_workers = True
             log.info("backfilling summary statistics for %s", movie.name)
             _backfill_one_stats(job)
+
+
+def _shared_device_service(device: torch.device, mode: str) -> tuple[Daemon | None, bool]:
+    """Start the Multi-Process Service for the processes that will share a CUDA device.
+
+    As ``ExecutionOptions.gpu_mps`` asks.
+
+    Returns
+    -------
+    daemon : giant_python.registration.mps.Daemon or None
+        The run's daemon, to be entered before the worker processes start
+        (:meth:`~giant_python.registration.mps.Daemon.enter`). None with
+        ``'off'``, when a daemon is there already (the processes use that
+        one: it is left alone), and with ``'auto'`` where none can be
+        started (the reason is logged; the processes then take turns on
+        the device).
+    shared : bool
+        Whether the processes will share the device through the service
+        (the run's daemon or one that was there).
+
+    Raises
+    ------
+    RuntimeError
+        With ``'on'`` where the service cannot be started.
+    """
+    from ..registration import mps
+
+    if mode == "off":
+        return None, False
+    there = mps.external()
+    if there is not None:
+        log.info("sharing the device through the MPS daemon at %s", there)
+        return None, True
+    try:
+        daemon = mps.start(str(device))
+    except mps.Unavailable as exc:
+        if mode == "on":
+            raise RuntimeError(
+                f"the Multi-Process Service was asked for (gpu_mps='on') but cannot be used: {exc}"
+            ) from exc
+        # a machine without the service is nothing to warn about; a
+        # service that is there and does not work is
+        log.log(
+            logging.INFO if exc.expected else logging.WARNING,
+            "the workers take turns on the device (no Multi-Process Service: %s)",
+            exc,
+        )
+        return None, False
+    return daemon, True
+
+
+def _register_jobs(
+    jobs: list, workers: int, device: torch.device, execution: ExecutionOptions
+) -> list:
+    """Register the jobs in ``workers`` processes; results in job order.
+
+    Several processes on one CUDA device share it through the
+    Multi-Process Service where ``execution.gpu_mps`` allows and it can be
+    started (:func:`_shared_device_service`); the service is stopped when
+    they are done, also when they fail. Trials that lacked the device
+    while it was shared are then registered again alone
+    (:func:`_retry_alone`).
+
+    Returns
+    -------
+    list
+        The outcome of each job, in job order.
+    """
+    shared = device.type == "cuda" and workers > 1
+    service, using_mps = None, False
+    try:
+        if shared:
+            service, using_mps = _shared_device_service(device, execution.gpu_mps)
+        if service is not None:
+            _end_idle_workers()  # kept workers have the old environment
+            service.enter()
+            log.info("the workers share the device through a Multi-Process Service")
+        results = map_trials(
+            _register_job,
+            jobs,
+            n_workers=workers,
+            desc="Registering" if execution.verbose else None,
+        )
+    finally:
+        if service is not None:
+            try:
+                _end_idle_workers()  # they hold the service until they end
+            finally:
+                service.stop()
+    if shared:
+        if using_mps and service is None:
+            # a daemon that was there: its server takes new processes after
+            # a fault only once all the processes it served have ended
+            _end_idle_workers()
+        results = _retry_alone(jobs, results, device_errors=using_mps)
+    return results
+
+
+def _end_idle_workers() -> None:
+    """End the worker processes that joblib keeps for reuse.
+
+    Before the processes that share a device are started: kept ones have
+    the environment they were started with. After: they hold the device
+    (and its Multi-Process Service) until they end.
+    """
+    try:
+        from joblib.externals.loky import get_reusable_executor
+
+        get_reusable_executor().shutdown(wait=True)
+    except Exception:  # the pool is joblib's: without it, go on
+        log.debug("joblib's workers could not be ended", exc_info=True)
 
 
 def _reusable(movie: Path, adata: Path, settings: dict) -> bool | None:
@@ -429,10 +563,23 @@ def _check_column_major(f: h5py.File) -> None:
         raise ValueError("only MATLAB-written (column-major) trial tables can be updated")
 
 
-def _check_recordings(jobs: list) -> None:
+def _check_recordings(jobs: list) -> dict:
     """Reject the request if a recording to register is not supported.
 
     Each data file is checked once, before anything is written.
+
+    Returns
+    -------
+    dict
+        The layout of each data file that two or more pending jobs name,
+        as read for the check. Those jobs take it with them
+        (``job["layout"]``), so that a recording's layout is read once for
+        all its trials: reading it opens every file of a CYCLE-split
+        recording and parses the metadata for each, which took 7 and 27
+        seconds for the two paths of a 48-minute recording of 145 files per
+        path, for every trial. The job of a file that only it names reads
+        the layout itself, as before, so that no layout is held for the
+        whole run to be used once.
 
     Raises
     ------
@@ -442,9 +589,13 @@ def _check_recordings(jobs: list) -> None:
     from ..registration.multiroi import check_recording
 
     problems = {}
-    for dat in dict.fromkeys(job["dat"] for job in jobs):
+    layouts = {}
+    for dat, count in Counter(job["dat"] for job in jobs).items():
         try:
-            check_recording(dat)
+            if count > 1:
+                layouts[dat] = check_recording(dat)
+            else:
+                check_recording(dat)
         except (OSError, ValueError) as exc:
             problems[dat] = exc
     if problems:
@@ -452,6 +603,7 @@ def _check_recordings(jobs: list) -> None:
         raise ValueError(
             f"{len(problems)} recording(s) cannot be registered, so nothing was written: {listed}"
         )
+    return layouts
 
 
 def _stage(grp: h5py.Group, fields: dict) -> dict:
@@ -504,6 +656,13 @@ def register_multiroi(
     stats: bool = True,
 ) -> dict:
     """Register all trials of a trial table (MultiRoiRegistration).
+
+    Pending trials naming the same data file share its preflight layout.
+
+    When the run starts an MPS daemon, its variables are in the process
+    environment while the workers run, and joblib's idle workers are ended
+    before and after. Avoid using other joblib pools in threads of the
+    same process during registration.
 
     Parameters
     ----------
@@ -606,21 +765,15 @@ def register_multiroi(
                 "stats": bool(stats),
             })
             where.append((d, t))
-    _check_recordings(jobs)
+    layouts = _check_recordings(jobs)
     moco.mkdir(parents=True, exist_ok=True)
     workers, threads = job_workers(device.type, execution, len(jobs), os.cpu_count() or 1)
     shared = device.type == "cuda" and workers > 1
     for job in jobs:
         job["threads"] = threads
         job["gpu_fraction"] = GPU_MEMORY_SHARE / workers if shared else None
-    results = map_trials(
-        _register_job,
-        jobs,
-        n_workers=workers,
-        desc="Registering" if execution.verbose else None,
-    )
-    if shared:
-        results = _retry_alone(jobs, results)
+        job["layout"] = layouts.get(job["dat"])
+    results = _register_jobs(jobs, workers, device, execution)
     _backfill_missing_stats(jobs, results)
     if reused_jobs:
         _backfill_missing_stats(reused_jobs, [{"failed": False, "error": None}] * len(reused_jobs))

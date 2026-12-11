@@ -139,6 +139,7 @@ def test_release_samples_clears_buffer_with_identical_outputs(
         reg_params: multiroi.MultiRoiRegistrationParams,
         device: str | torch.device,
         mask_unlit: bool = True,
+        layout: RasterLayout | None = None,
     ) -> tuple[RasterLayout, FrameFormer, np.ndarray, np.ndarray, int]:
         """Record each created ``FrameFormer`` from ``open_trial``.
 
@@ -147,7 +148,15 @@ def test_release_samples_clears_buffer_with_identical_outputs(
         tuple
             Same 5-tuple returned by :func:`giant_python.registration.multiroi.open_trial`.
         """
-        out = orig_open(dat_path, first_line, last_line, reg_params, device, mask_unlit)
+        out = orig_open(
+            dat_path,
+            first_line,
+            last_line,
+            reg_params,
+            device,
+            mask_unlit,
+            layout=layout,
+        )
         captured.append(out[1])
         return out
 
@@ -322,6 +331,7 @@ def test_register_multiroi_backfills_dropped_and_reused_regstats(
         device: str | torch.device = "cpu",
         dtype: torch.dtype = torch.float32,
         stats: bool = True,
+        layout: RasterLayout | None = None,
     ) -> multiroi.TrialRegistration:
         """Count ``register_trial`` invocations while delegating to it.
 
@@ -342,6 +352,7 @@ def test_register_multiroi_backfills_dropped_and_reused_regstats(
             device=device,
             dtype=dtype,
             stats=stats,
+            layout=layout,
         )
 
     backfill_calls: list[str] = []
