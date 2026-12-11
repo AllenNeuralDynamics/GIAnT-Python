@@ -949,6 +949,10 @@ def _n_sub(entries: list, name: str) -> int:
     return 0
 
 
+# fields that job files were once written with and SiloParams no longer has (the null seed
+# thresholds, removed 2026-12-11); they do not change what a job solves
+_JOB_REMOVED = ("seed_acceptance", "seed_false_per_field", "localization_keep_null")
+
 _JOB_LEGACY = {
     # job files written before valid_kernel existed were made for MATLAB's
     # 3 x 3 support (their containers record none, which means 3), not for
@@ -995,7 +999,8 @@ def job_params(job: dict) -> SiloParams:
     for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
     event penalty ``lam``, and the diagonal SNR, freshness variance and
     linear warp from before GIAnT-Python#89), not today's default; the
-    values the job holds always win.
+    values the job holds always win. Fields that were removed since
+    (``_JOB_REMOVED``) are left out.
 
     Parameters
     ----------
@@ -1006,7 +1011,8 @@ def job_params(job: dict) -> SiloParams:
     -------
     SiloParams
     """
-    return SiloParams(**{**_JOB_LEGACY, **job["params"]})
+    saved = {k: v for k, v in job["params"].items() if k not in _JOB_REMOVED}
+    return SiloParams(**{**_JOB_LEGACY, **saved})
 
 
 _JOB_LEGACY = {

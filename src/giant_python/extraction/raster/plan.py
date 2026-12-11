@@ -60,7 +60,6 @@ from .localization import RasterLocalization, nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .precision_map import DEFAULT_THRESHOLD, precision_map_seeds
 from .seeding import (
-    SEED_ACCEPTANCE,
     SEEDING_METHODS,
     disk_strel,
     seed_sources,
@@ -128,16 +127,6 @@ class PlanParams:
     peak_th : float
         Seed threshold in robust SDs of the combined activity image
         (peakth: 3 for SLAP2, 8 otherwise).
-    seed_acceptance : str
-        "image" (the default, MATLAB's): peak_th counts in robust
-        SDs of the combined image. "null": the threshold is set from
-        the combined image's null so that seed_false_per_field false
-        seeds are expected per path (needs every valid trial's null images,
-        :attr:`TrialImages.null_im`; peak_th is then not used). See
-        :func:`~giant_python.extraction.raster.seeding.null_threshold`.
-        "null_sd": peak_th counts in robust SDs of that null.
-    seed_false_per_field : float
-        Expected false seeds per path with seed_acceptance="null".
     seed_amplitude_rule : str
         The seeding's final test of each fitted peak: "matlab" (the
         default) or "pixel" (its value on its own pixel; see
@@ -170,8 +159,6 @@ class PlanParams:
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
-    seed_acceptance: str = "image"
-    seed_false_per_field: float = 1.0
     seed_amplitude_rule: str = "matlab"
     min_peak_distance: int = 1
     d_xy: float = 3.0
@@ -242,12 +229,6 @@ class PlanParams:
         if not self.wmf_deblend_th >= 0:
             raise ValueError("wmf_deblend_th must be nonnegative")
         object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
-        if self.seed_acceptance not in SEED_ACCEPTANCE:
-            raise ValueError(
-                f"seed_acceptance must be one of {SEED_ACCEPTANCE}, not {self.seed_acceptance!r}"
-            )
-        if not self.seed_false_per_field > 0:
-            raise ValueError("seed_false_per_field must be positive")
         if self.seed_amplitude_rule not in AMPLITUDE_RULES:
             raise ValueError(
                 f"seed_amplitude_rule must be one of {AMPLITUDE_RULES}, "
@@ -282,9 +263,6 @@ class TrialImages:
     half_ims : ndarray of shape (2, rows, cols, channels), optional
         Mean images of two halves of the trial's frames, which weight the
         patchwise alignment's patches (only that mode uses them).
-    null_im : ndarray of shape (draws, rows, cols), optional
-        The trial's null activity images, calibrated like act_im
-        (seed_acceptance="null" combines them as the activity images).
     """
 
     mean_im: np.ndarray
@@ -292,7 +270,6 @@ class TrialImages:
     peaks: np.ndarray | None = None
     discard: np.ndarray | None = None
     half_ims: np.ndarray | None = None
-    null_im: np.ndarray | None = None
 
     @classmethod
     def from_localization(
@@ -301,13 +278,12 @@ class TrialImages:
         """Build the images from the two results of localize_trial.
 
         The two results are those of
-        :func:`~giant_python.extraction.raster.trial.localize_trial` (with
-        the bootstrap null's images, when the localization drew them).
+        :func:`~giant_python.extraction.raster.trial.localize_trial`.
 
         Returns
         -------
         TrialImages
-            The trial's images, peaks, discarded frames, half images and null images.
+            The trial's images, peaks, discarded frames and half images.
         """
         return cls(
             trial.mean_im,
@@ -315,7 +291,6 @@ class TrialImages:
             localization.peaks,
             trial.discard,
             trial.half_ims,
-            localization.info.get("null", {}).get("null_im"),
         )
 
 
@@ -947,88 +922,6 @@ def combined_activity_image(
     return act_im - med_im, med_im, nan_frac
 
 
-def combined_null_image(
-    null_aligned: np.ndarray, act_aligned: np.ndarray, nan_thresh: float
-) -> np.ndarray:
-    """Return the combined activity image's null, combined as the image itself.
-
-    Each draw's null images of the trials (aligned like the activity
-    images) are averaged, scaled by the factor that scaled the combined
-    activity image (from act_aligned), set to NaN where that image is
-    NaN, and their own 5 x 5 NaN-median is subtracted
-    (:func:`combined_activity_image`).
-
-    Parameters
-    ----------
-    null_aligned : ndarray of shape (trials, draws, rows, cols)
-        The valid trials' aligned null images.
-    act_aligned : ndarray of shape (trials, rows, cols)
-        The same trials' aligned activity images.
-    nan_thresh : float
-        As for :func:`combined_activity_image`.
-
-    Returns
-    -------
-    ndarray of shape (draws, rows, cols)
-    """
-    null_aligned = np.asarray(null_aligned, dtype=np.float64)
-    act_mean = act_aligned.mean(axis=0)
-    top = np.nanmax(act_mean) if not np.isnan(act_mean).all() else np.nan
-    scale = 10.0 ** (math.floor(math.log10(top)) - 1) if top > 0 else 1.0
-    off = np.isnan(act_aligned).mean(axis=0) > nan_thresh
-    out = np.empty(null_aligned.shape[1:])
-    for k in range(null_aligned.shape[1]):
-        im = null_aligned[:, k].mean(axis=0) / scale
-        im[off] = np.nan
-        out[k] = im - nanmedfilt2(im, 5)
-    return out
-
-
-def _aligned_nulls(
-    trials: Sequence[TrialImages | None],
-    valid: np.ndarray,
-    warp: TrialWarp,
-    shape: tuple[int, int],
-    refined: bool,
-    method: str = "linear",
-) -> np.ndarray:
-    """Return the valid trials' null images in the consensus frame.
-
-    The shape is (trials, draws, rows, cols); they are placed and warped as the activity
-    images.
-
-    Returns
-    -------
-    np.ndarray
-        The aligned null images, of shape (valid trials, draws, rows, cols).
-
-    Raises
-    ------
-    ValueError
-        If a valid trial has no null images.
-    """
-    nulls = []
-    for t in valid:
-        im = trials[t].null_im if trials[t] is not None else None
-        if im is None:
-            raise ValueError(
-                f"seed_acceptance='null': trial {t} has no null images "
-                "(localize with the bootstrap null and keep its images)"
-            )
-        im = np.asarray(im, dtype=np.float64)
-        nulls.append(im.reshape((-1,) + im.shape[-2:]))
-    draws = min(n.shape[0] for n in nulls)
-    out = np.full((len(valid), draws) + tuple(shape), np.nan)
-    for i, t in enumerate(valid):
-        grid = warp.grid_coords(t, shape) if refined else None
-        for k in range(draws):
-            canvas = np.full(shape, np.nan)
-            n = nulls[i][k]
-            canvas[: n.shape[0], : n.shape[1]] = n
-            out[i, k] = warp_trial_image(canvas, warp, t, method=method, coords=grid)
-    return out
-
-
 #: Share of the kept trials that must have imaged a pixel for it to take
 #: part in the template and the rigid alignment when the trials image
 #: different areas (``SILo.m``)
@@ -1043,17 +936,20 @@ _PLAN_FIELDS_ADDED = {
     "seed_merge_px": 0.0,
     "align_patch_px": 1500.0,
     "valid_kernel": 3,
-    "seed_acceptance": "image",
-    "seed_false_per_field": 1.0,
     "seed_amplitude_rule": "matlab",
     "warp_interp": "linear",
 }
+
+# fields that plans were once written with and PlanParams no longer has: the null seed
+# thresholds (removed 2026-12-11); a plan seeded with them keeps its seeds
+_PLAN_FIELDS_REMOVED = ("seed_acceptance", "seed_false_per_field")
 
 
 def _saved_params(text: str) -> dict:
     """Return a plan file's saved PlanParams.
 
-    Fields it predates get the values it was made with, not today's defaults.
+    Fields it predates get the values it was made with, not today's defaults; fields that
+    were removed since it was written are left out.
 
     Returns
     -------
@@ -1061,9 +957,37 @@ def _saved_params(text: str) -> dict:
         The saved parameters by field name.
     """
     saved = json.loads(text)
+    for name in _PLAN_FIELDS_REMOVED:
+        saved.pop(name, None)
     for name, before in _PLAN_FIELDS_ADDED.items():
         saved.setdefault(name, before)
     return saved
+
+
+def removed_seed_acceptance(path: str | Path, group: str = "/") -> str | None:
+    """Return the removed null seed acceptance a plan file was seeded with, if any.
+
+    Plans written before the null seed thresholds were removed (2026-12-11) could seed with
+    ``seed_acceptance`` 'null' or 'null_sd', whose sources the evidence test judged all;
+    :func:`read_plan` leaves the field out.
+
+    Parameters
+    ----------
+    path : str or Path
+        The plan file.
+    group : str
+        The plan's group in the file.
+
+    Returns
+    -------
+    str or None
+        The saved ``seed_acceptance`` when it is not 'image'; None otherwise.
+    """
+    with h5py.File(path, "r") as f:
+        g = f[group] if group not in ("", "/") else f
+        saved = json.loads(g.attrs["params"])
+    value = saved.get("seed_acceptance", "image")
+    return None if value == "image" else str(value)
 
 
 def _soma_canvas(
@@ -1355,7 +1279,7 @@ def plan_path(  # noqa: C901
         (rows, cols, values, pixels, keep_sources), the
         seeding diagnostics (seed_info; WMF records wmf_fallback and
         the images and per-seed diagnostics of :func:`find_sources_wmf`
-        when used), the combined null (null_im) when used, and, for a
+        when used), and, for a
         refined alignment,
         alignment_info
         (:class:`~giant_python.extraction.raster.alignment.AlignmentInfo`).
@@ -1484,17 +1408,8 @@ def plan_path(  # noqa: C901
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
     if seeds is None and valid.size == 0:
         # no valid trial: the combined image is empty, so are the seeds
-        # (the image threshold's result, without a null to combine)
+        # (the image threshold's result)
         seeds = np.zeros((0, 4))
-    null_im = None
-    if seeds is None and p.seed_acceptance != "image":
-        null_im = combined_null_image(
-            _aligned_nulls(trials, valid, warp, shape, refined, p.warp_interp),
-            act_valid,
-            p.nan_thresh,
-        )
-        if details is not None:
-            details["null_im"] = null_im
     del act_valid
     if seeds is None:
         seeds = seed_sources(
@@ -1505,9 +1420,6 @@ def plan_path(  # noqa: C901
             "getactimpeaks",
             p.seed_fit,
             p.seed_merge_px,
-            acceptance=p.seed_acceptance,
-            null_im=null_im,
-            false_per_field=p.seed_false_per_field,
             info=seed_info,
             amplitude_rule=p.seed_amplitude_rule,
         )

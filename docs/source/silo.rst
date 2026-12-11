@@ -174,23 +174,10 @@ of more of the dim sources; none is MATLAB's. From 2026-11-28 until the
 precision map the network baseline seeded at MATLAB's threshold 3 (it was
 8) with the evidence test ``min_source_event_rate`` 2 for the sources
 seeded below ``peak_th`` + 2 (``evidence_margin``; below). The evidence test
-is now off with both baselines, and the other options are off with either
-baseline:
+is now off with both baselines, and the other option is off with either
+baseline (the null seed thresholds, ``seed_acceptance``, were removed on
+2026-12-11):
 
-* ``seed_acceptance='null'`` sets the plan's threshold from the null of
-  the combined image instead: each trial's bootstrap null image (the noise
-  movie the localization already draws, calibrated as the trial's image;
-  kept in the localization files with ``localization_keep_null``, which
-  this turns on) is combined as the data (aligned, averaged, scaled, its
-  5 x 5 median subtracted), and the threshold's centre and scale are that
-  null's median and robust SD, its level where the null's candidates
-  exceed it ``seed_false_per_field`` times per path (an exponential tail
-  fitted to the null's 50 largest candidates per path where it has fewer;
-  :func:`~giant_python.extraction.raster.seeding.null_threshold`).
-  ``peak_th`` then sets only the per-trial peaks. It needs
-  ``localization_null='bootstrap'`` (the network baseline's default).
-  ``seed_acceptance='null_sd'`` keeps only that null's scale: ``peak_th``
-  counts in robust SDs of the combined null, no tail is extrapolated.
 * ``seed_amplitude_rule='pixel'`` changes the seeding's final test of each
   fitted peak. MATLAB's (``'matlab'``) requires the fitted Gaussian's mean
   over a 2 x 2 pixel square to reach the threshold, which drops sharp
@@ -215,20 +202,11 @@ baseline:
   3 x 3 neighbourhood of its pixel in the combined image, in the robust
   SDs the threshold counts
   (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
-  seeds are kept whatever their evidence. With the null seed thresholds or
+  seeds are kept whatever their evidence. With the precision map or
   ``peak_method='wmf'``, the test judges every source, including on a path
   that used the four-trial fallback. ``min_source_event_rate`` is off
   (0) by default with both baselines (it was 2 with the network baseline's
   Gaussian seeding); ``min_source_snr`` is off with both.
-
-The bootstrap null holds the photon noise of each trial's model only: on
-the GFP control (no activity, registered with older code) the calibrated
-activity images of bright pixels are wider than their null (about twice,
-in the upper tail; 5 false seeds per path where ``seed_false_per_field``
-promised 1e-6), so the promised false seeds are a lower bound and GFP data
-are the reference for the false-source rate. With kept null images each
-trial-path draws its null movies from its own seed, so that the trials'
-nulls are independent.
 
 Evaluated on injected dim-source ground truth (GFP session 847983, 2.35
 minutes) and on three recordings (180 s each; GIAnT-Python#58 and #51):
@@ -244,8 +222,7 @@ would remove 10 / 3 of threshold 8's sources on the dense recording
 (780125), whose events their new neighbours share; the exemption keeps
 about 6 more seeds per path beside bright injected sources on the dim
 copy.
-The null modes behaved like a lower ``peak_th``, since the image's robust
-SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
+Dim sources 2-4 pixels from
 a much brighter one mostly have no maximum of their own in the activity
 image, and no threshold seeds them.
 

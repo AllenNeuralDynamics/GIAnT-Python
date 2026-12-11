@@ -752,15 +752,6 @@ class SiloParams:
         precision map maps the events it records). With it on, each
         localization file gets a record of its strong maxima
         (``*_maxima.npz`` beside it).
-    localization_keep_null : bool or None
-        Keep each trial's calibrated null images (the bootstrap null's
-        activity images) in its localization file, for the null seed
-        thresholds. Each trial-path's null movies are then drawn with its
-        own seed (localization_null_seed plus a trial-path offset,
-        :func:`~giant_python.pipeline.silo.trial_null_seed`), so that the
-        trials' nulls are independent; the calibration differs from a run
-        without kept nulls only by that random draw. None: kept exactly when
-        seed_acceptance is not 'image'. Not a MATLAB option.
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
@@ -802,16 +793,6 @@ class SiloParams:
         another peak (default 1.5, which keeps a source between pixels
         from being seeded two or three times; 0 is MATLAB's rule only).
         None takes the plan stage's default.
-    seed_acceptance : {'image', 'null', 'null_sd'}
-        How the Gaussian seed threshold is set: peak_th robust SDs of the
-        combined activity image ('image', MATLAB's); from the null of the
-        combined image so that seed_false_per_field false seeds are
-        expected per path ('null'; peak_th then sets only the per-trial
-        peaks); or peak_th robust SDs of that null ('null_sd'). Both
-        null modes need localization_null='bootstrap'. Not a MATLAB
-        option.
-    seed_false_per_field : float
-        Expected false seeds per path with seed_acceptance='null'.
     seed_amplitude_rule : {'matlab', 'pixel'}
         The plan's final test of each fitted seed (see
         :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`):
@@ -896,7 +877,7 @@ class SiloParams:
         sources whose SNR (the solver's, averaged over the extracted
         trials) is below this are removed after extraction with those the
         kinetics test rejects. Meant for permissive seeding (a lower
-        peak_th or a larger seed_false_per_field).
+        peak_th).
     min_source_event_rate : float or None
         The evidence test's other criterion (0: off; not in MATLAB):
         sources whose trace has fewer kinetics-test events per minute than
@@ -911,8 +892,7 @@ class SiloParams:
         + evidence_margin robust SDs (their seed height,
         :func:`~giant_python.extraction.raster.seeding.seed_heights`):
         stronger seeds are kept whatever their evidence. Default 2; None
-        judges every source, as do WMF and the null seed thresholds
-        (seed_acceptance 'null' or 'null_sd'). Matters only
+        judges every source, as do the precision map and WMF. Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
     spot_min_events, spot_min_power, spot_compact_px
@@ -1001,7 +981,6 @@ class SiloParams:
     localization_soft_th: float = 2.0
     localization_peak_th: float | None = None
     localization_sd: bool = True
-    localization_keep_null: bool | None = None
     localization_censor: str | None = None
     localization_censor_u: float = 6.0
     localization_censor_wide_u: float = 8.0
@@ -1021,8 +1000,6 @@ class SiloParams:
     seed_threshold: float = 1.1
     seed_fit: str | None = None
     seed_merge_px: float | None = None
-    seed_acceptance: str = "image"
-    seed_false_per_field: float = 1.0
     seed_amplitude_rule: str = "matlab"
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
@@ -1213,7 +1190,7 @@ class SiloParams:
         Raises
         ------
         ValueError
-            If a seeding setting is invalid or inconsistent with the localization null.
+            If a seeding setting is invalid or inconsistent with the localization's censor.
         """
         from ..extraction.raster.plan import PlanParams
         from ..extraction.raster.seeding import SEEDING_METHODS
@@ -1233,34 +1210,10 @@ class SiloParams:
         _choice("seed_fit", self.seed_fit, ("matlab", "local"))
         _nonnegative("seed_merge_px", self.seed_merge_px)
         _choice(
-            "seed_acceptance",
-            self.seed_acceptance,
-            ("image", "null", "null_sd"),
-        )
-        _positive("seed_false_per_field", self.seed_false_per_field)
-        _choice(
             "seed_amplitude_rule",
             self.seed_amplitude_rule,
             ("matlab", "pixel"),
         )
-        if self.localization_keep_null is None:
-            object.__setattr__(
-                self,
-                "localization_keep_null",
-                self.seed_acceptance != "image",
-            )
-        if not isinstance(self.localization_keep_null, bool):
-            raise ValueError("localization_keep_null must be a bool")
-        null_seeding = self.seed_acceptance != "image"
-        if (self.localization_keep_null or null_seeding) and self.localization_null != "bootstrap":
-            raise ValueError(
-                "seed_acceptance 'null' or 'null_sd' and "
-                "localization_keep_null need localization_null='bootstrap'"
-            )
-        if null_seeding and not self.localization_keep_null:
-            raise ValueError(
-                f"seed_acceptance={self.seed_acceptance!r} needs localization_keep_null"
-            )
 
     def _solver_defaults(self) -> None:
         """Take the footprint fit's default from the solver, the activity fit's from the penalty.
@@ -1476,14 +1429,10 @@ class SiloParams:
         """Seed height below which the evidence test judges a source.
 
         The height is peak_th + evidence_margin; None judges every source: without
-        a margin, with the precision map or WMF (their seeds do not come from the
-        activity image's threshold), or with the null seed thresholds.
+        a margin, or with the precision map or WMF (their seeds do not come from the
+        activity image's threshold).
         """
-        if (
-            self.evidence_margin is None
-            or self.peak_method in ("wmf", "precision_map")
-            or self.seed_acceptance != "image"
-        ):
+        if self.evidence_margin is None or self.peak_method in ("wmf", "precision_map"):
             return None
         return float(self.peak_th) + float(self.evidence_margin)
 
@@ -1514,8 +1463,6 @@ class SiloParams:
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
-            seed_acceptance=self.seed_acceptance,
-            seed_false_per_field=self.seed_false_per_field,
             seed_amplitude_rule=self.seed_amplitude_rule,
             min_peak_distance=self.min_peak_distance,
             d_xy=self.d_xy,
@@ -2000,7 +1947,6 @@ _STAGE_FIELDS_ADDED = {
     "localize": {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
-        "localization_keep_null": False,
         "localization_censor": "none",
         "localization_censor_u": 6.0,
         "localization_censor_wide_u": 8.0,
@@ -2017,8 +1963,6 @@ _STAGE_FIELDS_ADDED = {
     "plan": {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
-        "seed_acceptance": "image",
-        "seed_false_per_field": 1.0,
         "seed_amplitude_rule": "matlab",
         "align_patch_px": 1500,
         # each stage after localization checks the source of the stage
@@ -2133,7 +2077,6 @@ _PYTHON_ONLY = {
     "min_frames": ("minFrames", 100),
     "seed_fit": ("seedFit", "matlab"),
     "seed_merge_px": ("seedMergePx", 0.0),
-    "localization_keep_null": ("localizationKeepNull", False),
     "localization_censor": ("localizationCensor", "none"),
     "localization_censor_u": ("localizationCensorU", 6.0),
     "localization_censor_wide_u": ("localizationCensorWideU", 8.0),
@@ -2151,9 +2094,7 @@ _PYTHON_ONLY = {
     "localization_censor_pattern": ("localizationCensorPattern", True),
     "min_source_snr": ("minSourceSNR", 0.0),
     "min_source_event_rate": ("minSourceEventRate", 0.0),
-    "seed_acceptance": ("seedAcceptance", "image"),
     "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
-    "seed_false_per_field": ("seedFalsePerField", 1.0),
     "seed_threshold": ("seedThreshold", None),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
