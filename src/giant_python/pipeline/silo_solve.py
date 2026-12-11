@@ -43,9 +43,9 @@ import itertools
 import json
 import shutil
 import time
+import warnings
 from collections.abc import Sequence
 from concurrent.futures import Executor, ProcessPoolExecutor
-import warnings
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict
 from pathlib import Path
@@ -330,7 +330,7 @@ def solve_science(params: SiloParams) -> str:
     return stage_hash({"solve": params.stage_settings("solve")})
 
 
-def penalty_level(params: SiloParams, slope, extracted=True) -> str:
+def penalty_level(params: SiloParams, slope: float | None, extracted: bool = True) -> str:
     """Which SD the trial's sources' event penalty used.
 
     Parameters
@@ -360,9 +360,11 @@ def penalty_level(params: SiloParams, slope, extracted=True) -> str:
 
 
 def _warn_no_slope(src: dict, cparams: dict) -> None:
-    """Warn that a trial asked for the noise law has no slope of it, with
-    the reason prepare recorded (``noise_law`` of the baseline's
-    identity) when there is one."""
+    """Warn that a trial asked for the noise law has no slope of it.
+
+    The warning gives the reason prepare recorded (``noise_law`` of the baseline's identity)
+    when there is one.
+    """
     law = (cparams.get("baseline") or {}).get("noise_law") or {}
     reason = f": {law['reason']}" if law.get("reason") else ""
     warnings.warn(
@@ -985,7 +987,7 @@ _JOB_LEGACY = {
 
 
 def job_params(job: dict) -> SiloParams:
-    """The scientific settings of a job (its ``params``).
+    """Return the scientific settings of a job (its ``params``).
 
     ``dispatch`` stores every field of the run's ``SiloParams`` with its
     resolved value. A field missing from a job file that an earlier
@@ -1042,29 +1044,6 @@ _JOB_LEGACY = {
 }
 """The settings a job file written before they existed was made with
 (:func:`job_params`); a job written since stores every field."""
-
-
-def job_params(job: dict) -> SiloParams:
-    """The scientific settings of a job (its ``params``).
-
-    ``dispatch`` stores every field of the run's ``SiloParams`` with its
-    resolved value. A field missing from a job file that an earlier
-    version wrote takes the value that reproduces what the job was made
-    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
-    event penalty ``lam``, and the diagonal SNR, freshness variance and
-    linear warp from before GIAnT-Python#89), not today's default; the
-    values the job holds always win.
-
-    Parameters
-    ----------
-    job : dict
-        A job (:func:`read_job`).
-
-    Returns
-    -------
-    SiloParams
-    """
-    return SiloParams(**{**_JOB_LEGACY, **job["params"]})
 
 
 def read_job(path: str | Path) -> dict:

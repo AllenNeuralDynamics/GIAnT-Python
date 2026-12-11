@@ -52,7 +52,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Optional
 
 import h5py
 import numpy as np
@@ -1432,8 +1432,14 @@ def load_trial_baseline(
     return tb
 
 
-def _attach_trial_extras(subs: list, groups: list, trial) -> list:
-    """Attach physical trial metadata and ``finv_ch2`` to subproblems."""
+def _attach_trial_extras(subs: list, groups: list, trial: TrialData) -> list:
+    """Attach physical trial metadata and ``finv_ch2`` to subproblems.
+
+    Returns
+    -------
+    list
+        The same ``subs``, with the metadata attached.
+    """
     from ..extraction.raster.container import _build_finv_ch2, _infer_fill_finv
 
     ch2 = getattr(trial, "ch2_filled", None)
@@ -1451,34 +1457,7 @@ def _attach_trial_extras(subs: list, groups: list, trial) -> list:
         if lpc is not None:
             sub.lines_per_cycle = int(lpc)
         if ch2 is not None:
-            sub.finv_ch2 = _build_finv_ch2(
-                trial.finv[g.pixels], ch2[g.pixels], fv
-            )
-    return subs
-
-
-def _attach_trial_extras(subs: list, groups: list, trial) -> list:
-    """Attach physical trial metadata and ``finv_ch2`` to subproblems."""
-    from ..extraction.raster.container import _build_finv_ch2, _infer_fill_finv
-
-    ch2 = getattr(trial, "ch2_filled", None)
-    fv = getattr(trial, "_fill_finv", None)
-    if fv is None and ch2 is not None:
-        fv = _infer_fill_finv(trial.finv)
-    psk = getattr(trial, "pulse_skew", None)
-    dt_l = getattr(trial, "dt_lines", None)
-    lpc = getattr(trial, "lines_per_cycle", None)
-    for sub, g in zip(subs, groups):
-        if psk is not None:
-            sub.pulse_skew = float(psk)
-        if dt_l is not None:
-            sub.dt_lines = float(dt_l)
-        if lpc is not None:
-            sub.lines_per_cycle = int(lpc)
-        if ch2 is not None:
-            sub.finv_ch2 = _build_finv_ch2(
-                trial.finv[g.pixels], ch2[g.pixels], fv
-            )
+            sub.finv_ch2 = _build_finv_ch2(trial.finv[g.pixels], ch2[g.pixels], fv)
     return subs
 
 
