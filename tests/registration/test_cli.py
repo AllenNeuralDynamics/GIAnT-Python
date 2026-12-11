@@ -218,7 +218,9 @@ def test_trials_short_of_device_memory_are_registered_again(
     "flags,compensate",
     [([], True), (["--compensate-online"], True), (["--no-compensate-online"], False)],
 )
-def test_register_online_compensation(monkeypatch, flags, compensate):
+def test_register_online_compensation(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], compensate: bool
+) -> None:
     """Registration undoes the online motion correction unless ``--no-compensate-online``."""
     from types import SimpleNamespace
 
@@ -227,8 +229,14 @@ def test_register_online_compensation(monkeypatch, flags, compensate):
 
     seen = {}
 
-    def fake(table, params, **kwargs):
-        """A registration that records its parameters and writes nothing."""
+    def fake(table: str | Path, params: object, **kwargs: object) -> dict:
+        """Record the registration parameters and write nothing.
+
+        Returns
+        -------
+        dict
+            A registration result with no failed trial.
+        """
         seen["params"] = params
         return {
             "registration_failed": np.array([[False]]),
@@ -244,7 +252,7 @@ def test_register_online_compensation(monkeypatch, flags, compensate):
     assert seen["params"].compensate_online is compensate
 
 
-def test_register_compensation_flags_exclusive():
+def test_register_compensation_flags_exclusive() -> None:
     """``--compensate-online`` and ``--no-compensate-online`` cannot be combined."""
     with pytest.raises(SystemExit):
         cli.main(["register", "trial_table.h5", "--compensate-online", "--no-compensate-online"])

@@ -478,7 +478,9 @@ def test_frame_without_samples_is_missing(
 
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
-    params = multiroi.MultiRoiRegistrationParams(maxshift=5, save_tif=False, schedule=schedule, compensate_online=False)
+    params = multiroi.MultiRoiRegistrationParams(
+        maxshift=5, save_tif=False, schedule=schedule, compensate_online=False
+    )
     dt = (1 / layout.line_period_s) / params.align_hz
     init, ds = multiroi.frame_times(1, 3000, dt, params.init_frames)
     k = 70
@@ -541,7 +543,9 @@ def test_trial_without_samples_at_its_start_or_at_all(
 
     layout, _ = recording
     monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
-    params = multiroi.MultiRoiRegistrationParams(maxshift=5, save_tif=False, schedule=schedule, compensate_online=False)
+    params = multiroi.MultiRoiRegistrationParams(
+        maxshift=5, save_tif=False, schedule=schedule, compensate_online=False
+    )
     args = (layout.files[0], 1, 3000)
     lay, former, init, ds, dt = multiroi.open_trial(*args, params, torch.device("cpu"))
     window = make_source(lay, former, 1, 3000, init, ds, dt, False).window

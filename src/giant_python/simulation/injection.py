@@ -2028,11 +2028,11 @@ def expected_frames_of(
     models: Sequence[SampleModel],
     frame_lines: np.ndarray,
     pixels_rc: Sequence[np.ndarray],
-    shift_rc,
+    shift_rc: Sequence[float] | np.ndarray,
     hz: float,
     channel: int = 0,
     device: str = "cpu",
-) -> List[np.ndarray]:
+) -> list[np.ndarray]:
     """:func:`expected_frames` of several models in one pass.
 
     Each model is formed into frames as its own channel, with the same
@@ -2054,52 +2054,11 @@ def expected_frames_of(
     list of ndarray
         Per model, ``(n, frames)`` in raw counts (NaN where a pixel has no
         data).
-    """
-    return expected_frames_of(
-        layout,
-        alignment,
-        [model],
-        frame_lines,
-        [pixels_rc],
-        shift_rc,
-        hz,
-        channel,
-        device,
-    )[0]
 
-
-def expected_frames_of(
-    layout: RasterLayout,
-    alignment: Alignment,
-    models: Sequence[SampleModel],
-    frame_lines: np.ndarray,
-    pixels_rc: Sequence[np.ndarray],
-    shift_rc,
-    hz: float,
-    channel: int = 0,
-    device: str = "cpu",
-) -> List[np.ndarray]:
-    """:func:`expected_frames` of several models in one pass.
-
-    Each model is formed into frames as its own channel, with the same
-    invalid samples and channel 0's freshness, so a model's frames do not
-    depend on the others rendered with it; the recording is read and the
-    frame tables are built once.
-
-    Parameters
-    ----------
-    models : sequence of SampleModel
-        What is injected, one model per channel.
-    pixels_rc : sequence of ndarray of int
-        Per model, the ``(n, 2)`` path-frame pixels to return.
-    layout, alignment, frame_lines, shift_rc, hz, channel, device
-        As for :func:`expected_frames`.
-
-    Returns
-    -------
-    list of ndarray
-        Per model, ``(n, frames)`` in raw counts (NaN where a pixel has no
-        data).
+    Raises
+    ------
+    ValueError
+        If ``models`` and ``pixels_rc`` differ in length.
     """
     from .render import iter_registered_frames
 
@@ -2119,9 +2078,7 @@ def expected_frames_of(
     for m, model in enumerate(models):
         for a in range(c0, c1, 256):
             cyc = np.arange(a, min(c1, a + 256))
-            samples[lead + m][model.slots[:, None], (cyc - c0)[None, :]] = (
-                model.expected(cyc).T
-            )
+            samples[lead + m][model.slots[:, None], (cyc - c0)[None, :]] = model.expected(cyc).T
     # as extraction reads them: samples behind the DMD curtain are invalid
     orig = read_raster_samples(layout, (c0, c1), mask_unlit=True)
     samples[lead:, orig[channel] == INVALID_SAMPLE] = INVALID_SAMPLE
@@ -2135,19 +2092,12 @@ def expected_frames_of(
     for pixels in pixels_rc:
         pix = np.asarray(pixels, dtype=np.int64).reshape(-1, 2)
         pix = pix + whole.astype(np.int64)
-        inside = (
-            (pix[:, 0] >= 0)
-            & (pix[:, 0] < h)
-            & (pix[:, 1] >= 0)
-            & (pix[:, 1] < w)
-        )
-        picks.append(
-            (
-                inside,
-                np.clip(pix[:, 0], 0, h - 1),
-                np.clip(pix[:, 1], 0, w - 1),
-            )
-        )
+        inside = (pix[:, 0] >= 0) & (pix[:, 0] < h) & (pix[:, 1] >= 0) & (pix[:, 1] < w)
+        picks.append((
+            inside,
+            np.clip(pix[:, 0], 0, h - 1),
+            np.clip(pix[:, 1], 0, w - 1),
+        ))
     out = [np.full((pk[1].size, frame_lines.size), np.nan) for pk in picks]
     for idx, frames, _ in iter_registered_frames(
         layout,
@@ -2169,7 +2119,13 @@ def expected_frames_of(
 
 
 def _colour(near: np.ndarray) -> np.ndarray:
-    """Greedy colouring: the smallest class no earlier near source has."""
+    """Colour greedily: the smallest class no earlier near source has.
+
+    Returns
+    -------
+    np.ndarray
+        The class of each source, from 0.
+    """
     n = near.shape[0]
     cls = np.full(n, -1)
     for j in range(n):
@@ -2262,7 +2218,7 @@ def own_trace_classes(
     positions: np.ndarray,
     footprints: Sequence,
     reach_px: float,
-    pixels_rc: Optional[np.ndarray] = None,
+    pixels_rc: np.ndarray | None = None,
 ) -> np.ndarray:
     """Classes of sources whose own frame traces can be rendered together.
 
@@ -2316,8 +2272,8 @@ def source_frames(
     channel: int = 0,
     device: str = "cpu",
     own: bool = True,
-    reach_px: Optional[float] = None,
-) -> Tuple[np.ndarray, Optional[np.ndarray], int, float]:
+    reach_px: float | None = None,
+) -> tuple[np.ndarray, np.ndarray | None, int, float]:
     """Noiseless frames at each source's pixel: of the model, and its own.
 
     Parameters
@@ -3153,9 +3109,7 @@ def write_truth(
                     if key in t:
                         h.create_dataset(key, data=t[key], compression="gzip")
                 if "trace_frames_own" in t:
-                    h["trace_frames_own"].attrs["reach_px"] = t[
-                        "stats"
-                    ].own_reach_px
+                    h["trace_frames_own"].attrs["reach_px"] = t["stats"].own_reach_px
                 h.create_dataset("shift_range", data=t["shift_range"])
 
 

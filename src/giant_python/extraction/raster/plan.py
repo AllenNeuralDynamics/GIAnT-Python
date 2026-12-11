@@ -38,6 +38,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Optional
 
 import h5py
 import numpy as np
@@ -359,10 +360,7 @@ class SubproblemGroup:
             The solver's input, with the group's pixels, sources and crop.
         """
         extra = {}
-        if (
-            self.sources_rc_sub is not None
-            and "sources_rc_sub" in Subproblem.__dataclass_fields__
-        ):
+        if self.sources_rc_sub is not None and "sources_rc_sub" in Subproblem.__dataclass_fields__:
             extra["sources_rc_sub"] = self.sources_rc_sub
         return Subproblem(
             y=y[:, self.pixels],
@@ -512,6 +510,13 @@ def group_sources(
     Returns
     -------
     list of SubproblemGroup
+        The groups, in MATLAB's order.
+
+    Raises
+    ------
+    ValueError
+        If ``sources_rc_sub`` does not have one row per source, or a group of sources has no
+        selected pixels.
     """
     rows = np.asarray(rows, dtype=np.int64)
     cols = np.asarray(cols, dtype=np.int64)
@@ -522,10 +527,7 @@ def group_sources(
         else np.asarray(sources_rc_sub, dtype=np.float64).reshape(-1, 2)
     )
     if rc_sub is not None and rc_sub.shape[0] != rows.size:
-        raise ValueError(
-            f"sources_rc_sub has {rc_sub.shape[0]} sources, expected "
-            f"{rows.size}"
-        )
+        raise ValueError(f"sources_rc_sub has {rc_sub.shape[0]} sources, expected {rows.size}")
     if rows.size == 0:
         return []
     zones = np.zeros(sel.shape, bool)
@@ -541,11 +543,7 @@ def group_sources(
         src = np.flatnonzero(source_label == g)
         crop, row0, col0 = _group_pixels(rows[src], cols[src], sel, nhood)
         index = sel_index[row0 : row0 + crop.shape[0], col0 : col0 + crop.shape[1]]
-        sub_rc = (
-            None
-            if rc_sub is None
-            else rc_sub[src] - np.array([row0, col0], dtype=np.float64)
-        )
+        sub_rc = None if rc_sub is None else rc_sub[src] - np.array([row0, col0], dtype=np.float64)
         groups.append(
             SubproblemGroup(
                 sources=src,
@@ -1241,26 +1239,15 @@ def _wmf_plan_seeds(
 
 
 def _unique_seeds(seeds: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """Seeds deduplicated at rounded pixels, as ``sources_from_seeds``."""
-    r = np.clip(
-        matlab_round(seeds[:, 1] + 1).astype(np.int64) - 1, 0, shape[0] - 1
-    )
-    c = np.clip(
-        matlab_round(seeds[:, 2] + 1).astype(np.int64) - 1, 0, shape[1] - 1
-    )
-    _, first = np.unique(r + c * shape[0], return_index=True)
-    first.sort()
-    return seeds[first]
+    """Deduplicate seeds at rounded pixels, as ``sources_from_seeds``.
 
-
-def _unique_seeds(seeds: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """Seeds deduplicated at rounded pixels, as ``sources_from_seeds``."""
-    r = np.clip(
-        matlab_round(seeds[:, 1] + 1).astype(np.int64) - 1, 0, shape[0] - 1
-    )
-    c = np.clip(
-        matlab_round(seeds[:, 2] + 1).astype(np.int64) - 1, 0, shape[1] - 1
-    )
+    Returns
+    -------
+    np.ndarray
+        The first seed of each rounded pixel, in the order of ``seeds``.
+    """
+    r = np.clip(matlab_round(seeds[:, 1] + 1).astype(np.int64) - 1, 0, shape[0] - 1)
+    c = np.clip(matlab_round(seeds[:, 2] + 1).astype(np.int64) - 1, 0, shape[1] - 1)
     _, first = np.unique(r + c * shape[0], return_index=True)
     first.sort()
     return seeds[first]
@@ -1473,13 +1460,8 @@ def plan_path(  # noqa: C901
         source_values=values,
         sel=sel,
         source_pixels=[np.searchsorted(union, x) for x in lists],
-        groups=group_sources(
-            rows, cols, sel, p.zone_radius, p.sel_radius, sources_rc_sub=rc_sub
-        ),
-        trial_peaks=[
-            None if t is None or t.peaks is None else np.asarray(t.peaks)
-            for t in trials
-        ],
+        groups=group_sources(rows, cols, sel, p.zone_radius, p.sel_radius, sources_rc_sub=rc_sub),
+        trial_peaks=[None if t is None or t.peaks is None else np.asarray(t.peaks) for t in trials],
         trial_discard=[
             None if t is None or t.discard is None else np.asarray(t.discard) for t in trials
         ],
@@ -1525,19 +1507,6 @@ def _write_images(g: h5py.Group, name: str, data: np.ndarray) -> None:
     if data.size:
         kwargs = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
     g.create_dataset(name, data=data, **kwargs)
-
-
-def _write_sources(g: h5py.Group, plan: ExtractionPlan) -> None:
-    """Write the ``sources`` group of a plan file."""
-    s = g.create_group("sources")
-    s["seeds"] = plan.seeds
-    s["rows"] = plan.source_rows.astype(np.int32)
-    s["cols"] = plan.source_cols.astype(np.int32)
-    s["values"] = plan.source_values
-    if plan.sources_rc_sub is not None:
-        s["rc_sub"] = np.asarray(plan.sources_rc_sub, dtype=np.float64)
-    _write_images(s, "sel", plan.sel)
-    s["pixel_index"], s["pixel_ptr"] = _ragged(plan.source_pixels)
 
 
 def _write_sources(g: h5py.Group, plan: ExtractionPlan) -> None:
@@ -1651,13 +1620,12 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
 
 
 def _read_groups(
-    
     gr: h5py.Group,
     rows: np.ndarray,
     cols: np.ndarray,
     src_rows: np.ndarray,
     src_cols: np.ndarray,
-    rc_sub: Optional[np.ndarray] = None
+    rc_sub: Optional[np.ndarray] = None,
 ) -> list:
     """Return the subproblem groups of a plan file.
 
@@ -1673,11 +1641,7 @@ def _read_groups(
         row0, col0 = int(origin[0]), int(origin[1])
         crop = np.zeros(tuple(int(x) for x in shape), bool)
         crop[rows[pix] - row0, cols[pix] - col0] = True
-        sub_rc = (
-            None
-            if rc_sub is None
-            else rc_sub[src] - np.array([row0, col0], dtype=np.float64)
-        )
+        sub_rc = None if rc_sub is None else rc_sub[src] - np.array([row0, col0], dtype=np.float64)
         groups.append(
             SubproblemGroup(
                 sources=src,
@@ -1698,7 +1662,13 @@ def _recover_rc_sub(
     src_rows: np.ndarray,
     src_cols: np.ndarray,
 ) -> Optional[np.ndarray]:
-    """Recover continuous ``rc_sub`` from stored ``seeds`` for legacy plans."""
+    """Recover continuous ``rc_sub`` from stored ``seeds`` for legacy plans.
+
+    Returns
+    -------
+    np.ndarray or None
+        The ``(sources, 2)`` continuous positions, or None when they cannot be recovered.
+    """
     seeds = np.asarray(seeds, dtype=np.float64)
     if seeds.ndim != 2 or seeds.shape[1] != 4:
         return None
@@ -1713,18 +1683,20 @@ def _recover_rc_sub(
     keys_kept = src_rows * stride + src_cols
     order = np.argsort(keys_all)
     idx = np.searchsorted(keys_all[order], keys_kept)
-    if idx.max() >= order.size or not np.array_equal(
-        keys_all[order[idx]], keys_kept
-    ):
+    if idx.max() >= order.size or not np.array_equal(keys_all[order[idx]], keys_kept):
         return None
     picked = theta[order[idx]]
     return np.column_stack([picked[:, 1], picked[:, 2]]).astype(np.float64)
 
 
-def _opt_array(
-    grp: h5py.Group, name: str, dtype
-) -> Optional[np.ndarray]:
-    """Read optional dataset ``name`` from ``grp`` cast to ``dtype``."""
+def _opt_array(grp: h5py.Group, name: str, dtype: npt.DTypeLike) -> Optional[np.ndarray]:
+    """Read optional dataset ``name`` from ``grp`` cast to ``dtype``.
+
+    Returns
+    -------
+    np.ndarray or None
+        The dataset as ``dtype``, or None when ``grp`` has none.
+    """
     return np.asarray(grp[name][()], dtype=dtype) if name in grp else None
 
 
