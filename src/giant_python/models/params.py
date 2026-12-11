@@ -13,7 +13,7 @@ import math
 import re
 from dataclasses import asdict, dataclass, fields
 from numbers import Integral, Real
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
 
@@ -377,6 +377,14 @@ class ExecutionOptions:
         device's memory, and a trial that still runs out of it is
         registered again alone. On a 48 GB card, 6 were 1.7 times as fast
         as 1 on 20 s trials, with the same results.
+    gpu_mps : str
+        Whether several ``gpu_workers`` share the device through NVIDIA's
+        Multi-Process Service, so that their calls run side by side
+        instead of taking turns (see
+        :mod:`giant_python.registration.mps`): ``'auto'`` (default) uses it
+        where it can be started and goes on without it otherwise,
+        ``'on'`` requires it, ``'off'`` never starts it. The results do
+        not depend on it. Ignored with one worker and on the CPU.
     """
 
     max_workers: int = 6
@@ -384,6 +392,7 @@ class ExecutionOptions:
     max_trials: int | None = None
     device: str = "auto"
     gpu_workers: int = 1
+    gpu_mps: str = "auto"
 
     def __post_init__(self) -> None:
         """Validate scheduling and debug limits.
@@ -393,6 +402,8 @@ class ExecutionOptions:
         ValueError
             If a setting is invalid.
         """
+        if self.gpu_mps not in ("auto", "on", "off"):
+            raise ValueError("gpu_mps must be 'auto', 'on' or 'off'")
         _positive("max_workers", self.max_workers, integer=True)
         _positive("gpu_workers", self.gpu_workers, integer=True)
         if self.max_trials is not None:
@@ -1196,18 +1207,22 @@ class SiloParams:
             )
 
     def _solver_defaults(self) -> None:
-        """Take the footprint fit's default from the solver (one default)
-        and the activity fit's variance from the event penalty; check the
-        penalty's settings that the solver's type cannot."""
+        """Take the footprint fit's default from the solver, the activity fit's from the penalty.
+
+        The footprint fit's default comes from the solver (one default) and the activity fit's
+        variance from the event penalty; the penalty's settings that the solver's type cannot
+        check are checked here.
+
+        Raises
+        ------
+        ValueError
+            If a boolean option is not a bool, or ``solver_sd`` is combined with the noise law.
+        """
         if self.footprint_variance is None:
             from ..extraction.raster.solver_setup import SolverParams
 
-            object.__setattr__(
-                self, "footprint_variance", SolverParams.footprint_variance
-            )
-        _choice(
-            "footprint_variance", self.footprint_variance, ("model", "fixed")
-        )
+            object.__setattr__(self, "footprint_variance", SolverParams.footprint_variance)
+        _choice("footprint_variance", self.footprint_variance, ("model", "fixed"))
         _choice("lam_level", self.lam_level, ("measured", "law"))
         _positive("law_correlation", self.law_correlation)
         if self.activity_variance is None:
@@ -1217,14 +1232,10 @@ class SiloParams:
                 "activity_variance",
                 "fixed" if self.lam_z > 0 else "model",
             )
-        _choice(
-            "activity_variance", self.activity_variance, ("model", "fixed")
-        )
+        _choice("activity_variance", self.activity_variance, ("model", "fixed"))
         if self.variance_model is None:
             use_law = self.baseline_source == "network" and not self.solver_sd
-            object.__setattr__(
-                self, "variance_model", "law" if use_law else "legacy"
-            )
+            object.__setattr__(self, "variance_model", "law" if use_law else "legacy")
         _choice("variance_model", self.variance_model, ("legacy", "law"))
         _choice("lam_center", self.lam_center, ("median", "quiet"))
         _choice("lam_skew", self.lam_skew, ("empirical", "campbell"))
@@ -1275,26 +1286,18 @@ class SiloParams:
 
     @property
     def uses_noise_law(self) -> bool:
-        """Whether the solver's penalty uses the network's noise law
-        (``lam_z`` above 0 and ``lam_level='law'``)."""
+        """Whether the solver's penalty uses the network's noise law.
+
+        True when ``lam_z`` is above 0 and ``lam_level='law'``.
+        """
         return self.lam_z > 0 and self.lam_level == "law"
 
     @property
     def needs_noise_law(self) -> bool:
-        """Whether extraction needs the trial's noise-law fit (either for
-        the calibrated penalty or for ``variance_model='law'``)."""
-        return self.uses_noise_law or self.variance_model == "law"
+        """Whether extraction needs the trial's noise-law fit.
 
-    @property
-    def uses_noise_law(self) -> bool:
-        """Whether the solver's penalty uses the network's noise law
-        (``lam_z`` above 0 and ``lam_level='law'``)."""
-        return self.lam_z > 0 and self.lam_level == "law"
-
-    @property
-    def needs_noise_law(self) -> bool:
-        """Whether extraction needs the trial's noise-law fit (either for
-        the calibrated penalty or for ``variance_model='law'``)."""
+        Either for the calibrated penalty or for ``variance_model='law'``.
+        """
         return self.uses_noise_law or self.variance_model == "law"
 
     @property
@@ -1540,9 +1543,16 @@ class SiloParams:
                 out["gain_fit_mode"] = self.gain_fit_mode
 
     def _network_prepare_settings(self) -> dict:
-        """The prepare stage's settings of mapping the network's baseline
-        (with a solver mode that reads it), each counted only where it
-        changes the containers."""
+        """Return the prepare stage's settings of mapping the network's baseline.
+
+        The settings are those of mapping the network's baseline (with a solver mode that reads
+        it), each counted only where it changes the containers.
+
+        Returns
+        -------
+        dict
+            The settings that differ from their defaults, by name.
+        """
         out = {}
         if self.warp_interp != "linear":
             out["warp_interp"] = self.warp_interp
@@ -1607,11 +1617,7 @@ class SiloParams:
         ps_val = (
             float(photon_scale)
             if photon_scale is not None
-            else (
-                float("nan")
-                if self.photon_scale == "auto"
-                else float(self.photon_scale)
-            )
+            else (float("nan") if self.photon_scale == "auto" else float(self.photon_scale))
         )
         out = {
             "isSLAP2": np.bool_(True),
@@ -1683,7 +1689,13 @@ class SiloParams:
         return out
 
     def _in_effect(self, name: str) -> bool:
-        """Whether a setting changes the algorithm."""
+        """Whether a setting changes the algorithm.
+
+        Returns
+        -------
+        bool
+            True when the setting ``name`` has an effect with the current parameters.
+        """
         if name in ("lam_level", "lam_center"):
             return self.lam_z > 0
         if name in ("law_correlation", "lam_skew", "lam_corr_mode"):

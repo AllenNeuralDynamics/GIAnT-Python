@@ -373,6 +373,9 @@ def trial_stats(
     if align["out_shape"] != (h + 2 * margin, w + 2 * margin):
         raise ValueError(f"{adata}: meanIM does not fit the window")
     acc = new_accumulator(source, ds, margin, align["n_channels"])
+    source.former.release_samples()
+    if torch.device(device).type == "cuda":
+        torch.cuda.empty_cache()
     dev = source.former.device
     vfs = _var_factor_reader(adata)
     for k, frame in _movie_reader(movie, align["n_channels"]):

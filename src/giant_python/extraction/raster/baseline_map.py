@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import h5py
 import numpy as np
+import numpy.typing as npt
 
 from .solver_baseline import initial_baseline
 from .solver_setup import SolverParams
@@ -806,7 +807,7 @@ def trial_sd_scale(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
 ) -> TrialSdScale | None:
-    """The network's variance per pixel over the solver's variance model.
+    """Return the network's variance per pixel over the solver's variance model.
 
     The pooling-deattenuated network ``/sd`` squared (in units of
     ``photon_scale``, averaged over the frames the trial keeps) over
@@ -900,9 +901,9 @@ def trial_sd_scale(
 
 
 def apply_trial_sd_finv(
-    trial,
-    base_path,
-    alignment_path,
+    trial: TrialData,
+    base_path: str | Path,
+    alignment_path: str | Path,
     tb: TrialBaseline,
     *,
     min_weight: float = MIN_WEIGHT,
@@ -910,9 +911,11 @@ def apply_trial_sd_finv(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
 ) -> bool:
-    """Scale ``trial.finv`` in place by pooling-deattenuated network ``/sd``
-    relative to ``(b + 1) * varFacDS * kappa80`` when ``/sd`` is present
-    (the factor of :func:`trial_sd_scale`; ``solver_sd``).
+    """Scale ``trial.finv`` in place by the pooling-deattenuated network ``/sd``.
+
+    The scaling is relative to ``(b + 1) * varFacDS * kappa80`` and applies
+    when ``/sd`` is present (the factor of :func:`trial_sd_scale`;
+    ``solver_sd``).
 
     Returns
     -------
@@ -946,8 +949,8 @@ NOISE_LAW_BIN_PIXELS = 50
 """Least number of pixels of a bin of :func:`noise_law_slope`."""
 
 
-def noise_law_fit(b, y) -> tuple[float, float, str] | None:
-    """The slope and intercept of the network's variance against baseline.
+def noise_law_fit(b: npt.ArrayLike, y: npt.ArrayLike) -> tuple[float, float, str] | None:
+    """Return the slope and intercept of the network's variance against baseline.
 
     The network's variance at a pixel (``y``, in the data's units: the
     factor of :func:`trial_sd_scale` times ``b + 1``) grows with its
@@ -972,6 +975,11 @@ def noise_law_fit(b, y) -> tuple[float, float, str] | None:
         ``(slope_a, intercept_c, method)`` where ``method`` is ``'bins'``
         or ``'ratio'``; None when no pixel is usable or the ratio is not
         a finite positive number.
+
+    Raises
+    ------
+    ValueError
+        If ``b`` and ``y`` do not have the same number of pixels.
     """
     from scipy.optimize import least_squares
 
@@ -983,11 +991,7 @@ def noise_law_fit(b, y) -> tuple[float, float, str] | None:
     b, y = b[fin], y[fin]
     if b.size == 0:
         return None
-    edges = np.exp(
-        np.linspace(
-            np.log(np.percentile(b, 1)), np.log(np.percentile(b, 99)), 15
-        )
-    )
+    edges = np.exp(np.linspace(np.log(np.percentile(b, 1)), np.log(np.percentile(b, 99)), 15))
     bins = []
     for lo, hi in zip(edges[:-1], edges[1:]):
         inside = (b >= lo) & (b < hi)
@@ -1007,8 +1011,8 @@ def noise_law_fit(b, y) -> tuple[float, float, str] | None:
     return None
 
 
-def noise_law_slope(b, y) -> tuple[float, str] | None:
-    """The slope of the network's variance against the baseline.
+def noise_law_slope(b: npt.ArrayLike, y: npt.ArrayLike) -> tuple[float, str] | None:
+    """Return the slope of the network's variance against the baseline.
 
     Thin wrapper around :func:`noise_law_fit` returning ``(slope, method)``
     or None when no pixel is usable.
@@ -1030,9 +1034,9 @@ def noise_law_slope(b, y) -> tuple[float, str] | None:
 
 
 def trial_noise_slope(
-    trial,
-    base_path,
-    alignment_path,
+    trial: TrialData,
+    base_path: str | Path,
+    alignment_path: str | Path,
     tb: TrialBaseline,
     *,
     min_weight: float = MIN_WEIGHT,
@@ -1040,7 +1044,7 @@ def trial_noise_slope(
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
 ) -> float | None:
-    """The slope of the network's noise law in a loaded trial.
+    """Return the slope of the network's noise law in a loaded trial.
 
     The network's variance per pixel (:func:`trial_sd_scale`'s factor
     times ``b + 1``, in the data's units) against the pixel's mean
@@ -1113,8 +1117,14 @@ def trial_noise_slope(
     return tb.noise_slope
 
 
-def _no_factor_reason(trial, base_path) -> str:
-    """Why :func:`trial_sd_scale` gave no factor for a trial."""
+def _no_factor_reason(trial: TrialData, base_path: str | Path) -> str:
+    """Explain why :func:`trial_sd_scale` gave no factor for a trial.
+
+    Returns
+    -------
+    str
+        The reason: 'no pixels', 'no /sd' or 'no pixel gives a factor'.
+    """
     if trial.trial_rc.shape[0] == 0:
         return "no pixels"
     with h5py.File(base_path, "r") as f:
