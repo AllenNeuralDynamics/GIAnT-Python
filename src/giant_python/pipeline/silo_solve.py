@@ -947,65 +947,9 @@ def _n_sub(entries: list, name: str) -> int:
     return 0
 
 
-_JOB_LEGACY = {
-    # job files written before valid_kernel existed were made for MATLAB's
-    # 3 x 3 support (their containers record none, which means 3), not for
-    # today's default
-    "valid_kernel": 3,
-    # and before the calibrated penalty's settings existed for the fixed
-    # penalty lam (before GIAnT-Python#112 none of the three; from #112
-    # until the noise law, lam_z and activity_variance without lam_level,
-    # which then was the measured SD), not for today's network defaults
-    "lam_z": 0.0,
-    "lam_level": "measured",
-    "activity_variance": "model",
-    # and before GIAnT-Python#89 (2026-12-01) for the SNR of the diagonal
-    # noise model, which the solver's footprint step thresholds with, on
-    # containers prepared with the freshness variance and the linear warp
-    "snr_mode": "diagonal",
-    "variance_mode": "freshness",
-    "warp_interp": "linear",
-    # and before the principled solver overhaul: fixed photon_scale 25 and
-    # legacy solver defaults
-    "photon_scale": 25.0,
-    "variance_model": "legacy",
-    "lam_per_frame": False,
-    "lam_center": "median",
-    "lam_skew": "empirical",
-    "lam_corr_mode": "constant",
-    "gain_prior_sd": 0.0,
-    "gain_fit_mode": "qp",
-    "skip_activity_floor": False,
-    "consistent_init": False,
-    "ls_mode": "ols",
-    "debias_support": "floor",
-}
-"""The settings a job file written before they existed was made with
-(:func:`job_params`); a job written since stores every field."""
-
-
-def job_params(job: dict) -> SiloParams:
-    """The scientific settings of a job (its ``params``).
-
-    ``dispatch`` stores every field of the run's ``SiloParams`` with its
-    resolved value. A field missing from a job file that an earlier
-    version wrote takes the value that reproduces what the job was made
-    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
-    event penalty ``lam``, and the diagonal SNR, freshness variance and
-    linear warp from before GIAnT-Python#89), not today's default; the
-    values the job holds always win.
-
-    Parameters
-    ----------
-    job : dict
-        A job (:func:`read_job`).
-
-    Returns
-    -------
-    SiloParams
-    """
-    return SiloParams(**{**_JOB_LEGACY, **job["params"]})
-
+# fields that job files were once written with and SiloParams no longer has (the null seed
+# thresholds, removed 2026-12-11); they do not change what a job solves
+_JOB_REMOVED = ("seed_acceptance", "seed_false_per_field", "localization_keep_null")
 
 _JOB_LEGACY = {
     # job files written before valid_kernel existed were made for MATLAB's
@@ -1053,7 +997,8 @@ def job_params(job: dict) -> SiloParams:
     for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
     event penalty ``lam``, and the diagonal SNR, freshness variance and
     linear warp from before GIAnT-Python#89), not today's default; the
-    values the job holds always win.
+    values the job holds always win. Fields that were removed since
+    (``_JOB_REMOVED``) are left out.
 
     Parameters
     ----------
@@ -1064,7 +1009,70 @@ def job_params(job: dict) -> SiloParams:
     -------
     SiloParams
     """
-    return SiloParams(**{**_JOB_LEGACY, **job["params"]})
+    saved = {k: v for k, v in job["params"].items() if k not in _JOB_REMOVED}
+    return SiloParams(**{**_JOB_LEGACY, **saved})
+
+
+_JOB_LEGACY = {
+    # job files written before valid_kernel existed were made for MATLAB's
+    # 3 x 3 support (their containers record none, which means 3), not for
+    # today's default
+    "valid_kernel": 3,
+    # and before the calibrated penalty's settings existed for the fixed
+    # penalty lam (before GIAnT-Python#112 none of the three; from #112
+    # until the noise law, lam_z and activity_variance without lam_level,
+    # which then was the measured SD), not for today's network defaults
+    "lam_z": 0.0,
+    "lam_level": "measured",
+    "activity_variance": "model",
+    # and before GIAnT-Python#89 (2026-12-01) for the SNR of the diagonal
+    # noise model, which the solver's footprint step thresholds with, on
+    # containers prepared with the freshness variance and the linear warp
+    "snr_mode": "diagonal",
+    "variance_mode": "freshness",
+    "warp_interp": "linear",
+    # and before the principled solver overhaul: fixed photon_scale 25 and
+    # legacy solver defaults
+    "photon_scale": 25.0,
+    "variance_model": "legacy",
+    "lam_per_frame": False,
+    "lam_center": "median",
+    "lam_skew": "empirical",
+    "lam_corr_mode": "constant",
+    "gain_prior_sd": 0.0,
+    "gain_fit_mode": "qp",
+    "skip_activity_floor": False,
+    "consistent_init": False,
+    "ls_mode": "ols",
+    "debias_support": "floor",
+}
+"""The settings a job file written before they existed was made with
+(:func:`job_params`); a job written since stores every field."""
+
+
+def job_params(job: dict) -> SiloParams:
+    """The scientific settings of a job (its ``params``).
+
+    ``dispatch`` stores every field of the run's ``SiloParams`` with its
+    resolved value. A field missing from a job file that an earlier
+    version wrote takes the value that reproduces what the job was made
+    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
+    event penalty ``lam``, and the diagonal SNR, freshness variance and
+    linear warp from before GIAnT-Python#89), not today's default; the
+    values the job holds always win. Fields that were removed since
+    (``_JOB_REMOVED``) are left out.
+
+    Parameters
+    ----------
+    job : dict
+        A job (:func:`read_job`).
+
+    Returns
+    -------
+    SiloParams
+    """
+    saved = {k: v for k, v in job["params"].items() if k not in _JOB_REMOVED}
+    return SiloParams(**{**_JOB_LEGACY, **saved})
 
 
 def read_job(path: str | Path) -> dict:

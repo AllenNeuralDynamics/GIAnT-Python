@@ -293,7 +293,7 @@ def check_plan_seeding(what: str, plan: ExtractionPlan, params: SiloParams) -> N
             f"settings (giant silo redoes them), or collect with "
             f"--peak-th {used:g}"
         )
-    fields = ("peak_method", "seed_acceptance")
+    fields = ("peak_method",)
     if plan.params.peak_method == "precision_map":
         fields += ("seed_threshold",)
     if plan.params.peak_method == "wmf":
@@ -321,25 +321,6 @@ def check_plan_support(what: str, plan: ExtractionPlan, params: SiloParams) -> N
         "valid_kernel",
         "--valid-kernel",
     )
-
-
-def trial_null_seed(base: int, d: int, t: int, draws: int = 1) -> int:
-    """Return the first null seed of trial-path (d, t) (zero-based).
-
-    This is for a run that keeps its null images: base plus a trial-path offset, so that
-    the trials' null movies are independent draws (with one seed for all
-    trials the same random stream recurs in every trial, and the combined
-    null keeps much of one trial's spread). A trial-path's draws seeds
-    (seed .. seed + draws - 1) never overlap another's: offsets are
-    max(1000, draws) apart.
-
-    Returns
-    -------
-    int
-        The first seed of the trial-path.
-    """
-    width = max(1000, int(draws))
-    return int(base) + width * (1 + int(t) + 100000 * int(d))
 
 
 def maxima_record_path(localize_file) -> Path:
@@ -393,11 +374,6 @@ def _localize_job(job: dict) -> dict:
     t0 = time.perf_counter()
     p = SiloParams(**job["params"])
     lp = p.localization_params(job["align_hz"])
-    if p.localization_keep_null:
-        lp = replace(
-            lp,
-            null_seed=trial_null_seed(lp.null_seed, *job["unit"], draws=lp.null_draws),
-        )
     loc, trial = localize_trial(
         job["moco_dir"],
         job["movie"],
@@ -422,9 +398,6 @@ def _localize_job(job: dict) -> dict:
             p.seed_fit,
             p.seed_merge_px,
         )
-    null_im = None
-    if p.localization_keep_null:
-        null_im = loc.info.get("null", {}).get("null_im")
     # the censor's record first, so that a published localization file
     # (whose settings hash marks it current) always has its record
     record = loc.info.get("censor")
@@ -446,7 +419,6 @@ def _localize_job(job: dict) -> dict:
         peaks,
         job["attrs"],
         trial.half_ims,
-        null_im,
     )
     return {
         "unit": job["unit"],
