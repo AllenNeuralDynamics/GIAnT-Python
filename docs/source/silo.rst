@@ -158,8 +158,9 @@ gains at least 40 and its source takes at least five events. Because every
 event must be explained by some source, a bright source explains away its
 own events, where the map's sum lets its tail hide the neighbour. On
 780125 (40 trials) three such clusters of 120-280 events gain 48-285 and
-become seeds; the test adds 9 and 8 seeds to that session's paths, none
-to 885233's, and none to the GFP or injected test sets of 2 and 5 trials.
+become seeds; the test adds 11 and 8 seeds to that session's paths, 1 and
+0 to 885233's, and one seed each to two of the GFP and injected test sets
+of 5 trials (none at 2 trials).
 
 The threshold falls with the number of trials so that the seeds follow the
 evidence: a fixed rate keeps the seed count of short sessions but loses
