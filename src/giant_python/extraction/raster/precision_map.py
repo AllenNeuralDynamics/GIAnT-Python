@@ -18,8 +18,8 @@ recording's localized events pile up, each counted by how well it is localized:
    a pixel outside the combined activity image (one that a combined trial did not image, as
    for the Gaussian seeding) or in the soma is dropped, and so is one closer than
    ``MERGE_PX`` to a higher seed.
-4. Shoulders, the other maxima above the threshold (on the flank of a brighter seed, their dip
-   to the saddle is below ``PROMINENCE_SHARE`` of their height), are tested by their events,
+4. Shoulders, the other maxima above the threshold (on the flank of a brighter seed, their drop
+   to the saddle is less than ``PROMINENCE_SHARE`` of their height), are tested by their events,
    highest first: the events within ``SHOULDER_RADIUS_PX`` of the shoulder or of the seeds
    within ``SHOULDER_NEIGHBOUR_PX`` of it are fitted by EM with those seeds and a uniform
    background, and again with a source at the shoulder as well. Each source is an isotropic
@@ -60,9 +60,9 @@ PROMINENCE_SHARE = 0.1
 """Smallest prominence of a seed without a likelihood test, as a share of its height. Maxima
 with less (shoulders) are tested by their events (``SHOULDER_GAIN``)."""
 SHOULDER_GAIN = 40.0
-"""Log-likelihood gain of the events at which a shoulder is a seed. A source on the flank of a
-brighter one 2-4 px away dips only a few percent below the saddle between them; on 780125
-(40 trials) three such clusters of 130-280 events gain 46-280."""
+"""Log-likelihood gain of the events at which a shoulder is a seed. The maximum of a source on
+the flank of a brighter one 2-4 px away stands only a few percent of its height above the
+saddle between them; on 780125 (40 trials) three such clusters of 130-280 events gain 46-280."""
 SHOULDER_RADIUS_PX = 3.0
 """Events within this distance of a shoulder or of its neighbouring seeds enter its test."""
 SHOULDER_NEIGHBOUR_PX = 5.0

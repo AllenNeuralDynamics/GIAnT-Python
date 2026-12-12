@@ -144,9 +144,9 @@ their events; a seed on a pixel without data or in a soma is dropped, and
 so is one within 1.5 px of a higher seed. A seed's amplitude in the plan is
 the map's height.
 
-A source on the flank of a brighter one 2-4 px away dips only a few percent
-below the saddle between them, so its maximum (a shoulder) falls short of
-the prominence rule. Each shoulder above the threshold is therefore tested
+The maximum of a source on the flank of a brighter one 2-4 px away (a
+shoulder) stands only a few percent of its height above the saddle between
+them, so it falls short of the prominence rule. Each shoulder above the threshold is therefore tested
 by its events, highest first: the events within 3 px of it and of the seeds
 within 5 px of it are fitted by EM twice, once with those seeds and a
 uniform background and once with a source at the shoulder as well (each
