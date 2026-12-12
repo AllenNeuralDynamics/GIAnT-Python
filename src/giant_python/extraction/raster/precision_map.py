@@ -46,8 +46,10 @@ KERNEL_RADIUS_SD = 3.5
 MAP_FLOOR = 0.05
 """Map value (events / px² / min) at or below which the map is background: a maximum's
 prominence is measured down to it at most."""
-PROMINENCE_SHARE = 0.1
-"""Smallest prominence of a seed, as a share of its height."""
+PROMINENCE_SHARE = 0.03
+"""Smallest prominence of a seed, as a share of its height. A source on the flank of a
+brighter one 2-4 px away dips only a few percent below the saddle between them: at 0.1, such
+shoulders (on 780125, clusters of over 100 events) got no seed."""
 REFERENCE_TRIALS = 5
 """Number of trials at which the threshold is its stated value."""
 TRIAL_EXPONENT = 0.3

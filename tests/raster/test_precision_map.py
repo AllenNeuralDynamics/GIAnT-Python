@@ -186,7 +186,7 @@ def test_pixels_imaged_by_few_trials_are_not_inflated() -> None:
 def test_prominent_maxima_match_union_find() -> None:
     """The h-maxima of the log map are the prominent union-find maxima.
 
-    Those are the maxima whose prominence is at least 10% of their height.
+    Those are the maxima whose prominence is at least ``PROMINENCE_SHARE`` of their height.
     """
     rng = np.random.default_rng(2)
     shape = (16, 20)
@@ -201,6 +201,26 @@ def test_prominent_maxima_match_union_find() -> None:
     assert np.allclose(height[order], ref_h[keep][ref_order])
     # some maxima fail the prominence test
     assert keep.sum() < keep.size
+
+
+def test_a_shoulder_beside_a_brighter_source_is_a_maximum(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cluster of strong events 2.2 px from a brighter, broader source keeps its maximum.
+
+    Its dip to the saddle is 3-10% of its height: kept at the default share, lost at 0.1.
+    """
+    rng = np.random.default_rng(7)
+    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
+    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
+    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
+    L = pm.render_events((20, 24), np.vstack([main, shoulder]), pm.event_variance(u))
+    ref_rc, ref_h, ref_p = _union_find_maxima(L, pm.MAP_FLOOR)
+    k = int(np.argmin(np.hypot(*(ref_rc - [10.0, 12.2]).T)))
+    assert 0.03 < ref_p[k] / ref_h[k] < 0.1
+    rc, _ = pm.map_maxima(L)
+    assert len(rc) == 2
+    assert np.hypot(*(rc - ref_rc[k]).T).min() < 0.01
+    monkeypatch.setattr(pm, "PROMINENCE_SHARE", 0.1)
+    assert len(pm.map_maxima(L)[0]) == 1
 
 
 def test_mean_shift_moves_a_seed_onto_its_events() -> None:

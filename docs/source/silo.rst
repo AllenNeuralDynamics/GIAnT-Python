@@ -137,7 +137,9 @@ whose variance is its localization error, ``0.162**2 + (4.83 / u)**2`` px²
 (at least ``0.25**2``), counted only on the pixels its own trial imaged; the
 sum over each pixel's imaging time is the map, in events per px² per
 minute on a 0.25 px grid. Seeds are the map's maxima whose prominence is at
-least 10% of their height and whose height reaches ``seed_threshold`` x
+least 3% of their height (a source on the flank of a brighter one 2-4 px
+away dips only a few percent below the saddle between them) and whose
+height reaches ``seed_threshold`` x
 (5 / trials)\ :sup:`0.3` (``--seed-threshold``, default 1.1 events per px²
 per minute at five trials: 0.59 at 40), moved three mean-shift steps toward
 their events; a seed on a pixel without data or in a soma is dropped, and
