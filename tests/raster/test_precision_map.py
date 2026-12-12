@@ -288,6 +288,56 @@ def test_shoulder_test_uses_only_imaged_events() -> None:
     assert gain < pm.SHOULDER_GAIN
 
 
+def test_plan_seeds_a_shoulder_with_its_own_events() -> None:
+    """End to end: a shoulder of 30 strong events becomes a seed; a source's bare flank does not.
+
+    The seeding info counts the shoulders tested and the ones kept.
+    """
+    trials = 5
+    shape = (20, 24)
+    act_aligned = np.zeros((trials,) + shape)
+    discard = [np.zeros(4800, bool) for _ in range(trials)]  # one minute at 80 Hz
+    act_im = np.zeros(shape)
+    rng = np.random.default_rng(7)
+    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
+    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
+    pos = np.vstack([main, shoulder])
+    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
+    info: dict = {}
+    seeds = pm.precision_map_seeds(
+        _table(pos, u, np.arange(pos.shape[0]) % trials),
+        6.0,
+        act_aligned,
+        np.arange(trials),
+        discard,
+        80.0,
+        act_im,
+        None,
+        1.1,
+        info,
+    )
+    assert seeds.shape == (2, 4)
+    assert seeds[0, 1:3] == pytest.approx([10.0, 10.0], abs=0.3)  # the brighter source first
+    assert seeds[1, 1:3] == pytest.approx([10.0, 12.2], abs=0.3)
+    assert info["maxima"] == 1 and info["shoulders"] >= 1
+    assert info["shoulder_seeds"] == 1 and info["seeds"] == 2
+    # without the shoulder's own events, nothing beside the source becomes a seed
+    info = {}
+    seeds = pm.precision_map_seeds(
+        _table(main, 8.0, np.arange(600) % trials),
+        6.0,
+        act_aligned,
+        np.arange(trials),
+        discard,
+        80.0,
+        act_im,
+        None,
+        1.1,
+        info,
+    )
+    assert seeds.shape == (1, 4) and info["shoulder_seeds"] == 0
+
+
 def test_a_shoulder_beside_a_seed_is_skipped() -> None:
     """A shoulder closer than MERGE_PX to a seed is not tested."""
     pos, var = _shoulder_events(30)
