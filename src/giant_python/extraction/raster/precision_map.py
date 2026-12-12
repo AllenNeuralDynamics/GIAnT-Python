@@ -491,6 +491,33 @@ def _log_mass(mu: np.ndarray, s2: np.ndarray, vb: np.ndarray, cells: np.ndarray)
     return np.log(np.maximum(mass, 1e-300))
 
 
+def _log_mass_grad(mu: np.ndarray, s2: float, vb: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Return the gradient in the centre of the log of a source's mass on the window, per class.
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The source's centre, px.
+    s2 : float
+        Its own variance, px².
+    vb : ndarray of shape (b,)
+        The variance classes, px².
+    cells : ndarray of shape (m, 2)
+        The window's cells.
+
+    Returns
+    -------
+    ndarray of shape (b, 2)
+        d log(mass) / d centre: the mass-weighted mean of ``(cell - mu) / V`` on the window.
+    """
+    diff = cells - mu  # (m, 2)
+    d2 = (diff**2).sum(1)
+    V = s2 + vb  # (b,)
+    g = np.exp(_log_gauss(d2[:, None], V[None, :]))  # (m, b)
+    mass = np.maximum(g.sum(0), 1e-300)
+    return (g.T @ diff) / mass[:, None] / V[:, None]
+
+
 def _source_objective(
     mu: np.ndarray,
     s2: np.ndarray,
@@ -583,6 +610,72 @@ def _best_spread(
     fc = _source_objective(mu, cand, x, cls, vb, r, cells)
     best = int(np.argmax(fc))
     return float(cand[best]) if fc[best] >= vals[-1] else float(s2)
+
+
+def _climb_centre(
+    mu: np.ndarray,
+    s2: float,
+    start: np.ndarray,
+    bound: bool,
+    x: np.ndarray,
+    cls: np.ndarray,
+    vb: np.ndarray,
+    r: np.ndarray,
+    cells: np.ndarray,
+    steps: int = 3,
+) -> np.ndarray:
+    """Return a source's centre moved up its window-normalized objective.
+
+    Each step follows the objective's gradient, which includes the window mass's (a source
+    clipped by the window moves outward of its events' mean), scaled by the events'
+    precision (for a source well inside the window, the step to their weighted mean), with
+    a backtracking line search that keeps a step only if the objective does not fall. A
+    bound source stays within ``SHOULDER_SHIFT_PX`` of its start.
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The current centre, px.
+    s2 : float
+        The source's variance, px².
+    start : ndarray of shape (2,)
+        Its starting centre, px.
+    bound : bool
+        Whether the centre is bound to its start.
+    x, cls, vb, r, cells
+        As :func:`_source_objective`.
+    steps : int
+        Gradient steps.
+
+    Returns
+    -------
+    ndarray of shape (2,)
+        The new centre, px.
+    """
+    rc = np.bincount(cls, weights=r, minlength=vb.size)
+    V = s2 + vb[cls]
+    prec = float((r / V).sum())
+    if prec <= 0:
+        return mu
+    best = _source_objective(mu, np.r_[s2], x, cls, vb, r, cells)[0]
+    for _ in range(steps):
+        grad = ((r / V)[:, None] * (x - mu)).sum(0) - rc @ _log_mass_grad(mu, s2, vb, cells)
+        move = grad / prec
+        moved = False
+        for t in (1.0, 0.5, 0.25, 0.125):
+            cand = mu + t * move
+            if bound:
+                step = cand - start
+                dist = np.hypot(*step)
+                if dist > SHOULDER_SHIFT_PX:
+                    cand = start + step * SHOULDER_SHIFT_PX / dist
+            val = _source_objective(cand, np.r_[s2], x, cls, vb, r, cells)[0]
+            if val >= best:
+                mu, best, moved = cand, val, True
+                break
+        if not moved or np.hypot(*move) < 1e-4:
+            break
+    return mu
 
 
 def _variance_classes(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -692,21 +785,7 @@ def _mixture_fit(
             rj = r[:, j + 1]
             if rj.sum() < 1e-9:
                 continue
-            V = s2[j] + vb[cls]
-            a = rj / V
-            target = (a[:, None] * x).sum(0) / a.sum()
-            if bound[j]:
-                step = target - start[j]
-                dist = np.hypot(*step)
-                if dist > SHOULDER_SHIFT_PX:
-                    target = start[j] + step * SHOULDER_SHIFT_PX / dist
-            best = _source_objective(mu[j], np.r_[s2[j]], x, cls, vb, rj, cells)[0]
-            for t in (1.0, 0.5, 0.25):
-                cand = mu[j] + t * (target - mu[j])
-                val = _source_objective(cand, np.r_[s2[j]], x, cls, vb, rj, cells)[0]
-                if val >= best:
-                    mu[j], best = cand, val
-                    break
+            mu[j] = _climb_centre(mu[j], s2[j], start[j], bool(bound[j]), x, cls, vb, rj, cells)
             s2[j] = _best_spread(mu[j], s2[j], x, cls, vb, rj, cells)
     return loglik, r[:, 1:].sum(0), (w, mu, s2)
 

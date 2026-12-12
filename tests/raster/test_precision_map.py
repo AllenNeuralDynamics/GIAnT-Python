@@ -285,11 +285,13 @@ def test_mixture_fit_climbs_with_mixed_precision() -> None:
     assert taken[0] > 0.99 * len(x)
 
 
-def test_a_source_clipped_by_the_imaged_area_is_no_shoulder() -> None:
+@pytest.mark.parametrize("seed_col", [11.6, 10.6])
+def test_a_source_clipped_by_the_imaged_area_is_no_shoulder(seed_col: float) -> None:
     """One broad source on the edge of the imaged area gains nothing from a second source.
 
     Its events beyond the edge are never recorded; normalized on the window, the single
-    source explains the rest.
+    source explains the rest. Its seed may start at the true centre (11.6) or at the
+    recorded events' mean (10.6, inward): the fit moves it back out.
     """
     rng = np.random.default_rng(11)
     ev = rng.normal([10.0, 11.6], 1.2, (3000, 2))
@@ -297,12 +299,16 @@ def test_a_source_clipped_by_the_imaged_area_is_no_shoulder() -> None:
     imaged[:, 12:] = False
     pos = ev[np.floor(ev[:, 1] + 0.5) < 12]
     var = pm.event_variance(np.full(len(pos), 8.0))
-    seed = np.array([[10.0, 11.6]])
-    shoulders = np.array([[10.0, 9.4], [10.0, 9.0], [8.0, 10.5]])
+    seed = np.array([[10.0, seed_col]])
+    shoulders = np.array([[10.0, 9.4], [10.0, 9.0], [8.0, 10.5], [10.0, 8.6]])
     for shoulder in shoulders:
         gain, _ = pm.shoulder_gain(pos, var, seed, shoulder, imaged)
         assert -1e-6 <= gain < pm.SHOULDER_GAIN / 4
     assert pm.keep_shoulders(seed, shoulders, pos, var, imaged).size == 0
+    cells = pm._window_cells(seed, imaged)
+    inside = pm._on_imaged(pos, imaged) & (np.hypot(*(pos - seed[0]).T) <= pm.SHOULDER_RADIUS_PX)
+    _, _, (_, mu, _) = pm._mixture_fit(pos[inside], var[inside], seed, cells, np.array([False]))
+    assert mu[0] == pytest.approx([10.0, 11.6], abs=0.2)
 
 
 def test_shoulder_test_uses_only_imaged_events() -> None:
