@@ -263,18 +263,46 @@ def test_a_source_tail_is_not_a_shoulder_seed() -> None:
 def test_mixture_fit_climbs_with_mixed_precision() -> None:
     """With unequal event variances the fit never lowers the likelihood and reaches the truth's.
 
-    The events come from one source of variance 0.3 px² widened by variances 0.03-1.2 px².
+    The events come from one source of variance 0.3 px² widened by variances 0.03-1.2 px²;
+    the densities are normalized on the window (3 px about the source).
     """
     rng = np.random.default_rng(3)
     v = rng.uniform(0.03, 1.2, 800)
     x = rng.normal(0.0, 1.0, (800, 2)) * np.sqrt(v + 0.3)[:, None] + [5.0, 5.0]
+    cells = pm._window_cells(np.array([[5.0, 5.0]]), np.ones((12, 12), bool))
+    inside = np.hypot(*(x - [5.0, 5.0]).T) <= pm.SHOULDER_RADIUS_PX
+    x, v = x[inside], v[inside]
     trace: list = []
-    loglik, taken = pm._mixture_fit(x, v, np.array([[5.2, 4.9]]), 100.0, np.array([False]), trace)
+    loglik, taken, _ = pm._mixture_fit(
+        x, v, np.array([[5.2, 4.9]]), cells, np.array([False]), trace
+    )
     assert np.all(np.diff(trace) >= -1e-9)
-    d2 = ((x - [5.0, 5.0]) ** 2).sum(1)
-    truth = np.log(np.exp(-0.5 * d2 / (v + 0.3)) / (2.0 * np.pi * (v + 0.3))).sum()
-    assert loglik >= truth - 1e-6
-    assert taken[0] > 790
+    cls, vb = pm._variance_classes(v)
+    truth = pm._source_objective(
+        np.array([5.0, 5.0]), np.r_[0.3], x, cls, vb, np.ones(len(x)), cells
+    )
+    assert loglik >= truth[0] - 1e-6
+    assert taken[0] > 0.99 * len(x)
+
+
+def test_a_source_clipped_by_the_imaged_area_is_no_shoulder() -> None:
+    """One broad source on the edge of the imaged area gains nothing from a second source.
+
+    Its events beyond the edge are never recorded; normalized on the window, the single
+    source explains the rest.
+    """
+    rng = np.random.default_rng(11)
+    ev = rng.normal([10.0, 11.6], 1.2, (3000, 2))
+    imaged = np.ones((20, 24), bool)
+    imaged[:, 12:] = False
+    pos = ev[np.floor(ev[:, 1] + 0.5) < 12]
+    var = pm.event_variance(np.full(len(pos), 8.0))
+    seed = np.array([[10.0, 11.6]])
+    shoulders = np.array([[10.0, 9.4], [10.0, 9.0], [8.0, 10.5]])
+    for shoulder in shoulders:
+        gain, _ = pm.shoulder_gain(pos, var, seed, shoulder, imaged)
+        assert -1e-6 <= gain < pm.SHOULDER_GAIN / 4
+    assert pm.keep_shoulders(seed, shoulders, pos, var, imaged).size == 0
 
 
 def test_shoulder_test_uses_only_imaged_events() -> None:

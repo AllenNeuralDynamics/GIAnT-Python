@@ -400,41 +400,159 @@ def merge_seeds(rc: np.ndarray, height: np.ndarray, merge_px: float = MERGE_PX) 
     return np.asarray(keep, dtype=np.int64)
 
 
-def _spread_objective(t: np.ndarray, d2: np.ndarray, v: np.ndarray, r: np.ndarray) -> np.ndarray:
-    """Return a source's expected log-likelihood in its variance at each trial value ``t``.
+SHOULDER_VARIANCE_CLASSES = 8
+"""Event variances in a shoulder's test are grouped into this many classes (quantiles), each
+at its median: the Gaussians are normalized over the test's window once per class."""
+_CELL = 0.25  # grid of a test's window, px
+
+
+def _window_cells(centres: np.ndarray, imaged: np.ndarray) -> np.ndarray:
+    """Return the grid cells of a test's window: within ``SHOULDER_RADIUS_PX`` of a centre, imaged.
 
     Parameters
     ----------
-    t : ndarray of shape (m,)
-        Trial values of the source's own variance, px².
-    d2 : ndarray of shape (n,)
-        The events' squared distances to the source's centre, px².
-    v : ndarray of shape (n,)
-        Their localization variances, px².
-    r : ndarray of shape (n,)
-        Their responsibilities for the source.
+    centres : ndarray of shape (k, 2)
+        The window's centres (the shoulder and its neighbours), px.
+    imaged : ndarray of bool
+        The pixels the window may cover.
 
     Returns
     -------
-    ndarray of shape (m,)
-        ``sum(r * (-log(v + t) - d2 / (2 (v + t))))`` (constants dropped).
+    ndarray of shape (m, 2)
+        The cells' centres, px, on a ``_CELL`` px grid (each cell ``_CELL**2`` px²).
     """
-    V = v[None, :] + np.asarray(t, dtype=np.float64).reshape(-1, 1)
-    return (r[None, :] * (-np.log(V) - d2[None, :] / (2.0 * V))).sum(1)
+    lo = np.floor(centres.min(0) - SHOULDER_RADIUS_PX - 1).astype(np.int64)
+    hi = np.ceil(centres.max(0) + SHOULDER_RADIUS_PX + 1).astype(np.int64)
+    rr = np.arange(lo[0], hi[0], _CELL) + _CELL / 2
+    cc = np.arange(lo[1], hi[1], _CELL) + _CELL / 2
+    grid = np.stack(np.meshgrid(rr, cc, indexing="ij"), -1).reshape(-1, 2)
+    keep = cKDTree(centres).query(grid)[0] <= SHOULDER_RADIUS_PX
+    return grid[keep & _on_imaged(grid, imaged)]
 
 
-def _best_spread(d2: np.ndarray, v: np.ndarray, r: np.ndarray, current: float) -> float:
-    """Return the source variance in [0, ``SHOULDER_SPREAD_MAX_PX**2``] maximizing its objective.
-
-    A coarse grid finds the best bracket, golden-section search refines it, and the current
-    value is kept unless the new one is at least as good (so each EM step cannot lower the
-    likelihood).
+def _on_imaged(x: np.ndarray, imaged: np.ndarray) -> np.ndarray:
+    """Return which points lie on an imaged pixel (nearest pixel, centres at integers).
 
     Parameters
     ----------
-    d2, v, r : ndarray of shape (n,)
-        As :func:`_spread_objective`.
-    current : float
+    x : ndarray of shape (n, 2)
+        The points, px.
+    imaged : ndarray of bool
+        The imaged pixels.
+
+    Returns
+    -------
+    ndarray of bool, shape (n,)
+        True on an imaged pixel inside the image.
+    """
+    pr = np.floor(x[:, 0] + 0.5).astype(np.int64)
+    pc = np.floor(x[:, 1] + 0.5).astype(np.int64)
+    h, w = imaged.shape
+    ok = (pr >= 0) & (pr < h) & (pc >= 0) & (pc < w)
+    ok[ok] &= imaged[pr[ok], pc[ok]]
+    return ok
+
+
+def _log_gauss(d2: np.ndarray, V: np.ndarray) -> np.ndarray:
+    """Return the log density of an isotropic 2-D Gaussian of variance V at squared distance d2.
+
+    Returns
+    -------
+    ndarray
+        ``-log(2 pi V) - d2 / (2 V)``.
+    """
+    return -np.log(2.0 * np.pi * V) - d2 / (2.0 * V)
+
+
+def _log_mass(mu: np.ndarray, s2: np.ndarray, vb: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Return the log of a source's Gaussian mass on the window, per variance class.
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The source's centre, px.
+    s2 : ndarray of shape (t,)
+        Trial values of its own variance, px².
+    vb : ndarray of shape (b,)
+        The variance classes, px².
+    cells : ndarray of shape (m, 2)
+        The window's cells.
+
+    Returns
+    -------
+    ndarray of shape (t, b)
+        log of the integral over the window of the Gaussian of variance ``s2 + vb``.
+    """
+    d2 = ((cells - mu) ** 2).sum(1)
+    V = np.asarray(s2, dtype=np.float64).reshape(-1, 1) + vb[None, :]  # (t, b)
+    mass = np.exp(_log_gauss(d2[:, None, None], V[None, :, :])).sum(0) * _CELL**2
+    return np.log(np.maximum(mass, 1e-300))
+
+
+def _source_objective(
+    mu: np.ndarray,
+    s2: np.ndarray,
+    x: np.ndarray,
+    cls: np.ndarray,
+    vb: np.ndarray,
+    r: np.ndarray,
+    cells: np.ndarray,
+) -> np.ndarray:
+    """Return a source's expected log-likelihood (its events' densities normalized on the window).
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The source's centre, px.
+    s2 : ndarray of shape (t,)
+        Trial values of its own variance, px².
+    x : ndarray of shape (n, 2)
+        The events, px.
+    cls : ndarray of int, shape (n,)
+        Each event's variance class.
+    vb : ndarray of shape (b,)
+        The classes' variances, px².
+    r : ndarray of shape (n,)
+        The events' responsibilities for the source.
+    cells : ndarray of shape (m, 2)
+        The window's cells.
+
+    Returns
+    -------
+    ndarray of shape (t,)
+        ``sum(r * log(N(x; mu, s2 + v) / mass on the window))`` for each trial variance.
+    """
+    s2 = np.asarray(s2, dtype=np.float64).reshape(-1)
+    d2 = ((x - mu) ** 2).sum(1)
+    # group the events by class: sum over classes of r-weighted terms
+    nb = vb.size
+    rc = np.bincount(cls, weights=r, minlength=nb)  # (b,)
+    rd = np.bincount(cls, weights=r * d2, minlength=nb)  # (b,)
+    V = s2[:, None] + vb[None, :]  # (t, b)
+    events = (-rc[None, :] * np.log(2.0 * np.pi * V) - rd[None, :] / (2.0 * V)).sum(1)
+    return events - (_log_mass(mu, s2, vb, cells) * rc[None, :]).sum(1)
+
+
+def _best_spread(
+    mu: np.ndarray,
+    s2: float,
+    x: np.ndarray,
+    cls: np.ndarray,
+    vb: np.ndarray,
+    r: np.ndarray,
+    cells: np.ndarray,
+) -> float:
+    """Return the source variance in [0, ``SHOULDER_SPREAD_MAX_PX**2``] maximizing its objective.
+
+    A coarse grid finds the best bracket and golden-section search refines it; the current
+    value is kept unless the new one is at least as good, so no EM step lowers the
+    likelihood.
+
+    Parameters
+    ----------
+    mu, x, cls, vb, r, cells
+        As :func:`_source_objective`.
+    s2 : float
         The source's current variance.
 
     Returns
@@ -442,44 +560,71 @@ def _best_spread(d2: np.ndarray, v: np.ndarray, r: np.ndarray, current: float) -
     float
         The new variance, px².
     """
-    top = SHOULDER_SPREAD_MAX_PX**2
-    grid = np.r_[0.0, np.geomspace(1e-3, top, 24)]
-    f = _spread_objective(grid, d2, v, r)
-    k = int(np.argmax(f))
-    lo, hi = grid[max(k - 1, 0)], grid[min(k + 1, grid.size - 1)]
+    grid = np.r_[0.0, np.geomspace(1e-3, SHOULDER_SPREAD_MAX_PX**2, 12), s2]
+    vals = _source_objective(mu, grid, x, cls, vb, r, cells)
+    k = int(np.argmax(vals[:-1]))
+    lo, hi = grid[max(k - 1, 0)], grid[min(k + 1, grid.size - 2)]
     g = (np.sqrt(5.0) - 1.0) / 2.0
-    a, b = hi - g * (hi - lo), lo + g * (hi - lo)
-    fa, fb = _spread_objective(np.array([a, b]), d2, v, r)
-    for _ in range(30):
+    for _ in range(4):  # golden-section in batches of 4 points
+        pts = np.r_[hi - g * (hi - lo), lo + g * (hi - lo)]
+        fa, fb = _source_objective(mu, pts, x, cls, vb, r, cells)
         if fa >= fb:
-            hi, b, fb = b, a, fa
-            a = hi - g * (hi - lo)
-            fa = _spread_objective(np.array([a]), d2, v, r)[0]
+            hi = pts[1]
         else:
-            lo, a, fa = a, b, fb
-            b = lo + g * (hi - lo)
-            fb = _spread_objective(np.array([b]), d2, v, r)[0]
-    best, f_best = (a, fa) if fa >= fb else (b, fb)
-    if f[k] > f_best:
-        best, f_best = grid[k], f[k]
-    f_now = _spread_objective(np.array([current]), d2, v, r)[0]
-    return float(best) if f_best >= f_now else float(current)
+            lo = pts[0]
+        inner = np.linspace(lo, hi, 4)
+        fi = _source_objective(mu, inner, x, cls, vb, r, cells)
+        j = int(np.argmax(fi))
+        lo, hi = inner[max(j - 1, 0)], inner[min(j + 1, 3)]
+    mid = np.r_[0.5 * (lo + hi)]
+    cand = np.r_[grid[k], mid]
+    fc = _source_objective(mu, cand, x, cls, vb, r, cells)
+    best = int(np.argmax(fc))
+    return float(cand[best]) if fc[best] >= vals[-1] else float(s2)
+
+
+def _variance_classes(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return each event's variance class and the classes' variances.
+
+    Parameters
+    ----------
+    v : ndarray of shape (n,)
+        The events' localization variances, px².
+
+    Returns
+    -------
+    cls : ndarray of int, shape (n,)
+        Each event's class: ``SHOULDER_VARIANCE_CLASSES`` quantile bins.
+    vb : ndarray of shape (SHOULDER_VARIANCE_CLASSES,)
+        Each class's median variance, px².
+    """
+    q = np.quantile(v, np.linspace(0.0, 1.0, SHOULDER_VARIANCE_CLASSES + 1))
+    cls = np.clip(np.searchsorted(q[1:-1], v, side="right"), 0, SHOULDER_VARIANCE_CLASSES - 1)
+    vb = np.array([
+        np.median(v[cls == c]) if np.any(cls == c) else np.median(v) for c in range(q.size - 1)
+    ])
+    return cls, vb
 
 
 def _mixture_fit(
     x: np.ndarray,
     v: np.ndarray,
     centres: np.ndarray,
-    area: float,
+    cells: np.ndarray,
     bound: np.ndarray,
     trace: list | None = None,
-) -> tuple[float, np.ndarray]:
-    """Fit a uniform background and isotropic Gaussian sources to events by EM.
+    init: tuple | None = None,
+) -> tuple[float, np.ndarray, tuple]:
+    """Fit a uniform background and isotropic Gaussian sources to the events of a window by EM.
 
-    Each step maximizes the expected log-likelihood in the weights, then in each source's
-    centre (a weighted mean, which for a bound source is projected onto its disk: the exact
-    constrained maximum of an isotropic quadratic) and then in its variance (a bounded 1-D
-    search, :func:`_best_spread`), so the likelihood never decreases.
+    Every density is normalized on the window (the background over its area, each source's
+    Gaussian over its mass there), so a source clipped by the window or by the imaged area
+    loses nothing to the outside. The event variances are grouped into
+    ``SHOULDER_VARIANCE_CLASSES`` classes. Each step maximizes the expected log-likelihood
+    in the weights, then improves each source's centre (a line search toward the
+    untruncated weighted mean, projected onto the disk of a bound source) and variance
+    (:func:`_best_spread`), keeping a change only if it is no worse, so the likelihood never
+    decreases.
 
     Parameters
     ----------
@@ -490,12 +635,15 @@ def _mixture_fit(
         this variance added to the source's own.
     centres : ndarray of shape (k, 2)
         The sources' starting centres, px.
-    area : float
-        The window's area, px² (the background's density is its weight over the area).
+    cells : ndarray of shape (m, 2)
+        The window's grid cells (:func:`_window_cells`).
     bound : ndarray of bool, shape (k,)
         Sources whose centre stays within ``SHOULDER_SHIFT_PX`` of its start.
     trace : list, optional
         Receives the log-likelihood of every step.
+    init : tuple, optional
+        Starting (weights with the background first, variances) instead of equal weights
+        and 0.25 px².
 
     Returns
     -------
@@ -503,26 +651,38 @@ def _mixture_fit(
         The fitted log-likelihood.
     taken : ndarray of shape (k,)
         The events each source takes (summed responsibilities).
+    params : tuple
+        The fitted (weights, centres, variances).
     """
     n, k = x.shape[0], centres.shape[0]
+    cls, vb = _variance_classes(v)
+    area = cells.shape[0] * _CELL**2
     start = centres.astype(np.float64)
     mu = start.copy()
     s2 = np.full(k, 0.25)
     w = np.full(k + 1, 1.0 / (k + 1))
+    if init is not None:
+        w = np.asarray(init[0], dtype=np.float64).copy()
+        s2 = np.asarray(init[1], dtype=np.float64).copy()
     last = -np.inf
     loglik, r = last, np.zeros((n, k + 1))
     for _ in range(200):
-        V = v[:, None] + s2[None, :]
-        d2 = ((x[:, None, :] - mu[None, :, :]) ** 2).sum(-1)
-        P = np.empty((n, k + 1))
-        P[:, 0] = w[0] / area
-        P[:, 1:] = w[1:] * np.exp(-0.5 * d2 / V) / (2.0 * np.pi * V)
-        tot = np.maximum(P.sum(1), 1e-300)
-        loglik = float(np.log(tot).sum())
-        r = P / tot[:, None]
+        logp = np.empty((n, k + 1))
+        logp[:, 0] = np.log(w[0] / area)
+        for j in range(k):
+            d2 = ((x - mu[j]) ** 2).sum(1)
+            logp[:, j + 1] = (
+                np.log(w[j + 1])
+                + _log_gauss(d2, s2[j] + vb[cls])
+                - _log_mass(mu[j], np.r_[s2[j]], vb, cells)[0][cls]
+            )
+        top = logp.max(1)
+        tot = top + np.log(np.exp(logp - top[:, None]).sum(1))
+        loglik = float(tot.sum())
+        r = np.exp(logp - tot[:, None])
         if trace is not None:
             trace.append(loglik)
-        if abs(loglik - last) < 1e-7 * max(n, 1):
+        if abs(loglik - last) < 1e-5 * max(n, 1):
             break
         last = loglik
         w = np.maximum(r.mean(0), 1e-12)
@@ -530,45 +690,23 @@ def _mixture_fit(
             rj = r[:, j + 1]
             if rj.sum() < 1e-9:
                 continue
-            a = rj / V[:, j]
-            mu[j] = (a[:, None] * x).sum(0) / a.sum()
+            V = s2[j] + vb[cls]
+            a = rj / V
+            target = (a[:, None] * x).sum(0) / a.sum()
             if bound[j]:
-                step = mu[j] - start[j]
+                step = target - start[j]
                 dist = np.hypot(*step)
                 if dist > SHOULDER_SHIFT_PX:
-                    mu[j] = start[j] + step * SHOULDER_SHIFT_PX / dist
-            dj = ((x - mu[j]) ** 2).sum(1)
-            s2[j] = _best_spread(dj, v, rj, s2[j])
-    return loglik, r[:, 1:].sum(0)
-
-
-def _window_area(centres: np.ndarray, imaged: np.ndarray) -> float:
-    """Return the area of the ``SHOULDER_RADIUS_PX`` disks about the centres on imaged pixels.
-
-    Parameters
-    ----------
-    centres : ndarray of shape (k, 2)
-        The disks' centres, px.
-    imaged : ndarray of bool
-        The pixels the window may cover.
-
-    Returns
-    -------
-    float
-        The area on a 0.25 px grid, px² (at least 1).
-    """
-    lo = np.floor(centres.min(0) - SHOULDER_RADIUS_PX - 1).astype(np.int64)
-    hi = np.ceil(centres.max(0) + SHOULDER_RADIUS_PX + 1).astype(np.int64)
-    rr = np.arange(lo[0], hi[0], 0.25) + 0.125
-    cc = np.arange(lo[1], hi[1], 0.25) + 0.125
-    grid = np.stack(np.meshgrid(rr, cc, indexing="ij"), -1).reshape(-1, 2)
-    inside = cKDTree(centres).query(grid)[0] <= SHOULDER_RADIUS_PX
-    pr = np.floor(grid[:, 0] + 0.5).astype(np.int64)
-    pc = np.floor(grid[:, 1] + 0.5).astype(np.int64)
-    h, w = imaged.shape
-    ok = (pr >= 0) & (pr < h) & (pc >= 0) & (pc < w)
-    ok[ok] &= imaged[pr[ok], pc[ok]]
-    return max(float(np.count_nonzero(inside & ok)) * 0.0625, 1.0)
+                    target = start[j] + step * SHOULDER_SHIFT_PX / dist
+            best = _source_objective(mu[j], np.r_[s2[j]], x, cls, vb, rj, cells)[0]
+            for t in (1.0, 0.5, 0.25):
+                cand = mu[j] + t * (target - mu[j])
+                val = _source_objective(cand, np.r_[s2[j]], x, cls, vb, rj, cells)[0]
+                if val >= best:
+                    mu[j], best = cand, val
+                    break
+            s2[j] = _best_spread(mu[j], s2[j], x, cls, vb, rj, cells)
+    return loglik, r[:, 1:].sum(0), (w, mu, s2)
 
 
 def shoulder_gain(
@@ -582,8 +720,9 @@ def shoulder_gain(
     """Return a shoulder's log-likelihood gain and the events its source takes.
 
     The events within ``SHOULDER_RADIUS_PX`` of the shoulder or of a neighbour, on imaged
-    pixels, are fitted by EM with the neighbours (sources) and a uniform background, then with
-    a source at the shoulder as well.
+    pixels (the test's window), are fitted by EM with the neighbours (sources) and a uniform
+    background, then with a source at the shoulder as well, every density normalized on the
+    window.
 
     Parameters
     ----------
@@ -616,23 +755,28 @@ def shoulder_gain(
         dtype=np.int64,
     )
     if idx.size:
-        # only events on the pixels the window's area counts
-        pr = np.floor(pos[idx, 0] + 0.5).astype(np.int64)
-        pc = np.floor(pos[idx, 1] + 0.5).astype(np.int64)
-        h, w = imaged.shape
-        inside = (pr >= 0) & (pr < h) & (pc >= 0) & (pc < w)
-        inside[inside] &= imaged[pr[inside], pc[inside]]
-        idx = idx[inside]
+        idx = idx[_on_imaged(pos[idx], imaged)]  # the window's pixels only
     if idx.size < SHOULDER_MIN_EVENTS:
         return 0.0, 0.0
     x, v = pos[idx], var[idx]
-    area = _window_area(centres, imaged)
+    cells = _window_cells(centres, imaged)
     k = neighbours.shape[0]
+    bound = np.r_[np.zeros(k, bool), True]
     if k:
-        l0 = _mixture_fit(x, v, neighbours, area, np.zeros(k, bool))[0]
+        l0, _, (w0, mu0, s20) = _mixture_fit(x, v, neighbours, cells, np.zeros(k, bool))
+        # the fit with the shoulder starts both fresh and from the fit without it (a small
+        # weight at the shoulder), and keeps the better: adding a source cannot lower the
+        # best likelihood
+        l1, taken, _ = _mixture_fit(x, v, centres, cells, bound)
+        warm = (np.r_[w0 * 0.9, 0.1], np.r_[s20, 0.25])
+        l1w, taken_w, _ = _mixture_fit(
+            x, v, np.vstack([mu0, centres[-1:]]), cells, bound, None, warm
+        )
+        if l1w > l1:
+            l1, taken = l1w, taken_w
     else:
-        l0 = float(x.shape[0] * np.log(1.0 / area))
-    l1, taken = _mixture_fit(x, v, centres, area, np.r_[np.zeros(k, bool), True])
+        l0 = float(x.shape[0] * np.log(1.0 / (cells.shape[0] * _CELL**2)))
+        l1, taken, _ = _mixture_fit(x, v, centres, cells, bound)
     return l1 - l0, float(taken[-1])
 
 
