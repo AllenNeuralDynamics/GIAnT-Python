@@ -62,7 +62,7 @@ with less (shoulders) are tested by their events (``SHOULDER_GAIN``)."""
 SHOULDER_GAIN = 40.0
 """Log-likelihood gain of the events at which a shoulder is a seed. The maximum of a source on
 the flank of a brighter one 2-4 px away stands only a few percent of its height above the
-saddle between them; on 780125 (40 trials) three such clusters of 120-280 events gain 47-288."""
+saddle between them; on 780125 (40 trials) three such clusters of 120-280 events gain 48-285."""
 SHOULDER_RADIUS_PX = 3.0
 """Events within this distance of a shoulder or of its neighbouring seeds enter its test."""
 SHOULDER_NEIGHBOUR_PX = 5.0
