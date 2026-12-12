@@ -186,7 +186,7 @@ def test_pixels_imaged_by_few_trials_are_not_inflated() -> None:
 def test_prominent_maxima_match_union_find() -> None:
     """The h-maxima of the log map are the prominent union-find maxima.
 
-    Those are the maxima whose prominence is at least 10% of their height.
+    Those are the maxima whose prominence is at least ``PROMINENCE_SHARE`` of their height.
     """
     rng = np.random.default_rng(2)
     shape = (16, 20)
@@ -201,6 +201,210 @@ def test_prominent_maxima_match_union_find() -> None:
     assert np.allclose(height[order], ref_h[keep][ref_order])
     # some maxima fail the prominence test
     assert keep.sum() < keep.size
+
+
+def _shoulder_events(n_shoulder: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return a broad bright source at (10, 10) and ``n_shoulder`` strong events 2.2 px away.
+
+    Returns
+    -------
+    pos : ndarray of shape (n, 2)
+        The events, px.
+    var : ndarray of shape (n,)
+        Their localization variances.
+    """
+    rng = np.random.default_rng(7)
+    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
+    shoulder = rng.normal([10.0, 12.2], 0.3, (n_shoulder, 2))
+    u = np.r_[np.full(600, 8.0), np.full(n_shoulder, 20.0)]
+    return np.vstack([main, shoulder]), pm.event_variance(u)
+
+
+def test_a_shoulder_beside_a_brighter_source_is_not_prominent() -> None:
+    """A cluster 2.2 px from a brighter, broader source is a shoulder, not a prominent maximum.
+
+    Its dip to the saddle is 3-10% of its height.
+    """
+    pos, var = _shoulder_events(30)
+    L = pm.render_events((20, 24), pos, var)
+    ref_rc, ref_h, ref_p = _union_find_maxima(L, pm.MAP_FLOOR)
+    k = int(np.argmin(np.hypot(*(ref_rc - [10.0, 12.2]).T)))
+    assert 0.03 < ref_p[k] / ref_h[k] < pm.PROMINENCE_SHARE
+    assert len(pm.map_maxima(L)[0]) == 1
+    rc, height, prominent = pm.map_maxima(L, shoulders=True)
+    assert len(rc) == 2 and prominent.sum() == 1
+    assert np.hypot(*(rc[~prominent][0] - ref_rc[k])) < 0.01
+
+
+def test_a_shoulder_with_its_own_events_is_kept() -> None:
+    """30 strong events 2.2 px from a broad source gain far more than the threshold."""
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    gain, taken = pm.shoulder_gain(
+        pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged
+    )
+    assert gain > 2 * pm.SHOULDER_GAIN and taken > 20
+    kept = pm.keep_shoulders(np.array([[10.0, 10.0]]), np.array([[10.0, 12.2]]), pos, var, imaged)
+    assert kept.tolist() == [0]
+
+
+def test_a_source_tail_is_not_a_shoulder_seed() -> None:
+    """Without events of its own, a place on a source's flank gains only noise."""
+    pos, var = _shoulder_events(0)
+    imaged = np.ones((20, 24), bool)
+    gain, _ = pm.shoulder_gain(pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged)
+    assert gain < pm.SHOULDER_GAIN / 4
+    assert (
+        pm.keep_shoulders(np.array([[10.0, 10.0]]), np.array([[10.0, 12.2]]), pos, var, imaged).size
+        == 0
+    )
+
+
+def test_mixture_fit_climbs_with_mixed_precision() -> None:
+    """With unequal event variances the fit never lowers the likelihood and reaches the truth's.
+
+    The events come from one source of variance 0.3 px² widened by variances 0.03-1.2 px²;
+    the densities are normalized on the window (3 px about the source).
+    """
+    rng = np.random.default_rng(3)
+    v = rng.uniform(0.03, 1.2, 800)
+    x = rng.normal(0.0, 1.0, (800, 2)) * np.sqrt(v + 0.3)[:, None] + [5.0, 5.0]
+    cells = pm._window_cells(np.array([[5.0, 5.0]]), np.ones((12, 12), bool))
+    inside = np.hypot(*(x - [5.0, 5.0]).T) <= pm.SHOULDER_RADIUS_PX
+    x, v = x[inside], v[inside]
+    trace: list = []
+    loglik, taken, _ = pm._mixture_fit(
+        x, v, np.array([[5.2, 4.9]]), cells, np.array([False]), trace
+    )
+    assert np.all(np.diff(trace) >= -1e-9)
+    cls, vb = pm._variance_classes(v)
+    truth = pm._source_objective(
+        np.array([5.0, 5.0]), np.r_[0.3], x, cls, vb, np.ones(len(x)), cells
+    )
+    assert loglik >= truth[0] - 1e-6
+    assert taken[0] > 0.99 * len(x)
+
+
+@pytest.mark.parametrize("seed_col", [11.6, 10.6])
+def test_a_source_clipped_by_the_imaged_area_is_no_shoulder(seed_col: float) -> None:
+    """One broad source on the edge of the imaged area gains nothing from a second source.
+
+    Its events beyond the edge are never recorded; normalized on the window, the single
+    source explains the rest. Its seed may start at the true centre (11.6) or at the
+    recorded events' mean (10.6, inward): the fit moves it back out.
+    """
+    rng = np.random.default_rng(11)
+    ev = rng.normal([10.0, 11.6], 1.2, (3000, 2))
+    imaged = np.ones((20, 24), bool)
+    imaged[:, 12:] = False
+    pos = ev[np.floor(ev[:, 1] + 0.5) < 12]
+    var = pm.event_variance(np.full(len(pos), 8.0))
+    seed = np.array([[10.0, seed_col]])
+    shoulders = np.array([[10.0, 9.4], [10.0, 9.0], [8.0, 10.5], [10.0, 8.6]])
+    for shoulder in shoulders:
+        gain, _ = pm.shoulder_gain(pos, var, seed, shoulder, imaged)
+        assert -1e-6 <= gain < pm.SHOULDER_GAIN / 4
+    assert pm.keep_shoulders(seed, shoulders, pos, var, imaged).size == 0
+    cells = pm._window_cells(seed, imaged)
+    inside = pm._on_imaged(pos, imaged) & (np.hypot(*(pos - seed[0]).T) <= pm.SHOULDER_RADIUS_PX)
+    _, _, (_, mu, _) = pm._mixture_fit(pos[inside], var[inside], seed, cells, np.array([False]))
+    assert mu[0] == pytest.approx([10.0, 11.6], abs=0.2)
+
+
+def test_shoulder_test_uses_only_imaged_events() -> None:
+    """Events on pixels outside the imaged area do not enter a shoulder's test."""
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    imaged[:, 12:] = False  # the shoulder's events lie on unimaged pixels
+    gain, taken = pm.shoulder_gain(
+        pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged
+    )
+    assert gain < pm.SHOULDER_GAIN
+
+
+def test_plan_seeds_a_shoulder_with_its_own_events() -> None:
+    """End to end: a shoulder of 30 strong events becomes a seed; a source's bare flank does not.
+
+    The seeding info counts the shoulders tested and the ones kept.
+    """
+    trials = 5
+    shape = (20, 24)
+    act_aligned = np.zeros((trials,) + shape)
+    discard = [np.zeros(4800, bool) for _ in range(trials)]  # one minute at 80 Hz
+    act_im = np.zeros(shape)
+    rng = np.random.default_rng(7)
+    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
+    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
+    pos = np.vstack([main, shoulder])
+    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
+    info: dict = {}
+    seeds = pm.precision_map_seeds(
+        _table(pos, u, np.arange(pos.shape[0]) % trials),
+        6.0,
+        act_aligned,
+        np.arange(trials),
+        discard,
+        80.0,
+        act_im,
+        None,
+        1.1,
+        info,
+    )
+    assert seeds.shape == (2, 4)
+    assert seeds[0, 1:3] == pytest.approx([10.0, 10.0], abs=0.3)  # the brighter source first
+    assert seeds[1, 1:3] == pytest.approx([10.0, 12.2], abs=0.3)
+    assert info["maxima"] == 1 and info["shoulders"] >= 1
+    assert info["shoulder_seeds"] == 1 and info["seeds"] == 2
+    # without the shoulder's own events, nothing beside the source becomes a seed
+    info = {}
+    seeds = pm.precision_map_seeds(
+        _table(main, 8.0, np.arange(600) % trials),
+        6.0,
+        act_aligned,
+        np.arange(trials),
+        discard,
+        80.0,
+        act_im,
+        None,
+        1.1,
+        info,
+    )
+    assert seeds.shape == (1, 4) and info["shoulder_seeds"] == 0
+
+
+def test_shoulders_are_tested_from_the_merge_distance_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shoulder is tested only from ``MERGE_PX`` (1.25 px) from every seed on.
+
+    One 1.4 px from a seed is tested; one 1.2 px from it is not.
+    """
+    tested: list = []
+
+    def gain(pos, var, neighbours, shoulder, imaged, tree=None):  # noqa: ANN001, ANN202
+        """Record the shoulder and report no gain.
+
+        Returns
+        -------
+        tuple
+            (0.0, 0.0).
+        """
+        tested.append(tuple(np.round(shoulder, 2)))
+        return 0.0, 0.0
+
+    monkeypatch.setattr(pm, "shoulder_gain", gain)
+    assert pm.MERGE_PX == 1.25
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    seeds = np.array([[10.0, 10.0]])
+    pm.keep_shoulders(seeds, np.array([[10.0, 11.4], [11.2, 10.0]]), pos, var, imaged)
+    assert tested == [(10.0, 11.4)]
+
+
+def test_a_shoulder_beside_a_seed_is_skipped() -> None:
+    """A shoulder closer than MERGE_PX to a seed is not tested."""
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    seeds = np.array([[10.0, 10.0], [10.0, 11.4]])
+    assert pm.keep_shoulders(seeds, np.array([[10.0, 12.2]]), pos, var, imaged).size == 0
 
 
 def test_mean_shift_moves_a_seed_onto_its_events() -> None:

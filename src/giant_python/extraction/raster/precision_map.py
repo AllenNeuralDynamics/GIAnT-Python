@@ -18,6 +18,16 @@ recording's localized events pile up, each counted by how well it is localized:
    a pixel outside the combined activity image (one that a combined trial did not image, as
    for the Gaussian seeding) or in the soma is dropped, and so is one closer than
    ``MERGE_PX`` to a higher seed.
+4. Shoulders, the other maxima above the threshold (on the flank of a brighter seed, their drop
+   to the saddle is less than ``PROMINENCE_SHARE`` of their height), are tested by their events,
+   highest first: the events within ``SHOULDER_RADIUS_PX`` of the shoulder or of the seeds
+   within ``SHOULDER_NEIGHBOUR_PX`` of it are fitted by EM with those seeds and a uniform
+   background, and again with a source at the shoulder as well. Each source is an isotropic
+   Gaussian of its own spread, which each event's localization variance widens. The shoulder
+   is a seed when the log-likelihood gains at least ``SHOULDER_GAIN`` and its source takes at
+   least ``SHOULDER_MIN_EVENTS`` events. Because each event must be explained by some source,
+   a bright source explains away its own events, where the map's sum lets its tail hide a
+   neighbour.
 
 The threshold falls with the number of trials so that the seeds follow the evidence: a
 fixed rate threshold keeps the seed count of short sessions but loses rare real sources as
@@ -31,7 +41,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
-from skimage.morphology import h_maxima
+from skimage.morphology import h_maxima, local_maxima
 
 GRID_STEP = 0.25
 """Grid of the map, px (four cells per pixel and axis)."""
@@ -47,15 +57,32 @@ MAP_FLOOR = 0.05
 """Map value (events / px² / min) at or below which the map is background: a maximum's
 prominence is measured down to it at most."""
 PROMINENCE_SHARE = 0.1
-"""Smallest prominence of a seed, as a share of its height."""
+"""Smallest prominence of a seed without a likelihood test, as a share of its height. Maxima
+with less (shoulders) are tested by their events (``SHOULDER_GAIN``)."""
+SHOULDER_GAIN = 40.0
+"""Log-likelihood gain of the events at which a shoulder is a seed. The maximum of a source on
+the flank of a brighter one 2-4 px away stands only a few percent of its height above the
+saddle between them; on 780125 (40 trials) three such clusters of 120-280 events gain 48-285."""
+SHOULDER_RADIUS_PX = 3.0
+"""Events within this distance of a shoulder or of its neighbouring seeds enter its test."""
+SHOULDER_NEIGHBOUR_PX = 5.0
+"""Seeds within this distance of a shoulder are the sources of its test's null model."""
+SHOULDER_MIN_EVENTS = 5.0
+"""Events (summed responsibilities) a shoulder's source must take."""
+SHOULDER_SHIFT_PX = 1.0
+"""How far the fit may move the shoulder's source from the maximum."""
+SHOULDER_SPREAD_MAX_PX = 3.0
+"""Largest spread (SD) of a source in the test, px."""
 REFERENCE_TRIALS = 5
 """Number of trials at which the threshold is its stated value."""
 TRIAL_EXPONENT = 0.3
 """How the threshold falls with the number of trials."""
 MEAN_SHIFT_STEPS = 3
 MEAN_SHIFT_RADIUS_PX = 3.0
-MERGE_PX = 1.5
-"""A seed closer than this to a higher one is dropped."""
+MERGE_PX = 1.25
+"""A seed closer than this to a higher one is dropped. 1.25 px separates sources 1.5 px apart
+(GFP pairs: 15 of 16 with both members, 1 of 16 at 1.5 px) and splits wide sources somewhat
+more often."""
 DEFAULT_THRESHOLD = 1.1
 """Default threshold, events / px² / min at ``REFERENCE_TRIALS`` trials."""
 _CHUNK = 4096  # events rendered at once
@@ -226,7 +253,9 @@ def precision_map(
         return np.where(expo > 0, num / expo, 0.0)
 
 
-def map_maxima(L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def map_maxima(
+    L: np.ndarray, shoulders: bool = False
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return the map's maxima whose prominence is at least ``PROMINENCE_SHARE`` of their height.
 
     A maximum's prominence is its height minus the highest level at which it joins higher
@@ -238,6 +267,8 @@ def map_maxima(L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     ----------
     L : ndarray
         The map.
+    shoulders : bool
+        Also return the other maxima above ``MAP_FLOOR`` (shoulders), and which are prominent.
 
     Returns
     -------
@@ -245,19 +276,36 @@ def map_maxima(L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         The maxima's (row, col), px.
     height : ndarray of shape (n,)
         The map's value there.
+    prominent : ndarray of bool, shape (n,)
+        With ``shoulders``: True for the prominent maxima.
     """
+    empty = (np.zeros((0, 2)), np.zeros(0)) + ((np.zeros(0, bool),) if shoulders else ())
     if L.size == 0 or not (L > MAP_FLOOR).any():
-        return np.zeros((0, 2)), np.zeros(0)
+        return empty
     log_l = np.log(np.maximum(L, MAP_FLOOR))
     tops = h_maxima(log_l, -np.log(1.0 - PROMINENCE_SHARE))
-    labels, n = ndimage.label(tops, structure=np.ones((3, 3), bool))
-    if n == 0:
-        return np.zeros((0, 2)), np.zeros(0)
-    cells = np.asarray(ndimage.maximum_position(L, labels, np.arange(1, n + 1)), np.float64)
-    cells = cells.reshape(-1, 2)
-    height = L[cells[:, 0].astype(np.int64), cells[:, 1].astype(np.int64)]
+    structure = np.ones((3, 3), bool)
+    labels, n = ndimage.label(tops, structure=structure)
+    cells = np.zeros((0, 2), np.int64)
+    if n:
+        cells = np.asarray(ndimage.maximum_position(L, labels, np.arange(1, n + 1)), np.int64)
+        cells = cells.reshape(-1, 2)
+    prominent = np.ones(cells.shape[0], bool)
+    if shoulders:
+        regional, m = ndimage.label(local_maxima(log_l, connectivity=2), structure=structure)
+        if m:
+            other = np.asarray(ndimage.maximum_position(L, regional, np.arange(1, m + 1)), np.int64)
+            other = other.reshape(-1, 2)
+            known = {tuple(c) for c in cells}
+            other = np.array([c for c in other if tuple(c) not in known], np.int64).reshape(-1, 2)
+            cells = np.vstack([cells, other])
+            prominent = np.r_[prominent, np.zeros(other.shape[0], bool)]
+    if cells.shape[0] == 0:
+        return empty
+    height = L[cells[:, 0], cells[:, 1]]
     keep = height > MAP_FLOOR
-    return _cell_centre(cells[keep]), height[keep]
+    out = (_cell_centre(cells[keep]), height[keep])
+    return out + ((prominent[keep],) if shoulders else ())
 
 
 def mean_shift(
@@ -354,6 +402,515 @@ def merge_seeds(rc: np.ndarray, height: np.ndarray, merge_px: float = MERGE_PX) 
     return np.asarray(keep, dtype=np.int64)
 
 
+SHOULDER_VARIANCE_CLASSES = 8
+"""Event variances in a shoulder's test are grouped into this many classes (quantiles), each
+at its median: the Gaussians are normalized over the test's window once per class."""
+_CELL = 0.25  # grid of a test's window, px
+
+
+def _window_cells(centres: np.ndarray, imaged: np.ndarray) -> np.ndarray:
+    """Return the grid cells of a test's window: within ``SHOULDER_RADIUS_PX`` of a centre, imaged.
+
+    Parameters
+    ----------
+    centres : ndarray of shape (k, 2)
+        The window's centres (the shoulder and its neighbours), px.
+    imaged : ndarray of bool
+        The pixels the window may cover.
+
+    Returns
+    -------
+    ndarray of shape (m, 2)
+        The cells' centres, px, on a ``_CELL`` px grid (each cell ``_CELL**2`` px²).
+    """
+    lo = np.floor(centres.min(0) - SHOULDER_RADIUS_PX - 1).astype(np.int64)
+    hi = np.ceil(centres.max(0) + SHOULDER_RADIUS_PX + 1).astype(np.int64)
+    rr = np.arange(lo[0], hi[0], _CELL) + _CELL / 2
+    cc = np.arange(lo[1], hi[1], _CELL) + _CELL / 2
+    grid = np.stack(np.meshgrid(rr, cc, indexing="ij"), -1).reshape(-1, 2)
+    keep = cKDTree(centres).query(grid)[0] <= SHOULDER_RADIUS_PX
+    return grid[keep & _on_imaged(grid, imaged)]
+
+
+def _on_imaged(x: np.ndarray, imaged: np.ndarray) -> np.ndarray:
+    """Return which points lie on an imaged pixel (nearest pixel, centres at integers).
+
+    Parameters
+    ----------
+    x : ndarray of shape (n, 2)
+        The points, px.
+    imaged : ndarray of bool
+        The imaged pixels.
+
+    Returns
+    -------
+    ndarray of bool, shape (n,)
+        True on an imaged pixel inside the image.
+    """
+    pr = np.floor(x[:, 0] + 0.5).astype(np.int64)
+    pc = np.floor(x[:, 1] + 0.5).astype(np.int64)
+    h, w = imaged.shape
+    ok = (pr >= 0) & (pr < h) & (pc >= 0) & (pc < w)
+    ok[ok] &= imaged[pr[ok], pc[ok]]
+    return ok
+
+
+def _log_gauss(d2: np.ndarray, V: np.ndarray) -> np.ndarray:
+    """Return the log density of an isotropic 2-D Gaussian of variance V at squared distance d2.
+
+    Returns
+    -------
+    ndarray
+        ``-log(2 pi V) - d2 / (2 V)``.
+    """
+    return -np.log(2.0 * np.pi * V) - d2 / (2.0 * V)
+
+
+def _log_mass(mu: np.ndarray, s2: np.ndarray, vb: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Return the log of a source's Gaussian mass on the window, per variance class.
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The source's centre, px.
+    s2 : ndarray of shape (t,)
+        Trial values of its own variance, px².
+    vb : ndarray of shape (b,)
+        The variance classes, px².
+    cells : ndarray of shape (m, 2)
+        The window's cells.
+
+    Returns
+    -------
+    ndarray of shape (t, b)
+        log of the integral over the window of the Gaussian of variance ``s2 + vb``.
+    """
+    d2 = ((cells - mu) ** 2).sum(1)
+    V = np.asarray(s2, dtype=np.float64).reshape(-1, 1) + vb[None, :]  # (t, b)
+    mass = np.exp(_log_gauss(d2[:, None, None], V[None, :, :])).sum(0) * _CELL**2
+    return np.log(np.maximum(mass, 1e-300))
+
+
+def _log_mass_grad(mu: np.ndarray, s2: float, vb: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """Return the gradient in the centre of the log of a source's mass on the window, per class.
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The source's centre, px.
+    s2 : float
+        Its own variance, px².
+    vb : ndarray of shape (b,)
+        The variance classes, px².
+    cells : ndarray of shape (m, 2)
+        The window's cells.
+
+    Returns
+    -------
+    ndarray of shape (b, 2)
+        d log(mass) / d centre: the mass-weighted mean of ``(cell - mu) / V`` on the window.
+    """
+    diff = cells - mu  # (m, 2)
+    d2 = (diff**2).sum(1)
+    V = s2 + vb  # (b,)
+    g = np.exp(_log_gauss(d2[:, None], V[None, :]))  # (m, b)
+    mass = np.maximum(g.sum(0), 1e-300)
+    return (g.T @ diff) / mass[:, None] / V[:, None]
+
+
+def _source_objective(
+    mu: np.ndarray,
+    s2: np.ndarray,
+    x: np.ndarray,
+    cls: np.ndarray,
+    vb: np.ndarray,
+    r: np.ndarray,
+    cells: np.ndarray,
+) -> np.ndarray:
+    """Return a source's expected log-likelihood (its events' densities normalized on the window).
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The source's centre, px.
+    s2 : ndarray of shape (t,)
+        Trial values of its own variance, px².
+    x : ndarray of shape (n, 2)
+        The events, px.
+    cls : ndarray of int, shape (n,)
+        Each event's variance class.
+    vb : ndarray of shape (b,)
+        The classes' variances, px².
+    r : ndarray of shape (n,)
+        The events' responsibilities for the source.
+    cells : ndarray of shape (m, 2)
+        The window's cells.
+
+    Returns
+    -------
+    ndarray of shape (t,)
+        ``sum(r * log(N(x; mu, s2 + v) / mass on the window))`` for each trial variance.
+    """
+    s2 = np.asarray(s2, dtype=np.float64).reshape(-1)
+    d2 = ((x - mu) ** 2).sum(1)
+    # group the events by class: sum over classes of r-weighted terms
+    nb = vb.size
+    rc = np.bincount(cls, weights=r, minlength=nb)  # (b,)
+    rd = np.bincount(cls, weights=r * d2, minlength=nb)  # (b,)
+    V = s2[:, None] + vb[None, :]  # (t, b)
+    events = (-rc[None, :] * np.log(2.0 * np.pi * V) - rd[None, :] / (2.0 * V)).sum(1)
+    return events - (_log_mass(mu, s2, vb, cells) * rc[None, :]).sum(1)
+
+
+def _best_spread(
+    mu: np.ndarray,
+    s2: float,
+    x: np.ndarray,
+    cls: np.ndarray,
+    vb: np.ndarray,
+    r: np.ndarray,
+    cells: np.ndarray,
+) -> float:
+    """Return the source variance in [0, ``SHOULDER_SPREAD_MAX_PX**2``] maximizing its objective.
+
+    A coarse grid finds the best bracket and golden-section search refines it; the current
+    value is kept unless the new one is at least as good, so no EM step lowers the
+    likelihood.
+
+    Parameters
+    ----------
+    mu, x, cls, vb, r, cells
+        As :func:`_source_objective`.
+    s2 : float
+        The source's current variance.
+
+    Returns
+    -------
+    float
+        The new variance, px².
+    """
+    grid = np.r_[0.0, np.geomspace(1e-3, SHOULDER_SPREAD_MAX_PX**2, 12), s2]
+    vals = _source_objective(mu, grid, x, cls, vb, r, cells)
+    k = int(np.argmax(vals[:-1]))
+    lo, hi = grid[max(k - 1, 0)], grid[min(k + 1, grid.size - 2)]
+    g = (np.sqrt(5.0) - 1.0) / 2.0
+    for _ in range(4):  # golden-section in batches of 4 points
+        pts = np.r_[hi - g * (hi - lo), lo + g * (hi - lo)]
+        fa, fb = _source_objective(mu, pts, x, cls, vb, r, cells)
+        if fa >= fb:
+            hi = pts[1]
+        else:
+            lo = pts[0]
+        inner = np.linspace(lo, hi, 4)
+        fi = _source_objective(mu, inner, x, cls, vb, r, cells)
+        j = int(np.argmax(fi))
+        lo, hi = inner[max(j - 1, 0)], inner[min(j + 1, 3)]
+    mid = np.r_[0.5 * (lo + hi)]
+    cand = np.r_[grid[k], mid]
+    fc = _source_objective(mu, cand, x, cls, vb, r, cells)
+    best = int(np.argmax(fc))
+    return float(cand[best]) if fc[best] >= vals[-1] else float(s2)
+
+
+def _climb_centre(
+    mu: np.ndarray,
+    s2: float,
+    start: np.ndarray,
+    bound: bool,
+    x: np.ndarray,
+    cls: np.ndarray,
+    vb: np.ndarray,
+    r: np.ndarray,
+    cells: np.ndarray,
+    steps: int = 3,
+) -> np.ndarray:
+    """Return a source's centre moved up its window-normalized objective.
+
+    Each step follows the objective's gradient, which includes the window mass's (a source
+    clipped by the window moves outward of its events' mean), scaled by the events'
+    precision (for a source well inside the window, the step to their weighted mean), with
+    a backtracking line search that keeps a step only if the objective does not fall. A
+    bound source stays within ``SHOULDER_SHIFT_PX`` of its start.
+
+    Parameters
+    ----------
+    mu : ndarray of shape (2,)
+        The current centre, px.
+    s2 : float
+        The source's variance, px².
+    start : ndarray of shape (2,)
+        Its starting centre, px.
+    bound : bool
+        Whether the centre is bound to its start.
+    x, cls, vb, r, cells
+        As :func:`_source_objective`.
+    steps : int
+        Gradient steps.
+
+    Returns
+    -------
+    ndarray of shape (2,)
+        The new centre, px.
+    """
+    rc = np.bincount(cls, weights=r, minlength=vb.size)
+    V = s2 + vb[cls]
+    prec = float((r / V).sum())
+    if prec <= 0:
+        return mu
+    best = _source_objective(mu, np.r_[s2], x, cls, vb, r, cells)[0]
+    for _ in range(steps):
+        grad = ((r / V)[:, None] * (x - mu)).sum(0) - rc @ _log_mass_grad(mu, s2, vb, cells)
+        move = grad / prec
+        moved = False
+        for t in (1.0, 0.5, 0.25, 0.125):
+            cand = mu + t * move
+            if bound:
+                step = cand - start
+                dist = np.hypot(*step)
+                if dist > SHOULDER_SHIFT_PX:
+                    cand = start + step * SHOULDER_SHIFT_PX / dist
+            val = _source_objective(cand, np.r_[s2], x, cls, vb, r, cells)[0]
+            if val >= best:
+                mu, best, moved = cand, val, True
+                break
+        if not moved or np.hypot(*move) < 1e-4:
+            break
+    return mu
+
+
+def _variance_classes(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return each event's variance class and the classes' variances.
+
+    Parameters
+    ----------
+    v : ndarray of shape (n,)
+        The events' localization variances, px².
+
+    Returns
+    -------
+    cls : ndarray of int, shape (n,)
+        Each event's class: ``SHOULDER_VARIANCE_CLASSES`` quantile bins.
+    vb : ndarray of shape (SHOULDER_VARIANCE_CLASSES,)
+        Each class's median variance, px².
+    """
+    q = np.quantile(v, np.linspace(0.0, 1.0, SHOULDER_VARIANCE_CLASSES + 1))
+    cls = np.clip(np.searchsorted(q[1:-1], v, side="right"), 0, SHOULDER_VARIANCE_CLASSES - 1)
+    vb = np.array([
+        np.median(v[cls == c]) if np.any(cls == c) else np.median(v) for c in range(q.size - 1)
+    ])
+    return cls, vb
+
+
+def _mixture_fit(
+    x: np.ndarray,
+    v: np.ndarray,
+    centres: np.ndarray,
+    cells: np.ndarray,
+    bound: np.ndarray,
+    trace: list | None = None,
+    init: tuple | None = None,
+) -> tuple[float, np.ndarray, tuple]:
+    """Fit a uniform background and isotropic Gaussian sources to the events of a window by EM.
+
+    Every density is normalized on the window (the background over its area, each source's
+    Gaussian over its mass there), so a source clipped by the window or by the imaged area
+    loses nothing to the outside. The event variances are grouped into
+    ``SHOULDER_VARIANCE_CLASSES`` classes. Each step maximizes the expected log-likelihood
+    in the weights, then improves each source's centre (a line search toward the
+    untruncated weighted mean, projected onto the disk of a bound source) and variance
+    (:func:`_best_spread`), keeping a change only if it is no worse, so the likelihood never
+    decreases.
+
+    Parameters
+    ----------
+    x : ndarray of shape (n, 2)
+        The events, px.
+    v : ndarray of shape (n,)
+        Their localization variances, px²: an event's density is its source's Gaussian with
+        this variance added to the source's own.
+    centres : ndarray of shape (k, 2)
+        The sources' starting centres, px.
+    cells : ndarray of shape (m, 2)
+        The window's grid cells (:func:`_window_cells`).
+    bound : ndarray of bool, shape (k,)
+        Sources whose centre stays within ``SHOULDER_SHIFT_PX`` of its start.
+    trace : list, optional
+        Receives the log-likelihood of every step.
+    init : tuple, optional
+        Starting (weights with the background first, variances) instead of equal weights
+        and 0.25 px².
+
+    Returns
+    -------
+    loglik : float
+        The fitted log-likelihood.
+    taken : ndarray of shape (k,)
+        The events each source takes (summed responsibilities).
+    params : tuple
+        The fitted (weights, centres, variances).
+    """
+    n, k = x.shape[0], centres.shape[0]
+    cls, vb = _variance_classes(v)
+    area = cells.shape[0] * _CELL**2
+    start = centres.astype(np.float64)
+    mu = start.copy()
+    s2 = np.full(k, 0.25)
+    w = np.full(k + 1, 1.0 / (k + 1))
+    if init is not None:
+        w = np.asarray(init[0], dtype=np.float64).copy()
+        s2 = np.asarray(init[1], dtype=np.float64).copy()
+    last = -np.inf
+    loglik, r = last, np.zeros((n, k + 1))
+    for _ in range(200):
+        logp = np.empty((n, k + 1))
+        logp[:, 0] = np.log(w[0] / area)
+        for j in range(k):
+            d2 = ((x - mu[j]) ** 2).sum(1)
+            logp[:, j + 1] = (
+                np.log(w[j + 1])
+                + _log_gauss(d2, s2[j] + vb[cls])
+                - _log_mass(mu[j], np.r_[s2[j]], vb, cells)[0][cls]
+            )
+        top = logp.max(1)
+        tot = top + np.log(np.exp(logp - top[:, None]).sum(1))
+        loglik = float(tot.sum())
+        r = np.exp(logp - tot[:, None])
+        if trace is not None:
+            trace.append(loglik)
+        if abs(loglik - last) < 1e-5 * max(n, 1):
+            break
+        last = loglik
+        w = np.maximum(r.mean(0), 1e-12)
+        for j in range(k):
+            rj = r[:, j + 1]
+            if rj.sum() < 1e-9:
+                continue
+            mu[j] = _climb_centre(mu[j], s2[j], start[j], bool(bound[j]), x, cls, vb, rj, cells)
+            s2[j] = _best_spread(mu[j], s2[j], x, cls, vb, rj, cells)
+    return loglik, r[:, 1:].sum(0), (w, mu, s2)
+
+
+def shoulder_gain(
+    pos: np.ndarray,
+    var: np.ndarray,
+    neighbours: np.ndarray,
+    shoulder: np.ndarray,
+    imaged: np.ndarray,
+    tree: cKDTree | None = None,
+) -> tuple[float, float]:
+    """Return a shoulder's log-likelihood gain and the events its source takes.
+
+    The events within ``SHOULDER_RADIUS_PX`` of the shoulder or of a neighbour, on imaged
+    pixels (the test's window), are fitted by EM with the neighbours (sources) and a uniform
+    background, then with a source at the shoulder as well, every density normalized on the
+    window.
+
+    Parameters
+    ----------
+    pos : ndarray of shape (n, 2)
+        The map's events, px.
+    var : ndarray of shape (n,)
+        Their localization variances, px².
+    neighbours : ndarray of shape (k, 2)
+        The seeds near the shoulder, px.
+    shoulder : ndarray of shape (2,)
+        The shoulder, px.
+    imaged : ndarray of bool
+        The pixels the window may cover (the combined activity image's).
+    tree : cKDTree, optional
+        A tree of ``pos``.
+
+    Returns
+    -------
+    gain : float
+        log L(with the shoulder's source) - log L(without), 0 with fewer than
+        ``SHOULDER_MIN_EVENTS`` events in the window.
+    taken : float
+        The events the shoulder's source takes.
+    """
+    tree = cKDTree(pos) if tree is None else tree
+    neighbours = np.asarray(neighbours, dtype=np.float64).reshape(-1, 2)
+    centres = np.vstack([neighbours, np.asarray(shoulder, dtype=np.float64).reshape(1, 2)])
+    idx = np.asarray(
+        sorted(set().union(*[tree.query_ball_point(c, SHOULDER_RADIUS_PX) for c in centres])),
+        dtype=np.int64,
+    )
+    if idx.size:
+        idx = idx[_on_imaged(pos[idx], imaged)]  # the window's pixels only
+    if idx.size < SHOULDER_MIN_EVENTS:
+        return 0.0, 0.0
+    x, v = pos[idx], var[idx]
+    cells = _window_cells(centres, imaged)
+    k = neighbours.shape[0]
+    bound = np.r_[np.zeros(k, bool), True]
+    if k:
+        l0, _, (w0, mu0, s20) = _mixture_fit(x, v, neighbours, cells, np.zeros(k, bool))
+        # the fit with the shoulder starts both fresh and from the fit without it (a small
+        # weight at the shoulder), and keeps the better: adding a source cannot lower the
+        # best likelihood
+        l1, taken, _ = _mixture_fit(x, v, centres, cells, bound)
+        warm = (np.r_[w0 * 0.9, 0.1], np.r_[s20, 0.25])
+        l1w, taken_w, _ = _mixture_fit(
+            x, v, np.vstack([mu0, centres[-1:]]), cells, bound, None, warm
+        )
+        if l1w > l1:
+            l1, taken = l1w, taken_w
+    else:
+        l0 = float(x.shape[0] * np.log(1.0 / (cells.shape[0] * _CELL**2)))
+        l1, taken, _ = _mixture_fit(x, v, centres, cells, bound)
+    return l1 - l0, float(taken[-1])
+
+
+def keep_shoulders(
+    seeds: np.ndarray,
+    shoulders: np.ndarray,
+    pos: np.ndarray,
+    var: np.ndarray,
+    imaged: np.ndarray,
+    gain: float = SHOULDER_GAIN,
+) -> np.ndarray:
+    """Return the shoulders that become seeds, tested highest first.
+
+    A shoulder closer than ``MERGE_PX`` to a seed is skipped; a kept shoulder is a neighbour
+    of the later ones.
+
+    Parameters
+    ----------
+    seeds : ndarray of shape (k, 2)
+        The prominent seeds, px.
+    shoulders : ndarray of shape (m, 2)
+        The shoulders in decreasing height, px.
+    pos : ndarray of shape (n, 2)
+        The map's events, px.
+    var : ndarray of shape (n,)
+        Their localization variances, px².
+    imaged : ndarray of bool
+        The pixels a test's window may cover.
+    gain : float
+        The log-likelihood gain a shoulder needs.
+
+    Returns
+    -------
+    ndarray of int
+        Indices into ``shoulders`` of the kept ones, in the order tested.
+    """
+    kept: list[int] = []
+    if len(shoulders) == 0 or len(pos) == 0:
+        return np.zeros(0, np.int64)
+    tree = cKDTree(pos)
+    current = [np.asarray(c, dtype=np.float64) for c in np.asarray(seeds).reshape(-1, 2)]
+    for i, c in enumerate(np.asarray(shoulders, dtype=np.float64).reshape(-1, 2)):
+        near = np.asarray(current).reshape(-1, 2)
+        dist = np.hypot(*(near - c).T) if len(near) else np.zeros(0)
+        if dist.size and dist.min() < MERGE_PX:
+            continue
+        g, taken = shoulder_gain(pos, var, near[dist <= SHOULDER_NEIGHBOUR_PX], c, imaged, tree)
+        if g >= gain and taken >= SHOULDER_MIN_EVENTS:
+            kept.append(i)
+            current.append(c)
+    return np.asarray(kept, dtype=np.int64)
+
+
 def recorded_events(table: dict, valid: np.ndarray, cut: float) -> dict:
     """Return the events of the map: the censor's kept maxima of the combined trials.
 
@@ -419,7 +976,9 @@ def precision_map_seeds(
         The map threshold at ``REFERENCE_TRIALS`` trials, events / px² / min.
     info : dict, optional
         Receives the seeding's numbers: ``events``, ``threshold`` (at this session's
-        number of trials), ``maxima`` (prominent maxima above it) and ``seeds``.
+        number of trials), ``maxima`` (prominent maxima above it), ``shoulders`` (the other
+        maxima above it on a seed's pixel), ``shoulder_seeds`` (shoulders kept by their
+        likelihood test) and ``seeds``.
 
     Returns
     -------
@@ -447,19 +1006,31 @@ def precision_map_seeds(
     ev = recorded_events(table, valid, cut)
     L = precision_map(shape, ev["pos"], ev["u"], ev["trial"], coverage, minutes, valid)
     thr = threshold_at(threshold, valid.size)
-    rc, height = map_maxima(L)
+    var = event_variance(ev["u"])
+    rc, height, prominent = map_maxima(L, shoulders=True)
     above = height >= thr
-    rc, height = rc[above], height[above]
-    rc = mean_shift(rc, ev["pos"], event_variance(ev["u"]))
+    rc, height, prominent = rc[above], height[above], prominent[above]
+    n_maxima = int(prominent.sum())
+    rc = mean_shift(rc, ev["pos"], var)
     ok = place_ok(rc, act_im, soma)
-    rc, height = rc[ok], height[ok]
-    keep = merge_seeds(rc, height)
-    seeds = np.column_stack([height[keep], rc[keep], np.full(keep.size, np.nan)])
+    rc, height, prominent = rc[ok], height[ok], prominent[ok]
+    p_rc, p_h = rc[prominent], height[prominent]
+    keep = merge_seeds(p_rc, p_h)
+    s_rc, s_h = rc[~prominent], height[~prominent]
+    order = np.argsort(-s_h, kind="stable")
+    s_rc, s_h = s_rc[order], s_h[order]
+    kept = keep_shoulders(p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im))
+    out_h = np.r_[p_h[keep], s_h[kept]]
+    out_rc = np.vstack([p_rc[keep].reshape(-1, 2), s_rc[kept].reshape(-1, 2)])
+    order = np.argsort(-out_h, kind="stable")
+    seeds = np.column_stack([out_h[order], out_rc[order], np.full(out_h.size, np.nan)])
     if info is not None:
         info.update(
             events=int(ev["u"].size),
             threshold=thr,
-            maxima=int(above.sum()),
-            seeds=int(keep.size),
+            maxima=n_maxima,
+            shoulders=int(s_h.size),
+            shoulder_seeds=int(kept.size),
+            seeds=int(out_h.size),
         )
     return seeds.reshape(-1, 4)

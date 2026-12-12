@@ -141,8 +141,26 @@ least 10% of their height and whose height reaches ``seed_threshold`` x
 (5 / trials)\ :sup:`0.3` (``--seed-threshold``, default 1.1 events per px²
 per minute at five trials: 0.59 at 40), moved three mean-shift steps toward
 their events; a seed on a pixel without data or in a soma is dropped, and
-so is one within 1.5 px of a higher seed. A seed's amplitude in the plan is
-the map's height.
+so is one within 1.25 px of a higher seed (1.25 px separates sources 1.5 px
+apart: on the GFP pairs 15 of 16 such pairs keep both members, 1 of 16 at
+1.5 px; wide sources are split somewhat more often). A seed's amplitude in
+the plan is the map's height.
+
+The maximum of a source on the flank of a brighter one 2-4 px away (a
+shoulder) stands only a few percent of its height above the saddle between
+them, so it falls short of the prominence rule. Each shoulder above the threshold is therefore tested
+by its events, highest first: the events within 3 px of it and of the seeds
+within 5 px of it are fitted by EM twice, once with those seeds and a
+uniform background and once with a source at the shoulder as well (each
+source an isotropic Gaussian of its own spread, widened by each event's
+localization variance). The shoulder becomes a seed when the log-likelihood
+gains at least 40 and its source takes at least five events. Because every
+event must be explained by some source, a bright source explains away its
+own events, where the map's sum lets its tail hide the neighbour. On
+780125 (40 trials) three such clusters of 120-280 events gain 48-285 and
+become seeds; the test adds 11 and 8 seeds to that session's paths, 1 and
+0 to 885233's, and one seed each to two of the GFP and injected test sets
+of 5 trials (none at 2 trials).
 
 The threshold falls with the number of trials so that the seeds follow the
 evidence: a fixed rate keeps the seed count of short sessions but loses
