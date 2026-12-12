@@ -372,6 +372,33 @@ def test_plan_seeds_a_shoulder_with_its_own_events() -> None:
     assert seeds.shape == (1, 4) and info["shoulder_seeds"] == 0
 
 
+def test_shoulders_are_tested_from_the_merge_distance_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shoulder is tested only from ``MERGE_PX`` (1.25 px) from every seed on.
+
+    One 1.4 px from a seed is tested; one 1.2 px from it is not.
+    """
+    tested: list = []
+
+    def gain(pos, var, neighbours, shoulder, imaged, tree=None):  # noqa: ANN001, ANN202
+        """Record the shoulder and report no gain.
+
+        Returns
+        -------
+        tuple
+            (0.0, 0.0).
+        """
+        tested.append(tuple(np.round(shoulder, 2)))
+        return 0.0, 0.0
+
+    monkeypatch.setattr(pm, "shoulder_gain", gain)
+    assert pm.MERGE_PX == 1.25
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    seeds = np.array([[10.0, 10.0]])
+    pm.keep_shoulders(seeds, np.array([[10.0, 11.4], [11.2, 10.0]]), pos, var, imaged)
+    assert tested == [(10.0, 11.4)]
+
+
 def test_a_shoulder_beside_a_seed_is_skipped() -> None:
     """A shoulder closer than MERGE_PX to a seed is not tested."""
     pos, var = _shoulder_events(30)
