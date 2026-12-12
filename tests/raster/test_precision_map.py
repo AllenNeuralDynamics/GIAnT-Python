@@ -203,24 +203,69 @@ def test_prominent_maxima_match_union_find() -> None:
     assert keep.sum() < keep.size
 
 
-def test_a_shoulder_beside_a_brighter_source_is_a_maximum(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cluster of strong events 2.2 px from a brighter, broader source keeps its maximum.
+def _shoulder_events(n_shoulder: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return a broad bright source at (10, 10) and ``n_shoulder`` strong events 2.2 px away.
 
-    Its dip to the saddle is 3-10% of its height: kept at the default share, lost at 0.1.
+    Returns
+    -------
+    pos : ndarray of shape (n, 2)
+        The events, px.
+    var : ndarray of shape (n,)
+        Their localization variances.
     """
     rng = np.random.default_rng(7)
     main = rng.normal([10.0, 10.0], 0.9, (600, 2))
-    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
-    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
-    L = pm.render_events((20, 24), np.vstack([main, shoulder]), pm.event_variance(u))
+    shoulder = rng.normal([10.0, 12.2], 0.3, (n_shoulder, 2))
+    u = np.r_[np.full(600, 8.0), np.full(n_shoulder, 20.0)]
+    return np.vstack([main, shoulder]), pm.event_variance(u)
+
+
+def test_a_shoulder_beside_a_brighter_source_is_not_prominent() -> None:
+    """A cluster 2.2 px from a brighter, broader source is a shoulder, not a prominent maximum.
+
+    Its dip to the saddle is 3-10% of its height.
+    """
+    pos, var = _shoulder_events(30)
+    L = pm.render_events((20, 24), pos, var)
     ref_rc, ref_h, ref_p = _union_find_maxima(L, pm.MAP_FLOOR)
     k = int(np.argmin(np.hypot(*(ref_rc - [10.0, 12.2]).T)))
-    assert 0.03 < ref_p[k] / ref_h[k] < 0.1
-    rc, _ = pm.map_maxima(L)
-    assert len(rc) == 2
-    assert np.hypot(*(rc - ref_rc[k]).T).min() < 0.01
-    monkeypatch.setattr(pm, "PROMINENCE_SHARE", 0.1)
+    assert 0.03 < ref_p[k] / ref_h[k] < pm.PROMINENCE_SHARE
     assert len(pm.map_maxima(L)[0]) == 1
+    rc, height, prominent = pm.map_maxima(L, shoulders=True)
+    assert len(rc) == 2 and prominent.sum() == 1
+    assert np.hypot(*(rc[~prominent][0] - ref_rc[k])) < 0.01
+
+
+def test_a_shoulder_with_its_own_events_is_kept() -> None:
+    """30 strong events 2.2 px from a broad source gain far more than the threshold."""
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    gain, taken = pm.shoulder_gain(
+        pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged
+    )
+    assert gain > 2 * pm.SHOULDER_GAIN and taken > 20
+    kept = pm.keep_shoulders(np.array([[10.0, 10.0]]), np.array([[10.0, 12.2]]), pos, var, imaged)
+    assert kept.tolist() == [0]
+
+
+def test_a_source_tail_is_not_a_shoulder_seed() -> None:
+    """Without events of its own, a place on a source's flank gains only noise."""
+    pos, var = _shoulder_events(0)
+    imaged = np.ones((20, 24), bool)
+    gain, _ = pm.shoulder_gain(pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged)
+    assert gain < pm.SHOULDER_GAIN / 4
+    assert (
+        pm.keep_shoulders(np.array([[10.0, 10.0]]), np.array([[10.0, 12.2]]), pos, var, imaged).size
+        == 0
+    )
+
+
+def test_a_shoulder_beside_a_seed_is_skipped() -> None:
+    """A shoulder closer than MERGE_PX to a seed is not tested."""
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    seeds = np.array([[10.0, 10.0], [10.0, 11.4]])
+    assert pm.keep_shoulders(seeds, np.array([[10.0, 12.2]]), pos, var, imaged).size == 0
 
 
 def test_mean_shift_moves_a_seed_onto_its_events() -> None:
