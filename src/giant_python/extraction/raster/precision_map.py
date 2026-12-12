@@ -79,8 +79,10 @@ TRIAL_EXPONENT = 0.3
 """How the threshold falls with the number of trials."""
 MEAN_SHIFT_STEPS = 3
 MEAN_SHIFT_RADIUS_PX = 3.0
-MERGE_PX = 1.5
-"""A seed closer than this to a higher one is dropped."""
+MERGE_PX = 1.25
+"""A seed closer than this to a higher one is dropped. 1.25 px separates sources 1.5 px apart
+(GFP pairs: 15 of 16 with both members, 1 of 16 at 1.5 px) and splits wide sources somewhat
+more often."""
 DEFAULT_THRESHOLD = 1.1
 """Default threshold, events / px² / min at ``REFERENCE_TRIALS`` trials."""
 _CHUNK = 4096  # events rendered at once

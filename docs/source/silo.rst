@@ -141,8 +141,10 @@ least 10% of their height and whose height reaches ``seed_threshold`` x
 (5 / trials)\ :sup:`0.3` (``--seed-threshold``, default 1.1 events per px²
 per minute at five trials: 0.59 at 40), moved three mean-shift steps toward
 their events; a seed on a pixel without data or in a soma is dropped, and
-so is one within 1.5 px of a higher seed. A seed's amplitude in the plan is
-the map's height.
+so is one within 1.25 px of a higher seed (1.25 px separates sources 1.5 px
+apart: on the GFP pairs 15 of 16 such pairs keep both members, 1 of 16 at
+1.5 px; wide sources are split somewhat more often). A seed's amplitude in
+the plan is the map's height.
 
 The maximum of a source on the flank of a brighter one 2-4 px away (a
 shoulder) stands only a few percent of its height above the saddle between
