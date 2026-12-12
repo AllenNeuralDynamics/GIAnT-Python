@@ -62,7 +62,7 @@ with less (shoulders) are tested by their events (``SHOULDER_GAIN``)."""
 SHOULDER_GAIN = 40.0
 """Log-likelihood gain of the events at which a shoulder is a seed. The maximum of a source on
 the flank of a brighter one 2-4 px away stands only a few percent of its height above the
-saddle between them; on 780125 (40 trials) three such clusters of 130-280 events gain 46-280."""
+saddle between them; on 780125 (40 trials) three such clusters of 120-280 events gain 47-288."""
 SHOULDER_RADIUS_PX = 3.0
 """Events within this distance of a shoulder or of its neighbouring seeds enter its test."""
 SHOULDER_NEIGHBOUR_PX = 5.0
@@ -400,10 +400,86 @@ def merge_seeds(rc: np.ndarray, height: np.ndarray, merge_px: float = MERGE_PX) 
     return np.asarray(keep, dtype=np.int64)
 
 
+def _spread_objective(t: np.ndarray, d2: np.ndarray, v: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """Return a source's expected log-likelihood in its variance at each trial value ``t``.
+
+    Parameters
+    ----------
+    t : ndarray of shape (m,)
+        Trial values of the source's own variance, px².
+    d2 : ndarray of shape (n,)
+        The events' squared distances to the source's centre, px².
+    v : ndarray of shape (n,)
+        Their localization variances, px².
+    r : ndarray of shape (n,)
+        Their responsibilities for the source.
+
+    Returns
+    -------
+    ndarray of shape (m,)
+        ``sum(r * (-log(v + t) - d2 / (2 (v + t))))`` (constants dropped).
+    """
+    V = v[None, :] + np.asarray(t, dtype=np.float64).reshape(-1, 1)
+    return (r[None, :] * (-np.log(V) - d2[None, :] / (2.0 * V))).sum(1)
+
+
+def _best_spread(d2: np.ndarray, v: np.ndarray, r: np.ndarray, current: float) -> float:
+    """Return the source variance in [0, ``SHOULDER_SPREAD_MAX_PX**2``] maximizing its objective.
+
+    A coarse grid finds the best bracket, golden-section search refines it, and the current
+    value is kept unless the new one is at least as good (so each EM step cannot lower the
+    likelihood).
+
+    Parameters
+    ----------
+    d2, v, r : ndarray of shape (n,)
+        As :func:`_spread_objective`.
+    current : float
+        The source's current variance.
+
+    Returns
+    -------
+    float
+        The new variance, px².
+    """
+    top = SHOULDER_SPREAD_MAX_PX**2
+    grid = np.r_[0.0, np.geomspace(1e-3, top, 24)]
+    f = _spread_objective(grid, d2, v, r)
+    k = int(np.argmax(f))
+    lo, hi = grid[max(k - 1, 0)], grid[min(k + 1, grid.size - 1)]
+    g = (np.sqrt(5.0) - 1.0) / 2.0
+    a, b = hi - g * (hi - lo), lo + g * (hi - lo)
+    fa, fb = _spread_objective(np.array([a, b]), d2, v, r)
+    for _ in range(30):
+        if fa >= fb:
+            hi, b, fb = b, a, fa
+            a = hi - g * (hi - lo)
+            fa = _spread_objective(np.array([a]), d2, v, r)[0]
+        else:
+            lo, a, fa = a, b, fb
+            b = lo + g * (hi - lo)
+            fb = _spread_objective(np.array([b]), d2, v, r)[0]
+    best, f_best = (a, fa) if fa >= fb else (b, fb)
+    if f[k] > f_best:
+        best, f_best = grid[k], f[k]
+    f_now = _spread_objective(np.array([current]), d2, v, r)[0]
+    return float(best) if f_best >= f_now else float(current)
+
+
 def _mixture_fit(
-    x: np.ndarray, v: np.ndarray, centres: np.ndarray, area: float, bound: np.ndarray
+    x: np.ndarray,
+    v: np.ndarray,
+    centres: np.ndarray,
+    area: float,
+    bound: np.ndarray,
+    trace: list | None = None,
 ) -> tuple[float, np.ndarray]:
     """Fit a uniform background and isotropic Gaussian sources to events by EM.
+
+    Each step maximizes the expected log-likelihood in the weights, then in each source's
+    centre (a weighted mean, which for a bound source is projected onto its disk: the exact
+    constrained maximum of an isotropic quadratic) and then in its variance (a bounded 1-D
+    search, :func:`_best_spread`), so the likelihood never decreases.
 
     Parameters
     ----------
@@ -418,6 +494,8 @@ def _mixture_fit(
         The window's area, px² (the background's density is its weight over the area).
     bound : ndarray of bool, shape (k,)
         Sources whose centre stays within ``SHOULDER_SHIFT_PX`` of its start.
+    trace : list, optional
+        Receives the log-likelihood of every step.
 
     Returns
     -------
@@ -442,6 +520,11 @@ def _mixture_fit(
         tot = np.maximum(P.sum(1), 1e-300)
         loglik = float(np.log(tot).sum())
         r = P / tot[:, None]
+        if trace is not None:
+            trace.append(loglik)
+        if abs(loglik - last) < 1e-7 * max(n, 1):
+            break
+        last = loglik
         w = np.maximum(r.mean(0), 1e-12)
         for j in range(k):
             rj = r[:, j + 1]
@@ -455,10 +538,7 @@ def _mixture_fit(
                 if dist > SHOULDER_SHIFT_PX:
                     mu[j] = start[j] + step * SHOULDER_SHIFT_PX / dist
             dj = ((x - mu[j]) ** 2).sum(1)
-            s2[j] = np.clip((rj * (0.5 * dj - v)).sum() / rj.sum(), 0.0, SHOULDER_SPREAD_MAX_PX**2)
-        if loglik - last < 1e-7 * max(n, 1):
-            break
-        last = loglik
+            s2[j] = _best_spread(dj, v, rj, s2[j])
     return loglik, r[:, 1:].sum(0)
 
 
@@ -501,9 +581,9 @@ def shoulder_gain(
 ) -> tuple[float, float]:
     """Return a shoulder's log-likelihood gain and the events its source takes.
 
-    The events within ``SHOULDER_RADIUS_PX`` of the shoulder or of a neighbour are fitted by
-    EM with the neighbours (sources) and a uniform background, then with a source at the
-    shoulder as well.
+    The events within ``SHOULDER_RADIUS_PX`` of the shoulder or of a neighbour, on imaged
+    pixels, are fitted by EM with the neighbours (sources) and a uniform background, then with
+    a source at the shoulder as well.
 
     Parameters
     ----------
@@ -531,8 +611,19 @@ def shoulder_gain(
     tree = cKDTree(pos) if tree is None else tree
     neighbours = np.asarray(neighbours, dtype=np.float64).reshape(-1, 2)
     centres = np.vstack([neighbours, np.asarray(shoulder, dtype=np.float64).reshape(1, 2)])
-    idx = sorted(set().union(*[tree.query_ball_point(c, SHOULDER_RADIUS_PX) for c in centres]))
-    if len(idx) < SHOULDER_MIN_EVENTS:
+    idx = np.asarray(
+        sorted(set().union(*[tree.query_ball_point(c, SHOULDER_RADIUS_PX) for c in centres])),
+        dtype=np.int64,
+    )
+    if idx.size:
+        # only events on the pixels the window's area counts
+        pr = np.floor(pos[idx, 0] + 0.5).astype(np.int64)
+        pc = np.floor(pos[idx, 1] + 0.5).astype(np.int64)
+        h, w = imaged.shape
+        inside = (pr >= 0) & (pr < h) & (pc >= 0) & (pc < w)
+        inside[inside] &= imaged[pr[inside], pc[inside]]
+        idx = idx[inside]
+    if idx.size < SHOULDER_MIN_EVENTS:
         return 0.0, 0.0
     x, v = pos[idx], var[idx]
     area = _window_area(centres, imaged)

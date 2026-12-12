@@ -260,6 +260,34 @@ def test_a_source_tail_is_not_a_shoulder_seed() -> None:
     )
 
 
+def test_mixture_fit_climbs_with_mixed_precision() -> None:
+    """With unequal event variances the fit never lowers the likelihood and reaches the truth's.
+
+    The events come from one source of variance 0.3 px² widened by variances 0.03-1.2 px².
+    """
+    rng = np.random.default_rng(3)
+    v = rng.uniform(0.03, 1.2, 800)
+    x = rng.normal(0.0, 1.0, (800, 2)) * np.sqrt(v + 0.3)[:, None] + [5.0, 5.0]
+    trace: list = []
+    loglik, taken = pm._mixture_fit(x, v, np.array([[5.2, 4.9]]), 100.0, np.array([False]), trace)
+    assert np.all(np.diff(trace) >= -1e-9)
+    d2 = ((x - [5.0, 5.0]) ** 2).sum(1)
+    truth = np.log(np.exp(-0.5 * d2 / (v + 0.3)) / (2.0 * np.pi * (v + 0.3))).sum()
+    assert loglik >= truth - 1e-6
+    assert taken[0] > 790
+
+
+def test_shoulder_test_uses_only_imaged_events() -> None:
+    """Events on pixels outside the imaged area do not enter a shoulder's test."""
+    pos, var = _shoulder_events(30)
+    imaged = np.ones((20, 24), bool)
+    imaged[:, 12:] = False  # the shoulder's events lie on unimaged pixels
+    gain, taken = pm.shoulder_gain(
+        pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged
+    )
+    assert gain < pm.SHOULDER_GAIN
+
+
 def test_a_shoulder_beside_a_seed_is_skipped() -> None:
     """A shoulder closer than MERGE_PX to a seed is not tested."""
     pos, var = _shoulder_events(30)
