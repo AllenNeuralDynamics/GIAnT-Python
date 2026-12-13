@@ -1632,7 +1632,7 @@ def _fit_channel2(
             active_m = hx2 > 1.5 * pix_sd
             b2_refit.append(
                 fit_ch2_bspline_baseline(
-                    y2[i],
+                    y2[i] - hx2,
                     f2_eff_list[i],
                     p,
                     min_baseline=min_b2_list[i],
@@ -1816,7 +1816,8 @@ def _solve_batch(
             f2_i = np.asarray(sb.finv if sb.finv_ch2 is None else sb.finv_ch2, np.float64)
             finv1_eff[i] = _joint_finv(f1_i, f2_i, couple_2_to_1)
             if not legacy_pre and p.ch2_baseline_mode == "bspline":
-                b2_pre = fit_ch2_bspline_baseline(y2_i, f2_i, p)
+                drift_pre = shared_relative_drift(b1_i) if p.ch2_shared_drift else None
+                b2_pre = fit_ch2_bspline_baseline(y2_i, f2_i, p, shared_drift=drift_pre)
             else:
                 b2_pre = initial_baseline(y2_i, p)
             u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)

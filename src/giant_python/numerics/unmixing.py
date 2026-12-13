@@ -123,8 +123,13 @@ def propagate_unmixed_variance(
     w = invert_mixing_matrix(matrix)
     v1 = np.asarray(var1, dtype=np.float64)
     v2 = np.asarray(var2, dtype=np.float64)
-    u1 = (w[0, 0] ** 2) * v1 + (w[0, 1] ** 2) * v2
-    u2 = (w[1, 0] ** 2) * v1 + (w[1, 1] ** 2) * v2
+    # Skip zero-coefficient terms so 0.0 * NaN never corrupts an uncoupled channel.
+    u1 = (w[0, 0] ** 2) * v1
+    if w[0, 1] != 0.0:
+        u1 = u1 + (w[0, 1] ** 2) * v2
+    u2 = (w[1, 1] ** 2) * v2
+    if w[1, 0] != 0.0:
+        u2 = u2 + (w[1, 0] ** 2) * v1
     return u1, u2
 
 
@@ -159,6 +164,8 @@ def unmix_traces_1d(
     if squeeze:
         a1 = a1[None, :]
         a2 = a2[None, :]
+    if a1.shape[0] == 0 or a1.shape[1] == 0:
+        return (a1[0].copy(), a2[0].copy()) if squeeze else (a1.copy(), a2.copy())
     b1 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in a1], axis=0)
     b2 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in a2], axis=0)
     u1, u2 = unmix_dynamic_pair(a1, a2, b1, b2, matrix)
