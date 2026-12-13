@@ -53,12 +53,30 @@ def test_snr_ch2_assembles_and_processes_and_unmixes_global_and_roi_traces(tmp_p
         baseline_window_ch2_s=2.0,
     )
     unmixed = _unmix_record(rec, params, activity_channel=2)
-    # In file order: ch2 (index 1) is green, ch1 (index 0) is red
-    assert np.max(np.abs((unmixed.global_f[1] - b_g) - f_g)) < 0.5
-    assert np.max(np.abs((unmixed.global_f[0] - b_r) - f_r)) < 0.5
-    # In analysis order: channel 0 is green, channel 1 is red
+    # roi_f is unmixed in analysis order; global_f and roi_fsvd stay untouched
     assert np.max(np.abs((unmixed.roi_f[0, 0] - b_g) - f_g)) < 0.5
     assert np.max(np.abs((unmixed.roi_f[0, 1] - b_r) - f_r)) < 0.5
+    np.testing.assert_allclose(unmixed.global_f, rec.global_f)
+    np.testing.assert_allclose(unmixed.roi_fsvd, rec.roi_fsvd)
+
+    # Zero sec->act coupling must not turn valid activity samples into NaN when ch2 is NaN
+    rec_nan = TrialRecord(
+        frame_lines=rec.frame_lines,
+        discard=rec.discard,
+        global_f=rec.global_f,
+        roi_f=np.stack([y_g, np.full_like(y_r, np.nan)], axis=0)[None, :, :],
+        roi_fsvd=rec.roi_fsvd,
+    )
+    p_oneway = SolverParams(
+        analyze_hz=200.0,
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        unmixing_matrix=((1.0, 0.0), (0.08, 1.0)),
+        baseline_window_ch2_s=2.0,
+    )
+    u_nan = _unmix_record(rec_nan, p_oneway, activity_channel=1)
+    assert np.all(np.isfinite(u_nan.roi_f[0, 0]))
 
     # Verify snr_ch2 propagates through assemble_results -> process_result -> trial_outcome
     sb = Subproblem(
@@ -107,7 +125,7 @@ def test_snr_ch2_assembles_and_processes_and_unmixes_global_and_roi_traces(tmp_p
     assert out.activity is not None
     assert out.activity.snr_ch2 is not None
     np.testing.assert_allclose(out.activity.snr_ch2, [1.1, 6.8])
-    assert np.max(np.abs((out.record.global_f[1] - b_g) - f_g)) < 0.5
+    assert np.max(np.abs((out.record.roi_f[0, 0] - b_g) - f_g)) < 0.5
 
 
 def test_80hz_preclean_in_load_registered_trial_and_movie_file(tmp_path: Path) -> None:

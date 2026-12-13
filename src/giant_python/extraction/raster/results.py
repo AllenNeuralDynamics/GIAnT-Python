@@ -354,9 +354,14 @@ def _unmix_record(
     params: SolverParams,
     activity_channel: int = 1,
 ) -> TrialRecord:
-    """Apply baseline-preserving dynamic unmixing to ``global_f``, ``roi_f``, and ``roi_fsvd``.
+    """Apply baseline-preserving dynamic unmixing to ``roi_f``.
 
     Returns ``record`` unchanged when ``params.unmixing_matrix`` is None.
+    ``global_f`` (which carries per-channel full-image mean-sum normalization
+    factors from ``_Traces.add``) and ``roi_fsvd`` (whose channels select
+    independent principal components in ``roi_svd_trace``) are left untouched
+    to avoid applying count-space unmixing across mismatched channel scales or
+    non-shared linear projections.
 
     Parameters
     ----------
@@ -366,50 +371,33 @@ def _unmix_record(
         Solver parameters (uses ``unmixing_matrix``, ``baseline_window_ch2_s``,
         and ``analyze_hz``).
     activity_channel : int
-        One-based physical activity channel (used to map ``global_f`` between
-        file channel order and analysis order).
+        One-based physical activity channel (reserved for provenance).
 
     Returns
     -------
     TrialRecord
-        Record with dynamically unmixed traces when unmixing is configured.
+        Record with dynamically unmixed ``roi_f`` when unmixing is configured.
     """
+    _ = activity_channel
     if params.unmixing_matrix is None:
         return record
-    from ...calibration.unmixing import ordered_channels
     from ...numerics.unmixing import unmix_traces_1d
 
     m = np.asarray(params.unmixing_matrix, dtype=np.float64)
     win = max(16, int(round(params.baseline_window_ch2_s * params.analyze_hz)))
 
-    gf = np.asarray(record.global_f, dtype=np.float64).copy()
-    if gf.ndim == 2 and gf.shape[0] == 2 and gf.shape[1] > 0:
-        order = ordered_channels(2, activity_channel)
-        u0, u1 = unmix_traces_1d(gf[order[0]], gf[order[1]], m, baseline_window_frames=win)
-        gf[order[0]] = u0
-        gf[order[1]] = u1
-
-    def _unmix_rois(arr: np.ndarray) -> np.ndarray:
-        """Unmix a (rois, channels, frames) array in analysis channel order.
-
-        Returns
-        -------
-        np.ndarray
-            Unmixed array (or copy when fewer than 2 channels/0 ROIs).
-        """
-        out = np.asarray(arr, dtype=np.float64).copy()
-        if out.ndim == 3 and out.shape[0] > 0 and out.shape[1] >= 2 and out.shape[2] > 0:
-            u0, u1 = unmix_traces_1d(out[:, 0, :], out[:, 1, :], m, baseline_window_frames=win)
-            out[:, 0, :] = u0
-            out[:, 1, :] = u1
-        return out
+    out_roi = np.asarray(record.roi_f, dtype=np.float64).copy()
+    if out_roi.ndim == 3 and out_roi.shape[0] > 0 and out_roi.shape[1] >= 2 and out_roi.shape[2]:
+        u0, u1 = unmix_traces_1d(out_roi[:, 0, :], out_roi[:, 1, :], m, baseline_window_frames=win)
+        out_roi[:, 0, :] = u0
+        out_roi[:, 1, :] = u1
 
     return TrialRecord(
         frame_lines=record.frame_lines,
         discard=record.discard,
-        global_f=gf,
-        roi_f=_unmix_rois(record.roi_f),
-        roi_fsvd=_unmix_rois(record.roi_fsvd),
+        global_f=record.global_f,
+        roi_f=out_roi,
+        roi_fsvd=record.roi_fsvd,
     )
 
 
