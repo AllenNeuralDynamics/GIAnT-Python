@@ -899,17 +899,25 @@ def estimate_single_indicator_bleedthrough(
             continue
         det_mask, reg_mask = split
 
-        # Use spatially separated surround subsets for detection vs. regression
-        # so surround subtraction never reintroduces shared noise across halves.
+        # Exclude nearby active spots (and non-global high-score pixels when
+        # enough quiet pixels exist) from the surround subsets.
+        quiet_cand = usable_px & ~active_px
+        quiet_px = quiet_cand if int(quiet_cand.sum()) >= 16 else usable_px.copy()
+        for cr, cc in centers:
+            if (cr, cc) == (r0, c0):
+                continue
+            qa, qb = max(0, cr - r_box - 1), min(n_rows, cr + r_box + 2)
+            qca, qcb = max(0, cc - r_box - 1), min(n_cols, cc + r_box + 2)
+            quiet_px[qa:qb, qca:qcb] = False
         sur_det_sm = sur_reg_sm = sur_reg_tm = 0.0
         sur_det_sd = sur_reg_sd = sur_reg_td = None
         if p.subtract_surround:
             r_out = max(r_box + 2, int(p.surround_outer_px))
-            r_in = max(r_box + 1, int(p.surround_inner_px))
+            r_in = max(r_box + 2, int(p.surround_inner_px))
             sa, sb = max(0, r0 - r_out), min(n_rows, r0 + r_out + 1)
             sca, scb = max(0, c0 - r_out), min(n_cols, c0 + r_out + 1)
             rr_s, cc_s = np.ogrid[sa:sb, sca:scb]
-            ann = (np.maximum(np.abs(rr_s - r0), np.abs(cc_s - c0)) >= r_in) & usable_px[
+            ann = (np.maximum(np.abs(rr_s - r0), np.abs(cc_s - c0)) >= r_in) & quiet_px[
                 sa:sb, sca:scb
             ]
             ann_split = _split_mask_separated(ann) if int(ann.sum()) >= 4 else None
@@ -926,8 +934,12 @@ def estimate_single_indicator_bleedthrough(
                         np.float64
                     )
             else:
-                bg_mask = usable_px.copy()
-                bg_mask[ra:rb, ca:cb] = False
+                bg_mask = quiet_px.copy()
+                # Exclude the spot plus a 1-px guard band so bilinear interpolation
+                # cannot couple fallback background pixels with the spot halves.
+                ga, gb = max(0, ra - 1), min(n_rows, rb + 1)
+                gca, gcb = max(0, ca - 1), min(n_cols, cb + 1)
+                bg_mask[ga:gb, gca:gcb] = False
                 bg_split = _split_mask_separated(bg_mask) if int(bg_mask.sum()) >= 4 else None
                 if bg_split is not None:
                     sd_m, sr_m = bg_split
@@ -1433,6 +1445,7 @@ def calibrate_session(
                             else np.zeros(ref_stack.shape[0], dtype=bool)
                         )
                         ann_ref_im[dmd_key] = _trial_mean_sum(ref_stack, ref_disc)
+                        del ref_stack
 
     all_nums: list[np.ndarray] = []
     all_dens: list[np.ndarray] = []
@@ -1536,15 +1549,22 @@ def calibrate_session(
             dmd_nums.setdefault(dmd, []).append(res.event_nums)
             dmd_dens.setdefault(dmd, []).append(res.event_dens)
 
+    den_valid = False
+    se_valid = False
     if all_nums:
         ev_n = np.concatenate(all_nums)
         ev_d = np.concatenate(all_dens)
         tot_den = float(ev_d.sum())
-        est = float(ev_n.sum() / tot_den) if tot_den > 0.0 else 0.0
-        se = _bootstrap_ratio_se(ev_n, ev_d, n_boot)
-        if not math.isfinite(se):
-            se = 0.0
+        den_valid = math.isfinite(tot_den) and tot_den > 0.0
+        est = float(ev_n.sum() / tot_den) if den_valid else 0.0
+        raw_se = _bootstrap_ratio_se(ev_n, ev_d, n_boot)
+        se_valid = math.isfinite(raw_se) and raw_se >= 0.0
+        se = float(raw_se) if se_valid else 0.0
         n_events = int(ev_n.size)
+        if not den_valid:
+            qc_notes.append("Non-positive pooled noise-corrected denominator (unidentifiable fit)")
+        if not se_valid:
+            qc_notes.append("Bootstrap standard error could not be estimated")
     else:
         est, se, n_events = 0.0, 0.0, 0
         qc_notes.append("No qualifying active events found")
@@ -1577,7 +1597,7 @@ def calibrate_session(
     if not (-0.05 <= est <= 0.5):
         qc_notes.append(f"Estimate {est:.4f} outside physically plausible range [-0.05, 0.5]")
 
-    qc_pass = n_events >= min_events and (-0.05 <= est <= 0.5)
+    qc_pass = den_valid and se_valid and n_events >= min_events and (-0.05 <= est <= 0.5)
     med_gain = float(np.median(gain_ratios)) if gain_ratios else None
     meas = SessionMeasurement(
         session_id=sid,
