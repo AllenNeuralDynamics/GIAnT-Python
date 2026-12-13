@@ -645,10 +645,10 @@ class SolverParams:
     ls_mode: str = "ols"
     debias_support: str = "floor"
     unmixing_matrix: tuple[tuple[float, float], tuple[float, float]] | None = None
-    ch2_baseline_mode: str = "bspline"
+    ch2_baseline_mode: str = "split_freq"
     baseline_window_ch2_s: float = 15.0
-    ch2_fit_shaft: bool = True
-    ch2_shared_drift: bool = True
+    ch2_fit_shaft: bool = False
+    ch2_shared_drift: bool = False
 
     def __post_init__(self) -> None:
         """Reject values the solver cannot run with.

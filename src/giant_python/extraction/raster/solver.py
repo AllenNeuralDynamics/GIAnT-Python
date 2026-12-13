@@ -427,27 +427,26 @@ class _Batch:
         self.var_c_np = [x[1] for x in laws]
         self.var_a = torch.tensor([[[a]] for a in self.var_a_np], dtype=self.dt, device=self.dev)
         self.var_c = torch.tensor([[[c]] for c in self.var_c_np], dtype=self.dt, device=self.dev)
-        self.unmix_s0_scale: float = 1.0
-        self.unmix_s0_extra: torch.Tensor | None = None
+        self.unmix_s0_fixed: torch.Tensor | None = None
 
     def model_s0(self, t_pred: torch.Tensor) -> torch.Tensor:
         """Return the fixed variance denominator for prediction ``t_pred``.
+
+        When spectral unmixing is active, returns the precomputed raw-channel
+        propagated variance ``W00^2 s0_1(T1_raw) + W01^2 (f2/f1) s0_2(T2_raw)``
+        so shot noise from removed bleedthrough is preserved across all passes.
 
         Returns
         -------
         torch.Tensor
             The variance denominator, of the shape of ``t_pred``.
         """
+        if self.unmix_s0_fixed is not None:
+            return self.unmix_s0_fixed
         if self.params.variance_model == "legacy":
-            base = t_pred + 1
-        else:
-            floor = 1e-8 * (self.var_a * self.var_a)
-            base = torch.maximum(self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor)
-        if self.unmix_s0_extra is not None:
-            return self.unmix_s0_scale * base + self.unmix_s0_extra
-        if self.unmix_s0_scale != 1.0:
-            return self.unmix_s0_scale * base
-        return base
+            return t_pred + 1
+        floor = 1e-8 * (self.var_a * self.var_a)
+        return torch.maximum(self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor)
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
         """Put an array on the fits' device, in their precision.
@@ -1418,36 +1417,20 @@ def _fit_channel2(
     w11_sq = float(unmix_w[1, 1] ** 2) if unmix_w is not None else 1.0
     w10_sq = float(unmix_w[1, 0] ** 2) if unmix_w is not None else 0.0
     couple_1_to_2 = unmix_w is not None and w10_sq > 0.0 and b1_np is not None
-    ch1_var_extra: torch.Tensor | None = None
     pvar1_raw_list: list[np.ndarray] = []
     f2_eff_list: list[np.ndarray] = []
     for i in range(bt.n):
         f1_i = np.asarray(subs[i].finv, dtype=np.float64)
         f2_eff_list.append(_joint_finv(f2_list[i], f1_i, couple_1_to_2))
     if couple_1_to_2 and b1_np is not None:
-        v1_add: list[np.ndarray] = []
         for i in range(bt.n):
             f1_i = np.asarray(subs[i].finv, dtype=np.float64)
-            f2_i = f2_list[i]
-            ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
-            t1_exp = (
-                np.maximum(np.maximum(y1_raw[i], b1_np[i]), 0.0)
-                if y1_raw is not None
-                else np.maximum(b1_np[i], 0.0)
-            )
             if p.variance_model == "law":
-                s0_1_raw = np.maximum(
-                    bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
-                    1e-8 * (bt.var_a_np[i] ** 2),
-                )
                 pvar1_raw_list.append(
                     _pixel_prior_var(f1_i, b1_np[i], bt.var_a_np[i], bt.var_c_np[i])
                 )
             else:
-                s0_1_raw = np.maximum(t1_exp + 1.0, 1.0)
                 pvar1_raw_list.append(_pixel_prior_var(f1_i, b1_np[i], 1.0, 1.0))
-            v1_add.append(w10_sq * ratio_f * s0_1_raw)
-        ch1_var_extra = bt.pixels_frames(v1_add, 0.0)
 
     def _pvar2_prop(i: int, b2_i: np.ndarray) -> np.ndarray:
         """Return propagated per-pixel variance for channel 2 (including raw Ch1 noise).
@@ -1466,21 +1449,50 @@ def _fit_channel2(
             pv2 = pv2 + w10_sq * pvar1_raw_list[i]
         return pv2
 
+    s0_ch2_unmix_fixed: torch.Tensor | None = None
+    if unmix_w is not None:
+        v2_full: list[np.ndarray] = []
+        for i in range(bt.n):
+            f1_i = np.asarray(subs[i].finv, dtype=np.float64)
+            f2_i = f2_list[i]
+            a2 = a2_list[i]
+            t2_exp = np.maximum(np.maximum(y2_raw[i], b2_np[i]), 0.0)
+            if p.variance_model == "law":
+                s0_2_raw = np.maximum(a2 * t2_exp + 1e-3 * a2 * a2, 1e-8 * a2 * a2)
+            else:
+                s0_2_raw = np.maximum(t2_exp + 1.0, 1.0)
+            tot = w11_sq * s0_2_raw
+            if couple_1_to_2 and b1_np is not None:
+                ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
+                t1_exp = (
+                    np.maximum(np.maximum(y1_raw[i], b1_np[i]), 0.0)
+                    if y1_raw is not None
+                    else np.maximum(b1_np[i], 0.0)
+                )
+                if p.variance_model == "law":
+                    s0_1_raw = np.maximum(
+                        bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
+                        1e-8 * (bt.var_a_np[i] ** 2),
+                    )
+                else:
+                    s0_1_raw = np.maximum(t1_exp + 1.0, 1.0)
+                tot = tot + w10_sq * ratio_f * s0_1_raw
+            v2_full.append(tot)
+        s0_ch2_unmix_fixed = bt.pixels_frames(v2_full, 1.0)
+
     def s0_ch2_fn(tp: torch.Tensor) -> torch.Tensor:
-        """Return the variance denominator for channel 2 (with unmixing propagation).
+        """Return the variance denominator for channel 2 (with raw-channel unmixing propagation).
 
         Returns
         -------
         torch.Tensor
             The variance denominator, of the shape of ``tp``.
         """
+        if s0_ch2_unmix_fixed is not None:
+            return s0_ch2_unmix_fixed
         if p.variance_model == "legacy":
-            base_v = w11_sq * (tp + 1)
-        else:
-            base_v = w11_sq * torch.maximum(a2_t * tp.clamp_min(0.0) + 1e-3 * a2_sq, 1e-8 * a2_sq)
-        if ch1_var_extra is not None:
-            return base_v + ch1_var_extra
-        return base_v
+            return tp + 1
+        return torch.maximum(a2_t * tp.clamp_min(0.0) + 1e-3 * a2_sq, 1e-8 * a2_sq)
 
     def _run_ch2_fit(
         y2_cur: list[np.ndarray],
@@ -1528,13 +1540,23 @@ def _fit_channel2(
         if p.lam_z > 0:
             lam_sp = _noise_penalty(bt, z2, h, b2, k2, s0_2, w=w2, force_measured=True)
             if use_shaft:
-                # Scale-invariant measured noise penalty for each member's shaft column
-                lam_sh_vals = []
+                # Scale-invariant measured noise penalty matching _noise_penalty's
+                # negative gradient (2 * (z - b) * w / s0), placed at each member's
+                # actual shaft index bt.n_src[i] so results are batch-independent.
                 s0_eval = (b2 + 1.0) if s0_2 is None else s0_2
-                weighted_r = (z2 - b2) * w2 / s0_eval.clamp_min(1e-12)
+                weighted_r = 2.0 * (z2 - b2) * w2 / s0_eval.clamp_min(1e-12)
+                pad_shape = (bt.n, 1, lam_sp.shape[2]) if lam_sp.ndim == 3 else (bt.n, 1)
+                lam2 = torch.cat(
+                    [
+                        lam_sp,
+                        torch.full(
+                            pad_shape, float(p.lam), dtype=lam_sp.dtype, device=lam_sp.device
+                        ),
+                    ],
+                    dim=1,
+                )
                 for i in range(bt.n):
                     if not has_shaft[i] or h_shaft_list[i] is None:
-                        lam_sh_vals.append(float(p.lam))
                         continue
                     h_sh_t = bt.tensor(h_shaft_list[i][:, 0])
                     proj = (weighted_r[i, : h_sh_t.numel()] * h_sh_t[:, None]).sum(dim=0)
@@ -1542,19 +1564,8 @@ def _fit_channel2(
                     med_s = float(np.nanmedian(stat))
                     lo = med_s - stat[stat <= med_s]
                     sd_s = float(np.sqrt(np.mean(lo * lo))) if lo.size >= 4 else 0.0
-                    lam_sh_vals.append(
-                        max(1e-6, med_s + float(p.lam_z) * sd_s) if sd_s > 0.0 else float(p.lam)
-                    )
-                lam_sh = torch.tensor(
-                    [[[v]] for v in lam_sh_vals]
-                    if lam_sp.ndim == 3
-                    else [[v] for v in lam_sh_vals],
-                    dtype=lam_sp.dtype,
-                    device=lam_sp.device,
-                )
-                if lam_sp.ndim == 3 and lam_sp.shape[2] > 1:
-                    lam_sh = lam_sh.expand(bt.n, 1, lam_sp.shape[2])
-                lam2 = torch.cat([lam_sp, lam_sh], dim=1)
+                    val = max(1e-6, med_s + float(p.lam_z) * sd_s) if sd_s > 0.0 else float(p.lam)
+                    lam2[i, bt.n_src[i]] = val
             else:
                 lam2 = lam_sp
         else:
@@ -1810,6 +1821,7 @@ def _solve_batch(
                 b2_pre = initial_baseline(y2_i, p)
             u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
             y1.append(u1_i)
+            t1_exp = np.maximum(np.maximum(y1_i, b1_i), 0.0)
             t2_exp = np.maximum(np.maximum(y2_i, b2_pre), 0.0)
             a2_i = 1.0
             if p.variance_model == "law":
@@ -1817,15 +1829,19 @@ def _solve_batch(
                 if math.isfinite(est2) and est2 > 0:
                     a2_i = float(est2)
                 c2_i = 1e-3 * (a2_i * a2_i)
+                s0_1_raw = np.maximum(
+                    bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
+                    1e-8 * (bt.var_a_np[i] ** 2),
+                )
                 s0_2_raw = np.maximum(a2_i * t2_exp + c2_i, 1e-8 * a2_i * a2_i)
                 pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, a2_i, c2_i))
             else:
+                s0_1_raw = np.maximum(t1_exp + 1.0, 1.0)
                 s0_2_raw = np.maximum(t2_exp + 1.0, 1.0)
                 pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, 1.0, 1.0))
             ratio_f = np.where(f1_i > 0.0, f2_i / np.maximum(f1_i, 1e-12), 1.0)
-            v2_extra_ch1.append(w01_sq * ratio_f * s0_2_raw)
-        bt.unmix_s0_scale = w00_sq
-        bt.unmix_s0_extra = bt.pixels_frames(v2_extra_ch1, 0.0)
+            v2_extra_ch1.append(w00_sq * s0_1_raw + w01_sq * ratio_f * s0_2_raw)
+        bt.unmix_s0_fixed = bt.pixels_frames(v2_extra_ch1, 1.0)
     else:
         y1 = y1_raw
     k_peak = p.k[p.k.size // 2]
