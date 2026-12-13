@@ -566,18 +566,42 @@ def estimate_soma_bleedthrough(
         )
 
         event_mask = np.zeros(n_frames, dtype=bool)
-        for pk in peaks:
+        pre_lo_off = max(4, int(round(0.50 * align_hz)))
+        pre_hi_off = max(2, int(round(0.10 * align_hz)))
+        for pk_idx, pk in enumerate(peaks):
             t0 = int(pk) + lag_start
             t1 = min(n_frames, int(pk) + lag_end + 1)
+            # End tail before the next detected spike's rising window so onset
+            # glutamate from a closely following spike cannot enter this tail.
+            if pk_idx + 1 < len(peaks):
+                t1 = min(t1, int(peaks[pk_idx + 1]) - rise_half)
             if t1 - t0 < 2:
                 continue
-            seg_s = d_src[t0:t1]
-            seg_t = d_tgt[t0:t1]
+
+            # Unbiased local pre-event baseline from quiet frames before peak
+            p0 = max(0, int(pk) - pre_lo_off)
+            if pk_idx > 0:
+                p0 = max(p0, int(peaks[pk_idx - 1]) + lag_end)
+            p1 = max(p0, int(pk) - pre_hi_off)
+            pre_s = y_src[p0:p1]
+            pre_t = y_tgt[p0:p1]
+            pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
+            if int(pre_ok.sum()) >= 3:
+                loc_bs = float(np.mean(pre_s[pre_ok]))
+                loc_bt = float(np.mean(pre_t[pre_ok]))
+                seg_s = y_src[t0:t1] - loc_bs
+                seg_t = y_tgt[t0:t1] - loc_bt
+                eff_var_src = var_src * (1.0 + 1.0 / float(pre_ok.sum()))
+            else:
+                seg_s = d_src[t0:t1]
+                seg_t = d_tgt[t0:t1]
+                eff_var_src = var_src
+
             ok = np.isfinite(seg_s) & np.isfinite(seg_t) & (seg_s > 0.0)
             if int(ok.sum()) < 2:
                 continue
             num = float(np.sum(seg_t[ok] * seg_s[ok]))
-            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * var_src)
+            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
             if den > 0.0:
                 event_nums.append(num)
                 event_dens.append(den)
@@ -586,11 +610,15 @@ def estimate_soma_bleedthrough(
             # Rising/peak phase control
             r0 = max(0, int(pk) - rise_half)
             r1 = min(n_frames, int(pk) + lag_start)
-            rs = d_src[r0:r1]
-            rt = d_tgt[r0:r1]
+            if int(pre_ok.sum()) >= 3:
+                rs = y_src[r0:r1] - loc_bs
+                rt = y_tgt[r0:r1] - loc_bt
+            else:
+                rs = d_src[r0:r1]
+                rt = d_tgt[r0:r1]
             rok = np.isfinite(rs) & np.isfinite(rt) & (rs > 0.0)
             if int(rok.sum()) >= 1:
-                rden = float(np.sum(rs[rok] ** 2) - rok.sum() * var_src)
+                rden = float(np.sum(rs[rok] ** 2) - rok.sum() * eff_var_src)
                 if rden > 0.0:
                     rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
                     rise_dens.append(rden)
@@ -939,23 +967,31 @@ def _read_alignment(path: str | Path) -> dict[str, Any]:
     }
 
 
-def _discover_registered_trials(moco_dir: Path) -> list[tuple[str, Path, Path]]:
-    """Find ``(dmd_key, movie_path, alignment_path)`` pairs in ``moco_dir``.
+def _discover_registered_trials(
+    moco_dir: Path,
+    target_hz: int = 80,
+) -> list[tuple[str, Path, Path]]:
+    """Find ``(dmd_key, movie_path, alignment_path)`` pairs at ``target_hz`` in ``moco_dir``.
+
+    Prefers HDF5 over TIFF when both exist for the same stem, and selects only
+    movies matching ``target_hz`` so other downsampling rates (e.g. 40 Hz or
+    100 Hz) cannot be paired with mismatched alignment metadata.
 
     Parameters
     ----------
     moco_dir : Path
         Motion-correction directory containing registered movies and alignment
         files.
+    target_hz : int
+        Target registered movie frame rate in Hz (default 80).
 
     Returns
     -------
     list of (str, Path, Path)
         Sorted list of ``(dmd_label, movie_path, alignment_path)``.
     """
-    movies = sorted(
-        list(moco_dir.glob("*_REGISTERED_DOWNSAMPLED-*.h5"))
-        + list(moco_dir.glob("*_REGISTERED_DOWNSAMPLED-*.tif"))
+    movies = sorted(moco_dir.glob(f"*_REGISTERED_DOWNSAMPLED-{int(target_hz)}Hz.h5")) + sorted(
+        moco_dir.glob(f"*_REGISTERED_DOWNSAMPLED-{int(target_hz)}Hz.tif")
     )
     seen_stems: set[str] = set()
     out: list[tuple[str, Path, Path]] = []
@@ -973,8 +1009,16 @@ def _discover_registered_trials(moco_dir: Path) -> list[tuple[str, Path, Path]]:
     return out
 
 
-def _read_regstats_optional(moco_dir: Path, stem: str) -> tuple[np.ndarray | None, float | None]:
+def _read_regstats_optional(
+    moco_dir: Path,
+    stem: str,
+    target_hz: int = 80,
+    expected_shape: tuple[int, int] | None = None,
+) -> tuple[np.ndarray | None, float | None]:
     """Read ``fast_rel`` maps and Ch1/Ch2 gain ratio from ``REGSTATS`` if present.
+
+    Matches the exact ``target_hz`` sidecar (``{stem}_REGSTATS-{target_hz}Hz.h5``)
+    and verifies its spatial shape against ``expected_shape`` when given.
 
     Parameters
     ----------
@@ -982,23 +1026,30 @@ def _read_regstats_optional(moco_dir: Path, stem: str) -> tuple[np.ndarray | Non
         Motion-correction directory.
     stem : str
         Trial stem (before ``_REGISTERED_DOWNSAMPLED``).
+    target_hz : int
+        Sampling rate of the registered movie in Hz (default 80).
+    expected_shape : tuple of (int, int), optional
+        Expected ``(rows, cols)`` of ``fast_rel`` maps.
 
     Returns
     -------
     fast_rel : np.ndarray or None
-        Array of shape ``(channels, rows, cols)`` when available.
+        Array of shape ``(channels, rows, cols)`` when available and shape-matched.
     gain_ratio : float or None
         Median ``g2_ch1 / g2_ch2`` ratio when both channels have gain curves.
     """
-    candidates = sorted(moco_dir.glob(f"{stem}_REGSTATS-*.h5"))
-    if not candidates:
+    sidecar = moco_dir / f"{stem}_REGSTATS-{int(target_hz)}Hz.h5"
+    if not sidecar.exists():
         return None, None
     try:
-        with h5py.File(candidates[0], "r") as f:
+        with h5py.File(sidecar, "r") as f:
             frel = None
             if "maps/fast_rel" in f:
                 raw = np.asarray(f["maps/fast_rel"][()], dtype=np.float32)
-                frel = np.transpose(raw, (0, 2, 1)) if raw.ndim == 3 else None
+                if raw.ndim == 3:
+                    frel = np.transpose(raw, (0, 2, 1))
+                    if expected_shape is not None and frel.shape[1:] != expected_shape:
+                        frel = None
             gratio = None
             if "gain/g2" in f:
                 g2 = np.asarray(f["gain/g2"][()], dtype=np.float64)
@@ -1010,6 +1061,87 @@ def _read_regstats_optional(moco_dir: Path, stem: str) -> tuple[np.ndarray | Non
             return frel, gratio
     except OSError:
         return None, None
+
+
+def _trial_mean_sum(stack: np.ndarray, bad: np.ndarray) -> np.ndarray:
+    """Compute a 2-D channel-summed mean image over non-bad frames for rigid alignment.
+
+    Parameters
+    ----------
+    stack : np.ndarray
+        Movie of shape ``(frames, channels, rows, cols)``.
+    bad : np.ndarray
+        Boolean mask of excluded frames.
+
+    Returns
+    -------
+    np.ndarray
+        Float64 2-D image ``(rows, cols)`` with NaN replaced by 0.
+    """
+    ok = ~bad
+    with np.errstate(invalid="ignore"):
+        ch_mean = np.nanmean(stack[ok], axis=0) if ok.any() else np.nanmean(stack, axis=0)
+    im = np.nansum(ch_mean, axis=0).astype(np.float64)
+    return np.nan_to_num(im, nan=0.0)
+
+
+def _estimate_rigid_shift(ref_im: np.ndarray, mov_im: np.ndarray) -> tuple[int, int]:
+    """Estimate integer ``(d_row, d_col)`` shift mapping ``ref_im`` into ``mov_im``.
+
+    Uses normalized phase cross-correlation on the common zero-padded canvas.
+
+    Parameters
+    ----------
+    ref_im, mov_im : np.ndarray
+        2-D mean images of the annotation trial and target trial.
+
+    Returns
+    -------
+    tuple of (int, int)
+        Integer ``(d_row, d_col)`` shift to apply to masks in ``ref_im``
+        coordinates so they align with ``mov_im``.
+    """
+    from skimage.registration import phase_cross_correlation
+
+    h = max(ref_im.shape[0], mov_im.shape[0])
+    w = max(ref_im.shape[1], mov_im.shape[1])
+    a = np.zeros((h, w), dtype=np.float64)
+    b = np.zeros((h, w), dtype=np.float64)
+    a[: ref_im.shape[0], : ref_im.shape[1]] = ref_im
+    b[: mov_im.shape[0], : mov_im.shape[1]] = mov_im
+    shift, _, _ = phase_cross_correlation(b, a, normalization=None)
+    return int(round(float(shift[0]))), int(round(float(shift[1])))
+
+
+def _shift_mask(
+    mask: np.ndarray,
+    d_row: int,
+    d_col: int,
+    target_shape: tuple[int, int],
+) -> np.ndarray:
+    """Shift a boolean 2-D mask by ``(d_row, d_col)`` onto ``target_shape``.
+
+    Parameters
+    ----------
+    mask : np.ndarray
+        2-D boolean mask in the annotation trial's frame.
+    d_row, d_col : int
+        Row and column shift into the target trial's frame.
+    target_shape : tuple of (int, int)
+        ``(rows, cols)`` of the target trial's frame.
+
+    Returns
+    -------
+    np.ndarray
+        Shifted boolean mask of shape ``target_shape``.
+    """
+    rr, cc = np.nonzero(mask)
+    rr_s = rr + int(d_row)
+    cc_s = cc + int(d_col)
+    in_b = (rr_s >= 0) & (rr_s < target_shape[0]) & (cc_s >= 0) & (cc_s < target_shape[1])
+    out = np.zeros(target_shape, dtype=bool)
+    out[rr_s[in_b], cc_s[in_b]] = True
+    return out
 
 
 def calibrate_session(
@@ -1079,11 +1211,11 @@ def calibrate_session(
 
     moco = Path(moco_dir)
     sid = session_id or moco.parent.name
-    trials = _discover_registered_trials(moco)
-    if not trials:
-        raise ValueError(f"No registered movies with ALIGNMENTDATA found in {moco}")
-    if max_trials is not None:
-        trials = trials[: int(max_trials)]
+    target_hz = 80
+    all_trials = _discover_registered_trials(moco, target_hz=target_hz)
+    if not all_trials:
+        raise ValueError(f"No registered {target_hz} Hz movies with ALIGNMENTDATA found in {moco}")
+    trials = all_trials[: int(max_trials)] if max_trials is not None else all_trials
 
     act_idx = activity_channel - 1
     sec_idx = 1 - act_idx
@@ -1103,6 +1235,11 @@ def calibrate_session(
         n_boot = (single_params or SingleIndicatorParams()).n_bootstrap
 
     soma_by_dmd: dict[str, list[np.ndarray]] = {}
+    ann_ref_stem: dict[str, str] = {}
+    ann_ref_im: dict[str, np.ndarray] = {}
+    trials_by_stem = {
+        _REGISTERED_RE.sub("", mov.stem): (mov, adata) for _, mov, adata in all_trials
+    }
     if mode == "soma":
         if annotations_path is None:
             raise ValueError("annotations_path is required for mode='soma'")
@@ -1111,7 +1248,24 @@ def calibrate_session(
             path_num = path_ann.path if getattr(path_ann, "path", 0) else idx
             somas = [r.mask for r in path_ann.rois if r.is_soma and r.mask.size]
             if somas:
-                soma_by_dmd[f"DMD{path_num}"] = somas
+                dmd_key = f"DMD{path_num}"
+                soma_by_dmd[dmd_key] = somas
+                ref_stem = _REGISTERED_RE.sub("", Path(path_ann.fn).stem) if path_ann.fn else ""
+                if ref_stem and ref_stem in trials_by_stem:
+                    ann_ref_stem[dmd_key] = ref_stem
+                    ref_mov, ref_ad = trials_by_stem[ref_stem]
+                    ref_align = _read_alignment(ref_ad)
+                    if round(ref_align["align_hz"]) == target_hz and ref_align["num_channels"] >= 2:
+                        ref_stack = _read_two_channel_movie(ref_mov)
+                        ref_disc = (
+                            discard_frames(
+                                ref_align["rec_neg_err"][: ref_stack.shape[0]],
+                                ref_align["align_hz"],
+                            )
+                            if ref_align["rec_neg_err"] is not None
+                            else np.zeros(ref_stack.shape[0], dtype=bool)
+                        )
+                        ann_ref_im[dmd_key] = _trial_mean_sum(ref_stack, ref_disc)
 
     all_nums: list[np.ndarray] = []
     all_dens: list[np.ndarray] = []
@@ -1119,10 +1273,11 @@ def calibrate_session(
     dmd_dens: dict[str, list[np.ndarray]] = {}
     gain_ratios: list[float] = []
     trial_reports: list[dict[str, Any]] = []
+    qc_notes: list[str] = []
 
     for dmd, mov_path, adata_path in trials:
         align = _read_alignment(adata_path)
-        if align["num_channels"] < 2:
+        if align["num_channels"] < 2 or round(align["align_hz"]) != target_hz:
             continue
         stack = _read_two_channel_movie(mov_path)
         n_f = stack.shape[0]
@@ -1142,7 +1297,9 @@ def calibrate_session(
         )
         bad = motion_bad_frames(disc, align["motion_r"], align["motion_c"], max_step, buf)
         stem = _REGISTERED_RE.sub("", mov_path.stem)
-        frel, gratio = _read_regstats_optional(moco, stem)
+        frel, gratio = _read_regstats_optional(
+            moco, stem, target_hz=target_hz, expected_shape=stack.shape[2:]
+        )
         if gratio is not None:
             gain_ratios.append(gratio)
         frel_src = frel[src_idx] if frel is not None and frel.shape[0] > src_idx else None
@@ -1154,17 +1311,20 @@ def calibrate_session(
             somas = soma_by_dmd.get(dmd, [])
             if not somas:
                 continue
-            # Crop/pad soma masks to this trial's registered frame if shapes differ slightly
-            fitted_somas = []
-            for m in somas:
-                if m.shape == src_mov.shape[1:]:
-                    fitted_somas.append(m)
-                else:
-                    out_m = np.zeros(src_mov.shape[1:], dtype=bool)
-                    rr = min(m.shape[0], out_m.shape[0])
-                    cc = min(m.shape[1], out_m.shape[1])
-                    out_m[:rr, :cc] = m[:rr, :cc]
-                    fitted_somas.append(out_m)
+            ref_stem = ann_ref_stem.get(dmd, "")
+            if stem == ref_stem:
+                d_row, d_col = 0, 0
+            elif dmd in ann_ref_im:
+                mov_im = _trial_mean_sum(stack, disc)
+                d_row, d_col = _estimate_rigid_shift(ann_ref_im[dmd], mov_im)
+            else:
+                # Without the annotation reference trial, we cannot safely align
+                # soma masks across independently registered trial frames.
+                qc_notes.append(
+                    f"Skipped {stem}: annotation reference trial for {dmd} not found in {moco}"
+                )
+                continue
+            fitted_somas = [_shift_mask(m, d_row, d_col, src_mov.shape[1:]) for m in somas]
             res = estimate_soma_bleedthrough(
                 src_mov,
                 tgt_mov,
@@ -1202,7 +1362,6 @@ def calibrate_session(
             dmd_nums.setdefault(dmd, []).append(res.event_nums)
             dmd_dens.setdefault(dmd, []).append(res.event_dens)
 
-    qc_notes: list[str] = []
     if all_nums:
         ev_n = np.concatenate(all_nums)
         ev_d = np.concatenate(all_dens)

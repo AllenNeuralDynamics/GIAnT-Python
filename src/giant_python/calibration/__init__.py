@@ -34,6 +34,7 @@ from .unmixing import (
     parse_acquisition_json,
     parse_instrument_json,
     pool_measurements,
+    user_registry_path,
 )
 
 __all__ = [
@@ -68,4 +69,5 @@ __all__ = [
     "parse_instrument_json",
     "pool_measurements",
     "slow_baseline_1d",
+    "user_registry_path",
 ]

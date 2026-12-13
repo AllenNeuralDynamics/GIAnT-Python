@@ -379,3 +379,106 @@ def test_single_indicator_surround_rejects_global_defocus() -> None:
         src, tgt, bad, align_hz=hz, params=p, spot_centers=[(14, 14)]
     )
     assert res.n_events == 0
+
+
+def test_dichroic_change_and_empty_pool_reset() -> None:
+    """Changing dichroic notes changes optical_signature; failing replacement resets alpha/SE."""
+    d1 = _sample_instrument_dict()
+    d2 = _sample_instrument_dict()
+    d2["components"][2]["notes"] = "Includes 560 dichroic mirror and 540/80 filter"
+    assert (
+        parse_instrument_json(d1).optical_signature != parse_instrument_json(d2).optical_signature
+    )
+
+    key = CalibrationKey("SLAP2_1_VCO_1", "sha256:2222", "iGluSnFR4f", "RCaMP3", (1035,))
+    reg = UnmixingRegistry()
+    m_ok = SessionMeasurement(
+        "s1", "ch2_to_ch1", "soma_decay_tail", 0.05, 0.004, 30, 5, qc_pass=True
+    )
+    m_fail = SessionMeasurement(
+        "s1", "ch2_to_ch1", "soma_decay_tail", 0.99, 0.2, 1, 5, qc_pass=False
+    )
+    entry = reg.update(key, m_ok)
+    assert entry.alpha_2_to_1 == pytest.approx(0.05)
+    entry = reg.update(key, m_fail)
+    assert entry.alpha_2_to_1 == 0.0
+    assert np.isnan(entry.alpha_2_to_1_se)
+
+
+def test_soma_zero_bleedthrough_and_close_spikes_unbiased() -> None:
+    """Zero-bleedthrough soma with closely spaced spikes + onset glutamate stays near 0."""
+    rng = np.random.default_rng(11)
+    hz = 80.0
+    n_f, h, w = 2000, 32, 32
+    yy, xx = np.ogrid[:h, :w]
+    soma = ((yy - 16) ** 2 + (xx - 16) ** 2) <= 6**2
+
+    t = np.arange(n_f) / hz
+    ca = np.zeros(n_f, dtype=np.float64)
+    glu = np.zeros(n_f, dtype=np.float64)
+    # Closely spaced pairs (0.55 s apart, shorter than 2*tau=0.7 s)
+    for t_spk in (2.0, 2.55, 6.0, 6.55, 10.0, 10.55, 14.0, 14.55, 18.0, 18.55):
+        dt = t - t_spk
+        pos = dt >= 0
+        ca[pos] += 350.0 * np.exp(-dt[pos] / 0.35)
+        glu[pos] += 150.0 * np.exp(-dt[pos] / 0.02)
+
+    red = np.full((n_f, h, w), 50.0, dtype=np.float32)
+    green = np.full((n_f, h, w), 80.0, dtype=np.float32)
+    red[:, soma] += ca[:, None].astype(np.float32)
+    green[:, soma] += glu[:, None].astype(np.float32)  # zero true R->G bleedthrough
+    red += rng.normal(0.0, 10.0, size=red.shape).astype(np.float32)
+    green += rng.normal(0.0, 10.0, size=green.shape).astype(np.float32)
+
+    res = estimate_soma_bleedthrough(
+        red, green, [soma], np.zeros(n_f, dtype=bool), align_hz=hz, params=SomaCalibrationParams()
+    )
+    assert res.n_events >= 8
+    assert abs(res.estimate) < 0.015
+
+
+def test_resolve_key_keeps_physical_wiring_independent_of_activity_channel(tmp_path: Path) -> None:
+    """Setting --activity-channel 2 on a standard rig does not swap ch1/ch2 indicators."""
+    from giant_python.cli import build_parser
+    from giant_python.cli_unmixing import _resolve_key
+
+    inst_path = tmp_path / "instrument.json"
+    acq_path = tmp_path / "acquisition.json"
+    inst_path.write_text(json.dumps(_sample_instrument_dict()), encoding="utf-8")
+    acq_path.write_text(json.dumps(_sample_acquisition_dict("none", "RCaMP3")), encoding="utf-8")
+
+    args = build_parser().parse_args([
+        "calibrate-unmixing",
+        str(tmp_path),
+        "--mode",
+        "single-indicator",
+        "--activity-channel",
+        "2",
+        "--instrument-json",
+        str(inst_path),
+        "--acquisition-json",
+        str(acq_path),
+    ])
+    key = _resolve_key(args)
+    assert key is not None
+    assert key.ch1_indicator == "none"
+    assert key.ch2_indicator == "RCaMP3"
+
+
+def test_rigid_shift_aligns_shifted_soma_mask() -> None:
+    """Phase cross-correlation aligns a soma mask across shifted trial frames."""
+    from giant_python.calibration.estimate import _estimate_rigid_shift, _shift_mask
+
+    h, w = 40, 40
+    yy, xx = np.ogrid[:h, :w]
+    soma_ref = ((yy - 16) ** 2 + (xx - 18) ** 2) <= 5**2
+    ref_im = np.zeros((h, w), dtype=np.float64)
+    ref_im[soma_ref] = 200.0
+    mov_im = np.zeros((h, w), dtype=np.float64)
+    soma_shifted = ((yy - 20) ** 2 + (xx - 15) ** 2) <= 5**2  # shift = (+4, -3)
+    mov_im[soma_shifted] = 200.0
+
+    dr, dc = _estimate_rigid_shift(ref_im, mov_im)
+    assert (dr, dc) == (4, -3)
+    aligned = _shift_mask(soma_ref, dr, dc, (h, w))
+    assert np.array_equal(aligned, soma_shifted)

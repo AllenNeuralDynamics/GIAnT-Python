@@ -14,9 +14,10 @@ from .calibration.estimate import (
 from .calibration.unmixing import (
     CalibrationKey,
     UnmixingRegistry,
-    default_registry_path,
+    bundled_registry_path,
     parse_acquisition_json,
     parse_instrument_json,
+    user_registry_path,
 )
 
 UNMIXING_COMMANDS = ("calibrate-unmixing",)
@@ -163,17 +164,13 @@ def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
     sig = optics.optical_signature if optics else ""
     exc = optics.excitation_nm if optics and optics.excitation_nm else (1035,)
 
-    # Map green/red indicators from acquisition.json to physical file channels
-    # according to activity_channel (activity_channel=1 -> ch1=green, ch2=red;
-    # activity_channel=2 -> ch1=red, ch2=green).
+    # Physical file channel wiring is independent of activity_channel (which only
+    # selects analysis order). Standard AIND acquisitions wire green->ch1 and
+    # red->ch2; flipped rigs should pass --ch1-indicator / --ch2-indicator.
     g_ind = meta.green_indicator if meta else "none"
     r_ind = meta.red_indicator if meta else "none"
-    if args.activity_channel == 1:
-        ch1_ind = args.ch1_indicator or g_ind
-        ch2_ind = args.ch2_indicator or r_ind
-    else:
-        ch1_ind = args.ch1_indicator or r_ind
-        ch2_ind = args.ch2_indicator or g_ind
+    ch1_ind = args.ch1_indicator or g_ind
+    ch2_ind = args.ch2_indicator or r_ind
 
     return CalibrationKey(
         instrument_id=iid,
@@ -237,8 +234,13 @@ def run_unmixing_command(args: argparse.Namespace) -> int:
                 "Updating a registry requires --instrument-json, --acquisition-json, "
                 "or --instrument-id"
             )
-        reg_path = Path(args.registry) if args.registry else default_registry_path()
-        reg = UnmixingRegistry.load(reg_path)
+        reg_path = Path(args.registry) if args.registry else user_registry_path()
+        if reg_path.exists():
+            reg = UnmixingRegistry.load(reg_path)
+        elif not args.registry and bundled_registry_path().exists():
+            reg = UnmixingRegistry.load(bundled_registry_path())
+        else:
+            reg = UnmixingRegistry()
         entry = reg.update(key, meas)
         reg.save(reg_path)
         report["registry_entry"] = entry.to_dict()

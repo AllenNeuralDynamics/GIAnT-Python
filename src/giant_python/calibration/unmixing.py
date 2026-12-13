@@ -376,10 +376,11 @@ def compute_optical_signature(
                     "center_nm": f.center_nm,
                     "cut_off_nm": f.cut_off_nm,
                     "type": f.filter_type.strip().lower(),
+                    "notes": re.sub(r"\s+", " ", f.notes.strip().lower()),
                 }
                 for f in filters
             ],
-            key=lambda x: (x["center_nm"] or 0.0, x["name"]),
+            key=lambda x: (x["center_nm"] or 0.0, x["name"], x["notes"]),
         ),
         "lasers": sorted(
             [
@@ -441,14 +442,14 @@ def parse_instrument_json(source: str | Path | Mapping[str, Any]) -> InstrumentO
                     serial_number=str(comp.get("serial_number") or ""),
                 )
             )
-        elif ot == "Filter":
+        elif ot in ("Filter", "Dichroic"):
             filters.append(
                 FilterSpec(
                     name=name,
                     cut_on_nm=_opt_float(comp.get("cut_on_wavelength")),
                     center_nm=_opt_float(comp.get("center_wavelength")),
                     cut_off_nm=_opt_float(comp.get("cut_off_wavelength")),
-                    filter_type=str(comp.get("filter_type") or ""),
+                    filter_type=str(comp.get("filter_type") or ot),
                     notes=str(comp.get("notes") or ""),
                 )
             )
@@ -888,13 +889,15 @@ class MixingCalibration:
         return m
 
     def recompute_from_provenance(self) -> None:
-        """Re-pool ``alpha_2_to_1`` and ``alpha_1_to_2`` from :attr:`provenance`."""
+        """Re-pool ``alpha_2_to_1`` and ``alpha_1_to_2`` from :attr:`provenance`.
+
+        Directions with no qualifying (``qc_pass=True``) measurements are reset
+        to ``(0.0, nan)``.
+        """
         m21 = [m for m in self.provenance if m.direction == "ch2_to_ch1" and m.qc_pass]
         m12 = [m for m in self.provenance if m.direction == "ch1_to_ch2" and m.qc_pass]
-        if m21:
-            self.alpha_2_to_1, self.alpha_2_to_1_se = pool_measurements(m21)
-        if m12:
-            self.alpha_1_to_2, self.alpha_1_to_2_se = pool_measurements(m12)
+        self.alpha_2_to_1, self.alpha_2_to_1_se = pool_measurements(m21)
+        self.alpha_1_to_2, self.alpha_1_to_2_se = pool_measurements(m12)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this calibration entry to a JSON-compatible dictionary.
@@ -954,20 +957,40 @@ def bundled_registry_path() -> Path:
     return Path(__file__).resolve().parent.parent / "assets" / "unmixing_registry.json"
 
 
-def default_registry_path() -> Path:
-    """Return the default path of the unmixing calibration registry.
+def user_registry_path() -> Path:
+    """Return the writable per-user unmixing calibration registry path.
 
-    Reads :data:`REGISTRY_ENV_VAR` if set, otherwise returns the bundled
-    package registry (:func:`bundled_registry_path`).
+    Reads :data:`REGISTRY_ENV_VAR` if set, otherwise returns
+    ``~/.config/giant_python/unmixing_registry.json``.
 
     Returns
     -------
     Path
-        Registry file path.
+        Writable user registry file path.
     """
     env = os.environ.get(REGISTRY_ENV_VAR)
     if env:
         return Path(env)
+    return Path.home() / ".config" / "giant_python" / "unmixing_registry.json"
+
+
+def default_registry_path() -> Path:
+    """Return the active read path of the unmixing calibration registry.
+
+    Checks :data:`REGISTRY_ENV_VAR` first, then the per-user registry if it
+    exists, and falls back to the bundled package registry.
+
+    Returns
+    -------
+    Path
+        Registry file path to read from.
+    """
+    env = os.environ.get(REGISTRY_ENV_VAR)
+    if env:
+        return Path(env)
+    user_path = user_registry_path()
+    if user_path.exists():
+        return user_path
     return bundled_registry_path()
 
 
@@ -975,8 +998,8 @@ def load_default_registry(path: str | Path | None = None) -> UnmixingRegistry:
     """Load the active unmixing calibration registry.
 
     Checks ``path`` if given, otherwise :func:`default_registry_path`
-    (respecting :data:`REGISTRY_ENV_VAR`, falling back to the bundled
-    package registry).
+    (respecting :data:`REGISTRY_ENV_VAR`, per-user registry, and bundled
+    package registry in that order).
 
     Parameters
     ----------
