@@ -349,6 +349,70 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
         return ResultsFile(record=record, results=results, attrs=attrs)
 
 
+def _unmix_record(
+    record: TrialRecord,
+    params: SolverParams,
+    activity_channel: int = 1,
+) -> TrialRecord:
+    """Apply baseline-preserving dynamic unmixing to ``global_f``, ``roi_f``, and ``roi_fsvd``.
+
+    Returns ``record`` unchanged when ``params.unmixing_matrix`` is None.
+
+    Parameters
+    ----------
+    record : TrialRecord
+        Per-trial global and user-ROI traces.
+    params : SolverParams
+        Solver parameters (uses ``unmixing_matrix``, ``baseline_window_ch2_s``,
+        and ``analyze_hz``).
+    activity_channel : int
+        One-based physical activity channel (used to map ``global_f`` between
+        file channel order and analysis order).
+
+    Returns
+    -------
+    TrialRecord
+        Record with dynamically unmixed traces when unmixing is configured.
+    """
+    if params.unmixing_matrix is None:
+        return record
+    from ...calibration.unmixing import ordered_channels
+    from ...numerics.unmixing import unmix_traces_1d
+
+    m = np.asarray(params.unmixing_matrix, dtype=np.float64)
+    win = max(16, int(round(params.baseline_window_ch2_s * params.analyze_hz)))
+
+    gf = np.asarray(record.global_f, dtype=np.float64).copy()
+    if gf.ndim == 2 and gf.shape[0] == 2 and gf.shape[1] > 0:
+        order = ordered_channels(2, activity_channel)
+        u0, u1 = unmix_traces_1d(gf[order[0]], gf[order[1]], m, baseline_window_frames=win)
+        gf[order[0]] = u0
+        gf[order[1]] = u1
+
+    def _unmix_rois(arr: np.ndarray) -> np.ndarray:
+        """Unmix a (rois, channels, frames) array in analysis channel order.
+
+        Returns
+        -------
+        np.ndarray
+            Unmixed array (or copy when fewer than 2 channels/0 ROIs).
+        """
+        out = np.asarray(arr, dtype=np.float64).copy()
+        if out.ndim == 3 and out.shape[0] > 0 and out.shape[1] >= 2 and out.shape[2] > 0:
+            u0, u1 = unmix_traces_1d(out[:, 0, :], out[:, 1, :], m, baseline_window_frames=win)
+            out[:, 0, :] = u0
+            out[:, 1, :] = u1
+        return out
+
+    return TrialRecord(
+        frame_lines=record.frame_lines,
+        discard=record.discard,
+        global_f=gf,
+        roi_f=_unmix_rois(record.roi_f),
+        roi_fsvd=_unmix_rois(record.roi_fsvd),
+    )
+
+
 def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOutcome:
     """Assemble one trial-path from the results files that cover it.
 
@@ -379,7 +443,8 @@ def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOu
     if not files:
         raise ValueError("no results files for the trial")
     first = files[0].attrs
-    record = files[0].record
+    act_ch = int(first.get("activity_channel", 1))
+    record = _unmix_record(files[0].record, params, activity_channel=act_ch)
     merged = _merge(files)
     if not int(first.get("extracted", 1)):
         return TrialOutcome(record=record)

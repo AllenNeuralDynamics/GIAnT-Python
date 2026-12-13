@@ -711,6 +711,7 @@ def _write_path(
             )
     analyzed = ordered[:n_analyzed]
     snr = np.full((n_kept, n_trials), np.nan)
+    snr_ch2 = np.full((n_kept, n_trials), np.nan)
     profile_sum = np.zeros((sel_rows.size, n_kept))
     n_profile = 0
     per_trial_fp: dict = {}
@@ -779,6 +780,8 @@ def _write_path(
                     temporal[key][idx] = slab
             if np.size(act.snr) == n_src_all:
                 snr[:, t] = np.asarray(act.snr, dtype=np.float64)[kept]
+            if act.snr_ch2 is not None and np.size(act.snr_ch2) == n_src_all:
+                snr_ch2[:, t] = np.asarray(act.snr_ch2, dtype=np.float64)[kept]
             fp = np.asarray(act.footprints)[:, kept]
             fp32 = np.where(np.isnan(fp), 0, fp).astype(np.float32)
             profile_sum += fp32
@@ -886,6 +889,12 @@ def _write_path(
             some = ok.any(axis=1)
             mean_snr[some] = np.where(ok, snr, 0).sum(1)[some] / ok.sum(1)[some]
             ew.put(f"{name}/sources/temporal/SNR", mean_snr.reshape(-1, 1))
+        if (~np.isnan(snr_ch2)).any():
+            ok2 = ~np.isnan(snr_ch2)
+            mean_snr2 = np.full(n_kept, np.nan)
+            some2 = ok2.any(axis=1)
+            mean_snr2[some2] = np.where(ok2, snr_ch2, 0).sum(1)[some2] / ok2.sum(1)[some2]
+            ew.put(f"{name}/sources/temporal/SNR_ch2", mean_snr2.reshape(-1, 1))
         if kin is not None and kin.score.size == n_src_all:
             ew.put(
                 f"{name}/sources/temporal/kinetic_score",
@@ -907,6 +916,7 @@ def _write_path(
         write_sources,
         f0_vals,
         int(ordered[0]),
+        snr_ch2=snr_ch2,
     )
 
 
@@ -1087,6 +1097,7 @@ def _write_per_trial(
     write_sources: bool,
     f0_vals: np.ndarray | None = None,
     activity_index: int = 0,
+    snr_ch2: np.ndarray | None = None,
 ) -> None:
     """Write one path's group of the per-trial summary.
 
@@ -1147,6 +1158,8 @@ def _write_per_trial(
     _write_trial_profiles(pw, name, per_trial_fp, rows, cols, (h, w), n_trials, n_kept)
     pw.put(f"{name}/sources/spatial/per_trial_coords", coords)
     pw.put(f"{name}/sources/temporal/per_trial_SNR", snr.T.copy())
+    if snr_ch2 is not None and (~np.isnan(snr_ch2)).any():
+        pw.put(f"{name}/sources/temporal/per_trial_SNR_ch2", snr_ch2.T.copy())
 
 
 def _write_trial_profiles(

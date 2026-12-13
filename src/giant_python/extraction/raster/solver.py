@@ -2257,6 +2257,8 @@ class TrialResult:
         Each source's core baseline in footprint units
         (:attr:`SubproblemResult.f0_core`); None when a subproblem has
         none (results written before it existed).
+    snr_ch2 : ndarray of shape (sources,) or None
+        Per-source channel-2 SNR when every subproblem produced one.
     """
 
     footprints: np.ndarray
@@ -2266,6 +2268,7 @@ class TrialResult:
     snr: np.ndarray
     f0_image: np.ndarray | None = None
     f0_core: np.ndarray | None = None
+    snr_ch2: np.ndarray | None = None
 
 
 def _check_placement(index: np.ndarray, count: int, size: int, what: str) -> None:
@@ -2404,7 +2407,9 @@ def assemble_results(
     snr = np.full(n_sources, np.nan)
     with_image = all(r.f0_image is not None for r in results)
     with_core = all(r.f0_core is not None for r in results)
+    with_snr_ch2 = all(r.snr_ch2 is not None for r in results)
     f0_core = np.full(shape, np.nan) if with_core else None
+    snr_ch2 = np.full(n_sources, np.nan) if with_snr_ch2 else None
     img_sum = np.zeros((n_ch, n_pixels))
     img_n = np.zeros(n_pixels)
     for sb, r in zip(subs, results):
@@ -2420,6 +2425,8 @@ def assemble_results(
         if with_core:
             f0_core[:, sb.sources] = r.f0_core
         snr[sb.sources] = r.snr
+        if with_snr_ch2 and snr_ch2 is not None and r.snr_ch2 is not None:
+            snr_ch2[sb.sources] = r.snr_ch2
         if with_image:
             img = np.asarray(r.f0_image, dtype=np.float64)
             check_f0_image(img.shape, n_ch, r.footprints.shape[0])
@@ -2437,6 +2444,7 @@ def assemble_results(
         snr=snr,
         f0_image=image,
         f0_core=None if f0_core is None else f0_core * photon_scale,
+        snr_ch2=snr_ch2,
     )
 
 
@@ -2457,6 +2465,8 @@ class TrialActivity:
         As :attr:`TrialResult.f0_image`.
     f0_core : ndarray of shape (channels, sources, frames) or None
         As :attr:`TrialResult.f0_core` (not blanked, as f0).
+    snr_ch2 : ndarray of shape (sources,) or None
+        As :attr:`TrialResult.snr_ch2`.
     """
 
     footprints: np.ndarray
@@ -2467,6 +2477,7 @@ class TrialActivity:
     snr: np.ndarray
     f0_image: np.ndarray | None = None
     f0_core: np.ndarray | None = None
+    snr_ch2: np.ndarray | None = None
 
 
 def conv_same(x: np.ndarray, k: np.ndarray) -> np.ndarray:
@@ -2520,4 +2531,5 @@ def process_result(trial: TrialResult, params: SolverParams, discard: np.ndarray
         snr=trial.snr,
         f0_image=trial.f0_image,
         f0_core=trial.f0_core,
+        snr_ch2=trial.snr_ch2,
     )
