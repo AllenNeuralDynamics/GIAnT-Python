@@ -349,58 +349,6 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
         return ResultsFile(record=record, results=results, attrs=attrs)
 
 
-def _unmix_record(
-    record: TrialRecord,
-    params: SolverParams,
-    activity_channel: int = 1,
-) -> TrialRecord:
-    """Apply baseline-preserving dynamic unmixing to ``roi_f``.
-
-    Returns ``record`` unchanged when ``params.unmixing_matrix`` is None.
-    ``global_f`` (which carries per-channel full-image mean-sum normalization
-    factors from ``_Traces.add``) and ``roi_fsvd`` (whose channels select
-    independent principal components in ``roi_svd_trace``) are left untouched
-    to avoid applying count-space unmixing across mismatched channel scales or
-    non-shared linear projections.
-
-    Parameters
-    ----------
-    record : TrialRecord
-        Per-trial global and user-ROI traces.
-    params : SolverParams
-        Solver parameters (uses ``unmixing_matrix``, ``baseline_window_ch2_s``,
-        and ``analyze_hz``).
-    activity_channel : int
-        One-based physical activity channel (reserved for provenance).
-
-    Returns
-    -------
-    TrialRecord
-        Record with dynamically unmixed ``roi_f`` when unmixing is configured.
-    """
-    _ = activity_channel
-    if params.unmixing_matrix is None:
-        return record
-    from ...numerics.unmixing import unmix_traces_1d
-
-    m = np.asarray(params.unmixing_matrix, dtype=np.float64)
-    win = max(16, int(round(params.baseline_window_ch2_s * params.analyze_hz)))
-
-    out_roi = np.asarray(record.roi_f, dtype=np.float64).copy()
-    if out_roi.ndim == 3 and out_roi.shape[0] > 0 and out_roi.shape[1] >= 2 and out_roi.shape[2]:
-        u0, u1 = unmix_traces_1d(out_roi[:, 0, :], out_roi[:, 1, :], m, baseline_window_frames=win)
-        out_roi[:, 0, :] = u0
-        out_roi[:, 1, :] = u1
-
-    return TrialRecord(
-        frame_lines=record.frame_lines,
-        discard=record.discard,
-        global_f=record.global_f,
-        roi_f=out_roi,
-        roi_fsvd=record.roi_fsvd,
-    )
-
-
 def trial_outcome(
     files: Sequence[ResultsFile],
     params: SolverParams,
@@ -422,8 +370,7 @@ def trial_outcome(
     params : SolverParams
         The solver's parameters (kernels of the denoised traces).
     activity_channel : int, optional
-        Fallback one-based activity channel used when results metadata omits
-        ``activity_channel`` (for older results files).
+        Fallback one-based activity channel (recorded for provenance).
 
     Returns
     -------
@@ -435,11 +382,11 @@ def trial_outcome(
         If the files belong to different containers, or a subproblem is
         missing or has different results in two files.
     """
+    _ = activity_channel
     if not files:
         raise ValueError("no results files for the trial")
     first = files[0].attrs
-    act_ch = int(first.get("activity_channel", activity_channel if activity_channel else 1))
-    record = _unmix_record(files[0].record, params, activity_channel=act_ch)
+    record = files[0].record
     merged = _merge(files)
     if not int(first.get("extracted", 1)):
         return TrialOutcome(record=record)

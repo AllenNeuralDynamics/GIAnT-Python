@@ -702,8 +702,7 @@ def preclean_movie_file(
             disc[: math.ceil(float(discard_initial_s) * float(align["align_hz"]))] = True
     act_idx = activity_channel - 1
     sec_idx = 1 - act_idx
-    cleaned = stack.copy()
-    cleaned[:, act_idx] = preclean_activity_movie_80hz(
+    stack[:, act_idx] = preclean_activity_movie_80hz(
         stack[:, act_idx],
         stack[:, sec_idx],
         float(alpha_sec_to_act),
@@ -712,7 +711,7 @@ def preclean_movie_file(
     )
 
     # Store interleaved (frames * 2, cols, rows) matching GIAnT-Python HDF5 layout
-    pages = np.transpose(cleaned, (0, 1, 3, 2)).reshape(n_f * 2, stack.shape[3], stack.shape[2])
+    pages = np.transpose(stack, (0, 1, 3, 2)).reshape(n_f * 2, stack.shape[3], stack.shape[2])
     dst = Path(out_path)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
