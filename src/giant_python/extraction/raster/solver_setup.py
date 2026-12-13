@@ -676,9 +676,20 @@ class SolverParams:
             from ...numerics.unmixing import invert_mixing_matrix
 
             invert_mixing_matrix(np.asarray(self.unmixing_matrix, dtype=np.float64))
-            if self.variance_model == "law" and self.activity_variance == "model":
+            if (
+                self.activity_variance != "fixed"
+                or self.footprint_variance != "fixed"
+                or self.debias_variance != "fixed"
+            ):
                 raise ValueError(
-                    "unmixing_matrix with variance_model='law' requires activity_variance='fixed'"
+                    "unmixing_matrix requires fixed variance on all passes "
+                    "(activity_variance='fixed', footprint_variance='fixed', "
+                    "debias_variance='fixed')"
+                )
+            if self.ls_mode == "ols" and self.variance_model == "legacy":
+                raise ValueError(
+                    "unmixing_matrix is not supported in legacy OLS mode; "
+                    "use variance_model='law' or ls_mode='wls'"
                 )
         _check_numbers(self)
         _check_lam_level(self)

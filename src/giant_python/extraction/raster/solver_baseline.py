@@ -1765,21 +1765,23 @@ def fit_ch2_bspline_baseline(
         return np.fmax(mb, np.broadcast_to(np.nan_to_num(mu, nan=mb), (n_px, n_t))).copy()
 
     delta = max(4.0, params.baseline_window_ch2_s * params.analyze_hz * params.baseline_knot_factor)
-    basis = bspline_basis(n_t, delta).toarray()
-    n_sp = basis.shape[1]
+    # Keep B-spline basis sparse (4 nonzeros/row) so memory stays O(n_t) on long trials.
+    basis_sp = bspline_basis(n_t, delta).tocsr()
+    basis_t = basis_sp.T.tocsr()
+    n_sp = basis_sp.shape[1]
     pen_sp = curvature_penalty(n_sp) * (params.baseline_penalty * delta)
 
     has_drift = shared_drift is not None and shared_drift.shape == (n_t,)
+    drift_vec = np.asarray(shared_drift, dtype=np.float64) if has_drift else None
+    n_cols = n_sp + (1 if has_drift else 0)
     if has_drift:
-        x_mat = np.column_stack([basis, np.asarray(shared_drift, dtype=np.float64)])
-        pen = np.zeros((n_sp + 1, n_sp + 1), dtype=np.float64)
+        pen = np.zeros((n_cols, n_cols), dtype=np.float64)
         pen[:n_sp, :n_sp] = pen_sp
         pen[n_sp, n_sp] = 1e-4 * n_t
     else:
-        x_mat = basis
         pen = pen_sp
     # Small ridge guarantees positive definiteness even for sparsely observed pixels
-    ridge = 1e-6 * np.eye(x_mat.shape[1], dtype=np.float64)
+    ridge = 1e-6 * np.eye(n_cols, dtype=np.float64)
 
     obs = _observed_finv_mask(finv) & np.isfinite(y_arr)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -1801,16 +1803,32 @@ def fit_ch2_bspline_baseline(
             if w_sum <= 0.0:
                 out[p_idx] = mb
                 continue
-            # Scale curvature penalty to this pixel's mean observation weight
             w_mean = w_sum / float(n_t)
-            xw = x_mat * wp[:, None]
-            gram = xw.T @ x_mat + w_mean * pen + ridge
-            rhs = xw.T @ y_clean[p_idx]
+            w_basis = basis_sp.multiply(wp[:, None])
+            gram_sp = (basis_t @ w_basis).toarray()
+            rhs_sp = np.asarray(basis_t @ (wp * y_clean[p_idx]), dtype=np.float64).ravel()
+            if has_drift and drift_vec is not None:
+                gram = np.empty((n_cols, n_cols), dtype=np.float64)
+                gram[:n_sp, :n_sp] = gram_sp
+                cross = np.asarray(basis_t @ (wp * drift_vec), dtype=np.float64).ravel()
+                gram[:n_sp, n_sp] = cross
+                gram[n_sp, :n_sp] = cross
+                gram[n_sp, n_sp] = float(np.dot(wp * drift_vec, drift_vec))
+                rhs = np.empty(n_cols, dtype=np.float64)
+                rhs[:n_sp] = rhs_sp
+                rhs[n_sp] = float(np.dot(wp * drift_vec, y_clean[p_idx]))
+            else:
+                gram = gram_sp
+                rhs = rhs_sp
+            gram = gram + w_mean * pen + ridge
             try:
                 coef = linalg.solve(gram, rhs, assume_a="pos")
             except linalg.LinAlgError:
                 coef, *_ = linalg.lstsq(gram, rhs)
-            out[p_idx] = x_mat @ coef
+            pred = np.asarray(basis_sp @ coef[:n_sp], dtype=np.float64).ravel()
+            if has_drift and drift_vec is not None:
+                pred = pred + coef[n_sp] * drift_vec
+            out[p_idx] = pred
 
         if active_mask is None and it + 1 < passes:
             resid = y_clean - out

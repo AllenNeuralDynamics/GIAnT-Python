@@ -1175,8 +1175,14 @@ def _augment_with_shaft(
     h_np: list[np.ndarray],
     b2_np: list[np.ndarray],
     min_b_list: list[float],
-) -> tuple[list[np.ndarray], list[np.ndarray], torch.Tensor, torch.Tensor]:
-    """Append a baseline-weighted unit-sum diffuse/shaft column to each subproblem's ``H``.
+) -> tuple[list[np.ndarray], list[np.ndarray | None], list[bool], torch.Tensor, torch.Tensor]:
+    """Append a baseline-weighted unit-sum diffuse/shaft column where identifiable.
+
+    Checks that the shaft column adds an independent spatial direction beyond
+    the spine footprints ``H`` (``n_pixels > n_sources`` and orthogonal
+    residual > 1e-3 of its norm). Degenerate members (such as a 1-pixel,
+    1-source subproblem) keep their spine-only footprints so the normal matrix
+    never becomes rank-deficient.
 
     Parameters
     ----------
@@ -1192,33 +1198,67 @@ def _augment_with_shaft(
     Returns
     -------
     h_aug_np : list of np.ndarray
-        Per-member augmented footprints ``(pixels, sources + 1)``.
-    h_shaft_list : list of np.ndarray
-        Per-member shaft columns ``(pixels, 1)``.
+        Per-member footprints (``(pixels, sources + 1)`` when identifiable,
+        else ``(pixels, sources)``).
+    h_shaft_list : list of (np.ndarray or None)
+        Per-member shaft columns ``(pixels, 1)``, or ``None`` if degenerate.
+    has_shaft : list of bool
+        Whether each member has an identifiable shaft column.
     h_aug : torch.Tensor
         Padded batch tensor ``(batch, p_max, s_max + 1)``.
     src_ok_aug : torch.Tensor
         Boolean mask ``(batch, s_max + 1, 1)`` marking valid spine + shaft columns.
     """
     h_aug_np: list[np.ndarray] = []
-    h_shaft_list: list[np.ndarray] = []
+    h_shaft_list: list[np.ndarray | None] = []
+    has_shaft: list[bool] = []
     h_aug = torch.zeros((bt.n, bt.p_max, bt.s_max + 1), dtype=bt.dt, device=bt.dev)
     src_ok_aug = torch.zeros((bt.n, bt.s_max + 1, 1), dtype=torch.bool, device=bt.dev)
     for i, (hh, bb, mb) in enumerate(zip(h_np, b2_np, min_b_list)):
+        n_p, n_s = hh.shape
+        h_aug[i, :n_p, :n_s] = bt.tensor(hh)
+        src_ok_aug[i, :n_s, 0] = True
         with np.errstate(invalid="ignore"):
             mu = np.nanmean(bb, axis=1)
         col = np.fmax(mb, np.nan_to_num(mu, nan=mb))
         total = float(col.sum())
-        col = (col / total) if total > 0.0 else np.full(hh.shape[0], 1.0 / max(hh.shape[0], 1))
-        h_sh = col[:, None]
-        ha = np.concatenate([hh, h_sh], axis=1)
-        h_aug_np.append(ha)
-        h_shaft_list.append(h_sh)
-        n_p, n_s = hh.shape
-        h_aug[i, :n_p, :n_s] = bt.tensor(hh)
-        h_aug[i, :n_p, n_s] = bt.tensor(col)
-        src_ok_aug[i, : n_s + 1, 0] = True
-    return h_aug_np, h_shaft_list, h_aug, src_ok_aug
+        col = (col / total) if total > 0.0 else np.full(n_p, 1.0 / max(n_p, 1))
+        col_norm = float(np.linalg.norm(col))
+        identifiable = False
+        if n_p > n_s and col_norm > 0.0:
+            proj_coef, *_ = np.linalg.lstsq(hh, col, rcond=None)
+            orth = col - hh @ proj_coef
+            identifiable = float(np.linalg.norm(orth)) > 1e-3 * col_norm
+        if identifiable:
+            h_sh = col[:, None]
+            h_aug_np.append(np.concatenate([hh, h_sh], axis=1))
+            h_shaft_list.append(h_sh)
+            has_shaft.append(True)
+            h_aug[i, :n_p, n_s] = bt.tensor(col)
+            src_ok_aug[i, n_s, 0] = True
+        else:
+            h_aug_np.append(hh)
+            h_shaft_list.append(None)
+            has_shaft.append(False)
+    return h_aug_np, h_shaft_list, has_shaft, h_aug, src_ok_aug
+
+
+def _joint_finv(f_dest: np.ndarray, f_other: np.ndarray, couple: bool) -> np.ndarray:
+    """Combine observation masks when unmixing couples another channel into ``f_dest``.
+
+    Where the contributing channel had a filled/missing sample, elevates
+    ``finv`` to ``max(f_dest, f_other)`` so WLS and SNR treat the unmixed
+    sample as filled/downweighted too.
+
+    Returns
+    -------
+    np.ndarray
+        Effective per-sample variance multiplier of the same shape as ``f_dest``.
+    """
+    if not couple:
+        return f_dest
+    obs_both = _observed_finv_mask(f_dest) & _observed_finv_mask(f_other)
+    return np.where(obs_both, f_dest, np.maximum(f_dest, f_other))
 
 
 def _pack_sources_frames(
@@ -1356,13 +1396,14 @@ def _fit_channel2(
     y2 = _build_unmixed_y2(b2_np)
     use_shaft = bool(p.ch2_fit_shaft)
     if use_shaft:
-        h_fit_np, h_shaft_list, h_fit, src_ok_fit = _augment_with_shaft(
+        h_fit_np, h_shaft_list, has_shaft, h_fit, src_ok_fit = _augment_with_shaft(
             bt, h_np, b2_np, min_b2_list
         )
         n_cols_fit = bt.s_max + 1
     else:
         h_fit_np = h_np
-        h_shaft_list = []
+        h_shaft_list = [None] * bt.n
+        has_shaft = [False] * bt.n
         h_fit = h
         src_ok_fit = bt.src_ok
         n_cols_fit = bt.s_max
@@ -1372,27 +1413,38 @@ def _fit_channel2(
     a2_sq = a2_t * a2_t
 
     # Exact propagated variance addend from raw channel 1 when unmixing is active.
-    # Scaled by finv_1 / finv_2 so finv_2 * s0_2 = W11^2 * V2 + W10^2 * V1.
+    # Uses expected raw Ch1 intensity max(y1_raw, b1) so shot noise from large
+    # subtracted Ch1 events is preserved, scaled by finv_1 / finv_2.
     w11_sq = float(unmix_w[1, 1] ** 2) if unmix_w is not None else 1.0
     w10_sq = float(unmix_w[1, 0] ** 2) if unmix_w is not None else 0.0
+    couple_1_to_2 = unmix_w is not None and w10_sq > 0.0 and b1_np is not None
     ch1_var_extra: torch.Tensor | None = None
     pvar1_raw_list: list[np.ndarray] = []
-    if unmix_w is not None and w10_sq > 0.0 and b1_np is not None:
+    f2_eff_list: list[np.ndarray] = []
+    for i in range(bt.n):
+        f1_i = np.asarray(subs[i].finv, dtype=np.float64)
+        f2_eff_list.append(_joint_finv(f2_list[i], f1_i, couple_1_to_2))
+    if couple_1_to_2 and b1_np is not None:
         v1_add: list[np.ndarray] = []
         for i in range(bt.n):
             f1_i = np.asarray(subs[i].finv, dtype=np.float64)
             f2_i = f2_list[i]
             ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
+            t1_exp = (
+                np.maximum(np.maximum(y1_raw[i], b1_np[i]), 0.0)
+                if y1_raw is not None
+                else np.maximum(b1_np[i], 0.0)
+            )
             if p.variance_model == "law":
                 s0_1_raw = np.maximum(
-                    bt.var_a_np[i] * np.maximum(b1_np[i], 0.0) + bt.var_c_np[i],
+                    bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
                     1e-8 * (bt.var_a_np[i] ** 2),
                 )
                 pvar1_raw_list.append(
                     _pixel_prior_var(f1_i, b1_np[i], bt.var_a_np[i], bt.var_c_np[i])
                 )
             else:
-                s0_1_raw = np.maximum(b1_np[i] + 1.0, 1.0)
+                s0_1_raw = np.maximum(t1_exp + 1.0, 1.0)
                 pvar1_raw_list.append(_pixel_prior_var(f1_i, b1_np[i], 1.0, 1.0))
             v1_add.append(w10_sq * ratio_f * s0_1_raw)
         ch1_var_extra = bt.pixels_frames(v1_add, 0.0)
@@ -1444,14 +1496,16 @@ def _fit_channel2(
         """
         ls_full: list[np.ndarray] = []
         s_init: list[np.ndarray] = []
-        for i, (hh, y, bb, f2, a2) in enumerate(zip(h_fit_np, y2_cur, b2_cur, f2_list, a2_list)):
+        for i, (hh, y, bb, f2_eff, a2) in enumerate(
+            zip(h_fit_np, y2_cur, b2_cur, f2_eff_list, a2_list)
+        ):
             c2 = 1e-3 * (a2 * a2) if p.variance_model == "law" else 1.0
             if p.ls_mode == "wls":
                 ls_i, st_i = _deconvolved_wls_init(
                     hh,
                     y,
                     bb,
-                    f2,
+                    f2_eff,
                     a2,
                     c2,
                     p.tau2_frames,
@@ -1472,13 +1526,29 @@ def _fit_channel2(
         free2 = src_ok_fit.expand_as(start) & obs2
         start = torch.where(free2, start, torch.zeros_like(start))
         if p.lam_z > 0:
-            # _noise_penalty expects bt.src_ok shape; for augmented shaft, use p.lam
-            # on the shaft column and measured penalties on the spine columns.
             lam_sp = _noise_penalty(bt, z2, h, b2, k2, s0_2, w=w2, force_measured=True)
             if use_shaft:
-                lam_sh = torch.full(
-                    (bt.n, 1, 1) if lam_sp.ndim == 3 else (bt.n, 1),
-                    float(p.lam),
+                # Scale-invariant measured noise penalty for each member's shaft column
+                lam_sh_vals = []
+                s0_eval = (b2 + 1.0) if s0_2 is None else s0_2
+                weighted_r = (z2 - b2) * w2 / s0_eval.clamp_min(1e-12)
+                for i in range(bt.n):
+                    if not has_shaft[i] or h_shaft_list[i] is None:
+                        lam_sh_vals.append(float(p.lam))
+                        continue
+                    h_sh_t = bt.tensor(h_shaft_list[i][:, 0])
+                    proj = (weighted_r[i, : h_sh_t.numel()] * h_sh_t[:, None]).sum(dim=0)
+                    stat = kern2.conv_adj(proj[None, None, :])[0, 0].detach().cpu().numpy()
+                    med_s = float(np.nanmedian(stat))
+                    lo = med_s - stat[stat <= med_s]
+                    sd_s = float(np.sqrt(np.mean(lo * lo))) if lo.size >= 4 else 0.0
+                    lam_sh_vals.append(
+                        max(1e-6, med_s + float(p.lam_z) * sd_s) if sd_s > 0.0 else float(p.lam)
+                    )
+                lam_sh = torch.tensor(
+                    [[[v]] for v in lam_sh_vals]
+                    if lam_sp.ndim == 3
+                    else [[v] for v in lam_sh_vals],
                     dtype=lam_sp.dtype,
                     device=lam_sp.device,
                 )
@@ -1544,7 +1614,7 @@ def _fit_channel2(
         x2_aug = kern2.conv(s2_aug)
         b2_refit: list[np.ndarray] = []
         for i in range(bt.n):
-            n_col_i = bt.n_src[i] + (1 if use_shaft else 0)
+            n_col_i = bt.n_src[i] + (1 if has_shaft[i] else 0)
             xi = bt.member(x2_aug, i, n_col_i)
             hx2 = h_fit_np[i] @ xi
             pix_sd = np.sqrt(np.maximum(a2_list[i] * np.maximum(b2_np[i], 0.0) * f2_list[i], 1e-8))
@@ -1552,7 +1622,7 @@ def _fit_channel2(
             b2_refit.append(
                 fit_ch2_bspline_baseline(
                     y2[i],
-                    f2_list[i],
+                    f2_eff_list[i],
                     p,
                     min_baseline=min_b2_list[i],
                     active_mask=active_m,
@@ -1575,7 +1645,7 @@ def _fit_channel2(
         x2_i = bt.member(x2_final, i, nsrc)
         s2_list.append(s2_i)
         ls2_list.append(ls_full[i][:nsrc])
-        if use_shaft:
+        if has_shaft[i] and h_shaft_list[i] is not None:
             sh_ev = s2_aug[i, nsrc].detach().cpu().numpy().astype(np.float64, copy=False)
             sh_x = x2_final[i, nsrc].detach().cpu().numpy().astype(np.float64, copy=False)
             shaft_ev_list.append(sh_ev)
@@ -1589,7 +1659,7 @@ def _fit_channel2(
         pvar2 = _pvar2_prop(i, b2_np[i]) if p.variance_model == "law" else None
         _, _, snr2_i = activity_noise(
             y2_spine,
-            f2_list[i],
+            f2_eff_list[i],
             b2_np[i],
             h_np[i],
             x2_i,
@@ -1718,12 +1788,14 @@ def _solve_batch(
     # Keep bt.var_a_np / bt.var_c_np as raw Ch1 coefficients and carry exact per-sample
     # Ch2 noise propagation via bt.unmix_s0_scale / bt.unmix_s0_extra.
     pvar1_extra: list[np.ndarray] | None = None
+    finv1_eff = list(finv)
     w00_sq = 1.0
     if n_ch > 1 and p.unmixing_matrix is not None and y2_raw is not None:
         unmix_m = np.asarray(p.unmixing_matrix, dtype=np.float64)
         unmix_w = invert_mixing_matrix(unmix_m)
         w00_sq = float(unmix_w[0, 0] ** 2)
         w01_sq = float(unmix_w[0, 1] ** 2)
+        couple_2_to_1 = w01_sq > 0.0
         y1 = []
         v2_extra_ch1: list[np.ndarray] = []
         pvar1_extra = []
@@ -1731,22 +1803,24 @@ def _solve_batch(
         for i, (sb, y1_i, y2_i, b1_i) in enumerate(zip(subs, y1_raw, y2_raw, b_np)):
             f1_i = finv[i]
             f2_i = np.asarray(sb.finv if sb.finv_ch2 is None else sb.finv_ch2, np.float64)
+            finv1_eff[i] = _joint_finv(f1_i, f2_i, couple_2_to_1)
             if not legacy_pre and p.ch2_baseline_mode == "bspline":
                 b2_pre = fit_ch2_bspline_baseline(y2_i, f2_i, p)
             else:
                 b2_pre = initial_baseline(y2_i, p)
             u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
             y1.append(u1_i)
+            t2_exp = np.maximum(np.maximum(y2_i, b2_pre), 0.0)
             a2_i = 1.0
             if p.variance_model == "law":
                 est2 = estimate_photon_scale(y2_i, f2_i, deattenuate=True)
                 if math.isfinite(est2) and est2 > 0:
                     a2_i = float(est2)
                 c2_i = 1e-3 * (a2_i * a2_i)
-                s0_2_raw = np.maximum(a2_i * np.maximum(b2_pre, 0.0) + c2_i, 1e-8 * a2_i * a2_i)
+                s0_2_raw = np.maximum(a2_i * t2_exp + c2_i, 1e-8 * a2_i * a2_i)
                 pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, a2_i, c2_i))
             else:
-                s0_2_raw = np.maximum(b2_pre + 1.0, 1.0)
+                s0_2_raw = np.maximum(t2_exp + 1.0, 1.0)
                 pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, 1.0, 1.0))
             ratio_f = np.where(f1_i > 0.0, f2_i / np.maximum(f1_i, 1e-12), 1.0)
             v2_extra_ch1.append(w01_sq * ratio_f * s0_2_raw)
@@ -1769,7 +1843,7 @@ def _solve_batch(
                 h0,
                 y,
                 b0,
-                finv[idx_i],
+                finv1_eff[idx_i],
                 bt.var_a_np[idx_i],
                 bt.var_c_np[idx_i],
                 p.tau_frames,
@@ -1929,7 +2003,7 @@ def _solve_batch(
         if use_wls_ls:
             _, _, snr[i], (wls_z, _) = activity_noise(
                 y1[i],
-                finv[i],
+                finv1_eff[i],
                 b_np[i],
                 h_np[i],
                 xi,
@@ -1942,7 +2016,7 @@ def _solve_batch(
         else:
             _, _, snr[i] = activity_noise(
                 y1[i],
-                finv[i],
+                finv1_eff[i],
                 b_np[i],
                 h_np[i],
                 xi,
