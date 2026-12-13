@@ -245,6 +245,9 @@ def test_silo_params_unmixing_and_spine_structural_prefer_f0() -> None:
     assert sp.unmixing_matrix == m
     assert sp.ch2_baseline_mode == "bspline"
     assert sp.ch2_fit_shaft is True
+    mat = p_net.to_matlab(num_channels=2, align_hz=80.0)
+    np.testing.assert_allclose(mat["unmixingMatrix"], np.asarray(m, dtype=np.float64))
+    assert mat["unmixingMatrix"].dtype == np.float64
 
     names = ["mean_ch1", "mean_ch2", "f0_silo_ch1", "f0_silo_ch2"]
     assert structural_image(names, 1) == "mean_ch2"

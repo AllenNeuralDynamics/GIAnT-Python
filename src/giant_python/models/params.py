@@ -1835,6 +1835,8 @@ class SiloParams:
                 out[key] = np.bool_(value)
             elif isinstance(value, str):
                 out[key] = value
+            elif isinstance(value, (tuple, list, np.ndarray)):
+                out[key] = np.asarray(value, dtype=np.float64)
             else:
                 out[key] = float(value)
         return out
