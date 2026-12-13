@@ -320,6 +320,84 @@ def _pre_mean_var_factor(n_pre: int, acf: np.ndarray) -> float:
     return (1.0 + 2.0 * cov_sum) / float(n)
 
 
+def _common_support_mean(
+    movie: np.ndarray,
+    mask: np.ndarray,
+    mean_im: np.ndarray,
+    bad: np.ndarray,
+    min_coverage: float = 0.75,
+) -> np.ndarray:
+    """Average ``movie`` over ``mask`` without static-background jumps on partial frames.
+
+    Subtracts each pixel's static ``mean_im`` before averaging so transient
+    per-pixel NaNs cannot turn spatially nonuniform static fluorescence into
+    apparent dynamic transients, then adds back the mask's static mean and
+    blanks frames with coverage below ``min_coverage``.
+
+    Parameters
+    ----------
+    movie : np.ndarray
+        Movie of shape ``(frames, rows, cols)``.
+    mask : np.ndarray
+        2-D boolean pixel mask.
+    mean_im : np.ndarray
+        2-D static mean image of ``movie``.
+    bad : np.ndarray
+        Boolean mask of discarded frames.
+    min_coverage : float
+        Minimum fraction of mask pixels required to be finite (default 0.75).
+
+    Returns
+    -------
+    np.ndarray
+        1-D float64 trace of shape ``(frames,)`` with NaN at unsupported/bad frames.
+    """
+    n_px = int(mask.sum())
+    if n_px == 0:
+        return np.full(movie.shape[0], np.nan, dtype=np.float64)
+    vals = movie[:, mask].astype(np.float64)
+    mu_px = mean_im[mask].astype(np.float64)
+    finite = np.isfinite(vals) & np.isfinite(mu_px)[None, :]
+    cov = finite.sum(axis=1) / float(n_px)
+    centered = np.where(finite, vals - mu_px[None, :], 0.0)
+    count = np.maximum(finite.sum(axis=1), 1)
+    base_mean = float(np.nanmean(mu_px)) if np.isfinite(mu_px).any() else 0.0
+    out = centered.sum(axis=1) / count + base_mean
+    out[bad | (cov < min_coverage)] = np.nan
+    return out
+
+
+def _brightness_scaled_var(
+    y_seg: np.ndarray,
+    loc_b: float,
+    quiet_var: float,
+) -> np.ndarray:
+    """Scale quiet single-frame variance proportionally to instantaneous intensity.
+
+    Registered SLAP2 photon noise scales linearly with intensity, so large
+    events carry higher source shot noise than quiet baseline frames.
+
+    Parameters
+    ----------
+    y_seg : np.ndarray
+        Raw source intensities on the regression frames.
+    loc_b : float
+        Local pre-event baseline intensity.
+    quiet_var : float
+        Quiet-frame single-sample variance.
+
+    Returns
+    -------
+    np.ndarray
+        Per-sample intensity-scaled noise variance (>= ``quiet_var``).
+    """
+    if loc_b > 1e-6 and quiet_var > 0.0:
+        scale = np.maximum(1.0, np.asarray(y_seg, dtype=np.float64) / float(loc_b))
+    else:
+        scale = np.ones_like(y_seg, dtype=np.float64)
+    return quiet_var * scale
+
+
 def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """Split a 2-D boolean mask into two halves separated by at least 2 pixels.
 
@@ -679,13 +757,9 @@ def estimate_soma_bleedthrough(
         if split is None:
             continue
         det_mask, reg_mask = split
-        with np.errstate(invalid="ignore"):
-            det_src = np.nanmean(src_movie[:, det_mask], axis=1).astype(np.float64)
-            y_src = np.nanmean(src_movie[:, reg_mask], axis=1).astype(np.float64)
-            y_tgt = np.nanmean(tgt_movie[:, reg_mask], axis=1).astype(np.float64)
-        det_src[bad] = np.nan
-        y_src[bad] = np.nan
-        y_tgt[bad] = np.nan
+        det_src = _common_support_mean(src_movie, det_mask, mean_src, bad)
+        y_src = _common_support_mean(src_movie, reg_mask, mean_src, bad)
+        y_tgt = _common_support_mean(tgt_movie, reg_mask, mean_tgt, bad)
 
         d_det = det_src - slow_baseline_1d(det_src, win_frames, p.baseline_quantile)
         b_src = slow_baseline_1d(y_src, win_frames, p.baseline_quantile)
@@ -732,7 +806,8 @@ def estimate_soma_bleedthrough(
             loc_bt = float(np.mean(pre_t[pre_ok]))
             seg_s = y_src[t0:t1] - loc_bs
             seg_t = y_tgt[t0:t1] - loc_bt
-            eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
+            pre_var = var_src * _pre_mean_var_factor(int(pre_ok.sum()), acf_src)
+            sample_var = _brightness_scaled_var(y_src[t0:t1], loc_bs, var_src) + pre_var
 
             # Keep all finite decay samples qualified by independent detection
             # (retain signed moments; validate denominator only after pooling).
@@ -740,7 +815,7 @@ def estimate_soma_bleedthrough(
             if int(ok.sum()) < 2:
                 continue
             num = float(np.sum(seg_t[ok] * seg_s[ok]))
-            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
+            den = float(np.sum(seg_s[ok] ** 2 - sample_var[ok]))
             event_nums.append(num)
             event_dens.append(den)
             event_mask[max(0, int(pk) - rise_half) : t1] = True
@@ -749,10 +824,11 @@ def estimate_soma_bleedthrough(
             r1 = min(n_frames, int(pk) + lag_start)
             rs = y_src[r0:r1] - loc_bs
             rt = y_tgt[r0:r1] - loc_bt
+            r_svar = _brightness_scaled_var(y_src[r0:r1], loc_bs, var_src) + pre_var
             rok = np.isfinite(rs) & np.isfinite(rt)
             if int(rok.sum()) >= 1:
                 rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
-                rise_dens.append(float(np.sum(rs[rok] ** 2) - rok.sum() * eff_var_src))
+                rise_dens.append(float(np.sum(rs[rok] ** 2 - r_svar[rok])))
 
         qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
         if int(qok.sum()) >= 20:
@@ -960,13 +1036,15 @@ def estimate_single_indicator_bleedthrough(
                 sur_reg_sd = sur_rs - slow_baseline_1d(sur_rs, win_frames, 0.5)
                 sur_reg_td = sur_rt - slow_baseline_1d(sur_rt, win_frames, 0.5)
 
-        with np.errstate(invalid="ignore"):
-            det_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, det_mask], axis=1).astype(np.float64)
-            y_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(np.float64)
-            y_tgt = np.nanmean(tgt_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(np.float64)
-        det_src[bad] = np.nan
-        y_src[bad] = np.nan
-        y_tgt[bad] = np.nan
+        det_src = _common_support_mean(
+            src_movie[:, ra:rb, ca:cb], det_mask, mean_src[ra:rb, ca:cb], bad
+        )
+        y_src = _common_support_mean(
+            src_movie[:, ra:rb, ca:cb], reg_mask, mean_src[ra:rb, ca:cb], bad
+        )
+        y_tgt = _common_support_mean(
+            tgt_movie[:, ra:rb, ca:cb], reg_mask, mean_tgt[ra:rb, ca:cb], bad
+        )
 
         if sur_det_sd is not None and sur_reg_sd is not None and sur_reg_td is not None:
             det_sm = float(np.nanmean(det_src)) if np.isfinite(det_src).any() else 0.0
@@ -1016,13 +1094,14 @@ def estimate_single_indicator_bleedthrough(
             loc_bt = float(np.mean(pre_t[pre_ok]))
             seg_s = y_src[idxs] - loc_bs
             seg_t = y_tgt[idxs] - loc_bt
-            eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
+            pre_var = var_src * _pre_mean_var_factor(int(pre_ok.sum()), acf_src)
+            sample_var = _brightness_scaled_var(y_src[idxs], loc_bs, var_src) + pre_var
             ok = np.isfinite(seg_s) & np.isfinite(seg_t)
             if not ok.any():
                 continue
             # Retain signed per-event moments; validate denominator after pooling.
             num = float(np.sum(seg_t[ok] * seg_s[ok]))
-            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
+            den = float(np.sum(seg_s[ok] ** 2 - sample_var[ok]))
             event_nums.append(num)
             event_dens.append(den)
             event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
@@ -1084,9 +1163,20 @@ def _read_two_channel_movie(path: str | Path) -> np.ndarray:
     if src.suffix.lower() == ".h5":
         with h5py.File(src, "r") as f:
             ds = f[next(iter(f.keys()))]
-            raw = np.asarray(ds[()], dtype=np.float32)
-    else:
-        raw = np.asarray(_read_tiff_pages(src), dtype=np.float32)
+            n_pages, n_cols, n_rows = ds.shape
+            if n_pages % 2 != 0:
+                raise ValueError(
+                    f"Expected 2-channel interleaved movie in {src}, got {n_pages} pages"
+                )
+            n_frames = n_pages // 2
+            out = np.empty((n_frames, 2, n_rows, n_cols), dtype=np.float32)
+            block = 256
+            for a in range(0, n_frames, block):
+                b = min(n_frames, a + block)
+                chunk = np.asarray(ds[a * 2 : b * 2], dtype=np.float32)
+                out[a:b] = np.transpose(chunk.reshape(b - a, 2, n_cols, n_rows), (0, 1, 3, 2))
+            return out
+    raw = np.asarray(_read_tiff_pages(src), dtype=np.float32)
     if raw.shape[0] % 2 != 0:
         raise ValueError(f"Expected 2-channel interleaved movie in {src}, got {raw.shape[0]} pages")
     n_frames = raw.shape[0] // 2
