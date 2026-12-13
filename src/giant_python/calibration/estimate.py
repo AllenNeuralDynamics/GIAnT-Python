@@ -320,7 +320,7 @@ def _pre_mean_var_factor(n_pre: int, acf: np.ndarray) -> float:
     return (1.0 + 2.0 * cov_sum) / float(n)
 
 
-def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """Split a 2-D boolean mask into two halves separated by at least 2 pixels.
 
     Bilinear registration interpolation couples immediately adjacent output
@@ -328,7 +328,9 @@ def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     regression halves keeps their pixel noise statistically independent.
     Stripes at ``row % 4 == 0`` vs ``row % 4 == 2`` (or ``col`` stripes if
     wider) guarantee >= 2 px separation; on compact masks (such as 3x3 spots)
-    falls back to opposite edge rows/columns separated by >= 2 px.
+    falls back to opposite edge rows/columns separated by >= 2 px. Returns
+    ``None`` when no >= 2 px separated split exists (never returns overlapping
+    detection and regression masks).
 
     Parameters
     ----------
@@ -337,12 +339,12 @@ def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
     Returns
     -------
-    det_mask, reg_mask : np.ndarray
-        Disjoint boolean masks separated by >= 2 pixels (or ``(mask, mask)``
-        if the mask is smaller than 3 pixels in both dimensions).
+    tuple of (np.ndarray, np.ndarray) or None
+        Disjoint boolean masks separated by >= 2 pixels, or ``None`` if the
+        mask cannot be separated by >= 2 pixels.
     """
     rr, cc = np.indices(mask.shape)
-    best_pair: tuple[np.ndarray, np.ndarray] = (mask, mask)
+    best_pair: tuple[np.ndarray, np.ndarray] | None = None
     best_min = 0
 
     for coord in (rr, cc):
@@ -354,7 +356,7 @@ def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
                 best_min = m
                 best_pair = (a, b)
 
-    if best_min >= 2:
+    if best_pair is not None and best_min >= 2:
         return best_pair
 
     # Fallback for compact ROIs (e.g., 3x3 spot box): opposite boundary rows/cols
@@ -372,7 +374,7 @@ def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
             b = mask & (cc == c_max)
             if int(a.sum()) >= 1 and int(b.sum()) >= 1:
                 return a, b
-    return mask, mask
+    return None
 
 
 def slow_baseline_1d(
@@ -671,9 +673,12 @@ def estimate_soma_bleedthrough(
             continue
 
         # Spatially separated (>= 2 px) cross-fit: detect spikes on det_mask
-        # and regress once on the noise-independent reg_mask (no double-counting
-        # and no bilinear-interpolation pixel overlap).
-        det_mask, reg_mask = _split_mask_separated(use)
+        # and regress once on the noise-independent reg_mask (skip masks too
+        # small for a >= 2 px separation so noise is never shared).
+        split = _split_mask_separated(use)
+        if split is None:
+            continue
+        det_mask, reg_mask = split
         with np.errstate(invalid="ignore"):
             det_src = np.nanmean(src_movie[:, det_mask], axis=1).astype(np.float64)
             y_src = np.nanmean(src_movie[:, reg_mask], axis=1).astype(np.float64)
@@ -719,41 +724,35 @@ def estimate_soma_bleedthrough(
             pre_s = y_src[p0:p1]
             pre_t = y_tgt[p0:p1]
             pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
-            if int(pre_ok.sum()) >= 3:
-                loc_bs = float(np.mean(pre_s[pre_ok]))
-                loc_bt = float(np.mean(pre_t[pre_ok]))
-                seg_s = y_src[t0:t1] - loc_bs
-                seg_t = y_tgt[t0:t1] - loc_bt
-                eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
-            else:
-                seg_s = d_src[t0:t1]
-                seg_t = d_tgt[t0:t1]
-                eff_var_src = var_src
+            if int(pre_ok.sum()) < 3:
+                # Require an unbiased local pre-event baseline; do not fall back
+                # to the 15th-percentile detection baseline.
+                continue
+            loc_bs = float(np.mean(pre_s[pre_ok]))
+            loc_bt = float(np.mean(pre_t[pre_ok]))
+            seg_s = y_src[t0:t1] - loc_bs
+            seg_t = y_tgt[t0:t1] - loc_bt
+            eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
 
-            ok = np.isfinite(seg_s) & np.isfinite(seg_t) & (seg_s > 0.0)
+            # Keep all finite decay samples qualified by independent detection
+            # (retain signed moments; validate denominator only after pooling).
+            ok = np.isfinite(seg_s) & np.isfinite(seg_t)
             if int(ok.sum()) < 2:
                 continue
             num = float(np.sum(seg_t[ok] * seg_s[ok]))
             den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
-            if den > 0.0:
-                event_nums.append(num)
-                event_dens.append(den)
-                event_mask[max(0, int(pk) - rise_half) : t1] = True
+            event_nums.append(num)
+            event_dens.append(den)
+            event_mask[max(0, int(pk) - rise_half) : t1] = True
 
             r0 = max(0, int(pk) - rise_half)
             r1 = min(n_frames, int(pk) + lag_start)
-            if int(pre_ok.sum()) >= 3:
-                rs = y_src[r0:r1] - loc_bs
-                rt = y_tgt[r0:r1] - loc_bt
-            else:
-                rs = d_src[r0:r1]
-                rt = d_tgt[r0:r1]
-            rok = np.isfinite(rs) & np.isfinite(rt) & (rs > 0.0)
+            rs = y_src[r0:r1] - loc_bs
+            rt = y_tgt[r0:r1] - loc_bt
+            rok = np.isfinite(rs) & np.isfinite(rt)
             if int(rok.sum()) >= 1:
-                rden = float(np.sum(rs[rok] ** 2) - rok.sum() * eff_var_src)
-                if rden > 0.0:
-                    rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
-                    rise_dens.append(rden)
+                rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
+                rise_dens.append(float(np.sum(rs[rok] ** 2) - rok.sum() * eff_var_src))
 
         qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
         if int(qok.sum()) >= 20:
@@ -895,8 +894,15 @@ def estimate_single_indicator_bleedthrough(
         if not sub_mask.any():
             continue
 
-        sur_sm = sur_tm = 0.0
-        sur_sd = sur_td = None
+        split = _split_mask_separated(sub_mask)
+        if split is None:
+            continue
+        det_mask, reg_mask = split
+
+        # Use spatially separated surround subsets for detection vs. regression
+        # so surround subtraction never reintroduces shared noise across halves.
+        sur_det_sm = sur_reg_sm = sur_reg_tm = 0.0
+        sur_det_sd = sur_reg_sd = sur_reg_td = None
         if p.subtract_surround:
             r_out = max(r_box + 2, int(p.surround_outer_px))
             r_in = max(r_box + 1, int(p.surround_inner_px))
@@ -906,37 +912,42 @@ def estimate_single_indicator_bleedthrough(
             ann = (np.maximum(np.abs(rr_s - r0), np.abs(cc_s - c0)) >= r_in) & usable_px[
                 sa:sb, sca:scb
             ]
-            if int(ann.sum()) >= 4:
+            ann_split = _split_mask_separated(ann) if int(ann.sum()) >= 4 else None
+            if ann_split is not None:
+                sd_m, sr_m = ann_split
                 with np.errstate(invalid="ignore"):
-                    sur_s = np.nanmean(src_movie[:, sa:sb, sca:scb][:, ann], axis=1).astype(
+                    sur_ds = np.nanmean(src_movie[:, sa:sb, sca:scb][:, sd_m], axis=1).astype(
                         np.float64
                     )
-                    sur_t = np.nanmean(tgt_movie[:, sa:sb, sca:scb][:, ann], axis=1).astype(
+                    sur_rs = np.nanmean(src_movie[:, sa:sb, sca:scb][:, sr_m], axis=1).astype(
+                        np.float64
+                    )
+                    sur_rt = np.nanmean(tgt_movie[:, sa:sb, sca:scb][:, sr_m], axis=1).astype(
                         np.float64
                     )
             else:
-                # Fallback to FOV pixels strictly outside the spot box; if fewer
-                # than 4 independent surround pixels exist, skip subtraction.
                 bg_mask = usable_px.copy()
                 bg_mask[ra:rb, ca:cb] = False
-                if int(bg_mask.sum()) >= 4:
+                bg_split = _split_mask_separated(bg_mask) if int(bg_mask.sum()) >= 4 else None
+                if bg_split is not None:
+                    sd_m, sr_m = bg_split
                     with np.errstate(invalid="ignore"):
-                        sur_s = np.nanmean(src_movie[:, bg_mask], axis=1).astype(np.float64)
-                        sur_t = np.nanmean(tgt_movie[:, bg_mask], axis=1).astype(np.float64)
+                        sur_ds = np.nanmean(src_movie[:, sd_m], axis=1).astype(np.float64)
+                        sur_rs = np.nanmean(src_movie[:, sr_m], axis=1).astype(np.float64)
+                        sur_rt = np.nanmean(tgt_movie[:, sr_m], axis=1).astype(np.float64)
                 else:
-                    sur_s = sur_t = None
-            if sur_s is not None and sur_t is not None:
-                sur_s[bad] = np.nan
-                sur_t[bad] = np.nan
-                sur_sm = float(np.nanmean(sur_s)) if np.isfinite(sur_s).any() else 0.0
-                sur_tm = float(np.nanmean(sur_t)) if np.isfinite(sur_t).any() else 0.0
-                sur_sd = sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
-                sur_td = sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
+                    sur_ds = sur_rs = sur_rt = None
+            if sur_ds is not None and sur_rs is not None and sur_rt is not None:
+                sur_ds[bad] = np.nan
+                sur_rs[bad] = np.nan
+                sur_rt[bad] = np.nan
+                sur_det_sm = float(np.nanmean(sur_ds)) if np.isfinite(sur_ds).any() else 0.0
+                sur_reg_sm = float(np.nanmean(sur_rs)) if np.isfinite(sur_rs).any() else 0.0
+                sur_reg_tm = float(np.nanmean(sur_rt)) if np.isfinite(sur_rt).any() else 0.0
+                sur_det_sd = sur_ds - slow_baseline_1d(sur_ds, win_frames, 0.5)
+                sur_reg_sd = sur_rs - slow_baseline_1d(sur_rs, win_frames, 0.5)
+                sur_reg_td = sur_rt - slow_baseline_1d(sur_rt, win_frames, 0.5)
 
-        # Spatially separated (>= 2 px) single-pass cross-fit across the spot box
-        # so detection and regression pixels have no bilinear overlap and each
-        # physical event is counted once.
-        det_mask, reg_mask = _split_mask_separated(sub_mask)
         with np.errstate(invalid="ignore"):
             det_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, det_mask], axis=1).astype(np.float64)
             y_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(np.float64)
@@ -945,16 +956,16 @@ def estimate_single_indicator_bleedthrough(
         y_src[bad] = np.nan
         y_tgt[bad] = np.nan
 
-        if sur_sd is not None and sur_td is not None:
+        if sur_det_sd is not None and sur_reg_sd is not None and sur_reg_td is not None:
             det_sm = float(np.nanmean(det_src)) if np.isfinite(det_src).any() else 0.0
             spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
             spot_tm = float(np.nanmean(y_tgt)) if np.isfinite(y_tgt).any() else 0.0
-            if sur_sm > 0.0 and det_sm > 0.0:
-                det_src = det_src - (det_sm / sur_sm) * sur_sd
-            if sur_sm > 0.0 and spot_sm > 0.0:
-                y_src = y_src - (spot_sm / sur_sm) * sur_sd
-            if sur_tm > 0.0 and spot_tm > 0.0:
-                y_tgt = y_tgt - (spot_tm / sur_tm) * sur_td
+            if sur_det_sm > 0.0 and det_sm > 0.0:
+                det_src = det_src - (det_sm / sur_det_sm) * sur_det_sd
+            if sur_reg_sm > 0.0 and spot_sm > 0.0:
+                y_src = y_src - (spot_sm / sur_reg_sm) * sur_reg_sd
+            if sur_reg_tm > 0.0 and spot_tm > 0.0:
+                y_tgt = y_tgt - (spot_tm / sur_reg_tm) * sur_reg_td
 
         d_det = det_src - slow_baseline_1d(det_src, win_frames, 0.5)
         b_src = slow_baseline_1d(y_src, win_frames, 0.5)
@@ -987,27 +998,22 @@ def estimate_single_indicator_bleedthrough(
             pre_s = y_src[p0:p1]
             pre_t = y_tgt[p0:p1]
             pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
-            if int(pre_ok.sum()) >= 3:
-                loc_bs = float(np.mean(pre_s[pre_ok]))
-                loc_bt = float(np.mean(pre_t[pre_ok]))
-                seg_s = y_src[idxs] - loc_bs
-                seg_t = y_tgt[idxs] - loc_bt
-                eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
-            else:
-                seg_s = d_src[idxs]
-                seg_t = d_tgt[idxs]
-                eff_var_src = var_src
+            if int(pre_ok.sum()) < 3:
+                continue
+            loc_bs = float(np.mean(pre_s[pre_ok]))
+            loc_bt = float(np.mean(pre_t[pre_ok]))
+            seg_s = y_src[idxs] - loc_bs
+            seg_t = y_tgt[idxs] - loc_bt
+            eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
             ok = np.isfinite(seg_s) & np.isfinite(seg_t)
             if not ok.any():
                 continue
-            if float(np.mean(seg_s[ok])) <= 0.0:
-                continue
+            # Retain signed per-event moments; validate denominator after pooling.
             num = float(np.sum(seg_t[ok] * seg_s[ok]))
             den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
-            if den > 0.0:
-                event_nums.append(num)
-                event_dens.append(den)
-                event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
+            event_nums.append(num)
+            event_dens.append(den)
+            event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
 
         qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
         if int(qok.sum()) >= 20:
@@ -1096,12 +1102,18 @@ def _read_alignment(path: str | Path) -> dict[str, Any]:
         rne = np.asarray(f["recNegErr"][()], dtype=np.float64).ravel() if "recNegErr" in f else None
         mr = np.asarray(f["motionDSr"][()], dtype=np.float64).ravel() if "motionDSr" in f else None
         mc = np.asarray(f["motionDSc"][()], dtype=np.float64).ravel() if "motionDSc" in f else None
+        reg_failed = (
+            bool(np.asarray(f["registrationFailed"][()]).ravel()[0])
+            if "registrationFailed" in f
+            else False
+        )
     return {
         "align_hz": align_hz,
         "num_channels": n_ch,
         "rec_neg_err": rne,
         "motion_r": mr,
         "motion_c": mc,
+        "registration_failed": reg_failed,
     }
 
 
@@ -1152,11 +1164,13 @@ def _read_regstats_optional(
     stem: str,
     target_hz: int = 80,
     expected_shape: tuple[int, int] | None = None,
+    alignment_path: Path | None = None,
 ) -> tuple[np.ndarray | None, float | None]:
     """Read ``fast_rel`` maps and Ch1/Ch2 gain ratio from ``REGSTATS`` if present.
 
-    Matches the exact ``target_hz`` sidecar (``{stem}_REGSTATS-{target_hz}Hz.h5``)
-    and verifies its spatial shape against ``expected_shape`` when given.
+    Matches the exact ``target_hz`` sidecar (``{stem}_REGSTATS-{target_hz}Hz.h5``),
+    verifies its ``alignment_digest`` against ``alignment_path`` when provided,
+    and checks its spatial shape against ``expected_shape``.
 
     Parameters
     ----------
@@ -1168,11 +1182,13 @@ def _read_regstats_optional(
         Sampling rate of the registered movie in Hz (default 80).
     expected_shape : tuple of (int, int), optional
         Expected ``(rows, cols)`` of ``fast_rel`` maps.
+    alignment_path : Path, optional
+        Corresponding ``*_ALIGNMENTDATA.h5`` used to verify ``alignment_digest``.
 
     Returns
     -------
     fast_rel : np.ndarray or None
-        Array of shape ``(channels, rows, cols)`` when available and shape-matched.
+        Array of shape ``(channels, rows, cols)`` when available and verified.
     gain_ratio : float or None
         Median ``g2_ch1 / g2_ch2`` ratio when both channels have gain curves.
     """
@@ -1181,6 +1197,11 @@ def _read_regstats_optional(
         return None, None
     try:
         with h5py.File(sidecar, "r") as f:
+            if alignment_path is not None:
+                from ..extraction.raster.trial_data import _verify_regstats_digest
+
+                if not _verify_regstats_digest(f, alignment_path):
+                    return None, None
             frel = None
             if "maps/fast_rel" in f:
                 raw = np.asarray(f["maps/fast_rel"][()], dtype=np.float32)
@@ -1397,7 +1418,11 @@ def calibrate_session(
                     ann_ref_stem[dmd_key] = ref_stem
                     ref_mov, ref_ad = trials_by_stem[ref_stem]
                     ref_align = _read_alignment(ref_ad)
-                    if round(ref_align["align_hz"]) == target_hz and ref_align["num_channels"] >= 2:
+                    if (
+                        not ref_align["registration_failed"]
+                        and round(ref_align["align_hz"]) == target_hz
+                        and ref_align["num_channels"] == 2
+                    ):
                         ref_stack = _read_two_channel_movie(ref_mov)
                         ref_disc = (
                             discard_frames(
@@ -1419,7 +1444,11 @@ def calibrate_session(
 
     for dmd, mov_path, adata_path in trials:
         align = _read_alignment(adata_path)
-        if align["num_channels"] < 2 or round(align["align_hz"]) != target_hz:
+        stem = _REGISTERED_RE.sub("", mov_path.stem)
+        if align["registration_failed"]:
+            qc_notes.append(f"Excluded {stem}: registrationFailed")
+            continue
+        if align["num_channels"] != 2 or round(align["align_hz"]) != target_hz:
             continue
         stack = _read_two_channel_movie(mov_path)
         n_f = stack.shape[0]
@@ -1438,9 +1467,12 @@ def calibrate_session(
             else (single_params or SingleIndicatorParams()).motion_buffer_frames
         )
         bad = motion_bad_frames(disc, align["motion_r"], align["motion_c"], max_step, buf)
-        stem = _REGISTERED_RE.sub("", mov_path.stem)
         frel, gratio = _read_regstats_optional(
-            moco, stem, target_hz=target_hz, expected_shape=stack.shape[2:]
+            moco,
+            stem,
+            target_hz=target_hz,
+            expected_shape=stack.shape[2:],
+            alignment_path=adata_path,
         )
         if gratio is not None:
             gain_ratios.append(gratio)

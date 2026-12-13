@@ -433,7 +433,9 @@ def test_soma_zero_bleedthrough_and_close_spikes_unbiased() -> None:
     res = estimate_soma_bleedthrough(
         red, green, [soma], np.zeros(n_f, dtype=bool), align_hz=hz, params=SomaCalibrationParams()
     )
-    assert res.n_events >= 8
+    # Each pair's first spike has a clean pre-event baseline and truncated tail;
+    # the second spike (0.55 s later) is skipped for lacking a quiet pre-event window.
+    assert res.n_events == 5
     assert abs(res.estimate) < 0.015
 
 

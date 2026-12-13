@@ -35,7 +35,7 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -77,6 +77,73 @@ _CANONICAL_INDICATORS = {
 _CALCIUM_INDICATORS = {"jrgeco1a", "rcamp3", "gcamp6f", "gcamp6s", "gcamp8f", "gcamp8m", "gcamp8s"}
 _STRUCTURAL_INDICATORS = {"mcherry", "tdtomato", "mscarlet", "rfp", "gfp", "egfp"}
 _VOLTAGE_INDICATORS = {"vader", "asap7y", "asap3", "voltron"}
+
+
+def _acquire_advisory_lock(lock_file: BinaryIO, deadline: float) -> None:
+    """Acquire an OS-managed advisory exclusive lock (released automatically on process exit).
+
+    Parameters
+    ----------
+    lock_file : file object
+        Open binary lock file handle.
+    deadline : float
+        Monotonic timestamp at which to raise ``TimeoutError``.
+
+    Raises
+    ------
+    TimeoutError
+        If the lock cannot be acquired before ``deadline``.
+    """
+    if os.name == "nt":
+        import msvcrt
+
+        lock_file.seek(0)
+        if lock_file.seek(0, os.SEEK_END) == 0:
+            lock_file.write(b"\0")
+            lock_file.flush()
+        while True:
+            lock_file.seek(0)
+            try:
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Timed out waiting for registry lock {lock_file.name}"
+                    ) from None
+                time.sleep(0.05)
+    else:
+        import fcntl
+
+        while True:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"Timed out waiting for registry lock {lock_file.name}"
+                    ) from None
+                time.sleep(0.05)
+
+
+def _release_advisory_lock(lock_file: BinaryIO) -> None:
+    """Release an OS-managed advisory lock acquired by :func:`_acquire_advisory_lock`.
+
+    Parameters
+    ----------
+    lock_file : file object
+        Open binary lock file handle.
+    """
+    if os.name == "nt":
+        import msvcrt
+
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def _utc_now_iso() -> str:
@@ -1276,36 +1343,25 @@ class UnmixingRegistry:
         ------
         TimeoutError
             If the lock cannot be acquired within ``lock_timeout_s``.
-        """
+        """  # noqa: DOC502
         dst = Path(path)
         dst.parent.mkdir(parents=True, exist_ok=True)
         lock_path = dst.with_name(f".{dst.name}.lock")
         deadline = time.monotonic() + float(lock_timeout_s)
-        lock_fd: int | None = None
-        while True:
+        with open(lock_path, "a+b") as lock_f:
+            _acquire_advisory_lock(lock_f, deadline)
             try:
-                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(lock_fd, f"{os.getpid()}\n".encode("ascii"))
-                break
-            except FileExistsError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"Timed out waiting for registry lock {lock_path}") from None
-                time.sleep(0.05)
-        try:
-            if dst.exists():
-                reg = cls.load(dst)
-            elif seed_path is not None and Path(seed_path).exists():
-                reg = cls.load(seed_path)
-            else:
-                reg = cls()
-            entry = reg.update(key, measurement)
-            reg.save(dst)
-            return entry
-        finally:
-            if lock_fd is not None:
-                os.close(lock_fd)
-            if lock_path.exists():
-                lock_path.unlink()
+                if dst.exists():
+                    reg = cls.load(dst)
+                elif seed_path is not None and Path(seed_path).exists():
+                    reg = cls.load(seed_path)
+                else:
+                    reg = cls()
+                entry = reg.update(key, measurement)
+                reg.save(dst)
+                return entry
+            finally:
+                _release_advisory_lock(lock_f)
 
     @classmethod
     def load(cls, path: str | Path) -> UnmixingRegistry:
