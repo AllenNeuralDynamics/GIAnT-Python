@@ -562,6 +562,12 @@ def parse_acquisition_json(
     -------
     SessionMetadata
         Rig identifier, subject identifier, and canonical green/red indicators.
+
+    Raises
+    ------
+    ValueError
+        If ``acquisition.json`` and ``optics`` specify conflicting non-empty
+        ``instrument_id`` values.
     """
     if isinstance(source, (str, Path)):
         with open(source, encoding="utf-8") as f:
@@ -592,7 +598,14 @@ def parse_acquisition_json(
 
     green = "/".join(sorted(green_set)) if green_set else "none"
     red = "/".join(sorted(red_set)) if red_set else "none"
-    iid = str(data.get("instrument_id") or (optics.instrument_id if optics else ""))
+    acq_iid = str(data.get("instrument_id") or "").strip()
+    opt_iid = optics.instrument_id.strip() if optics and optics.instrument_id else ""
+    if acq_iid and opt_iid and acq_iid != opt_iid:
+        raise ValueError(
+            f"instrument_id mismatch: acquisition.json has {acq_iid!r}, "
+            f"instrument.json has {opt_iid!r}"
+        )
+    iid = acq_iid or opt_iid
     return SessionMetadata(
         instrument_id=iid,
         subject_id=str(data.get("subject_id") or ""),

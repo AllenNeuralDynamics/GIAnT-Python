@@ -776,8 +776,16 @@ def estimate_soma_bleedthrough(
         if not (math.isfinite(mf_sd) and mf_sd > 0.0):
             continue
         z = (mf - mf_med) / mf_sd
+        z_clean = np.nan_to_num(z, nan=-np.inf)
+        # Retain all resolvable spike onsets for tail truncation so a closely
+        # following spike (< min_event_sep_s) still truncates the preceding tail.
+        all_onsets, _ = signal.find_peaks(
+            z_clean,
+            height=p.event_z_thresh,
+            distance=max(1, rise_half),
+        )
         peaks, _ = signal.find_peaks(
-            np.nan_to_num(z, nan=-np.inf),
+            z_clean,
             height=p.event_z_thresh,
             distance=min_dist,
         )
@@ -786,8 +794,9 @@ def estimate_soma_bleedthrough(
         for pk_idx, pk in enumerate(peaks):
             t0 = int(pk) + lag_start
             t1 = min(n_frames, int(pk) + lag_end + 1)
-            if pk_idx + 1 < len(peaks):
-                t1 = min(t1, int(peaks[pk_idx + 1]) - rise_half)
+            later = all_onsets[all_onsets > int(pk)]
+            if later.size > 0:
+                t1 = min(t1, int(later[0]) - rise_half)
             if t1 - t0 < 2:
                 continue
 
