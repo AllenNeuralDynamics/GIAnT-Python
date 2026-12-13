@@ -1,0 +1,186 @@
+"""Unit and end-to-end tests for Phase 2 unmixing and Phase 3 channel-2 upgrades."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from giant_python.extraction.raster.solver import SolverOptions, solve_subproblems
+from giant_python.extraction.raster.solver_baseline import (
+    fit_ch2_bspline_baseline,
+    shared_relative_drift,
+)
+from giant_python.extraction.raster.solver_setup import SolverParams, Subproblem, temporal_kernel
+from giant_python.numerics.unmixing import (
+    inflate_sd_80hz,
+    invert_mixing_matrix,
+    preclean_activity_movie_80hz,
+    propagate_unmixed_variance,
+    unmix_dynamic_pair,
+    unmix_traces_1d,
+)
+
+
+def test_dynamic_unmixing_preserves_static_lipofuscin_and_propagates_variance() -> None:
+    """Dynamic unmixing removes bleedthrough exactly while keeping static baselines positive."""
+    m = np.array([[1.0, 0.10], [0.07, 1.0]], dtype=np.float64)
+    w = invert_mixing_matrix(m)
+    np.testing.assert_allclose(w @ m, np.eye(2), atol=1e-12)
+
+    t = np.arange(400) / 80.0
+    f_g = 120.0 * np.exp(-np.maximum(0.0, t - 1.0) / 0.03) * (t >= 1.0)
+    f_r = 300.0 * np.exp(-np.maximum(0.0, t - 2.5) / 0.35) * (t >= 2.5)
+    # Bright static lipofuscin in Ch2 (would drive raw M^{-1} Y negative on Ch1!)
+    b1 = np.full_like(t, 20.0)
+    b2 = np.full_like(t, 5000.0)
+    y1 = b1 + f_g + m[0, 1] * f_r
+    y2 = b2 + m[1, 0] * f_g + f_r
+
+    u1, u2 = unmix_dynamic_pair(y1, y2, b1, b2, m)
+    np.testing.assert_allclose(u1 - b1, f_g, atol=1e-10)
+    np.testing.assert_allclose(u2 - b2, f_r, atol=1e-10)
+    assert np.all(u1 > 0.0)  # baseline preserved, never driven negative by lipofuscin
+
+    v1, v2 = propagate_unmixed_variance(np.array([10.0]), np.array([25.0]), m)
+    assert v1[0] == pytest.approx(w[0, 0] ** 2 * 10.0 + w[0, 1] ** 2 * 25.0)
+    assert v2[0] == pytest.approx(w[1, 0] ** 2 * 10.0 + w[1, 1] ** 2 * 25.0)
+
+    ut1, ut2 = unmix_traces_1d(y1, y2, m, baseline_window_frames=200)
+    assert np.max(np.abs((ut1 - b1) - f_g)) < 0.2
+    assert np.max(np.abs((ut2 - b2) - f_r)) < 0.2
+
+
+def test_preclean_80hz_removes_slow_red_bleedthrough_and_inflates_sd() -> None:
+    """80 Hz pre-cleaning removes red calcium bleedthrough before s8_ft without altering F0."""
+    hz = 80.0
+    n_f, h, w = 800, 10, 10
+    alpha = 0.09
+    t = np.arange(n_f) / hz
+    ca = 400.0 * np.exp(-np.maximum(0.0, t - 4.0) / 0.4) * (t >= 4.0)
+
+    sec = np.full((n_f, h, w), 100.0, dtype=np.float32)
+    act = np.full((n_f, h, w), 50.0, dtype=np.float32)
+    sec[:, 3:7, 3:7] += ca[:, None, None].astype(np.float32)
+    act[:, 3:7, 3:7] += (alpha * ca)[:, None, None].astype(np.float32)
+    act[:, 0, 0] = np.nan
+
+    cleaned = preclean_activity_movie_80hz(act, sec, alpha, align_hz=hz)
+    assert np.all(np.isnan(cleaned[:, 0, 0]))
+    # Bleedthrough spike removed, static baseline ~50 preserved
+    assert np.max(np.abs(cleaned[:, 4, 4] - 50.0)) < 1.0
+
+    sd = inflate_sd_80hz(np.full((h, w), 4.0, np.float32), np.full((h, w), 100.0, np.float32), 0.1)
+    assert sd[4, 4] == pytest.approx(np.sqrt(16.0 + 1.0), rel=1e-5)
+
+
+def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
+    """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""
+    rng = np.random.default_rng(5)
+    p = SolverParams(analyze_hz=50.0, baseline_window_ch2_s=10.0)
+    n_px, n_t = 4, 1500
+    t = np.arange(n_t) / p.analyze_hz
+
+    drift_true = 0.08 * np.sin(2.0 * np.pi * t / 3.0)
+    b1 = 100.0 * (1.0 + drift_true)[None, :] * np.ones((n_px, 1))
+    drift_est = shared_relative_drift(b1)
+    assert drift_est is not None
+
+    b2_true = 40.0 * (1.0 + drift_true)[None, :] * np.ones((n_px, 1))
+    ca = np.zeros(n_t, dtype=np.float64)
+    for t_spk in (4.0, 9.0, 15.0, 22.0):
+        dt = t - t_spk
+        pos = dt >= 0
+        ca[pos] += 80.0 * np.exp(-dt[pos] / 0.4)
+    y2 = b2_true + ca[None, :] + rng.normal(0.0, 1.5, size=(n_px, n_t))
+    finv = np.ones((n_px, n_t), dtype=np.float64)
+
+    b2_est = fit_ch2_bspline_baseline(y2, finv, p, shared_drift=drift_est)
+    # Should closely track b2_true (including fast 3 s shared drift) without absorbing spikes
+    err = float(np.sqrt(np.mean((b2_est - b2_true) ** 2)))
+    assert err < 1.5
+
+
+def test_solver_dual_channel_unmixing_shaft_and_ch2_snr() -> None:
+    """2-channel solver unmixes bleedthrough, separates shaft bAP, and reports Ch2 SNR."""
+    rng = np.random.default_rng(2026)
+    hz = 50.0
+    n_t = 600
+    h_img, w_img = 15, 15
+    sel = np.ones((h_img, w_img), dtype=bool)
+    n_px = int(sel.sum())
+    sources_rc = np.array([[4, 4], [10, 10]], dtype=np.int64)
+
+    yy, xx = np.indices((h_img, w_img))
+    # Build two clean Gaussian spine footprints on the flattened column-major grid
+    r_flat = yy.T.ravel()
+    c_flat = xx.T.ravel()
+    h_true = np.zeros((n_px, 2), dtype=np.float64)
+    for j, (sr, sc) in enumerate(sources_rc):
+        g = np.exp(-((r_flat - sr) ** 2 + (c_flat - sc) ** 2) / (2.0 * 1.33**2))
+        h_true[:, j] = g / g.sum()
+
+    k1 = temporal_kernel(0.04 * hz)
+    k2 = temporal_kernel(0.25 * hz)
+    # Distinct event times: Ch1 glutamate on source 0; Ch2 spine calcium on source 1;
+    # plus a global dendritic bAP (shaft calcium) across all pixels
+    s1_true = np.zeros((2, n_t), dtype=np.float64)
+    s1_true[0, [80, 200, 320, 440]] = 180.0
+    x1_true = np.vstack([np.convolve(s1_true[j], k1, mode="same") for j in range(2)])
+
+    s2_true = np.zeros((2, n_t), dtype=np.float64)
+    s2_true[1, [140, 380]] = 200.0
+    x2_spine = np.vstack([np.convolve(s2_true[j], k2, mode="same") for j in range(2)])
+
+    s_shaft_true = np.zeros(n_t, dtype=np.float64)
+    s_shaft_true[[260, 500]] = 1200.0
+    x_shaft = np.convolve(s_shaft_true, k2, mode="same")
+    h_shaft = np.full((n_px, 1), 1.0 / n_px, dtype=np.float64)
+
+    b1 = np.full((n_px, n_t), 10.0, dtype=np.float64)
+    b2 = np.full((n_px, n_t), 8.0, dtype=np.float64)
+    f1 = h_true @ x1_true
+    f2 = h_true @ x2_spine + h_shaft @ x_shaft[None, :]
+
+    m = ((1.0, 0.12), (0.10, 1.0))
+    y1 = b1 + f1 + m[0][1] * f2 + rng.normal(0.0, 0.25, size=(n_px, n_t))
+    y2 = b2 + m[1][0] * f1 + f2 + rng.normal(0.0, 0.25, size=(n_px, n_t))
+
+    sb = Subproblem(
+        y=np.stack([y1, y2], axis=0).astype(np.float32),
+        finv=np.ones((n_px, n_t), dtype=np.float32),
+        sel=sel,
+        sources_rc=sources_rc,
+        baseline=b1.astype(np.float32),
+    )
+
+    p_unmix = SolverParams(
+        analyze_hz=hz,
+        tau_s=0.04,
+        tau2_s=0.25,
+        baseline_mode="fixed",
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        lam_z=1.5,
+        unmixing_matrix=m,
+        ch2_baseline_mode="bspline",
+        baseline_window_ch2_s=8.0,
+        ch2_fit_shaft=True,
+        ch2_shared_drift=False,
+    )
+    opt = SolverOptions(device="cpu", dtype="float64")
+    res = solve_subproblems([sb], p_unmix, opt)[0]
+
+    assert res.snr_ch2 is not None
+    assert res.snr_ch2.shape == (2,)
+    assert res.shaft_events_ch2 is not None
+    assert res.shaft_events_ch2.shape == (n_t,)
+    # Shaft events should concentrate at the bAP frames (260, 500)
+    bap_mass = float(res.shaft_events_ch2[255:266].sum() + res.shaft_events_ch2[495:506].sum())
+    assert bap_mass > 100.0
+    # Source 0 had glutamate only (no Ch2 spine calcium): after unmixing, Ch2 LS at source 0
+    # during glutamate spikes should be near 0 (not ~0.10 * 180 = 18!)
+    ch2_at_glu = float(np.mean(res.ls[1, 0, [80, 200, 320, 440]]))
+    assert abs(ch2_at_glu) < 5.0
+    # Source 1 had real Ch2 spine calcium: its Ch2 SNR should be clearly higher than source 0's
+    assert res.snr_ch2[1] > res.snr_ch2[0] + 1.0
