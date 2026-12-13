@@ -147,6 +147,11 @@ def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
     -------
     CalibrationKey or None
         Constructed key, or None if no rig identifier was provided.
+
+    Raises
+    ------
+    ValueError
+        If both channel indicators resolve to ``'none'``.
     """
     optics = parse_instrument_json(args.instrument_json) if args.instrument_json else None
     meta = (
@@ -171,14 +176,19 @@ def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
     r_ind = meta.red_indicator if meta else "none"
     ch1_ind = args.ch1_indicator or g_ind
     ch2_ind = args.ch2_indicator or r_ind
-
-    return CalibrationKey(
+    key = CalibrationKey(
         instrument_id=iid,
         optical_signature=sig,
         ch1_indicator=ch1_ind,
         ch2_indicator=ch2_ind,
         excitation_nm=exc,
     )
+    if key.ch1_indicator == "none" and key.ch2_indicator == "none":
+        raise ValueError(
+            "Updating a registry requires at least one indicator via "
+            "--acquisition-json, --ch1-indicator, or --ch2-indicator"
+        )
+    return key
 
 
 def run_unmixing_command(args: argparse.Namespace) -> int:
