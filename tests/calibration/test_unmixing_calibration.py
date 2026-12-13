@@ -482,3 +482,50 @@ def test_rigid_shift_aligns_shifted_soma_mask() -> None:
     assert (dr, dc) == (4, -3)
     aligned = _shift_mask(soma_ref, dr, dc, (h, w))
     assert np.array_equal(aligned, soma_shifted)
+
+
+def test_correlated_noise_var_and_isolated_spot_fallback() -> None:
+    """Lag-separated noise var handles correlated frames; isolated spot is not self-subtracted."""
+    from scipy.ndimage import convolve1d
+
+    from giant_python.calibration.estimate import _quiet_noise_var
+
+    rng = np.random.default_rng(31)
+    # Exponential-kernel correlated noise (like 80 Hz SLAP2 frames)
+    k = np.exp(-np.abs(np.arange(-3, 4)) / 1.0)
+    k /= np.linalg.norm(k)
+    raw = rng.normal(0.0, 10.0, size=6000)
+    corr = convolve1d(raw, k, mode="reflect")
+    true_var = float(np.var(corr))
+    est_var = _quiet_noise_var(corr, lag=4)
+    assert est_var == pytest.approx(true_var, rel=0.15)
+
+    # Isolated 3x3 imaged spot surrounded entirely by NaNs (no independent surround)
+    hz = 80.0
+    n_f, h, w = 800, 12, 12
+    true_alpha = 0.08
+    src = np.full((n_f, h, w), np.nan, dtype=np.float32)
+    tgt = np.full((n_f, h, w), np.nan, dtype=np.float32)
+    t = np.arange(n_f) / hz
+    sig = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(0.5, 9.0, 14):
+        dt = t - t_ev
+        pos = dt >= 0
+        sig[pos] += 250.0 * np.exp(-dt[pos] / 0.035)
+    src[:, 5:8, 5:8] = (60.0 + sig[:, None, None] + rng.normal(0.0, 8.0, (n_f, 3, 3))).astype(
+        np.float32
+    )
+    tgt[:, 5:8, 5:8] = (
+        20.0 + true_alpha * sig[:, None, None] + rng.normal(0.0, 4.0, (n_f, 3, 3))
+    ).astype(np.float32)
+
+    res = estimate_single_indicator_bleedthrough(
+        src,
+        tgt,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=True, decay_frames=(1, 2, 3)),
+        spot_centers=[(6, 6)],
+    )
+    assert res.n_events >= 10
+    assert res.estimate == pytest.approx(true_alpha, abs=0.015)
