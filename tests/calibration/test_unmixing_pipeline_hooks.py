@@ -154,3 +154,94 @@ def test_80hz_preclean_in_load_registered_trial_and_movie_file(tmp_path: Path) -
         # Re-read activity channel (even pages, transposed back to (rows, cols))
         act_re = f["data"][0::2].transpose(0, 2, 1)
         assert float(np.nanmax(np.abs(act_re[:, 5, 5] - 50.0))) < 1.0
+
+
+def test_summary_writes_snr_ch2_and_per_trial_snr_ch2(tmp_path: Path) -> None:
+    """write_summaries exports optional SNR_ch2 and per_trial_SNR_ch2 HDF5 datasets."""
+    from giant_python.extraction.raster.alignment import TrialWarp
+    from giant_python.extraction.raster.plan import ExtractionPlan, PlanParams
+    from giant_python.extraction.raster.results import TrialOutcome
+    from giant_python.extraction.raster.summary import PathResult, write_summaries
+    from giant_python.models.params import SiloParams
+
+    h, w, n_t = 4, 4, 20
+    sel = np.ones((h, w), dtype=bool)
+    n_px = h * w
+    shifts = np.zeros((2, 1), dtype=np.float64)
+    mean_aligned = np.ones((1, h, w, 2), dtype=np.float64)
+    act_aligned = np.ones((1, h, w), dtype=np.float64)
+    rows = np.array([1, 2], dtype=np.int64)
+    cols = np.array([1, 2], dtype=np.int64)
+    plan = ExtractionPlan(
+        params=PlanParams(),
+        keep_trials=np.ones(1, dtype=bool),
+        template=np.zeros((h + 4, w + 4)),
+        template_trials=np.array([0]),
+        shifts=shifts,
+        corr=np.array([0.95]),
+        corr_thresh=0.5,
+        act_valid_pix=np.ones(1),
+        valid_trials=np.array([0], dtype=np.int64),
+        warp=TrialWarp.from_shifts(shifts),
+        mean_ims=mean_aligned.copy(),
+        act_ims=act_aligned.copy(),
+        mean_aligned=mean_aligned,
+        act_aligned=act_aligned,
+        mean_im=mean_aligned[0],
+        act_im=act_aligned[0],
+        soma_mask=np.zeros((h, w), dtype=bool),
+        px_always_valid=np.ones((h, w), dtype=bool),
+        seeds=np.zeros((2, 4)),
+        source_rows=rows,
+        source_cols=cols,
+        source_values=np.ones(2),
+        sel=sel,
+        source_pixels=[np.arange(n_px), np.arange(n_px)],
+        groups=[],
+        trial_peaks=[None],
+        trial_discard=[None],
+    )
+    rec = TrialRecord(
+        frame_lines=np.arange(1, n_t + 1, dtype=np.int64),
+        discard=np.zeros(n_t, dtype=bool),
+        global_f=np.ones((2, n_t)),
+        roi_f=np.zeros((0, 2, n_t)),
+        roi_fsvd=np.zeros((0, 2, n_t)),
+    )
+    sp = SiloParams(baseline_source="network").solver_params()
+    sb = Subproblem(
+        y=np.ones((2, n_px, n_t), dtype=np.float32),
+        finv=np.ones((n_px, n_t), dtype=np.float32),
+        sel=sel,
+        sources_rc=np.column_stack([rows, cols]),
+        pixels=np.arange(n_px),
+        sources=np.array([0, 1]),
+    )
+    r = SubproblemResult(
+        footprints=np.full((n_px, 2), 1.0 / n_px),
+        events=np.zeros((2, 2, n_t)),
+        ls=np.zeros((2, 2, n_t)),
+        f0=np.ones((2, 2, n_t)),
+        snr=np.array([4.0, 5.0]),
+        snr_ch2=np.array([2.5, 7.5]),
+    )
+    act = process_result(assemble_results([sb], [r], n_px, 2, 25.0), sp, rec.discard)
+    pr = PathResult(plan=plan, trials=[TrialOutcome(record=rec, activity=act)], alignment=[None])
+
+    exp_h5 = tmp_path / "experiment_summary.h5"
+    pt_h5 = tmp_path / "per_trial_summary.h5"
+    write_summaries(
+        exp_h5,
+        pt_h5,
+        [pr],
+        SiloParams(baseline_source="network").to_matlab(num_channels=2, align_hz=80.0),
+        n_trials=1,
+        num_channels=2,
+        activity_channel=1,
+    )
+    with h5py.File(exp_h5, "r") as f:
+        got = np.asarray(f["Path1/sources/temporal/SNR_ch2"][()]).ravel()
+        np.testing.assert_allclose(got, [2.5, 7.5])
+    with h5py.File(pt_h5, "r") as f:
+        got_pt = np.asarray(f["Path1/sources/temporal/per_trial_SNR_ch2"][()]).ravel()
+        np.testing.assert_allclose(got_pt, [2.5, 7.5])
