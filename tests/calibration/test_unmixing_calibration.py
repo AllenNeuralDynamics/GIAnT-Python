@@ -1,0 +1,381 @@
+"""Unit and synthetic end-to-end tests for Phase 1 unmixing calibration."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+from giant_python.calibration import (
+    CalibrationKey,
+    MixingCalibration,
+    SessionMeasurement,
+    SingleIndicatorParams,
+    SomaCalibrationParams,
+    UnmixingRegistry,
+    bundled_registry_path,
+    estimate_single_indicator_bleedthrough,
+    estimate_soma_bleedthrough,
+    infer_secondary_role,
+    load_default_registry,
+    normalize_indicator,
+    parse_acquisition_json,
+    parse_instrument_json,
+)
+from giant_python.cli import main
+
+
+def _sample_instrument_dict(cut_on_red: float = 585.0) -> dict:
+    """Return a minimal AIND v2 SLAP2 instrument.json dictionary.
+
+    Returns
+    -------
+    dict
+        Sample instrument metadata dictionary.
+    """
+    return {
+        "instrument_id": "SLAP2_1_VCO_1",
+        "modification_date": "2025-03-14",
+        "components": [
+            {
+                "object_type": "Detector",
+                "name": "SiPM Green",
+                "detector_type": "Silicon Photomultiplier",
+                "model": "C13366-5286",
+                "serial_number": "16D-001",
+            },
+            {
+                "object_type": "Detector",
+                "name": "SiPM Red",
+                "detector_type": "Silicon Photomultiplier",
+                "model": "C13366-1960",
+                "serial_number": "22C-002",
+            },
+            {
+                "object_type": "Filter",
+                "name": "Green Emission Filters",
+                "cut_on_wavelength": 500,
+                "center_wavelength": 540,
+                "cut_off_wavelength": 580,
+                "filter_type": "Band pass",
+                "notes": "Includes 585 dichroic mirror and 540/80 filter",
+            },
+            {
+                "object_type": "Filter",
+                "name": "Red Emission Filters",
+                "cut_on_wavelength": cut_on_red,
+                "center_wavelength": 655,
+                "cut_off_wavelength": 725,
+                "filter_type": "Band pass",
+                "notes": "Includes 585 dichroic mirror and 650/150 filter",
+            },
+            {
+                "object_type": "Laser",
+                "name": "Monaco 150",
+                "model": "Monaco 150",
+                "wavelength": 1035,
+            },
+        ],
+    }
+
+
+def _sample_acquisition_dict(green: str = "iGluSnFR4f", red: str | None = "RCaMP3)") -> dict:
+    """Return a minimal AIND v2 SLAP2 acquisition.json dictionary.
+
+    Returns
+    -------
+    dict
+        Sample acquisition metadata dictionary.
+    """
+    return {
+        "instrument_id": "SLAP2_1_VCO_1",
+        "subject_id": "803121",
+        "acquisition_type": "multi-roi raster",
+        "data_streams": [
+            {
+                "configurations": [
+                    {
+                        "channels": [
+                            {
+                                "channel_name": "Path 1 Green channel",
+                                "detector": {"device_name": "SiPM Green"},
+                                "intended_measurement": green,
+                            },
+                            {
+                                "channel_name": "Path 1 Red channel",
+                                "detector": {"device_name": "SiPM Red"},
+                                "intended_measurement": red,
+                            },
+                        ]
+                    }
+                ]
+            }
+        ],
+    }
+
+
+def test_instrument_and_acquisition_parsing() -> None:
+    """Optical signature changes when filter passbands change, and indicators normalize."""
+    opt1 = parse_instrument_json(_sample_instrument_dict(cut_on_red=585.0))
+    opt2 = parse_instrument_json(_sample_instrument_dict(cut_on_red=600.0))
+    assert opt1.instrument_id == "SLAP2_1_VCO_1"
+    assert len(opt1.detectors) == 2
+    assert len(opt1.filters) == 2
+    assert opt1.excitation_nm == (1035,)
+    assert opt1.optical_signature.startswith("sha256:")
+    assert opt1.optical_signature != opt2.optical_signature
+
+    meta = parse_acquisition_json(_sample_acquisition_dict("iGluSnFR4f", "RCaMP3)"), optics=opt1)
+    assert meta.green_indicator == "iGluSnFR4f"
+    assert meta.red_indicator == "RCaMP3"
+    assert normalize_indicator(None) == "none"
+    assert normalize_indicator("  jRGECO1a) ") == "jRGECO1a"
+    assert infer_secondary_role("none") == "none"
+    assert infer_secondary_role("mCherry") == "structural"
+    assert infer_secondary_role("RCaMP3") == "calcium"
+
+
+def test_channel_permutation_and_secondary_roles() -> None:
+    """Flipped rigs (activity_channel=2) permute M cleanly, and role='none' zeroes sec->act."""
+    key = CalibrationKey("WISC2", "sha256:abc", "none", "iGluSnFR4f", (1035,))
+    cal = MixingCalibration(key=key, alpha_2_to_1=0.07, alpha_1_to_2=0.03)
+
+    m_file = cal.matrix_file_order()
+    np.testing.assert_allclose(m_file, [[1.0, 0.07], [0.03, 1.0]])
+
+    # Flipped rig: activity_channel=2 -> analysis order [ch2, ch1]
+    m_wisc = cal.matrix_analysis_order(activity_channel=2)
+    np.testing.assert_allclose(m_wisc, [[1.0, 0.03], [0.07, 1.0]])
+
+    # Secondary indicator is 'none' on ch1 -> sec->act (m[0, 1]) is zeroed
+    m_eff = cal.effective_matrix(activity_channel=2)
+    np.testing.assert_allclose(m_eff, [[1.0, 0.0], [0.07, 1.0]])
+
+    # Explicit calcium role keeps both off-diagonals
+    m_ca = cal.effective_matrix(activity_channel=2, secondary_role="calcium")
+    np.testing.assert_allclose(m_ca, [[1.0, 0.03], [0.07, 1.0]])
+
+
+def test_registry_pooling_update_and_persistence(tmp_path: Path) -> None:
+    """Registry pools sessions by inverse variance, replaces duplicates, and round-trips."""
+    key = CalibrationKey("SLAP2_1_VCO_1", "sha256:1111", "iGluSnFR4f", "jRGECO1a", (1035,))
+    reg = UnmixingRegistry()
+    m1 = SessionMeasurement("s1", "ch2_to_ch1", "soma_decay_tail", 0.040, 0.004, 40, 10)
+    m2 = SessionMeasurement("s2", "ch2_to_ch1", "soma_decay_tail", 0.050, 0.004, 40, 10)
+    m3 = SessionMeasurement("s3", "ch1_to_ch2", "single_indicator_decay", 0.065, 0.005, 80, 10)
+
+    reg.update(key, m1)
+    entry = reg.update(key, m2)
+    assert entry.calibration_version == 2
+    assert entry.alpha_2_to_1 == pytest.approx(0.045, abs=1e-4)
+
+    # Updating the same session replaces rather than duplicating
+    m2_new = SessionMeasurement("s2", "ch2_to_ch1", "soma_decay_tail", 0.044, 0.004, 50, 12)
+    reg.update(key, m2_new)
+    entry = reg.update(key, m3)
+    assert len(entry.provenance) == 3
+    assert entry.alpha_2_to_1 == pytest.approx(0.042, abs=1e-4)
+    assert entry.alpha_1_to_2 == pytest.approx(0.065, abs=1e-4)
+
+    p = tmp_path / "reg.json"
+    reg.save(p)
+    loaded = UnmixingRegistry.load(p)
+    got = loaded.lookup_by_rig("SLAP2_1_VCO_1", "iGluSnFR4f", "jRGECO1a", "sha256:1111")
+    assert got is not None
+    assert got.alpha_2_to_1 == pytest.approx(entry.alpha_2_to_1)
+    assert got.alpha_1_to_2 == pytest.approx(entry.alpha_1_to_2)
+
+
+def test_soma_bleedthrough_recovers_alpha_with_lipofuscin_and_onset_glutamate() -> None:
+    """Decay-tail soma estimator recovers true R->G despite lipofuscin and onset glutamate."""
+    rng = np.random.default_rng(42)
+    hz = 80.0
+    n_f, h, w = 2400, 32, 32
+    true_alpha = 0.08
+
+    yy, xx = np.ogrid[:h, :w]
+    soma = ((yy - 16) ** 2 + (xx - 16) ** 2) <= 6**2
+
+    # Calcium spikes with tau = 0.35 s
+    t = np.arange(n_f) / hz
+    ca = np.zeros(n_f, dtype=np.float64)
+    glu_onset = np.zeros(n_f, dtype=np.float64)
+    for t_spk in np.linspace(2.0, 26.0, 12):
+        dt = t - t_spk
+        pos = dt >= 0
+        ca[pos] += 400.0 * np.exp(-dt[pos] / 0.35)
+        # Fast glutamate transient at spike onset (tau = 0.02 s) on the soma
+        glu_onset[pos] += 120.0 * np.exp(-dt[pos] / 0.02)
+
+    red = np.full((n_f, h, w), 50.0, dtype=np.float32)
+    green = np.full((n_f, h, w), 80.0, dtype=np.float32)
+    red[:, soma] += ca[:, None].astype(np.float32)
+    green[:, soma] += (true_alpha * ca + glu_onset)[:, None].astype(np.float32)
+
+    # Add static lipofuscin granule inside soma (very bright in red, static)
+    red[:, 15:17, 15:17] += 5000.0
+    green[:, 15:17, 15:17] += 3000.0
+
+    # Add photon-like noise
+    red += rng.normal(0.0, 12.0, size=red.shape).astype(np.float32)
+    green += rng.normal(0.0, 10.0, size=green.shape).astype(np.float32)
+
+    bad = np.zeros(n_f, dtype=bool)
+    res = estimate_soma_bleedthrough(
+        red, green, [soma], bad, align_hz=hz, params=SomaCalibrationParams(n_bootstrap=100)
+    )
+    assert res.n_events >= 10
+    assert res.estimate == pytest.approx(true_alpha, abs=0.01)
+    # Rising phase should be substantially higher due to fast onset glutamate
+    assert res.rising_estimate > true_alpha + 0.05
+    assert res.lipofuscin_fraction > 0.0
+
+
+def test_single_indicator_bleedthrough_and_zero_control() -> None:
+    """Decay-frame estimator recovers true G->R without selection bias and ~0 when none."""
+    rng = np.random.default_rng(7)
+    hz = 80.0
+    n_f, h, w = 1600, 28, 28
+    true_alpha = 0.065
+
+    src = np.full((n_f, h, w), 60.0, dtype=np.float32)
+    tgt = np.full((n_f, h, w), 25.0, dtype=np.float32)
+    tgt_zero = tgt.copy()
+
+    spots = [(8, 8), (8, 20), (20, 8), (20, 20)]
+    t = np.arange(n_f) / hz
+    for r0, c0 in spots:
+        sig = np.zeros(n_f, dtype=np.float64)
+        for t_ev in np.linspace(1.0, 18.0, 20):
+            dt = t - t_ev
+            pos = dt >= 0
+            sig[pos] += 350.0 * np.exp(-dt[pos] / 0.035)
+        src[:, r0 - 1 : r0 + 2, c0 - 1 : c0 + 2] += sig[:, None, None].astype(np.float32)
+        tgt[:, r0 - 1 : r0 + 2, c0 - 1 : c0 + 2] += (true_alpha * sig)[:, None, None].astype(
+            np.float32
+        )
+
+    src += rng.normal(0.0, 10.0, size=src.shape).astype(np.float32)
+    tgt += rng.normal(0.0, 6.0, size=tgt.shape).astype(np.float32)
+    tgt_zero += rng.normal(0.0, 6.0, size=tgt_zero.shape).astype(np.float32)
+
+    bad = np.zeros(n_f, dtype=bool)
+    p = SingleIndicatorParams(n_bootstrap=100, decay_frames=(1, 2, 3))
+    res = estimate_single_indicator_bleedthrough(src, tgt, bad, align_hz=hz, params=p)
+    assert res.n_events >= 30
+    assert res.estimate == pytest.approx(true_alpha, abs=0.01)
+
+    res0 = estimate_single_indicator_bleedthrough(src, tgt_zero, bad, align_hz=hz, params=p)
+    assert res0.n_events >= 30
+    assert abs(res0.estimate) < 0.015
+
+
+def test_cli_calibrate_unmixing_end_to_end(tmp_path: Path) -> None:
+    """CLI calibrates a synthetic 2-DMD session and updates the rig registry."""
+    rng = np.random.default_rng(123)
+    moco = tmp_path / "session_x" / "motion_correction"
+    moco.mkdir(parents=True)
+    inst_path = tmp_path / "instrument.json"
+    acq_path = tmp_path / "acquisition.json"
+    inst_path.write_text(json.dumps(_sample_instrument_dict()), encoding="utf-8")
+    acq_path.write_text(json.dumps(_sample_acquisition_dict("iGluSnFR4f", None)), encoding="utf-8")
+
+    hz = 80.0
+    n_f, h, w = 800, 20, 20
+    true_alpha = 0.075
+    t = np.arange(n_f) / hz
+    for dmd in (1, 2):
+        ch1 = np.full((n_f, h, w), 50.0, dtype=np.float32)
+        ch2 = np.full((n_f, h, w), 20.0, dtype=np.float32)
+        for r0, c0 in ((6, 6), (14, 14)):
+            sig = np.zeros(n_f, dtype=np.float64)
+            for t_ev in np.linspace(0.5, 9.0, 12):
+                dt = t - t_ev
+                pos = dt >= 0
+                sig[pos] += 300.0 * np.exp(-dt[pos] / 0.035)
+            ch1[:, r0 - 1 : r0 + 2, c0 - 1 : c0 + 2] += sig[:, None, None].astype(np.float32)
+            ch2[:, r0 - 1 : r0 + 2, c0 - 1 : c0 + 2] += (true_alpha * sig)[:, None, None].astype(
+                np.float32
+            )
+        ch1 += rng.normal(0.0, 8.0, size=ch1.shape).astype(np.float32)
+        ch2 += rng.normal(0.0, 5.0, size=ch2.shape).astype(np.float32)
+
+        # Store interleaved (frames * 2, cols, rows) matching GIAnT-Python HDF5 layout
+        stacked = np.stack([ch1, ch2], axis=1).transpose(0, 1, 3, 2).reshape(n_f * 2, w, h)
+        stem = f"E1T1DMD{dmd}"
+        with h5py.File(moco / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5", "w") as f:
+            f.create_dataset("data", data=stacked)
+        with h5py.File(moco / f"{stem}_ALIGNMENTDATA.h5", "w") as f:
+            f.create_dataset("alignHz", data=np.array([hz]))
+            f.create_dataset("numChannels", data=np.array([2]))
+            f.create_dataset("recNegErr", data=np.zeros(n_f))
+            f.create_dataset("motionDSr", data=np.zeros(n_f))
+            f.create_dataset("motionDSc", data=np.zeros(n_f))
+
+    reg_path = tmp_path / "registry.json"
+    out_path = tmp_path / "qc_report.json"
+    rc = main([
+        "calibrate-unmixing",
+        str(moco),
+        "--mode",
+        "single-indicator",
+        "--activity-channel",
+        "1",
+        "--instrument-json",
+        str(inst_path),
+        "--acquisition-json",
+        str(acq_path),
+        "--registry",
+        str(reg_path),
+        "--out",
+        str(out_path),
+    ])
+    assert rc == 0
+    reg = UnmixingRegistry.load(reg_path)
+    assert len(reg) == 1
+    entry = reg.entries[0]
+    assert entry.alpha_1_to_2 == pytest.approx(true_alpha, abs=0.015)
+    assert set(entry.provenance[0].dmd_estimates) == {"DMD1", "DMD2"}
+    assert out_path.exists()
+
+
+def test_bundled_registry_and_asset_index() -> None:
+    """Bundled registry loads cleanly and exposes the top-level asset index."""
+    path = bundled_registry_path()
+    assert path.exists()
+    reg = load_default_registry()
+    assert len(reg) >= 1
+    doc = reg.to_dict()
+    assert doc["assets"]
+    assert any(a["session_id"] == "WISC_TEST_REC" for a in doc["assets"])
+
+
+def test_single_indicator_surround_rejects_global_defocus() -> None:
+    """Surround subtraction rejects global shared Z-defocus spikes in pure-noise/GFP movies."""
+    rng = np.random.default_rng(99)
+    hz = 80.0
+    n_f, h, w = 800, 28, 28
+    t = np.arange(n_f) / hz
+
+    # Global defocus pulses shared across the entire FOV (no local synaptic events)
+    defocus = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(1.0, 8.5, 10):
+        dt = t - t_ev
+        pos = dt >= 0
+        defocus[pos] += 0.4 * np.exp(-dt[pos] / 0.04)
+
+    src = (100.0 * (1.0 + defocus)[:, None, None] + rng.normal(0.0, 3.0, (n_f, h, w))).astype(
+        np.float32
+    )
+    tgt = (50.0 * (1.0 + defocus)[:, None, None] + rng.normal(0.0, 2.0, (n_f, h, w))).astype(
+        np.float32
+    )
+    bad = np.zeros(n_f, dtype=bool)
+    p = SingleIndicatorParams(subtract_surround=True, n_bootstrap=50)
+    res = estimate_single_indicator_bleedthrough(
+        src, tgt, bad, align_hz=hz, params=p, spot_centers=[(14, 14)]
+    )
+    assert res.n_events == 0

@@ -1,0 +1,1269 @@
+"""Bleedthrough calibration estimators from registered 80 Hz SLAP2 movies.
+
+Two complementary estimators measure the off-diagonal entries of a rig's
+2x2 spectral mixing matrix strictly from **baseline-subtracted dynamic
+events**, so temporally static emitters (background autofluorescence, second
+harmonic generation, and lipofuscin granules) cancel out:
+
+1. :func:`estimate_soma_bleedthrough`: measures ``red -> green``
+   (calcium-to-glutamate) bleedthrough from annotated soma ROIs
+   (:attr:`~giant_python.extraction.raster.annotations.UserRoi.is_soma`) in
+   dual-labeled recordings. Soma masks are eroded inward to exclude
+   perisomatic synapses, lipofuscin puncta and high-motion frames are masked,
+   and the regression is restricted to the **post-peak calcium decay tail**
+   (avoiding fast coincident glutamate transients at spike onset) with
+   errors-in-variables noise-variance correction.
+2. :func:`estimate_single_indicator_bleedthrough`: measures ``green -> red``
+   bleedthrough from recordings expressing a single dynamic indicator (e.g.,
+   iGluSnFR4f with no red fluorophore, or the flipped Wisconsin rig). Active
+   events are detected on the source channel and their bleedthrough ratio is
+   estimated on **post-peak decay frames** (avoiding peak-selection winner's
+   curse) with noise-variance correction and lipofuscin masking.
+
+:func:`calibrate_session` pools events across all trials and both DMD paths
+(since both excitation paths share one detection path), reports the DMD1 vs.
+DMD2 consistency z-score as a built-in QC check, and returns a
+:class:`~giant_python.calibration.unmixing.SessionMeasurement`.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import h5py
+import numpy as np
+from scipy import ndimage, signal
+
+from ..extraction.raster.annotations import read_annotations
+from ..extraction.raster.trial import _read_tiff_pages, discard_frames
+from .unmixing import SessionMeasurement
+
+_DMD_RE = re.compile(r"DMD(\d+)", re.IGNORECASE)
+_REGISTERED_RE = re.compile(r"_REGISTERED_DOWNSAMPLED-\d+Hz$", re.IGNORECASE)
+_MAD_TO_SD = 1.4826
+
+
+@dataclass(frozen=True)
+class SomaCalibrationParams:
+    """Parameters for soma-based calcium-to-green bleedthrough estimation.
+
+    Attributes
+    ----------
+    erode_px : int
+        Inward binary erosion of soma masks (pixels) to exclude perisomatic
+        synapses and high-gradient edges.
+    baseline_window_s : float
+        Rolling low-quantile baseline window in seconds.
+    baseline_quantile : float
+        Quantile used for slow baseline estimation (0 to 1).
+    tau_src_s : float
+        Expected decay time constant of the source (calcium) indicator, in
+        seconds.
+    event_z_thresh : float
+        Minimum matched-filter Z-score of a detected source-channel spike.
+    min_event_sep_s : float
+        Minimum separation between detected spike peaks, in seconds.
+    decay_start_s : float
+        Delay after spike peak before starting the decay-tail regression
+        window, in seconds (isolates slow calcium from fast glutamate).
+    decay_end_tau : float
+        End of the decay-tail window in multiples of ``tau_src_s``.
+    max_frame_step_px : float
+        Frames with frame-to-frame motion exceeding this threshold are masked.
+    motion_buffer_frames : int
+        Number of frames masked on each side of a discarded/high-motion frame.
+    lipofuscin_z : float
+        Robust Z-score threshold on static channel ratio / brightness used to
+        flag lipofuscin puncta.
+    n_bootstrap : int
+        Number of event-bootstrap draws for standard error estimation.
+    min_events : int
+        Minimum number of events required to pass QC.
+    """
+
+    erode_px: int = 2
+    baseline_window_s: float = 20.0
+    baseline_quantile: float = 0.15
+    tau_src_s: float = 0.35
+    event_z_thresh: float = 5.0
+    min_event_sep_s: float = 0.5
+    decay_start_s: float = 0.05
+    decay_end_tau: float = 2.0
+    max_frame_step_px: float = 0.5
+    motion_buffer_frames: int = 2
+    lipofuscin_z: float = 6.0
+    n_bootstrap: int = 200
+    min_events: int = 5
+
+
+@dataclass(frozen=True)
+class SingleIndicatorParams:
+    """Parameters for single-indicator (e.g., green-only) bleedthrough estimation.
+
+    Attributes
+    ----------
+    baseline_window_s : float
+        Rolling low-quantile baseline window in seconds.
+    baseline_quantile : float
+        Quantile used for slow baseline estimation.
+    tau_src_s : float
+        Expected decay time constant of the active indicator, in seconds.
+    event_z_thresh : float
+        Minimum matched-filter Z-score of a detected event peak.
+    min_event_sep_s : float
+        Minimum separation between events at the same active spot, in seconds.
+    decay_frames : tuple of int
+        Post-peak frame offsets ``(1, 2, ...)`` used for selection-bias-free
+        ratio estimation.
+    spot_radius_px : int
+        Half-width (pixels) of each active spot's readout box.
+    subtract_surround : bool
+        Subtract a local annular surround trace (scaled by spot/surround mean)
+        before event detection and regression to reject global Z-defocus and
+        shared motion transients (default True).
+    surround_inner_px, surround_outer_px : int
+        Inner and outer Chebyshev radii (pixels) of the local surround annulus
+        around each spot center.
+    max_spots : int
+        Maximum number of active spots extracted per trial.
+    max_frame_step_px : float
+        Frames with frame-to-frame motion exceeding this threshold are masked.
+    motion_buffer_frames : int
+        Number of frames masked on each side of a discarded/high-motion frame.
+    lipofuscin_z : float
+        Robust Z-score threshold for masking static bright target-channel
+        lipofuscin puncta.
+    n_bootstrap : int
+        Number of event-bootstrap draws for standard error estimation.
+    min_events : int
+        Minimum number of events required to pass QC.
+    """
+
+    baseline_window_s: float = 5.0
+    baseline_quantile: float = 0.20
+    tau_src_s: float = 0.030
+    event_z_thresh: float = 5.0
+    min_event_sep_s: float = 0.15
+    decay_frames: tuple[int, ...] = (1, 2)
+    spot_radius_px: int = 1
+    subtract_surround: bool = True
+    surround_inner_px: int = 4
+    surround_outer_px: int = 8
+    max_spots: int = 60
+    max_frame_step_px: float = 0.5
+    motion_buffer_frames: int = 2
+    lipofuscin_z: float = 6.0
+    n_bootstrap: int = 200
+    min_events: int = 10
+
+
+@dataclass
+class TrialBleedthroughEstimate:
+    """Intermediate per-trial regression moments for pooling across trials/DMDs.
+
+    Attributes
+    ----------
+    estimate : float
+        Noise-corrected bleedthrough slope for this trial (NaN if no events).
+    se : float
+        Bootstrap standard error for this trial (NaN if < 2 events).
+    n_events : int
+        Number of qualifying events in this trial.
+    num : float
+        Numerator sum ``sum(d_tgt * d_src)`` over all qualifying event samples.
+    den : float
+        Noise-corrected denominator ``sum(d_src^2 - var_src)``.
+    event_nums : np.ndarray
+        Per-event numerators (for cross-trial event bootstrap).
+    event_dens : np.ndarray
+        Per-event noise-corrected denominators.
+    rising_estimate : float
+        Optional rising/peak-phase estimate (for soma glutamate contamination QC).
+    quiet_corr : float
+        Correlation between target and source on quiet non-event frames.
+    lipofuscin_fraction : float
+        Fraction of ROI/valid pixels masked as lipofuscin.
+    diagnostics : dict
+        Additional per-trial QC diagnostics.
+    """
+
+    estimate: float
+    se: float
+    n_events: int
+    num: float
+    den: float
+    event_nums: np.ndarray
+    event_dens: np.ndarray
+    rising_estimate: float = math.nan
+    quiet_corr: float = math.nan
+    lipofuscin_fraction: float = 0.0
+    diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+def _robust_sd(x: np.ndarray) -> float:
+    """Return the MAD-based robust standard deviation of finite values in ``x``.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Input samples.
+
+    Returns
+    -------
+    float
+        Robust standard deviation (NaN if fewer than 3 finite samples).
+    """
+    vals = x[np.isfinite(x)]
+    if vals.size < 3:
+        return math.nan
+    med = float(np.median(vals))
+    mad = float(np.median(np.abs(vals - med)))
+    return _MAD_TO_SD * mad
+
+
+def _quiet_noise_var(trace: np.ndarray) -> float:
+    """Estimate the single-frame noise variance from high-frequency first differences.
+
+    Uses ``Var(diff(x)) / 2`` computed robustly via MAD, which is insensitive
+    to slow drifts and sparse positive transients.
+
+    Parameters
+    ----------
+    trace : np.ndarray
+        1-D trace (NaNs allowed).
+
+    Returns
+    -------
+    float
+        Estimated per-frame noise variance (>= 0.0).
+    """
+    d = np.diff(trace)
+    sd = _robust_sd(d)
+    if not math.isfinite(sd) or sd <= 0.0:
+        return 0.0
+    return 0.5 * sd * sd
+
+
+def slow_baseline_1d(
+    trace: np.ndarray,
+    window_frames: int,
+    quantile: float = 0.15,
+) -> np.ndarray:
+    """Compute a NaN-aware rolling low-quantile baseline for a 1-D trace.
+
+    Evaluates the rolling quantile at strided knots (every ``window // 8``
+    frames) and linearly interpolates in between for speed and smoothness.
+
+    Parameters
+    ----------
+    trace : np.ndarray
+        1-D float array (NaNs allowed).
+    window_frames : int
+        Full window width in frames.
+    quantile : float
+        Quantile level in ``(0, 1)``.
+
+    Returns
+    -------
+    np.ndarray
+        Baseline array of the same shape as ``trace``.
+    """
+    x = np.asarray(trace, dtype=np.float64)
+    n = x.size
+    if n == 0:
+        return x.copy()
+    w = max(5, min(int(window_frames), n))
+    half = w // 2
+    step = max(1, w // 8)
+    knots = np.unique(np.concatenate([np.arange(0, n, step), [n - 1]]))
+    vals = np.full(knots.size, np.nan, dtype=np.float64)
+    for i, k in enumerate(knots):
+        lo = max(0, int(k) - half)
+        hi = min(n, int(k) + half + 1)
+        seg = x[lo:hi]
+        seg = seg[np.isfinite(seg)]
+        if seg.size >= 3:
+            vals[i] = float(np.quantile(seg, quantile))
+    ok = np.isfinite(vals)
+    if not np.any(ok):
+        finite = x[np.isfinite(x)]
+        fill = float(np.quantile(finite, quantile)) if finite.size else 0.0
+        return np.full(n, fill, dtype=np.float64)
+    return np.interp(np.arange(n, dtype=np.float64), knots[ok].astype(np.float64), vals[ok])
+
+
+def motion_bad_frames(
+    discard: np.ndarray,
+    motion_r: np.ndarray | None = None,
+    motion_c: np.ndarray | None = None,
+    max_step_px: float = 0.5,
+    buffer_frames: int = 2,
+) -> np.ndarray:
+    """Build a boolean mask of motion-contaminated frames.
+
+    Combines registration ``discard`` frames with frames exhibiting large
+    frame-to-frame XY jumps, dilated by ``buffer_frames`` on each side so
+    motion across static SHG/lipofuscin edges does not leak into calibration.
+
+    Parameters
+    ----------
+    discard : np.ndarray
+        Boolean array of registration-discarded frames.
+    motion_r, motion_c : np.ndarray, optional
+        Per-frame row and column motion (pixels).
+    max_step_px : float
+        Maximum allowed frame-to-frame step in pixels.
+    buffer_frames : int
+        Dilation radius in frames.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask, True at frames to exclude from calibration.
+    """
+    bad = np.asarray(discard, dtype=bool).copy()
+    if motion_r is not None and motion_c is not None and bad.size > 1:
+        mr = np.asarray(motion_r, dtype=np.float64).ravel()[: bad.size]
+        mc = np.asarray(motion_c, dtype=np.float64).ravel()[: bad.size]
+        dr = np.abs(np.diff(mr, prepend=mr[0]))
+        dc = np.abs(np.diff(mc, prepend=mc[0]))
+        step = np.hypot(dr, dc)
+        bad |= (~np.isfinite(step)) | (step > max_step_px)
+    if buffer_frames > 0 and bad.any():
+        struct = np.ones(2 * int(buffer_frames) + 1, dtype=bool)
+        bad = ndimage.binary_dilation(bad, structure=struct)
+    return bad
+
+
+def mask_lipofuscin_pixels(
+    mean_src: np.ndarray,
+    mean_tgt: np.ndarray,
+    roi_mask: np.ndarray,
+    z_thresh: float = 6.0,
+    fast_rel_src: np.ndarray | None = None,
+    fast_rel_tgt: np.ndarray | None = None,
+    active_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Flag static lipofuscin puncta inside ``roi_mask``.
+
+    Lipofuscin granules appear as compact, abnormally bright static spots
+    (especially in the red channel) with little or no fast dynamic excess.
+    Pixels exceeding ``z_thresh`` robust SDs above the local median in either
+    channel's static intensity—without corresponding dynamic excess—are
+    flagged.
+
+    Parameters
+    ----------
+    mean_src, mean_tgt : np.ndarray
+        2-D mean images of the source and target channels.
+    roi_mask : np.ndarray
+        2-D boolean mask of candidate pixels.
+    z_thresh : float
+        Robust Z-score threshold for flagging static bright outliers.
+    fast_rel_src, fast_rel_tgt : np.ndarray, optional
+        Optional ``REGSTATS`` ``fast_rel`` maps (near 0 for static granules).
+    active_mask : np.ndarray, optional
+        Boolean mask of pixels known to have strong dynamic activity; these
+        are never flagged as static lipofuscin.
+
+    Returns
+    -------
+    np.ndarray
+        2-D boolean mask, True at flagged lipofuscin pixels.
+    """
+    mask = np.asarray(roi_mask, dtype=bool)
+    flagged = np.zeros(mask.shape, dtype=bool)
+    valid = mask & np.isfinite(mean_src) & np.isfinite(mean_tgt)
+    if int(valid.sum()) < 16:
+        return flagged
+
+    for im, frel in ((mean_src, fast_rel_src), (mean_tgt, fast_rel_tgt)):
+        vals = im[valid]
+        med = float(np.median(vals))
+        sd = _robust_sd(vals)
+        if not (math.isfinite(sd) and sd > 0.0):
+            continue
+        bright = valid & (im > med + z_thresh * sd)
+        if frel is not None:
+            # Keep truly active pixels (high fast_rel); only mask static bright puncta
+            static = (~np.isfinite(frel)) | (frel < 0.25)
+            bright &= static
+        if active_mask is not None:
+            bright &= ~np.asarray(active_mask, dtype=bool)
+        flagged |= bright
+
+    return flagged
+
+
+def _matched_filter_1d(trace: np.ndarray, tau_frames: float) -> np.ndarray:
+    """Apply a normalized anticausal exponential matched filter to a 1-D trace.
+
+    Parameters
+    ----------
+    trace : np.ndarray
+        1-D baseline-subtracted trace (NaNs treated as 0).
+    tau_frames : float
+        Exponential decay time constant in frames.
+
+    Returns
+    -------
+    np.ndarray
+        Filtered trace peaking at event onsets.
+    """
+    n_k = max(2, int(math.ceil(4.0 * tau_frames)))
+    k = np.exp(-np.arange(n_k, dtype=np.float64) / max(tau_frames, 0.5))
+    k /= np.linalg.norm(k)
+    clean = np.nan_to_num(trace, nan=0.0)
+    # Anticausal matched filter: correlate with forward decay kernel
+    return signal.correlate(clean, k, mode="full")[n_k - 1 : n_k - 1 + clean.size]
+
+
+def _bootstrap_ratio_se(
+    event_nums: np.ndarray,
+    event_dens: np.ndarray,
+    n_bootstrap: int = 200,
+    seed: int = 0,
+) -> float:
+    """Compute event-level bootstrap standard error of ``sum(num) / sum(den)``.
+
+    Parameters
+    ----------
+    event_nums, event_dens : np.ndarray
+        Per-event numerator and noise-corrected denominator arrays.
+    n_bootstrap : int
+        Number of bootstrap resamples.
+    seed : int
+        RNG seed for deterministic reproducibility.
+
+    Returns
+    -------
+    float
+        Bootstrap standard error (NaN if fewer than 2 events).
+    """
+    n = int(event_nums.size)
+    if n < 2:
+        return math.nan
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, n, size=(n_bootstrap, n))
+    nums = event_nums[idx].sum(axis=1)
+    dens = event_dens[idx].sum(axis=1)
+    ok = dens > 0
+    if int(ok.sum()) < 2:
+        return math.nan
+    ratios = nums[ok] / dens[ok]
+    return float(np.std(ratios, ddof=1))
+
+
+def estimate_soma_bleedthrough(
+    src_movie: np.ndarray,
+    tgt_movie: np.ndarray,
+    soma_masks: Sequence[np.ndarray],
+    bad_frames: np.ndarray,
+    align_hz: float = 80.0,
+    params: SomaCalibrationParams | None = None,
+    fast_rel_src: np.ndarray | None = None,
+    fast_rel_tgt: np.ndarray | None = None,
+) -> TrialBleedthroughEstimate:
+    """Estimate ``source -> target`` bleedthrough from somatic spikes in one trial.
+
+    Typically ``src_movie`` is the red calcium channel and ``tgt_movie`` is
+    the green glutamate channel. Each soma mask is eroded inward to avoid
+    perisomatic synapses, lipofuscin pixels are masked, and the bleedthrough
+    slope is estimated on the **post-peak decay tail** of detected high-SNR
+    calcium spikes with errors-in-variables noise-variance correction.
+
+    Parameters
+    ----------
+    src_movie, tgt_movie : np.ndarray
+        Registered 80 Hz movies of shape ``(frames, rows, cols)`` for the
+        source (bleeding) and target (contaminated) channels.
+    soma_masks : sequence of np.ndarray
+        2-D boolean soma masks in the registered frame.
+    bad_frames : np.ndarray
+        Boolean array of frames to exclude (motion/discards).
+    align_hz : float
+        Frame rate of the registered movies in Hz (default 80.0).
+    params : SomaCalibrationParams, optional
+        Estimator parameters.
+    fast_rel_src, fast_rel_tgt : np.ndarray, optional
+        Optional ``REGSTATS`` ``fast_rel`` maps for lipofuscin discrimination.
+
+    Returns
+    -------
+    TrialBleedthroughEstimate
+        Per-trial regression moments, estimate, SE, and QC diagnostics.
+    """
+    p = params or SomaCalibrationParams()
+    n_frames = src_movie.shape[0]
+    bad = np.asarray(bad_frames, dtype=bool)
+    with np.errstate(invalid="ignore"):
+        mean_src = np.nanmean(src_movie[~bad], axis=0) if (~bad).any() else np.nanmean(src_movie, 0)
+        mean_tgt = np.nanmean(tgt_movie[~bad], axis=0) if (~bad).any() else np.nanmean(tgt_movie, 0)
+
+    event_nums: list[float] = []
+    event_dens: list[float] = []
+    rise_nums: list[float] = []
+    rise_dens: list[float] = []
+    quiet_src_all: list[np.ndarray] = []
+    quiet_tgt_all: list[np.ndarray] = []
+    total_roi_px = 0
+    total_lipo_px = 0
+
+    tau_frames = max(1.0, p.tau_src_s * align_hz)
+    win_frames = max(16, int(round(p.baseline_window_s * align_hz)))
+    min_dist = max(1, int(round(p.min_event_sep_s * align_hz)))
+    lag_start = max(1, int(round(p.decay_start_s * align_hz)))
+    lag_end = max(lag_start + 2, int(round(p.decay_end_tau * tau_frames)))
+    rise_half = max(1, int(round(0.05 * align_hz)))
+
+    for raw_mask in soma_masks:
+        mask = np.asarray(raw_mask, dtype=bool)
+        if not mask.any():
+            continue
+        eroded = mask
+        for rad in range(p.erode_px, 0, -1):
+            cand = ndimage.binary_erosion(mask, iterations=rad)
+            if int(cand.sum()) >= 9:
+                eroded = cand
+                break
+        lipo = mask_lipofuscin_pixels(
+            mean_src, mean_tgt, eroded, p.lipofuscin_z, fast_rel_src, fast_rel_tgt
+        )
+        total_roi_px += int(eroded.sum())
+        total_lipo_px += int(lipo.sum())
+        use = eroded & ~lipo
+        if int(use.sum()) < 4:
+            continue
+
+        with np.errstate(invalid="ignore"):
+            y_src = np.nanmean(src_movie[:, use], axis=1).astype(np.float64)
+            y_tgt = np.nanmean(tgt_movie[:, use], axis=1).astype(np.float64)
+        y_src[bad] = np.nan
+        y_tgt[bad] = np.nan
+
+        b_src = slow_baseline_1d(y_src, win_frames, p.baseline_quantile)
+        b_tgt = slow_baseline_1d(y_tgt, win_frames, p.baseline_quantile)
+        d_src = y_src - b_src
+        d_tgt = y_tgt - b_tgt
+
+        var_src = _quiet_noise_var(d_src)
+        mf = _matched_filter_1d(d_src, tau_frames)
+        mf[bad] = np.nan
+        mf_med = float(np.nanmedian(mf)) if np.isfinite(mf).any() else 0.0
+        mf_sd = _robust_sd(mf)
+        if not (math.isfinite(mf_sd) and mf_sd > 0.0):
+            continue
+        z = (mf - mf_med) / mf_sd
+        peaks, _ = signal.find_peaks(
+            np.nan_to_num(z, nan=-np.inf),
+            height=p.event_z_thresh,
+            distance=min_dist,
+        )
+
+        event_mask = np.zeros(n_frames, dtype=bool)
+        for pk in peaks:
+            t0 = int(pk) + lag_start
+            t1 = min(n_frames, int(pk) + lag_end + 1)
+            if t1 - t0 < 2:
+                continue
+            seg_s = d_src[t0:t1]
+            seg_t = d_tgt[t0:t1]
+            ok = np.isfinite(seg_s) & np.isfinite(seg_t) & (seg_s > 0.0)
+            if int(ok.sum()) < 2:
+                continue
+            num = float(np.sum(seg_t[ok] * seg_s[ok]))
+            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * var_src)
+            if den > 0.0:
+                event_nums.append(num)
+                event_dens.append(den)
+                event_mask[max(0, int(pk) - rise_half) : t1] = True
+
+            # Rising/peak phase control
+            r0 = max(0, int(pk) - rise_half)
+            r1 = min(n_frames, int(pk) + lag_start)
+            rs = d_src[r0:r1]
+            rt = d_tgt[r0:r1]
+            rok = np.isfinite(rs) & np.isfinite(rt) & (rs > 0.0)
+            if int(rok.sum()) >= 1:
+                rden = float(np.sum(rs[rok] ** 2) - rok.sum() * var_src)
+                if rden > 0.0:
+                    rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
+                    rise_dens.append(rden)
+
+        qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
+        if int(qok.sum()) >= 20:
+            quiet_src_all.append(d_src[qok])
+            quiet_tgt_all.append(d_tgt[qok])
+
+    nums_arr = np.array(event_nums, dtype=np.float64)
+    dens_arr = np.array(event_dens, dtype=np.float64)
+    tot_num = float(nums_arr.sum()) if nums_arr.size else 0.0
+    tot_den = float(dens_arr.sum()) if dens_arr.size else 0.0
+    est = tot_num / tot_den if tot_den > 0.0 else math.nan
+    se = _bootstrap_ratio_se(nums_arr, dens_arr, p.n_bootstrap)
+    rise_est = float(sum(rise_nums) / sum(rise_dens)) if sum(rise_dens) > 0.0 else math.nan
+    q_corr = math.nan
+    if quiet_src_all:
+        qs = np.concatenate(quiet_src_all)
+        qt = np.concatenate(quiet_tgt_all)
+        if np.std(qs) > 0 and np.std(qt) > 0:
+            q_corr = float(np.corrcoef(qs, qt)[0, 1])
+
+    lipo_frac = float(total_lipo_px / total_roi_px) if total_roi_px > 0 else 0.0
+    return TrialBleedthroughEstimate(
+        estimate=est,
+        se=se,
+        n_events=int(nums_arr.size),
+        num=tot_num,
+        den=tot_den,
+        event_nums=nums_arr,
+        event_dens=dens_arr,
+        rising_estimate=rise_est,
+        quiet_corr=q_corr,
+        lipofuscin_fraction=lipo_frac,
+        diagnostics={"n_somas": len(soma_masks), "total_roi_px": total_roi_px},
+    )
+
+
+def estimate_single_indicator_bleedthrough(
+    src_movie: np.ndarray,
+    tgt_movie: np.ndarray,
+    bad_frames: np.ndarray,
+    align_hz: float = 80.0,
+    params: SingleIndicatorParams | None = None,
+    spot_centers: Sequence[tuple[int, int]] | None = None,
+    fast_rel_src: np.ndarray | None = None,
+    fast_rel_tgt: np.ndarray | None = None,
+) -> TrialBleedthroughEstimate:
+    """Estimate ``source -> target`` bleedthrough from a single-indicator recording.
+
+    Designed for recordings expressing only one dynamic fluorophore (e.g.,
+    iGluSnFR4f with no red indicator, or the flipped Wisconsin rig). Active
+    spots are found from high-frequency positive skewness / peak activity in
+    ``src_movie`` (unless ``spot_centers`` are provided), lipofuscin puncta
+    are masked in ``tgt_movie``, and bleedthrough is estimated on **post-peak
+    decay frames** ``t0 + k`` (``k in params.decay_frames``) to eliminate
+    peak-selection (winner's curse) bias, with noise-variance correction.
+
+    Parameters
+    ----------
+    src_movie, tgt_movie : np.ndarray
+        Registered 80 Hz movies of shape ``(frames, rows, cols)``.
+    bad_frames : np.ndarray
+        Boolean array of frames to exclude.
+    align_hz : float
+        Frame rate of the registered movies in Hz (default 80.0).
+    params : SingleIndicatorParams, optional
+        Estimator parameters.
+    spot_centers : sequence of (row, col), optional
+        Pre-identified active spot centers (0-based). When omitted, active
+        spots are discovered automatically from ``src_movie``.
+    fast_rel_src, fast_rel_tgt : np.ndarray, optional
+        Optional ``REGSTATS`` ``fast_rel`` maps.
+
+    Returns
+    -------
+    TrialBleedthroughEstimate
+        Per-trial regression moments, estimate, SE, and QC diagnostics.
+    """
+    p = params or SingleIndicatorParams()
+    n_frames, n_rows, n_cols = src_movie.shape
+    bad = np.asarray(bad_frames, dtype=bool)
+    ok_frames = ~bad
+    if int(ok_frames.sum()) < 20:
+        empty = np.zeros(0, dtype=np.float64)
+        return TrialBleedthroughEstimate(math.nan, math.nan, 0, 0.0, 0.0, empty, empty)
+
+    with np.errstate(invalid="ignore"):
+        mean_src = np.nanmean(src_movie[ok_frames], axis=0)
+        mean_tgt = np.nanmean(tgt_movie[ok_frames], axis=0)
+    valid_px = np.isfinite(mean_src) & np.isfinite(mean_tgt) & (mean_src > 0)
+    raw_score = np.full(mean_src.shape, -np.inf, dtype=np.float64)
+    if valid_px.any():
+        with np.errstate(invalid="ignore"):
+            # Operate only on imaged pixels (sparse multi-ROI frames are >85% NaN)
+            hp_v = src_movie[ok_frames][:, valid_px] - mean_src[valid_px][None, :]
+            q995, q50, q25 = np.nanpercentile(hp_v, [99.5, 50.0, 25.0], axis=0)
+            spread = np.maximum(q50 - q25, 1e-6)
+            raw_score[valid_px] = (q995 - q50) / spread
+    active_px = valid_px & np.isfinite(raw_score) & (raw_score > 4.0)
+    lipo = mask_lipofuscin_pixels(
+        mean_src,
+        mean_tgt,
+        valid_px,
+        p.lipofuscin_z,
+        fast_rel_src,
+        fast_rel_tgt,
+        active_mask=active_px,
+    )
+    usable_px = valid_px & ~lipo
+
+    if spot_centers is None:
+        score = np.where(usable_px, raw_score, -np.inf)
+        # Local maxima in a (2*r + 1) neighborhood
+        foot = np.ones((2 * p.spot_radius_px + 3, 2 * p.spot_radius_px + 3), dtype=bool)
+        is_max = (score == ndimage.maximum_filter(score, footprint=foot)) & np.isfinite(score)
+        rr, cc = np.nonzero(is_max & (score > 4.0))
+        order = np.argsort(score[rr, cc])[::-1][: p.max_spots]
+        centers = [(int(rr[i]), int(cc[i])) for i in order]
+    else:
+        centers = [(int(r), int(c)) for r, c in spot_centers]
+
+    tau_frames = max(0.5, p.tau_src_s * align_hz)
+    win_frames = max(16, int(round(p.baseline_window_s * align_hz)))
+    min_dist = max(1, int(round(p.min_event_sep_s * align_hz)))
+    r_box = max(0, int(p.spot_radius_px))
+
+    event_nums: list[float] = []
+    event_dens: list[float] = []
+    quiet_src_all: list[np.ndarray] = []
+    quiet_tgt_all: list[np.ndarray] = []
+
+    with np.errstate(invalid="ignore"):
+        fov_src = (
+            np.nanmean(src_movie[:, usable_px], axis=1).astype(np.float64)
+            if usable_px.any()
+            else np.zeros(n_frames, dtype=np.float64)
+        )
+        fov_tgt = (
+            np.nanmean(tgt_movie[:, usable_px], axis=1).astype(np.float64)
+            if usable_px.any()
+            else np.zeros(n_frames, dtype=np.float64)
+        )
+    fov_src[bad] = np.nan
+    fov_tgt[bad] = np.nan
+    fov_src_d = fov_src - slow_baseline_1d(fov_src, win_frames, 0.5)
+    fov_tgt_d = fov_tgt - slow_baseline_1d(fov_tgt, win_frames, 0.5)
+    fov_src_mean = float(np.nanmean(fov_src)) if np.isfinite(fov_src).any() else 0.0
+    fov_tgt_mean = float(np.nanmean(fov_tgt)) if np.isfinite(fov_tgt).any() else 0.0
+
+    for r0, c0 in centers:
+        ra, rb = max(0, r0 - r_box), min(n_rows, r0 + r_box + 1)
+        ca, cb = max(0, c0 - r_box), min(n_cols, c0 + r_box + 1)
+        sub_mask = usable_px[ra:rb, ca:cb]
+        if not sub_mask.any():
+            continue
+        with np.errstate(invalid="ignore"):
+            y_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, sub_mask], axis=1).astype(np.float64)
+            y_tgt = np.nanmean(tgt_movie[:, ra:rb, ca:cb][:, sub_mask], axis=1).astype(np.float64)
+        y_src[bad] = np.nan
+        y_tgt[bad] = np.nan
+
+        if p.subtract_surround:
+            r_out = max(r_box + 2, int(p.surround_outer_px))
+            r_in = max(r_box + 1, int(p.surround_inner_px))
+            sa, sb = max(0, r0 - r_out), min(n_rows, r0 + r_out + 1)
+            sca, scb = max(0, c0 - r_out), min(n_cols, c0 + r_out + 1)
+            rr_s, cc_s = np.ogrid[sa:sb, sca:scb]
+            ann = (np.maximum(np.abs(rr_s - r0), np.abs(cc_s - c0)) >= r_in) & usable_px[
+                sa:sb, sca:scb
+            ]
+            if int(ann.sum()) >= 4:
+                with np.errstate(invalid="ignore"):
+                    sur_s = np.nanmean(src_movie[:, sa:sb, sca:scb][:, ann], axis=1).astype(
+                        np.float64
+                    )
+                    sur_t = np.nanmean(tgt_movie[:, sa:sb, sca:scb][:, ann], axis=1).astype(
+                        np.float64
+                    )
+                sur_s[bad] = np.nan
+                sur_t[bad] = np.nan
+                sur_sm = float(np.nanmean(sur_s)) if np.isfinite(sur_s).any() else 0.0
+                sur_tm = float(np.nanmean(sur_t)) if np.isfinite(sur_t).any() else 0.0
+                sur_sd = sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
+                sur_td = sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
+            else:
+                sur_sm, sur_tm = fov_src_mean, fov_tgt_mean
+                sur_sd, sur_td = fov_src_d, fov_tgt_d
+
+            spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
+            spot_tm = float(np.nanmean(y_tgt)) if np.isfinite(y_tgt).any() else 0.0
+            if sur_sm > 0.0 and spot_sm > 0.0:
+                y_src = y_src - (spot_sm / sur_sm) * sur_sd
+            if sur_tm > 0.0 and spot_tm > 0.0:
+                y_tgt = y_tgt - (spot_tm / sur_tm) * sur_td
+
+        b_src = slow_baseline_1d(y_src, win_frames, 0.5)
+        b_tgt = slow_baseline_1d(y_tgt, win_frames, 0.5)
+        d_src = y_src - b_src
+        d_tgt = y_tgt - b_tgt
+
+        var_src = _quiet_noise_var(d_src)
+        mf = _matched_filter_1d(d_src, tau_frames)
+        mf[bad] = np.nan
+        mf_med = float(np.nanmedian(mf)) if np.isfinite(mf).any() else 0.0
+        mf_sd = _robust_sd(mf)
+        if not (math.isfinite(mf_sd) and mf_sd > 0.0):
+            continue
+        z = (mf - mf_med) / mf_sd
+        peaks, _ = signal.find_peaks(
+            np.nan_to_num(z, nan=-np.inf),
+            height=p.event_z_thresh,
+            distance=min_dist,
+        )
+
+        event_mask = np.zeros(n_frames, dtype=bool)
+        pre_lo_off = max(4, int(round(0.20 * align_hz)))
+        pre_hi_off = max(2, int(round(0.03 * align_hz)))
+        for pk in peaks:
+            idxs = [int(pk) + off for off in p.decay_frames if 0 <= int(pk) + off < n_frames]
+            if not idxs:
+                continue
+            # Unbiased local pre-event baseline from quiet frames immediately before peak
+            p0 = max(0, int(pk) - pre_lo_off)
+            p1 = max(0, int(pk) - pre_hi_off)
+            pre_s = y_src[p0:p1]
+            pre_t = y_tgt[p0:p1]
+            pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
+            if int(pre_ok.sum()) >= 3:
+                loc_bs = float(np.mean(pre_s[pre_ok]))
+                loc_bt = float(np.mean(pre_t[pre_ok]))
+                seg_s = y_src[idxs] - loc_bs
+                seg_t = y_tgt[idxs] - loc_bt
+                eff_var_src = var_src * (1.0 + 1.0 / float(pre_ok.sum()))
+            else:
+                seg_s = d_src[idxs]
+                seg_t = d_tgt[idxs]
+                eff_var_src = var_src
+            ok = np.isfinite(seg_s) & np.isfinite(seg_t)
+            if not ok.any():
+                continue
+            # Require positive mean source decay to avoid noise-only tails
+            if float(np.mean(seg_s[ok])) <= 0.0:
+                continue
+            num = float(np.sum(seg_t[ok] * seg_s[ok]))
+            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
+            if den > 0.0:
+                event_nums.append(num)
+                event_dens.append(den)
+                event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
+
+        qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
+        if int(qok.sum()) >= 20:
+            quiet_src_all.append(d_src[qok])
+            quiet_tgt_all.append(d_tgt[qok])
+
+    nums_arr = np.array(event_nums, dtype=np.float64)
+    dens_arr = np.array(event_dens, dtype=np.float64)
+    tot_num = float(nums_arr.sum()) if nums_arr.size else 0.0
+    tot_den = float(dens_arr.sum()) if dens_arr.size else 0.0
+    est = tot_num / tot_den if tot_den > 0.0 else math.nan
+    se = _bootstrap_ratio_se(nums_arr, dens_arr, p.n_bootstrap)
+    q_corr = math.nan
+    if quiet_src_all:
+        qs = np.concatenate(quiet_src_all)
+        qt = np.concatenate(quiet_tgt_all)
+        if np.std(qs) > 0 and np.std(qt) > 0:
+            q_corr = float(np.corrcoef(qs, qt)[0, 1])
+
+    lipo_frac = float(lipo.sum() / valid_px.sum()) if valid_px.any() else 0.0
+    return TrialBleedthroughEstimate(
+        estimate=est,
+        se=se,
+        n_events=int(nums_arr.size),
+        num=tot_num,
+        den=tot_den,
+        event_nums=nums_arr,
+        event_dens=dens_arr,
+        quiet_corr=q_corr,
+        lipofuscin_fraction=lipo_frac,
+        diagnostics={"n_spots": len(centers), "n_valid_px": int(valid_px.sum())},
+    )
+
+
+def _read_two_channel_movie(path: str | Path) -> np.ndarray:
+    """Read a 2-channel registered 80 Hz movie as ``(frames, 2, rows, cols)`` float32.
+
+    Matches MATLAB row/col orientation (transposing stored HDF5/TIFF pages).
+
+    Parameters
+    ----------
+    path : str or Path
+        Registered movie path (``.h5`` or ``.tif``).
+
+    Returns
+    -------
+    np.ndarray
+        Float32 array of shape ``(frames, 2, rows, cols)``.
+
+    Raises
+    ------
+    ValueError
+        If the movie does not have an even number of pages (2 channels).
+    """
+    src = Path(path)
+    if src.suffix.lower() == ".h5":
+        with h5py.File(src, "r") as f:
+            ds = f[next(iter(f.keys()))]
+            raw = np.asarray(ds[()], dtype=np.float32)
+    else:
+        raw = np.asarray(_read_tiff_pages(src), dtype=np.float32)
+    if raw.shape[0] % 2 != 0:
+        raise ValueError(f"Expected 2-channel interleaved movie in {src}, got {raw.shape[0]} pages")
+    n_frames = raw.shape[0] // 2
+    stacked = raw.reshape(n_frames, 2, raw.shape[1], raw.shape[2])
+    return np.transpose(stacked, (0, 1, 3, 2))
+
+
+def _read_alignment(path: str | Path) -> dict[str, Any]:
+    """Read alignment fields needed for calibration from ``*_ALIGNMENTDATA.h5``.
+
+    Parameters
+    ----------
+    path : str or Path
+        Path to ``*_ALIGNMENTDATA.h5``.
+
+    Returns
+    -------
+    dict
+        Keys ``align_hz``, ``num_channels``, ``rec_neg_err``, ``motion_r``,
+        ``motion_c``.
+    """
+    with h5py.File(path, "r") as f:
+        align_hz = float(np.asarray(f["alignHz"][()]).ravel()[0]) if "alignHz" in f else 80.0
+        n_ch = int(np.asarray(f["numChannels"][()]).ravel()[0]) if "numChannels" in f else 2
+        rne = np.asarray(f["recNegErr"][()], dtype=np.float64).ravel() if "recNegErr" in f else None
+        mr = np.asarray(f["motionDSr"][()], dtype=np.float64).ravel() if "motionDSr" in f else None
+        mc = np.asarray(f["motionDSc"][()], dtype=np.float64).ravel() if "motionDSc" in f else None
+    return {
+        "align_hz": align_hz,
+        "num_channels": n_ch,
+        "rec_neg_err": rne,
+        "motion_r": mr,
+        "motion_c": mc,
+    }
+
+
+def _discover_registered_trials(moco_dir: Path) -> list[tuple[str, Path, Path]]:
+    """Find ``(dmd_key, movie_path, alignment_path)`` pairs in ``moco_dir``.
+
+    Parameters
+    ----------
+    moco_dir : Path
+        Motion-correction directory containing registered movies and alignment
+        files.
+
+    Returns
+    -------
+    list of (str, Path, Path)
+        Sorted list of ``(dmd_label, movie_path, alignment_path)``.
+    """
+    movies = sorted(
+        list(moco_dir.glob("*_REGISTERED_DOWNSAMPLED-*.h5"))
+        + list(moco_dir.glob("*_REGISTERED_DOWNSAMPLED-*.tif"))
+    )
+    seen_stems: set[str] = set()
+    out: list[tuple[str, Path, Path]] = []
+    for mov in movies:
+        stem = _REGISTERED_RE.sub("", mov.stem)
+        if stem in seen_stems:
+            continue
+        adata = moco_dir / f"{stem}_ALIGNMENTDATA.h5"
+        if not adata.exists():
+            continue
+        seen_stems.add(stem)
+        m = _DMD_RE.search(stem)
+        dmd = f"DMD{m.group(1)}" if m else "DMD1"
+        out.append((dmd, mov, adata))
+    return out
+
+
+def _read_regstats_optional(moco_dir: Path, stem: str) -> tuple[np.ndarray | None, float | None]:
+    """Read ``fast_rel`` maps and Ch1/Ch2 gain ratio from ``REGSTATS`` if present.
+
+    Parameters
+    ----------
+    moco_dir : Path
+        Motion-correction directory.
+    stem : str
+        Trial stem (before ``_REGISTERED_DOWNSAMPLED``).
+
+    Returns
+    -------
+    fast_rel : np.ndarray or None
+        Array of shape ``(channels, rows, cols)`` when available.
+    gain_ratio : float or None
+        Median ``g2_ch1 / g2_ch2`` ratio when both channels have gain curves.
+    """
+    candidates = sorted(moco_dir.glob(f"{stem}_REGSTATS-*.h5"))
+    if not candidates:
+        return None, None
+    try:
+        with h5py.File(candidates[0], "r") as f:
+            frel = None
+            if "maps/fast_rel" in f:
+                raw = np.asarray(f["maps/fast_rel"][()], dtype=np.float32)
+                frel = np.transpose(raw, (0, 2, 1)) if raw.ndim == 3 else None
+            gratio = None
+            if "gain/g2" in f:
+                g2 = np.asarray(f["gain/g2"][()], dtype=np.float64)
+                if g2.ndim == 2 and g2.shape[0] >= 2:
+                    g1_med = float(np.nanmedian(g2[0]))
+                    g2_med = float(np.nanmedian(g2[1]))
+                    if math.isfinite(g1_med) and math.isfinite(g2_med) and g2_med > 0:
+                        gratio = g1_med / g2_med
+            return frel, gratio
+    except OSError:
+        return None, None
+
+
+def calibrate_session(
+    moco_dir: str | Path,
+    mode: str,
+    *,
+    session_id: str | None = None,
+    activity_channel: int = 1,
+    annotations_path: str | Path | None = None,
+    max_trials: int | None = None,
+    asset_uri: str = "",
+    codeocean_asset_id: str = "",
+    soma_params: SomaCalibrationParams | None = None,
+    single_params: SingleIndicatorParams | None = None,
+) -> tuple[SessionMeasurement, dict[str, Any]]:
+    """Measure bleedthrough across all registered trials and DMD paths of a session.
+
+    Events from both DMD paths are pooled (both paths share the same detection
+    optics and SiPMs), and the DMD1 vs. DMD2 difference z-score is reported as
+    a consistency QC check.
+
+    Parameters
+    ----------
+    moco_dir : str or Path
+        Directory containing registered 80 Hz movies and ``*_ALIGNMENTDATA.h5``.
+    mode : {'soma', 'single-indicator'}
+        ``'soma'`` measures ``secondary -> activity`` (e.g., red calcium into
+        green) from annotated somata. ``'single-indicator'`` measures
+        ``activity -> secondary`` (e.g., green-only iGluSnFR into red).
+    session_id : str, optional
+        Session label for provenance (default: parent folder name).
+    activity_channel : int
+        One-based physical channel of the primary activity signal (1 for
+        standard Allen rigs, 2 for flipped rigs such as Wisconsin).
+    annotations_path : str or Path, optional
+        Path to ``annotations.h5`` containing soma ROIs (required for
+        ``mode='soma'``).
+    max_trials : int, optional
+        Optional cap on the number of trial-paths processed (for quick runs).
+    asset_uri : str, optional
+        Open-data S3 URI (e.g. ``'s3://aind-open-data/<session>'``) recorded
+        in provenance.
+    codeocean_asset_id : str, optional
+        Code Ocean data asset UUID recorded in provenance.
+    soma_params : SomaCalibrationParams, optional
+        Parameters for ``mode='soma'``.
+    single_params : SingleIndicatorParams, optional
+        Parameters for ``mode='single-indicator'``.
+
+    Returns
+    -------
+    measurement : SessionMeasurement
+        Pooled session measurement with DMD consistency and QC flags.
+    report : dict
+        Detailed per-trial and per-DMD diagnostic dictionary.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is invalid, ``activity_channel`` is not 1 or 2, or no
+        registered 2-channel trials are found.
+    """
+    if mode not in ("soma", "single-indicator"):
+        raise ValueError(f"mode must be 'soma' or 'single-indicator', not {mode!r}")
+    if activity_channel not in (1, 2):
+        raise ValueError(f"activity_channel must be 1 or 2, not {activity_channel!r}")
+
+    moco = Path(moco_dir)
+    sid = session_id or moco.parent.name
+    trials = _discover_registered_trials(moco)
+    if not trials:
+        raise ValueError(f"No registered movies with ALIGNMENTDATA found in {moco}")
+    if max_trials is not None:
+        trials = trials[: int(max_trials)]
+
+    act_idx = activity_channel - 1
+    sec_idx = 1 - act_idx
+    if mode == "soma":
+        # Source is secondary (red calcium), target is activity (green)
+        src_idx, tgt_idx = sec_idx, act_idx
+        direction = "ch2_to_ch1" if src_idx == 1 else "ch1_to_ch2"
+        method = "soma_decay_tail"
+        min_events = (soma_params or SomaCalibrationParams()).min_events
+        n_boot = (soma_params or SomaCalibrationParams()).n_bootstrap
+    else:
+        # Source is activity (green-only), target is secondary (red)
+        src_idx, tgt_idx = act_idx, sec_idx
+        direction = "ch1_to_ch2" if src_idx == 0 else "ch2_to_ch1"
+        method = "single_indicator_decay"
+        min_events = (single_params or SingleIndicatorParams()).min_events
+        n_boot = (single_params or SingleIndicatorParams()).n_bootstrap
+
+    soma_by_dmd: dict[str, list[np.ndarray]] = {}
+    if mode == "soma":
+        if annotations_path is None:
+            raise ValueError("annotations_path is required for mode='soma'")
+        ann_list = read_annotations(annotations_path)
+        for idx, path_ann in enumerate(ann_list, start=1):
+            path_num = path_ann.path if getattr(path_ann, "path", 0) else idx
+            somas = [r.mask for r in path_ann.rois if r.is_soma and r.mask.size]
+            if somas:
+                soma_by_dmd[f"DMD{path_num}"] = somas
+
+    all_nums: list[np.ndarray] = []
+    all_dens: list[np.ndarray] = []
+    dmd_nums: dict[str, list[np.ndarray]] = {}
+    dmd_dens: dict[str, list[np.ndarray]] = {}
+    gain_ratios: list[float] = []
+    trial_reports: list[dict[str, Any]] = []
+
+    for dmd, mov_path, adata_path in trials:
+        align = _read_alignment(adata_path)
+        if align["num_channels"] < 2:
+            continue
+        stack = _read_two_channel_movie(mov_path)
+        n_f = stack.shape[0]
+        if align["rec_neg_err"] is not None:
+            disc = discard_frames(align["rec_neg_err"][:n_f], align["align_hz"])
+        else:
+            disc = np.zeros(n_f, dtype=bool)
+        max_step = (
+            (soma_params or SomaCalibrationParams()).max_frame_step_px
+            if mode == "soma"
+            else (single_params or SingleIndicatorParams()).max_frame_step_px
+        )
+        buf = (
+            (soma_params or SomaCalibrationParams()).motion_buffer_frames
+            if mode == "soma"
+            else (single_params or SingleIndicatorParams()).motion_buffer_frames
+        )
+        bad = motion_bad_frames(disc, align["motion_r"], align["motion_c"], max_step, buf)
+        stem = _REGISTERED_RE.sub("", mov_path.stem)
+        frel, gratio = _read_regstats_optional(moco, stem)
+        if gratio is not None:
+            gain_ratios.append(gratio)
+        frel_src = frel[src_idx] if frel is not None and frel.shape[0] > src_idx else None
+        frel_tgt = frel[tgt_idx] if frel is not None and frel.shape[0] > tgt_idx else None
+
+        src_mov = stack[:, src_idx]
+        tgt_mov = stack[:, tgt_idx]
+        if mode == "soma":
+            somas = soma_by_dmd.get(dmd, [])
+            if not somas:
+                continue
+            # Crop/pad soma masks to this trial's registered frame if shapes differ slightly
+            fitted_somas = []
+            for m in somas:
+                if m.shape == src_mov.shape[1:]:
+                    fitted_somas.append(m)
+                else:
+                    out_m = np.zeros(src_mov.shape[1:], dtype=bool)
+                    rr = min(m.shape[0], out_m.shape[0])
+                    cc = min(m.shape[1], out_m.shape[1])
+                    out_m[:rr, :cc] = m[:rr, :cc]
+                    fitted_somas.append(out_m)
+            res = estimate_soma_bleedthrough(
+                src_mov,
+                tgt_mov,
+                fitted_somas,
+                bad,
+                align_hz=align["align_hz"],
+                params=soma_params,
+                fast_rel_src=frel_src,
+                fast_rel_tgt=frel_tgt,
+            )
+        else:
+            res = estimate_single_indicator_bleedthrough(
+                src_mov,
+                tgt_mov,
+                bad,
+                align_hz=align["align_hz"],
+                params=single_params,
+                fast_rel_src=frel_src,
+                fast_rel_tgt=frel_tgt,
+            )
+
+        trial_reports.append({
+            "trial": stem,
+            "dmd": dmd,
+            "estimate": None if math.isnan(res.estimate) else res.estimate,
+            "se": None if math.isnan(res.se) else res.se,
+            "n_events": res.n_events,
+            "rising_estimate": None if math.isnan(res.rising_estimate) else res.rising_estimate,
+            "quiet_corr": None if math.isnan(res.quiet_corr) else res.quiet_corr,
+            "lipofuscin_fraction": res.lipofuscin_fraction,
+        })
+        if res.n_events > 0:
+            all_nums.append(res.event_nums)
+            all_dens.append(res.event_dens)
+            dmd_nums.setdefault(dmd, []).append(res.event_nums)
+            dmd_dens.setdefault(dmd, []).append(res.event_dens)
+
+    qc_notes: list[str] = []
+    if all_nums:
+        ev_n = np.concatenate(all_nums)
+        ev_d = np.concatenate(all_dens)
+        tot_den = float(ev_d.sum())
+        est = float(ev_n.sum() / tot_den) if tot_den > 0.0 else 0.0
+        se = _bootstrap_ratio_se(ev_n, ev_d, n_boot)
+        if not math.isfinite(se):
+            se = 0.0
+        n_events = int(ev_n.size)
+    else:
+        est, se, n_events = 0.0, 0.0, 0
+        qc_notes.append("No qualifying active events found")
+
+    dmd_est: dict[str, float] = {}
+    dmd_se: dict[str, float] = {}
+    for dmd, nlist in sorted(dmd_nums.items()):
+        dn = np.concatenate(nlist)
+        dd = np.concatenate(dmd_dens[dmd])
+        if float(dd.sum()) > 0.0:
+            dmd_est[dmd] = float(dn.sum() / dd.sum())
+            dmd_se[dmd] = _bootstrap_ratio_se(dn, dd, n_boot)
+
+    dmd_diff_z: float | None = None
+    if len(dmd_est) >= 2:
+        keys = sorted(dmd_est)
+        k1, k2 = keys[0], keys[1]
+        se1, se2 = dmd_se.get(k1, math.nan), dmd_se.get(k2, math.nan)
+        comb = math.hypot(se1, se2) if math.isfinite(se1) and math.isfinite(se2) else math.nan
+        if math.isfinite(comb) and comb > 0.0:
+            dmd_diff_z = abs(dmd_est[k1] - dmd_est[k2]) / comb
+            if dmd_diff_z > 3.5:
+                qc_notes.append(
+                    f"DMD consistency warning: {k1}={dmd_est[k1]:.4f} vs "
+                    f"{k2}={dmd_est[k2]:.4f} (z={dmd_diff_z:.2f})"
+                )
+
+    if n_events < min_events:
+        qc_notes.append(f"Only {n_events} events found (minimum {min_events})")
+    if not (-0.05 <= est <= 0.5):
+        qc_notes.append(f"Estimate {est:.4f} outside physically plausible range [-0.05, 0.5]")
+
+    qc_pass = n_events >= min_events and (-0.05 <= est <= 0.5)
+    med_gain = float(np.median(gain_ratios)) if gain_ratios else None
+    meas = SessionMeasurement(
+        session_id=sid,
+        direction=direction,
+        method=method,
+        estimate=est,
+        se=se,
+        n_events=n_events,
+        n_trials=len(trial_reports),
+        dmd_estimates=dmd_est,
+        dmd_diff_z=dmd_diff_z,
+        gain_ratio=med_gain,
+        qc_pass=qc_pass,
+        qc_notes=tuple(qc_notes),
+        asset_uri=asset_uri,
+        codeocean_asset_id=codeocean_asset_id,
+    )
+    report = {
+        "measurement": meas.to_dict(),
+        "trials": trial_reports,
+    }
+    return meas, report

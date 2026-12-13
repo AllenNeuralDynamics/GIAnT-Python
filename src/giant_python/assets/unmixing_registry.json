@@ -1,0 +1,57 @@
+{
+  "format": "giant-unmixing-calibration",
+  "format_version": 1,
+  "assets": [
+    {
+      "session_id": "WISC_TEST_REC",
+      "instrument_id": "WISC2_external",
+      "asset_uri": "",
+      "codeocean_asset_id": "ef6cde4a-2f33-4898-9327-e7c63a998eaf",
+      "directions": [
+        "ch2_to_ch1"
+      ],
+      "qc_pass": true
+    }
+  ],
+  "entries": [
+    {
+      "key": {
+        "instrument_id": "WISC2_external",
+        "optical_signature": "",
+        "ch1_indicator": "none",
+        "ch2_indicator": "iGluSnFR4f",
+        "excitation_nm": [
+          1035
+        ]
+      },
+      "alpha_2_to_1": 0.03008062822411631,
+      "alpha_2_to_1_se": 0.00661434750488977,
+      "alpha_1_to_2": 0.0,
+      "alpha_1_to_2_se": null,
+      "calibration_version": 1,
+      "updated_at": "2026-12-13T00:57:18Z",
+      "provenance": [
+        {
+          "session_id": "WISC_TEST_REC",
+          "direction": "ch2_to_ch1",
+          "method": "single_indicator_decay",
+          "estimate": 0.03008062822411631,
+          "se": 0.00661434750488977,
+          "n_events": 1527,
+          "n_trials": 6,
+          "dmd_estimates": {
+            "DMD1": 0.047736528503522335,
+            "DMD2": 0.01921123253406624
+          },
+          "dmd_diff_z": 1.9826326214725476,
+          "gain_ratio": null,
+          "qc_pass": true,
+          "qc_notes": [],
+          "asset_uri": "",
+          "codeocean_asset_id": "ef6cde4a-2f33-4898-9327-e7c63a998eaf",
+          "measured_at": "2026-12-13T00:57:18Z"
+        }
+      ]
+    }
+  ]
+}
