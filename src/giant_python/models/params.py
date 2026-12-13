@@ -1048,6 +1048,11 @@ class SiloParams:
     consistent_init: Optional[bool] = None
     ls_mode: Optional[str] = None
     debias_support: Optional[str] = None
+    unmixing_matrix: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
+    ch2_baseline_mode: Optional[str] = None
+    baseline_window_ch2_s: float = 15.0
+    ch2_fit_shaft: Optional[bool] = None
+    ch2_shared_drift: Optional[bool] = None
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported.
@@ -1252,6 +1257,22 @@ class SiloParams:
         _choice("gain_fit_mode", self.gain_fit_mode, ("qp", "wls"))
         _choice("ls_mode", self.ls_mode, ("ols", "wls"))
         _choice("debias_support", self.debias_support, ("floor", "positive"))
+        _choice("ch2_baseline_mode", self.ch2_baseline_mode, ("bspline", "split_freq"))
+        _positive("baseline_window_ch2_s", self.baseline_window_ch2_s)
+        if not isinstance(self.ch2_fit_shaft, bool):
+            raise ValueError(f"ch2_fit_shaft must be a bool, not {self.ch2_fit_shaft!r}")
+        if not isinstance(self.ch2_shared_drift, bool):
+            raise ValueError(f"ch2_shared_drift must be a bool, not {self.ch2_shared_drift!r}")
+        if self.unmixing_matrix is not None:
+            from ..numerics.unmixing import invert_mixing_matrix
+
+            m = np.asarray(self.unmixing_matrix, dtype=np.float64)
+            invert_mixing_matrix(m)
+            object.__setattr__(
+                self,
+                "unmixing_matrix",
+                ((float(m[0, 0]), float(m[0, 1])), (float(m[1, 0]), float(m[1, 1]))),
+            )
         _nonnegative("gain_prior_sd", self.gain_prior_sd)
         object.__setattr__(self, "gain_prior_sd", float(self.gain_prior_sd))
         for bname in (
@@ -1305,13 +1326,11 @@ class SiloParams:
             for n in _CENSOR_PLAN_ONLY:
                 out.pop(n, None)
         if stage == "plan" and self.censor_in_plan:
-            out.update(
-                {
-                    n: getattr(self, n)
-                    for n in _STAGE_FIELDS_ADDED["localize"]
-                    if n.startswith("localization_censor")
-                }
-            )
+            out.update({
+                n: getattr(self, n)
+                for n in _STAGE_FIELDS_ADDED["localize"]
+                if n.startswith("localization_censor")
+            })
             if self._censor_uses_model():
                 # the model's thresholds also follow the sensor's decay and
                 # the surround, which the plan otherwise sees only through
@@ -1545,6 +1564,11 @@ class SiloParams:
             consistent_init=self.consistent_init,
             ls_mode=self.ls_mode,
             debias_support=self.debias_support,
+            unmixing_matrix=self.unmixing_matrix,
+            ch2_baseline_mode=self.ch2_baseline_mode,
+            baseline_window_ch2_s=self.baseline_window_ch2_s,
+            ch2_fit_shaft=self.ch2_fit_shaft,
+            ch2_shared_drift=self.ch2_shared_drift,
         )
 
     @property
@@ -1994,6 +2018,11 @@ _STAGE_FIELDS_ADDED = {
         "consistent_init": False,
         "ls_mode": "ols",
         "debias_support": "floor",
+        "unmixing_matrix": None,
+        "ch2_baseline_mode": "split_freq",
+        "baseline_window_ch2_s": 15.0,
+        "ch2_fit_shaft": False,
+        "ch2_shared_drift": False,
     },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
@@ -2025,6 +2054,9 @@ BASELINE_SOURCE_DEFAULTS = {
         "consistent_init": False,
         "ls_mode": "ols",
         "debias_support": "floor",
+        "ch2_baseline_mode": "split_freq",
+        "ch2_fit_shaft": False,
+        "ch2_shared_drift": False,
     },
     "network": {
         "photon_scale": "auto",
@@ -2054,6 +2086,9 @@ BASELINE_SOURCE_DEFAULTS = {
         "consistent_init": True,
         "ls_mode": "wls",
         "debias_support": "positive",
+        "ch2_baseline_mode": "bspline",
+        "ch2_fit_shaft": True,
+        "ch2_shared_drift": True,
     },
 }
 
@@ -2111,6 +2146,11 @@ _PYTHON_ONLY = {
     "consistent_init": ("consistentInit", False),
     "ls_mode": ("lsMode", "ols"),
     "debias_support": ("debiasSupport", "floor"),
+    "unmixing_matrix": ("unmixingMatrix", None),
+    "ch2_baseline_mode": ("ch2BaselineMode", "split_freq"),
+    "baseline_window_ch2_s": ("baselineWindowCh2_s", 15.0),
+    "ch2_fit_shaft": ("ch2FitShaft", False),
+    "ch2_shared_drift": ("ch2SharedDrift", False),
     # recorded only where they change the penalty or gain fit (_in_effect)
     "lam_level": ("lamLevel", "measured"),
     "law_correlation": ("lawCorrelation", 2.15),
