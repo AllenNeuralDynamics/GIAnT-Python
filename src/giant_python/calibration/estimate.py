@@ -1046,6 +1046,8 @@ def estimate_single_indicator_bleedthrough(
             tgt_movie[:, ra:rb, ca:cb], reg_mask, mean_tgt[ra:rb, ca:cb], bad
         )
 
+        y_src_raw = y_src.copy()
+        var_sur_reg = 0.0
         if sur_det_sd is not None and sur_reg_sd is not None and sur_reg_td is not None:
             det_sm = float(np.nanmean(det_src)) if np.isfinite(det_src).any() else 0.0
             spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
@@ -1053,7 +1055,9 @@ def estimate_single_indicator_bleedthrough(
             if sur_det_sm > 0.0 and det_sm > 0.0:
                 det_src = det_src - (det_sm / sur_det_sm) * sur_det_sd
             if sur_reg_sm > 0.0 and spot_sm > 0.0:
-                y_src = y_src - (spot_sm / sur_reg_sm) * sur_reg_sd
+                sur_gain = spot_sm / sur_reg_sm
+                y_src = y_src - sur_gain * sur_reg_sd
+                var_sur_reg = (sur_gain**2) * _quiet_noise_var(sur_reg_sd, lag=lag_noise)
             if sur_reg_tm > 0.0 and spot_tm > 0.0:
                 y_tgt = y_tgt - (spot_tm / sur_reg_tm) * sur_reg_td
 
@@ -1064,6 +1068,7 @@ def estimate_single_indicator_bleedthrough(
         d_tgt = y_tgt - b_tgt
 
         var_src = _quiet_noise_var(d_src, lag=lag_noise)
+        var_spot = max(0.0, var_src - var_sur_reg)
         acf_src = _short_lag_autocorr(d_src, max_lag=3)
         mf = _matched_filter_1d(d_det, tau_frames)
         mf[bad] = np.nan
@@ -1095,7 +1100,15 @@ def estimate_single_indicator_bleedthrough(
             seg_s = y_src[idxs] - loc_bs
             seg_t = y_tgt[idxs] - loc_bt
             pre_var = var_src * _pre_mean_var_factor(int(pre_ok.sum()), acf_src)
-            sample_var = _brightness_scaled_var(y_src[idxs], loc_bs, var_src) + pre_var
+            # Brightness-scale only the spot's own noise variance; local events do
+            # not brighten the surround.
+            raw_pre = y_src_raw[p0:p1][pre_ok]
+            loc_bs_raw = float(np.mean(raw_pre)) if np.isfinite(raw_pre).any() else loc_bs
+            sample_var = (
+                _brightness_scaled_var(y_src_raw[idxs], loc_bs_raw, var_spot)
+                + var_sur_reg
+                + pre_var
+            )
             ok = np.isfinite(seg_s) & np.isfinite(seg_t)
             if not ok.any():
                 continue
@@ -1139,15 +1152,92 @@ def estimate_single_indicator_bleedthrough(
     )
 
 
-def _read_two_channel_movie(path: str | Path) -> np.ndarray:
+def _stream_mean_and_bbox(
+    path: str | Path,
+    bad: np.ndarray | None = None,
+) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Compute a 2-D channel-summed mean image and tight imaged bbox blockwise.
+
+    Reads HDF5 movies in 256-frame blocks without materializing the full
+    dense 2-channel canvas, dramatically reducing peak RAM on sparse SLAP2
+    multi-ROI recordings.
+
+    Parameters
+    ----------
+    path : str or Path
+        Registered 2-channel movie (``.h5`` or ``.tif``).
+    bad : np.ndarray, optional
+        Boolean mask of frames to exclude from the mean image.
+
+    Returns
+    -------
+    mean_sum : np.ndarray
+        Float64 2-D channel-summed mean image ``(rows, cols)``.
+    bbox : tuple of (int, int, int, int)
+        Tight imaged bounding box ``(r0, r1, c0, c1)``.
+    """
+    src = Path(path)
+    if src.suffix.lower() == ".h5":
+        with h5py.File(src, "r") as f:
+            ds = f[next(iter(f.keys()))]
+            n_pages, n_cols, n_rows = ds.shape
+            n_frames = n_pages // 2
+            sums = np.zeros((2, n_rows, n_cols), dtype=np.float64)
+            cnts = np.zeros((2, n_rows, n_cols), dtype=np.int64)
+            imaged = np.zeros((n_rows, n_cols), dtype=bool)
+            block = 256
+            for a in range(0, n_frames, block):
+                b = min(n_frames, a + block)
+                chunk = np.asarray(ds[a * 2 : b * 2], dtype=np.float32)
+                st = np.transpose(chunk.reshape(b - a, 2, n_cols, n_rows), (0, 1, 3, 2))
+                if bad is not None:
+                    ok = ~bad[a:b]
+                    st = st[ok]
+                if st.shape[0] == 0:
+                    continue
+                fin = np.isfinite(st)
+                imaged |= fin.any(axis=(0, 1))
+                sums += np.where(fin, st, 0.0).sum(axis=0)
+                cnts += fin.sum(axis=0)
+    else:
+        st = _read_two_channel_movie(src)
+        if bad is not None:
+            st = st[~bad[: st.shape[0]]]
+        fin = np.isfinite(st)
+        imaged = fin.any(axis=(0, 1))
+        sums = np.where(fin, st, 0.0).sum(axis=0, dtype=np.float64)
+        cnts = fin.sum(axis=0, dtype=np.int64)
+        n_rows, n_cols = imaged.shape
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ch_mean = np.where(cnts > 0, sums / np.maximum(cnts, 1), 0.0)
+    mean_sum = ch_mean.sum(axis=0)
+    if imaged.any():
+        rr, cc = np.nonzero(imaged)
+        bbox = (int(rr.min()), int(rr.max()) + 1, int(cc.min()), int(cc.max()) + 1)
+    else:
+        bbox = (0, n_rows, 0, n_cols)
+    return mean_sum, bbox
+
+
+def _read_two_channel_movie(
+    path: str | Path,
+    crop: tuple[int, int, int, int] | None = None,
+) -> np.ndarray:
     """Read a 2-channel registered 80 Hz movie as ``(frames, 2, rows, cols)`` float32.
 
     Matches MATLAB row/col orientation (transposing stored HDF5/TIFF pages).
+    When ``crop=(r0, r1, c0, c1)`` is supplied for an HDF5 file, reads only
+    that spatial sub-box per 256-frame block so unimaged canvas margins are
+    never allocated in RAM.
 
     Parameters
     ----------
     path : str or Path
         Registered movie path (``.h5`` or ``.tif``).
+    crop : tuple of (int, int, int, int), optional
+        Optional ``(r0, r1, c0, c1)`` spatial crop in MATLAB ``(row, col)``
+        coordinates.
 
     Returns
     -------
@@ -1168,20 +1258,24 @@ def _read_two_channel_movie(path: str | Path) -> np.ndarray:
                 raise ValueError(
                     f"Expected 2-channel interleaved movie in {src}, got {n_pages} pages"
                 )
+            r0, r1, c0, c1 = crop if crop is not None else (0, n_rows, 0, n_cols)
             n_frames = n_pages // 2
-            out = np.empty((n_frames, 2, n_rows, n_cols), dtype=np.float32)
+            out = np.empty((n_frames, 2, r1 - r0, c1 - c0), dtype=np.float32)
             block = 256
             for a in range(0, n_frames, block):
                 b = min(n_frames, a + block)
-                chunk = np.asarray(ds[a * 2 : b * 2], dtype=np.float32)
-                out[a:b] = np.transpose(chunk.reshape(b - a, 2, n_cols, n_rows), (0, 1, 3, 2))
+                chunk = np.asarray(ds[a * 2 : b * 2, c0:c1, r0:r1], dtype=np.float32)
+                out[a:b] = np.transpose(chunk.reshape(b - a, 2, c1 - c0, r1 - r0), (0, 1, 3, 2))
             return out
     raw = np.asarray(_read_tiff_pages(src), dtype=np.float32)
     if raw.shape[0] % 2 != 0:
         raise ValueError(f"Expected 2-channel interleaved movie in {src}, got {raw.shape[0]} pages")
     n_frames = raw.shape[0] // 2
-    stacked = raw.reshape(n_frames, 2, raw.shape[1], raw.shape[2])
-    return np.transpose(stacked, (0, 1, 3, 2))
+    stacked = np.transpose(raw.reshape(n_frames, 2, raw.shape[1], raw.shape[2]), (0, 1, 3, 2))
+    if crop is not None:
+        r0, r1, c0, c1 = crop
+        return np.ascontiguousarray(stacked[:, :, r0:r1, c0:c1])
+    return stacked
 
 
 def _read_alignment(path: str | Path) -> dict[str, Any]:
@@ -1525,17 +1619,12 @@ def calibrate_session(
                         and round(ref_align["align_hz"]) == target_hz
                         and ref_align["num_channels"] == 2
                     ):
-                        ref_stack = _read_two_channel_movie(ref_mov)
                         ref_disc = (
-                            discard_frames(
-                                ref_align["rec_neg_err"][: ref_stack.shape[0]],
-                                ref_align["align_hz"],
-                            )
+                            discard_frames(ref_align["rec_neg_err"], ref_align["align_hz"])
                             if ref_align["rec_neg_err"] is not None
-                            else np.zeros(ref_stack.shape[0], dtype=bool)
+                            else None
                         )
-                        ann_ref_im[dmd_key] = _trial_mean_sum(ref_stack, ref_disc)
-                        del ref_stack
+                        ann_ref_im[dmd_key], _ = _stream_mean_and_bbox(ref_mov, ref_disc)
 
     all_nums: list[np.ndarray] = []
     all_dens: list[np.ndarray] = []
@@ -1553,12 +1642,17 @@ def calibrate_session(
             continue
         if align["num_channels"] != 2 or round(align["align_hz"]) != target_hz:
             continue
-        stack = _read_two_channel_movie(mov_path)
+        disc_full = (
+            discard_frames(align["rec_neg_err"], align["align_hz"])
+            if align["rec_neg_err"] is not None
+            else None
+        )
+        mov_im, bbox = _stream_mean_and_bbox(mov_path, disc_full)
+        r0, r1, c0, c1 = bbox
+        full_shape = mov_im.shape
+        stack = _read_two_channel_movie(mov_path, crop=bbox)
         n_f = stack.shape[0]
-        if align["rec_neg_err"] is not None:
-            disc = discard_frames(align["rec_neg_err"][:n_f], align["align_hz"])
-        else:
-            disc = np.zeros(n_f, dtype=bool)
+        disc = disc_full[:n_f] if disc_full is not None else np.zeros(n_f, dtype=bool)
         max_step = (
             (soma_params or SomaCalibrationParams()).max_frame_step_px
             if mode == "soma"
@@ -1574,13 +1668,17 @@ def calibrate_session(
             moco,
             stem,
             target_hz=target_hz,
-            expected_shape=stack.shape[2:],
+            expected_shape=full_shape,
             alignment_path=adata_path,
         )
         if gratio is not None:
             gain_ratios.append(gratio)
-        frel_src = frel[src_idx] if frel is not None and frel.shape[0] > src_idx else None
-        frel_tgt = frel[tgt_idx] if frel is not None and frel.shape[0] > tgt_idx else None
+        frel_src = (
+            frel[src_idx, r0:r1, c0:c1] if frel is not None and frel.shape[0] > src_idx else None
+        )
+        frel_tgt = (
+            frel[tgt_idx, r0:r1, c0:c1] if frel is not None and frel.shape[0] > tgt_idx else None
+        )
 
         src_mov = stack[:, src_idx]
         tgt_mov = stack[:, tgt_idx]
@@ -1592,7 +1690,6 @@ def calibrate_session(
             if stem == ref_stem:
                 d_row, d_col = 0, 0
             elif dmd in ann_ref_im:
-                mov_im = _trial_mean_sum(stack, disc)
                 d_row, d_col = _estimate_rigid_shift(ann_ref_im[dmd], mov_im)
             else:
                 # Without the annotation reference trial, we cannot safely align
@@ -1601,7 +1698,7 @@ def calibrate_session(
                     f"Skipped {stem}: annotation reference trial for {dmd} not found in {moco}"
                 )
                 continue
-            fitted_somas = [_shift_mask(m, d_row, d_col, src_mov.shape[1:]) for m in somas]
+            fitted_somas = [_shift_mask(m, d_row, d_col, full_shape)[r0:r1, c0:c1] for m in somas]
             res = estimate_soma_bleedthrough(
                 src_mov,
                 tgt_mov,
