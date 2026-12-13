@@ -413,7 +413,11 @@ def _unmix_record(
     )
 
 
-def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOutcome:
+def trial_outcome(
+    files: Sequence[ResultsFile],
+    params: SolverParams,
+    activity_channel: int | None = None,
+) -> TrialOutcome:
     """Assemble one trial-path from the results files that cover it.
 
     Each of the container's subproblems must be in exactly one file (or in
@@ -429,6 +433,9 @@ def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOu
         All files of one container, read with their data.
     params : SolverParams
         The solver's parameters (kernels of the denoised traces).
+    activity_channel : int, optional
+        Fallback one-based activity channel used when results metadata omits
+        ``activity_channel`` (for older results files).
 
     Returns
     -------
@@ -443,7 +450,7 @@ def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOu
     if not files:
         raise ValueError("no results files for the trial")
     first = files[0].attrs
-    act_ch = int(first.get("activity_channel", 1))
+    act_ch = int(first.get("activity_channel", activity_channel if activity_channel else 1))
     record = _unmix_record(files[0].record, params, activity_channel=act_ch)
     merged = _merge(files)
     if not int(first.get("extracted", 1)):

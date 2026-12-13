@@ -690,13 +690,16 @@ def preclean_movie_file(
 
     stack = _read_two_channel_movie(movie_path)  # (frames, 2, rows, cols)
     n_f = stack.shape[0]
-    disc = (
-        discard_frames(
+    if align["rec_neg_err"] is not None:
+        disc = discard_frames(
             align["rec_neg_err"][:n_f], align["align_hz"], motion_thresh, discard_initial_s
         )
-        if align["rec_neg_err"] is not None
-        else np.zeros(n_f, dtype=bool)
-    )
+    else:
+        import math
+
+        disc = np.zeros(n_f, dtype=bool)
+        if discard_initial_s > 0.0:
+            disc[: math.ceil(float(discard_initial_s) * float(align["align_hz"]))] = True
     act_idx = activity_channel - 1
     sec_idx = 1 - act_idx
     cleaned = stack.copy()

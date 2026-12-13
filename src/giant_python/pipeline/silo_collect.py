@@ -139,10 +139,16 @@ class _OutcomeLoader:
     before they write any).
     """
 
-    def __init__(self, files: list, solver_params: SolverParams) -> None:
-        """Record the trial's results files and the solver's parameters."""
+    def __init__(
+        self,
+        files: list,
+        solver_params: SolverParams,
+        activity_channel: int | None = None,
+    ) -> None:
+        """Record the trial's results files, solver parameters, and activity channel."""
         self.files = files
         self.solver_params = solver_params
+        self.activity_channel = activity_channel
 
     def __call__(self) -> TrialOutcome:
         """Read the files and assemble the trial.
@@ -154,7 +160,11 @@ class _OutcomeLoader:
         """
         from ..extraction.raster.results import read_results, trial_outcome
 
-        return trial_outcome([read_results(f) for f in self.files], self.solver_params)
+        return trial_outcome(
+            [read_results(f) for f in self.files],
+            self.solver_params,
+            activity_channel=self.activity_channel,
+        )
 
     def sizes(self) -> TrialShape:
         """Return the trial's sizes.
@@ -186,7 +196,11 @@ class _OutcomeLoader:
         return trial_ls(self.files, 0, self.solver_params)
 
 
-def _outcome_loader(files: list, solver_params: SolverParams) -> _OutcomeLoader:
+def _outcome_loader(
+    files: list,
+    solver_params: SolverParams,
+    activity_channel: int | None = None,
+) -> _OutcomeLoader:
     """Return a function that assembles a trial from its results files.
 
     See :class:`_OutcomeLoader`.
@@ -196,7 +210,7 @@ def _outcome_loader(files: list, solver_params: SolverParams) -> _OutcomeLoader:
     _OutcomeLoader
         The loader for files; calling it assembles the trial.
     """
-    return _OutcomeLoader(files, solver_params)
+    return _OutcomeLoader(files, solver_params, activity_channel=activity_channel)
 
 
 def path_result(
@@ -293,7 +307,7 @@ def path_result(
                 f"the current plan with the current solve settings in "
                 f"{session.results_dir}"
             )
-        trials[t] = _outcome_loader(files, sp)
+        trials[t] = _outcome_loader(files, sp, activity_channel=params.activity_channel)
         if provenance is not None:
             used = _baseline_identity(files)
             if used is not None:
