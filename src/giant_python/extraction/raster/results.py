@@ -349,11 +349,7 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
         return ResultsFile(record=record, results=results, attrs=attrs)
 
 
-def trial_outcome(
-    files: Sequence[ResultsFile],
-    params: SolverParams,
-    activity_channel: int | None = None,
-) -> TrialOutcome:
+def trial_outcome(files: Sequence[ResultsFile], params: SolverParams) -> TrialOutcome:
     """Assemble one trial-path from the results files that cover it.
 
     Each of the container's subproblems must be in exactly one file (or in
@@ -369,8 +365,6 @@ def trial_outcome(
         All files of one container, read with their data.
     params : SolverParams
         The solver's parameters (kernels of the denoised traces).
-    activity_channel : int, optional
-        Fallback one-based activity channel (recorded for provenance).
 
     Returns
     -------
@@ -382,7 +376,6 @@ def trial_outcome(
         If the files belong to different containers, or a subproblem is
         missing or has different results in two files.
     """
-    _ = activity_channel
     if not files:
         raise ValueError("no results files for the trial")
     first = files[0].attrs
