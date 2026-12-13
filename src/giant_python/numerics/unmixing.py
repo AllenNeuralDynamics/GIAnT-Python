@@ -86,10 +86,17 @@ def unmix_dynamic_pair(
         Baseline-preserving unmixed arrays (float64).
     """
     w = invert_mixing_matrix(matrix)
-    r1 = np.asarray(y1, dtype=np.float64) - np.asarray(b1, dtype=np.float64)
-    r2 = np.asarray(y2, dtype=np.float64) - np.asarray(b2, dtype=np.float64)
-    u1 = np.asarray(b1, dtype=np.float64) + w[0, 0] * r1 + w[0, 1] * r2
-    u2 = np.asarray(b2, dtype=np.float64) + w[1, 0] * r1 + w[1, 1] * r2
+    b1_a = np.asarray(b1, dtype=np.float64)
+    b2_a = np.asarray(b2, dtype=np.float64)
+    r1 = np.asarray(y1, dtype=np.float64) - b1_a
+    r2 = np.asarray(y2, dtype=np.float64) - b2_a
+    # Skip zero-coefficient contributions so 0.0 * NaN never corrupts an uncoupled channel.
+    u1 = b1_a + w[0, 0] * r1
+    if w[0, 1] != 0.0:
+        u1 = u1 + w[0, 1] * r2
+    u2 = b2_a + w[1, 1] * r2
+    if w[1, 0] != 0.0:
+        u2 = u2 + w[1, 0] * r1
     return u1, u2
 
 
