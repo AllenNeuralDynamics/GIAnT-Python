@@ -999,16 +999,15 @@ def estimate_single_indicator_bleedthrough(
             ann_split = _split_mask_separated(ann) if int(ann.sum()) >= 4 else None
             if ann_split is not None:
                 sd_m, sr_m = ann_split
-                with np.errstate(invalid="ignore"):
-                    sur_ds = np.nanmean(src_movie[:, sa:sb, sca:scb][:, sd_m], axis=1).astype(
-                        np.float64
-                    )
-                    sur_rs = np.nanmean(src_movie[:, sa:sb, sca:scb][:, sr_m], axis=1).astype(
-                        np.float64
-                    )
-                    sur_rt = np.nanmean(tgt_movie[:, sa:sb, sca:scb][:, sr_m], axis=1).astype(
-                        np.float64
-                    )
+                sur_ds = _common_support_mean(
+                    src_movie[:, sa:sb, sca:scb], sd_m, mean_src[sa:sb, sca:scb], bad
+                )
+                sur_rs = _common_support_mean(
+                    src_movie[:, sa:sb, sca:scb], sr_m, mean_src[sa:sb, sca:scb], bad
+                )
+                sur_rt = _common_support_mean(
+                    tgt_movie[:, sa:sb, sca:scb], sr_m, mean_tgt[sa:sb, sca:scb], bad
+                )
             else:
                 bg_mask = quiet_px.copy()
                 # Exclude the spot plus a 1-px guard band so bilinear interpolation
@@ -1019,10 +1018,9 @@ def estimate_single_indicator_bleedthrough(
                 bg_split = _split_mask_separated(bg_mask) if int(bg_mask.sum()) >= 4 else None
                 if bg_split is not None:
                     sd_m, sr_m = bg_split
-                    with np.errstate(invalid="ignore"):
-                        sur_ds = np.nanmean(src_movie[:, sd_m], axis=1).astype(np.float64)
-                        sur_rs = np.nanmean(src_movie[:, sr_m], axis=1).astype(np.float64)
-                        sur_rt = np.nanmean(tgt_movie[:, sr_m], axis=1).astype(np.float64)
+                    sur_ds = _common_support_mean(src_movie, sd_m, mean_src, bad)
+                    sur_rs = _common_support_mean(src_movie, sr_m, mean_src, bad)
+                    sur_rt = _common_support_mean(tgt_movie, sr_m, mean_tgt, bad)
                 else:
                     sur_ds = sur_rs = sur_rt = None
             if sur_ds is not None and sur_rs is not None and sur_rt is not None:
