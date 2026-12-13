@@ -676,6 +676,10 @@ class SolverParams:
             from ...numerics.unmixing import invert_mixing_matrix
 
             invert_mixing_matrix(np.asarray(self.unmixing_matrix, dtype=np.float64))
+            if self.variance_model == "law" and self.activity_variance == "model":
+                raise ValueError(
+                    "unmixing_matrix with variance_model='law' requires activity_variance='fixed'"
+                )
         _check_numbers(self)
         _check_lam_level(self)
         if self.lp_factor < 2:

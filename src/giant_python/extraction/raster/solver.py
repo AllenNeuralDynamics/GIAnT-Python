@@ -427,6 +427,8 @@ class _Batch:
         self.var_c_np = [x[1] for x in laws]
         self.var_a = torch.tensor([[[a]] for a in self.var_a_np], dtype=self.dt, device=self.dev)
         self.var_c = torch.tensor([[[c]] for c in self.var_c_np], dtype=self.dt, device=self.dev)
+        self.unmix_s0_scale: float = 1.0
+        self.unmix_s0_extra: torch.Tensor | None = None
 
     def model_s0(self, t_pred: torch.Tensor) -> torch.Tensor:
         """Return the fixed variance denominator for prediction ``t_pred``.
@@ -437,9 +439,15 @@ class _Batch:
             The variance denominator, of the shape of ``t_pred``.
         """
         if self.params.variance_model == "legacy":
-            return t_pred + 1
-        floor = 1e-8 * (self.var_a * self.var_a)
-        return torch.maximum(self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor)
+            base = t_pred + 1
+        else:
+            floor = 1e-8 * (self.var_a * self.var_a)
+            base = torch.maximum(self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor)
+        if self.unmix_s0_extra is not None:
+            return self.unmix_s0_scale * base + self.unmix_s0_extra
+        if self.unmix_s0_scale != 1.0:
+            return self.unmix_s0_scale * base
+        return base
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
         """Put an array on the fits' device, in their precision.
@@ -1119,6 +1127,7 @@ def _deconvolved_wls_init(
     c_val: float,
     tau_frames: float,
     k_peak: float,
+    pixel_var_override: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the gap-masked WLS trace and AR(1)-deconvolved non-negative event start.
 
@@ -1127,7 +1136,11 @@ def _deconvolved_wls_init(
     tuple of np.ndarray
         The WLS traces and the starting events.
     """
-    pvar = _pixel_prior_var(finv, b0, a_val, c_val)
+    pvar = (
+        _pixel_prior_var(finv, b0, a_val, c_val)
+        if pixel_var_override is None
+        else np.asarray(pixel_var_override, dtype=np.float64)
+    )
     yb = y - b0
     wls = _per_frame_wls_traces(yb, finv, h0, pvar)
     ls, obs_src = _filled_wls_traces(yb, h0, wls)
@@ -1358,16 +1371,48 @@ def _fit_channel2(
     a2_t = torch.tensor([[[a]] for a in a2_list], dtype=bt.dt, device=bt.dev)
     a2_sq = a2_t * a2_t
 
-    # Exact propagated variance addend from channel 1 when unmixing is active
+    # Exact propagated variance addend from raw channel 1 when unmixing is active.
+    # Scaled by finv_1 / finv_2 so finv_2 * s0_2 = W11^2 * V2 + W10^2 * V1.
     w11_sq = float(unmix_w[1, 1] ** 2) if unmix_w is not None else 1.0
     w10_sq = float(unmix_w[1, 0] ** 2) if unmix_w is not None else 0.0
     ch1_var_extra: torch.Tensor | None = None
+    pvar1_raw_list: list[np.ndarray] = []
     if unmix_w is not None and w10_sq > 0.0 and b1_np is not None:
-        v1_add = [
-            w10_sq * np.maximum(bt.var_a_np[i] * np.maximum(b1_np[i], 0.0) + bt.var_c_np[i], 0.0)
-            for i in range(bt.n)
-        ]
+        v1_add: list[np.ndarray] = []
+        for i in range(bt.n):
+            f1_i = np.asarray(subs[i].finv, dtype=np.float64)
+            f2_i = f2_list[i]
+            ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
+            if p.variance_model == "law":
+                s0_1_raw = np.maximum(
+                    bt.var_a_np[i] * np.maximum(b1_np[i], 0.0) + bt.var_c_np[i],
+                    1e-8 * (bt.var_a_np[i] ** 2),
+                )
+                pvar1_raw_list.append(
+                    _pixel_prior_var(f1_i, b1_np[i], bt.var_a_np[i], bt.var_c_np[i])
+                )
+            else:
+                s0_1_raw = np.maximum(b1_np[i] + 1.0, 1.0)
+                pvar1_raw_list.append(_pixel_prior_var(f1_i, b1_np[i], 1.0, 1.0))
+            v1_add.append(w10_sq * ratio_f * s0_1_raw)
         ch1_var_extra = bt.pixels_frames(v1_add, 0.0)
+
+    def _pvar2_prop(i: int, b2_i: np.ndarray) -> np.ndarray:
+        """Return propagated per-pixel variance for channel 2 (including raw Ch1 noise).
+
+        Returns
+        -------
+        np.ndarray
+            Per-pixel prior variance of shape ``(pixels,)``.
+        """
+        a2 = a2_list[i]
+        c2 = 1e-3 * (a2 * a2) if p.variance_model == "law" else 1.0
+        pv2 = w11_sq * _pixel_prior_var(
+            f2_list[i], b2_i, a2 if p.variance_model == "law" else 1.0, c2
+        )
+        if pvar1_raw_list:
+            pv2 = pv2 + w10_sq * pvar1_raw_list[i]
+        return pv2
 
     def s0_ch2_fn(tp: torch.Tensor) -> torch.Tensor:
         """Return the variance denominator for channel 2 (with unmixing propagation).
@@ -1403,7 +1448,15 @@ def _fit_channel2(
             c2 = 1e-3 * (a2 * a2) if p.variance_model == "law" else 1.0
             if p.ls_mode == "wls":
                 ls_i, st_i = _deconvolved_wls_init(
-                    hh, y, bb, f2, w11_sq * a2, w11_sq * c2, p.tau2_frames, k2_peak
+                    hh,
+                    y,
+                    bb,
+                    f2,
+                    a2,
+                    c2,
+                    p.tau2_frames,
+                    k2_peak,
+                    pixel_var_override=_pvar2_prop(i, bb),
                 )
             else:
                 ls_i = _lstsq(hh, y - bb)
@@ -1498,7 +1551,7 @@ def _fit_channel2(
             active_m = hx2 > 1.5 * pix_sd
             b2_refit.append(
                 fit_ch2_bspline_baseline(
-                    y2_raw[i],
+                    y2[i],
                     f2_list[i],
                     p,
                     min_baseline=min_b2_list[i],
@@ -1533,16 +1586,7 @@ def _fit_channel2(
             shaft_ev_list.append(None)
             shaft_ls_list.append(None)
             y2_spine = y2[i]
-        pvar2 = (
-            _pixel_prior_var(
-                f2_list[i],
-                b2_np[i],
-                w11_sq * a2_list[i],
-                w11_sq * 1e-3 * (a2_list[i] ** 2),
-            )
-            if p.variance_model == "law"
-            else None
-        )
+        pvar2 = _pvar2_prop(i, b2_np[i]) if p.variance_model == "law" else None
         _, _, snr2_i = activity_noise(
             y2_spine,
             f2_list[i],
@@ -1670,13 +1714,22 @@ def _solve_batch(
         b_ext = [np.fmax(mb, np.asarray(s.baseline, np.float64)) for s, mb in zip(subs, min_b_list)]
         b_np = [b.copy() for b in b_ext]
 
-    # Apply baseline-preserving dynamic unmixing to channel 1 before NMF when configured
+    # Apply baseline-preserving dynamic unmixing to channel 1 before NMF when configured.
+    # Keep bt.var_a_np / bt.var_c_np as raw Ch1 coefficients and carry exact per-sample
+    # Ch2 noise propagation via bt.unmix_s0_scale / bt.unmix_s0_extra.
+    pvar1_extra: list[np.ndarray] | None = None
+    w00_sq = 1.0
     if n_ch > 1 and p.unmixing_matrix is not None and y2_raw is not None:
         unmix_m = np.asarray(p.unmixing_matrix, dtype=np.float64)
         unmix_w = invert_mixing_matrix(unmix_m)
+        w00_sq = float(unmix_w[0, 0] ** 2)
+        w01_sq = float(unmix_w[0, 1] ** 2)
         y1 = []
+        v2_extra_ch1: list[np.ndarray] = []
+        pvar1_extra = []
         legacy_pre = p.ls_mode == "ols" and p.variance_model == "legacy"
         for i, (sb, y1_i, y2_i, b1_i) in enumerate(zip(subs, y1_raw, y2_raw, b_np)):
+            f1_i = finv[i]
             f2_i = np.asarray(sb.finv if sb.finv_ch2 is None else sb.finv_ch2, np.float64)
             if not legacy_pre and p.ch2_baseline_mode == "bspline":
                 b2_pre = fit_ch2_bspline_baseline(y2_i, f2_i, p)
@@ -1684,20 +1737,34 @@ def _solve_batch(
                 b2_pre = initial_baseline(y2_i, p)
             u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
             y1.append(u1_i)
-            # Propagate channel-1 variance scaling through M^{-1}
-            bt.var_a_np[i] = float(unmix_w[0, 0] ** 2) * bt.var_a_np[i]
-            b2_med = float(np.nanmedian(np.maximum(b2_pre, 0.0)))
-            bt.var_c_np[i] = float(unmix_w[0, 0] ** 2) * bt.var_c_np[i] + float(
-                unmix_w[0, 1] ** 2
-            ) * max(b2_med, 0.0)
-        bt.var_a = torch.tensor([[[a]] for a in bt.var_a_np], dtype=bt.dt, device=bt.dev)
-        bt.var_c = torch.tensor([[[c]] for c in bt.var_c_np], dtype=bt.dt, device=bt.dev)
+            a2_i = 1.0
+            if p.variance_model == "law":
+                est2 = estimate_photon_scale(y2_i, f2_i, deattenuate=True)
+                if math.isfinite(est2) and est2 > 0:
+                    a2_i = float(est2)
+                c2_i = 1e-3 * (a2_i * a2_i)
+                s0_2_raw = np.maximum(a2_i * np.maximum(b2_pre, 0.0) + c2_i, 1e-8 * a2_i * a2_i)
+                pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, a2_i, c2_i))
+            else:
+                s0_2_raw = np.maximum(b2_pre + 1.0, 1.0)
+                pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, 1.0, 1.0))
+            ratio_f = np.where(f1_i > 0.0, f2_i / np.maximum(f1_i, 1e-12), 1.0)
+            v2_extra_ch1.append(w01_sq * ratio_f * s0_2_raw)
+        bt.unmix_s0_scale = w00_sq
+        bt.unmix_s0_extra = bt.pixels_frames(v2_extra_ch1, 0.0)
     else:
         y1 = y1_raw
     k_peak = p.k[p.k.size // 2]
     s_np = []
     for idx_i, ((_, h0, _), y, b0) in enumerate(zip(init, y1, b_np)):
         if p.ls_mode == "wls" or p.consistent_init:
+            pvar1_init = None
+            if pvar1_extra is not None:
+                pvar1_init = (
+                    w00_sq
+                    * _pixel_prior_var(finv[idx_i], b0, bt.var_a_np[idx_i], bt.var_c_np[idx_i])
+                    + pvar1_extra[idx_i]
+                )
             _, ev0 = _deconvolved_wls_init(
                 h0,
                 y,
@@ -1707,6 +1774,7 @@ def _solve_batch(
                 bt.var_c_np[idx_i],
                 p.tau_frames,
                 k_peak,
+                pixel_var_override=pvar1_init,
             )
             s_np.append(ev0)
         else:
@@ -1852,11 +1920,12 @@ def _solve_batch(
     use_wls_ls = p.ls_mode == "wls"
     for i in range(bt.n):
         xi = bt.member(x, i, bt.n_src[i])
-        pvar_i = (
-            _pixel_prior_var(finv[i], b_np[i], bt.var_a_np[i], bt.var_c_np[i])
-            if p.variance_model == "law"
-            else None
-        )
+        if p.variance_model == "law":
+            pvar_i = w00_sq * _pixel_prior_var(finv[i], b_np[i], bt.var_a_np[i], bt.var_c_np[i])
+            if pvar1_extra is not None:
+                pvar_i = pvar_i + pvar1_extra[i]
+        else:
+            pvar_i = None
         if use_wls_ls:
             _, _, snr[i], (wls_z, _) = activity_noise(
                 y1[i],

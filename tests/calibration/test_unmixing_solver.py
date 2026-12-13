@@ -184,3 +184,43 @@ def test_solver_dual_channel_unmixing_shaft_and_ch2_snr() -> None:
     assert abs(ch2_at_glu) < 5.0
     # Source 1 had real Ch2 spine calcium: its Ch2 SNR should be clearly higher than source 0's
     assert res.snr_ch2[1] > res.snr_ch2[0] + 1.0
+
+
+def test_results_roundtrip_ch2_snr_and_shaft_and_param_validation(tmp_path: object) -> None:
+    """Results IO persists snr_ch2/shaft traces, and invalid unmix+model variance is rejected."""
+    from pathlib import Path
+
+    from giant_python.extraction.raster.results import TrialRecord, read_results, write_results
+    from giant_python.extraction.raster.solver import SubproblemResult
+
+    with pytest.raises(ValueError, match="activity_variance='fixed'"):
+        SolverParams(
+            variance_model="law",
+            activity_variance="model",
+            unmixing_matrix=((1.0, 0.05), (0.04, 1.0)),
+        )
+
+    r = SubproblemResult(
+        footprints=np.ones((4, 2)),
+        events=np.zeros((2, 2, 10)),
+        ls=np.zeros((2, 2, 10)),
+        f0=np.ones((2, 2, 10)),
+        snr=np.array([5.0, 3.0]),
+        snr_ch2=np.array([1.2, 6.4]),
+        shaft_events_ch2=np.arange(10, dtype=np.float64),
+        shaft_ls_ch2=np.linspace(0.0, 1.0, 10),
+    )
+    rec = TrialRecord(
+        frame_lines=np.arange(1, 11, dtype=np.int64),
+        discard=np.zeros(10, dtype=bool),
+        global_f=np.ones((2, 10)),
+        roi_f=np.zeros((0, 2, 10)),
+        roi_fsvd=np.zeros((0, 2, 10)),
+    )
+    dst = Path(str(tmp_path)) / "res.h5"
+    write_results(dst, rec, {0: (np.arange(4), np.arange(2), r)}, {"path": 1, "trial": 1})
+    loaded = read_results(dst)
+    _, _, r2 = loaded.results[0]
+    np.testing.assert_allclose(r2.snr_ch2, r.snr_ch2)
+    np.testing.assert_allclose(r2.shaft_events_ch2, r.shaft_events_ch2)
+    np.testing.assert_allclose(r2.shaft_ls_ch2, r.shaft_ls_ch2)
