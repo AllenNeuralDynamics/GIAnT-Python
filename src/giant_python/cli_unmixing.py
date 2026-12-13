@@ -235,14 +235,8 @@ def run_unmixing_command(args: argparse.Namespace) -> int:
                 "or --instrument-id"
             )
         reg_path = Path(args.registry) if args.registry else user_registry_path()
-        if reg_path.exists():
-            reg = UnmixingRegistry.load(reg_path)
-        elif not args.registry and bundled_registry_path().exists():
-            reg = UnmixingRegistry.load(bundled_registry_path())
-        else:
-            reg = UnmixingRegistry()
-        entry = reg.update(key, meas)
-        reg.save(reg_path)
+        seed = None if args.registry else bundled_registry_path()
+        entry = UnmixingRegistry.atomic_update(reg_path, key, meas, seed_path=seed)
         report["registry_entry"] = entry.to_dict()
         print(
             f"  updated registry {reg_path} "

@@ -256,8 +256,79 @@ def _quiet_noise_var(trace: np.ndarray, lag: int = 4) -> float:
     return 0.5 * sd * sd
 
 
-def _split_mask_checkerboard(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Split a 2-D boolean mask into two spatially disjoint checkerboard halves.
+def _short_lag_autocorr(trace: np.ndarray, max_lag: int = 3) -> np.ndarray:
+    """Estimate non-negative short-lag autocorrelations on a detrended trace.
+
+    Parameters
+    ----------
+    trace : np.ndarray
+        1-D detrended trace (NaNs allowed).
+    max_lag : int
+        Number of positive lags to estimate (default 3).
+
+    Returns
+    -------
+    np.ndarray
+        Array of shape ``(max_lag,)`` with estimated correlations clipped to
+        ``[0, 0.95]``.
+    """
+    x = np.asarray(trace, dtype=np.float64)
+    out = np.zeros(max_lag, dtype=np.float64)
+    ok = np.isfinite(x)
+    if int(ok.sum()) < max_lag + 10:
+        return out
+    # Clip extreme positive spikes when estimating quiet noise autocorrelation
+    med = float(np.median(x[ok]))
+    sd = _robust_sd(x[ok])
+    if not (math.isfinite(sd) and sd > 0.0):
+        return out
+    xc = np.where(ok & (np.abs(x - med) <= 3.0 * sd), x - med, np.nan)
+    for k in range(1, max_lag + 1):
+        a, b = xc[:-k], xc[k:]
+        m = np.isfinite(a) & np.isfinite(b)
+        if int(m.sum()) < 10:
+            continue
+        va = float(np.var(a[m]))
+        vb = float(np.var(b[m]))
+        if va > 0.0 and vb > 0.0:
+            r = float(np.mean((a[m] - np.mean(a[m])) * (b[m] - np.mean(b[m]))) / math.sqrt(va * vb))
+            out[k - 1] = float(np.clip(r, 0.0, 0.95))
+    return out
+
+
+def _pre_mean_var_factor(n_pre: int, acf: np.ndarray) -> float:
+    """Return ``Var(mean(pre)) / var_src`` accounting for short-lag covariance.
+
+    Parameters
+    ----------
+    n_pre : int
+        Number of pre-event baseline frames averaged.
+    acf : np.ndarray
+        Non-negative short-lag autocorrelations ``[rho_1, rho_2, ...]``.
+
+    Returns
+    -------
+    float
+        Variance multiplier ``>= 1 / n_pre``.
+    """
+    n = max(1, int(n_pre))
+    cov_sum = 0.0
+    for k, rho in enumerate(acf, start=1):
+        if k >= n:
+            break
+        cov_sum += (1.0 - k / float(n)) * float(rho)
+    return (1.0 + 2.0 * cov_sum) / float(n)
+
+
+def _split_mask_separated(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Split a 2-D boolean mask into two halves separated by at least 2 pixels.
+
+    Bilinear registration interpolation couples immediately adjacent output
+    pixels (distance 1), so a 1-pixel guard band between the detection and
+    regression halves keeps their pixel noise statistically independent.
+    Stripes at ``row % 4 == 0`` vs ``row % 4 == 2`` (or ``col`` stripes if
+    wider) guarantee >= 2 px separation; on compact masks (such as 3x3 spots)
+    falls back to opposite edge rows/columns separated by >= 2 px.
 
     Parameters
     ----------
@@ -266,12 +337,42 @@ def _split_mask_checkerboard(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
     Returns
     -------
-    half_a, half_b : np.ndarray
-        Disjoint boolean masks whose union equals ``mask``.
+    det_mask, reg_mask : np.ndarray
+        Disjoint boolean masks separated by >= 2 pixels (or ``(mask, mask)``
+        if the mask is smaller than 3 pixels in both dimensions).
     """
     rr, cc = np.indices(mask.shape)
-    parity = ((rr + cc) & 1) == 0
-    return mask & parity, mask & ~parity
+    best_pair: tuple[np.ndarray, np.ndarray] = (mask, mask)
+    best_min = 0
+
+    for coord in (rr, cc):
+        for offset in (0, 1):
+            a = mask & ((coord % 4) == offset)
+            b = mask & ((coord % 4) == (offset + 2))
+            m = min(int(a.sum()), int(b.sum()))
+            if m > best_min:
+                best_min = m
+                best_pair = (a, b)
+
+    if best_min >= 2:
+        return best_pair
+
+    # Fallback for compact ROIs (e.g., 3x3 spot box): opposite boundary rows/cols
+    nz_r, nz_c = np.nonzero(mask)
+    if nz_r.size >= 4:
+        r_min, r_max = int(nz_r.min()), int(nz_r.max())
+        c_min, c_max = int(nz_c.min()), int(nz_c.max())
+        if r_max - r_min >= 2:
+            a = mask & (rr == r_min)
+            b = mask & (rr == r_max)
+            if int(a.sum()) >= 1 and int(b.sum()) >= 1:
+                return a, b
+        if c_max - c_min >= 2:
+            a = mask & (cc == c_min)
+            b = mask & (cc == c_max)
+            if int(a.sum()) >= 1 and int(b.sum()) >= 1:
+                return a, b
+    return mask, mask
 
 
 def slow_baseline_1d(
@@ -569,99 +670,95 @@ def estimate_soma_bleedthrough(
         if int(use.sum()) < 4:
             continue
 
-        # Spatially disjoint checkerboard split-half: detect spikes on one half
-        # and regress on the independent complementary half to avoid selection bias.
-        half_a, half_b = _split_mask_checkerboard(use)
-        if int(half_a.sum()) >= 2 and int(half_b.sum()) >= 2:
-            pairs = ((half_a, half_b), (half_b, half_a))
-        else:
-            pairs = ((use, use),)
+        # Spatially separated (>= 2 px) cross-fit: detect spikes on det_mask
+        # and regress once on the noise-independent reg_mask (no double-counting
+        # and no bilinear-interpolation pixel overlap).
+        det_mask, reg_mask = _split_mask_separated(use)
+        with np.errstate(invalid="ignore"):
+            det_src = np.nanmean(src_movie[:, det_mask], axis=1).astype(np.float64)
+            y_src = np.nanmean(src_movie[:, reg_mask], axis=1).astype(np.float64)
+            y_tgt = np.nanmean(tgt_movie[:, reg_mask], axis=1).astype(np.float64)
+        det_src[bad] = np.nan
+        y_src[bad] = np.nan
+        y_tgt[bad] = np.nan
 
-        for det_mask, reg_mask in pairs:
-            with np.errstate(invalid="ignore"):
-                det_src = np.nanmean(src_movie[:, det_mask], axis=1).astype(np.float64)
-                y_src = np.nanmean(src_movie[:, reg_mask], axis=1).astype(np.float64)
-                y_tgt = np.nanmean(tgt_movie[:, reg_mask], axis=1).astype(np.float64)
-            det_src[bad] = np.nan
-            y_src[bad] = np.nan
-            y_tgt[bad] = np.nan
+        d_det = det_src - slow_baseline_1d(det_src, win_frames, p.baseline_quantile)
+        b_src = slow_baseline_1d(y_src, win_frames, p.baseline_quantile)
+        b_tgt = slow_baseline_1d(y_tgt, win_frames, p.baseline_quantile)
+        d_src = y_src - b_src
+        d_tgt = y_tgt - b_tgt
 
-            d_det = det_src - slow_baseline_1d(det_src, win_frames, p.baseline_quantile)
-            b_src = slow_baseline_1d(y_src, win_frames, p.baseline_quantile)
-            b_tgt = slow_baseline_1d(y_tgt, win_frames, p.baseline_quantile)
-            d_src = y_src - b_src
-            d_tgt = y_tgt - b_tgt
+        var_src = _quiet_noise_var(d_src, lag=lag_noise)
+        acf_src = _short_lag_autocorr(d_src, max_lag=3)
+        mf = _matched_filter_1d(d_det, tau_frames)
+        mf[bad] = np.nan
+        mf_med = float(np.nanmedian(mf)) if np.isfinite(mf).any() else 0.0
+        mf_sd = _robust_sd(mf)
+        if not (math.isfinite(mf_sd) and mf_sd > 0.0):
+            continue
+        z = (mf - mf_med) / mf_sd
+        peaks, _ = signal.find_peaks(
+            np.nan_to_num(z, nan=-np.inf),
+            height=p.event_z_thresh,
+            distance=min_dist,
+        )
 
-            var_src = _quiet_noise_var(d_src, lag=lag_noise)
-            mf = _matched_filter_1d(d_det, tau_frames)
-            mf[bad] = np.nan
-            mf_med = float(np.nanmedian(mf)) if np.isfinite(mf).any() else 0.0
-            mf_sd = _robust_sd(mf)
-            if not (math.isfinite(mf_sd) and mf_sd > 0.0):
+        event_mask = np.zeros(n_frames, dtype=bool)
+        for pk_idx, pk in enumerate(peaks):
+            t0 = int(pk) + lag_start
+            t1 = min(n_frames, int(pk) + lag_end + 1)
+            if pk_idx + 1 < len(peaks):
+                t1 = min(t1, int(peaks[pk_idx + 1]) - rise_half)
+            if t1 - t0 < 2:
                 continue
-            z = (mf - mf_med) / mf_sd
-            peaks, _ = signal.find_peaks(
-                np.nan_to_num(z, nan=-np.inf),
-                height=p.event_z_thresh,
-                distance=min_dist,
-            )
 
-            event_mask = np.zeros(n_frames, dtype=bool)
-            for pk_idx, pk in enumerate(peaks):
-                t0 = int(pk) + lag_start
-                t1 = min(n_frames, int(pk) + lag_end + 1)
-                if pk_idx + 1 < len(peaks):
-                    t1 = min(t1, int(peaks[pk_idx + 1]) - rise_half)
-                if t1 - t0 < 2:
-                    continue
+            p0 = max(0, int(pk) - pre_lo_off)
+            if pk_idx > 0:
+                p0 = max(p0, int(peaks[pk_idx - 1]) + lag_end)
+            p1 = max(p0, int(pk) - pre_hi_off)
+            pre_s = y_src[p0:p1]
+            pre_t = y_tgt[p0:p1]
+            pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
+            if int(pre_ok.sum()) >= 3:
+                loc_bs = float(np.mean(pre_s[pre_ok]))
+                loc_bt = float(np.mean(pre_t[pre_ok]))
+                seg_s = y_src[t0:t1] - loc_bs
+                seg_t = y_tgt[t0:t1] - loc_bt
+                eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
+            else:
+                seg_s = d_src[t0:t1]
+                seg_t = d_tgt[t0:t1]
+                eff_var_src = var_src
 
-                p0 = max(0, int(pk) - pre_lo_off)
-                if pk_idx > 0:
-                    p0 = max(p0, int(peaks[pk_idx - 1]) + lag_end)
-                p1 = max(p0, int(pk) - pre_hi_off)
-                pre_s = y_src[p0:p1]
-                pre_t = y_tgt[p0:p1]
-                pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
-                if int(pre_ok.sum()) >= 3:
-                    loc_bs = float(np.mean(pre_s[pre_ok]))
-                    loc_bt = float(np.mean(pre_t[pre_ok]))
-                    seg_s = y_src[t0:t1] - loc_bs
-                    seg_t = y_tgt[t0:t1] - loc_bt
-                    eff_var_src = var_src * (1.0 + 1.0 / float(pre_ok.sum()))
-                else:
-                    seg_s = d_src[t0:t1]
-                    seg_t = d_tgt[t0:t1]
-                    eff_var_src = var_src
+            ok = np.isfinite(seg_s) & np.isfinite(seg_t) & (seg_s > 0.0)
+            if int(ok.sum()) < 2:
+                continue
+            num = float(np.sum(seg_t[ok] * seg_s[ok]))
+            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
+            if den > 0.0:
+                event_nums.append(num)
+                event_dens.append(den)
+                event_mask[max(0, int(pk) - rise_half) : t1] = True
 
-                ok = np.isfinite(seg_s) & np.isfinite(seg_t) & (seg_s > 0.0)
-                if int(ok.sum()) < 2:
-                    continue
-                num = float(np.sum(seg_t[ok] * seg_s[ok]))
-                den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
-                if den > 0.0:
-                    event_nums.append(num)
-                    event_dens.append(den)
-                    event_mask[max(0, int(pk) - rise_half) : t1] = True
+            r0 = max(0, int(pk) - rise_half)
+            r1 = min(n_frames, int(pk) + lag_start)
+            if int(pre_ok.sum()) >= 3:
+                rs = y_src[r0:r1] - loc_bs
+                rt = y_tgt[r0:r1] - loc_bt
+            else:
+                rs = d_src[r0:r1]
+                rt = d_tgt[r0:r1]
+            rok = np.isfinite(rs) & np.isfinite(rt) & (rs > 0.0)
+            if int(rok.sum()) >= 1:
+                rden = float(np.sum(rs[rok] ** 2) - rok.sum() * eff_var_src)
+                if rden > 0.0:
+                    rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
+                    rise_dens.append(rden)
 
-                r0 = max(0, int(pk) - rise_half)
-                r1 = min(n_frames, int(pk) + lag_start)
-                if int(pre_ok.sum()) >= 3:
-                    rs = y_src[r0:r1] - loc_bs
-                    rt = y_tgt[r0:r1] - loc_bt
-                else:
-                    rs = d_src[r0:r1]
-                    rt = d_tgt[r0:r1]
-                rok = np.isfinite(rs) & np.isfinite(rt) & (rs > 0.0)
-                if int(rok.sum()) >= 1:
-                    rden = float(np.sum(rs[rok] ** 2) - rok.sum() * eff_var_src)
-                    if rden > 0.0:
-                        rise_nums.append(float(np.sum(rt[rok] * rs[rok])))
-                        rise_dens.append(rden)
-
-            qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
-            if int(qok.sum()) >= 20:
-                quiet_src_all.append(d_src[qok])
-                quiet_tgt_all.append(d_tgt[qok])
+        qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
+        if int(qok.sum()) >= 20:
+            quiet_src_all.append(d_src[qok])
+            quiet_tgt_all.append(d_tgt[qok])
 
     nums_arr = np.array(event_nums, dtype=np.float64)
     dens_arr = np.array(event_dens, dtype=np.float64)
@@ -749,8 +846,8 @@ def estimate_single_indicator_bleedthrough(
     raw_score = np.full(mean_src.shape, -np.inf, dtype=np.float64)
     if valid_px.any():
         with np.errstate(invalid="ignore"):
-            # Operate only on imaged pixels (sparse multi-ROI frames are >85% NaN)
-            hp_v = src_movie[ok_frames][:, valid_px] - mean_src[valid_px][None, :]
+            # Select imaged pixels first (avoid copying >85% unimaged NaN canvas)
+            hp_v = src_movie[:, valid_px][ok_frames] - mean_src[valid_px][None, :]
             q995, q50, q25 = np.nanpercentile(hp_v, [99.5, 50.0, 25.0], axis=0)
             spread = np.maximum(q50 - q25, 1e-6)
             raw_score[valid_px] = (q995 - q50) / spread
@@ -836,96 +933,86 @@ def estimate_single_indicator_bleedthrough(
                 sur_sd = sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
                 sur_td = sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
 
-        # Spatially disjoint checkerboard split-half across the spot box so
-        # detection noise is independent of regression noise (no winner's curse).
-        half_a, half_b = _split_mask_checkerboard(sub_mask)
-        if int(half_a.sum()) >= 2 and int(half_b.sum()) >= 2:
-            pairs = ((half_a, half_b), (half_b, half_a))
-        else:
-            pairs = ((sub_mask, sub_mask),)
+        # Spatially separated (>= 2 px) single-pass cross-fit across the spot box
+        # so detection and regression pixels have no bilinear overlap and each
+        # physical event is counted once.
+        det_mask, reg_mask = _split_mask_separated(sub_mask)
+        with np.errstate(invalid="ignore"):
+            det_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, det_mask], axis=1).astype(np.float64)
+            y_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(np.float64)
+            y_tgt = np.nanmean(tgt_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(np.float64)
+        det_src[bad] = np.nan
+        y_src[bad] = np.nan
+        y_tgt[bad] = np.nan
 
-        for det_mask, reg_mask in pairs:
-            with np.errstate(invalid="ignore"):
-                det_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, det_mask], axis=1).astype(
-                    np.float64
-                )
-                y_src = np.nanmean(src_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(
-                    np.float64
-                )
-                y_tgt = np.nanmean(tgt_movie[:, ra:rb, ca:cb][:, reg_mask], axis=1).astype(
-                    np.float64
-                )
-            det_src[bad] = np.nan
-            y_src[bad] = np.nan
-            y_tgt[bad] = np.nan
+        if sur_sd is not None and sur_td is not None:
+            det_sm = float(np.nanmean(det_src)) if np.isfinite(det_src).any() else 0.0
+            spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
+            spot_tm = float(np.nanmean(y_tgt)) if np.isfinite(y_tgt).any() else 0.0
+            if sur_sm > 0.0 and det_sm > 0.0:
+                det_src = det_src - (det_sm / sur_sm) * sur_sd
+            if sur_sm > 0.0 and spot_sm > 0.0:
+                y_src = y_src - (spot_sm / sur_sm) * sur_sd
+            if sur_tm > 0.0 and spot_tm > 0.0:
+                y_tgt = y_tgt - (spot_tm / sur_tm) * sur_td
 
-            if sur_sd is not None and sur_td is not None:
-                det_sm = float(np.nanmean(det_src)) if np.isfinite(det_src).any() else 0.0
-                spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
-                spot_tm = float(np.nanmean(y_tgt)) if np.isfinite(y_tgt).any() else 0.0
-                if sur_sm > 0.0 and det_sm > 0.0:
-                    det_src = det_src - (det_sm / sur_sm) * sur_sd
-                if sur_sm > 0.0 and spot_sm > 0.0:
-                    y_src = y_src - (spot_sm / sur_sm) * sur_sd
-                if sur_tm > 0.0 and spot_tm > 0.0:
-                    y_tgt = y_tgt - (spot_tm / sur_tm) * sur_td
+        d_det = det_src - slow_baseline_1d(det_src, win_frames, 0.5)
+        b_src = slow_baseline_1d(y_src, win_frames, 0.5)
+        b_tgt = slow_baseline_1d(y_tgt, win_frames, 0.5)
+        d_src = y_src - b_src
+        d_tgt = y_tgt - b_tgt
 
-            d_det = det_src - slow_baseline_1d(det_src, win_frames, 0.5)
-            b_src = slow_baseline_1d(y_src, win_frames, 0.5)
-            b_tgt = slow_baseline_1d(y_tgt, win_frames, 0.5)
-            d_src = y_src - b_src
-            d_tgt = y_tgt - b_tgt
+        var_src = _quiet_noise_var(d_src, lag=lag_noise)
+        acf_src = _short_lag_autocorr(d_src, max_lag=3)
+        mf = _matched_filter_1d(d_det, tau_frames)
+        mf[bad] = np.nan
+        mf_med = float(np.nanmedian(mf)) if np.isfinite(mf).any() else 0.0
+        mf_sd = _robust_sd(mf)
+        if not (math.isfinite(mf_sd) and mf_sd > 0.0):
+            continue
+        z = (mf - mf_med) / mf_sd
+        peaks, _ = signal.find_peaks(
+            np.nan_to_num(z, nan=-np.inf),
+            height=p.event_z_thresh,
+            distance=min_dist,
+        )
 
-            var_src = _quiet_noise_var(d_src, lag=lag_noise)
-            mf = _matched_filter_1d(d_det, tau_frames)
-            mf[bad] = np.nan
-            mf_med = float(np.nanmedian(mf)) if np.isfinite(mf).any() else 0.0
-            mf_sd = _robust_sd(mf)
-            if not (math.isfinite(mf_sd) and mf_sd > 0.0):
+        event_mask = np.zeros(n_frames, dtype=bool)
+        for pk in peaks:
+            idxs = [int(pk) + off for off in p.decay_frames if 0 <= int(pk) + off < n_frames]
+            if not idxs:
                 continue
-            z = (mf - mf_med) / mf_sd
-            peaks, _ = signal.find_peaks(
-                np.nan_to_num(z, nan=-np.inf),
-                height=p.event_z_thresh,
-                distance=min_dist,
-            )
+            p0 = max(0, int(pk) - pre_lo_off)
+            p1 = max(0, int(pk) - pre_hi_off)
+            pre_s = y_src[p0:p1]
+            pre_t = y_tgt[p0:p1]
+            pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
+            if int(pre_ok.sum()) >= 3:
+                loc_bs = float(np.mean(pre_s[pre_ok]))
+                loc_bt = float(np.mean(pre_t[pre_ok]))
+                seg_s = y_src[idxs] - loc_bs
+                seg_t = y_tgt[idxs] - loc_bt
+                eff_var_src = var_src * (1.0 + _pre_mean_var_factor(int(pre_ok.sum()), acf_src))
+            else:
+                seg_s = d_src[idxs]
+                seg_t = d_tgt[idxs]
+                eff_var_src = var_src
+            ok = np.isfinite(seg_s) & np.isfinite(seg_t)
+            if not ok.any():
+                continue
+            if float(np.mean(seg_s[ok])) <= 0.0:
+                continue
+            num = float(np.sum(seg_t[ok] * seg_s[ok]))
+            den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
+            if den > 0.0:
+                event_nums.append(num)
+                event_dens.append(den)
+                event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
 
-            event_mask = np.zeros(n_frames, dtype=bool)
-            for pk in peaks:
-                idxs = [int(pk) + off for off in p.decay_frames if 0 <= int(pk) + off < n_frames]
-                if not idxs:
-                    continue
-                p0 = max(0, int(pk) - pre_lo_off)
-                p1 = max(0, int(pk) - pre_hi_off)
-                pre_s = y_src[p0:p1]
-                pre_t = y_tgt[p0:p1]
-                pre_ok = np.isfinite(pre_s) & np.isfinite(pre_t)
-                if int(pre_ok.sum()) >= 3:
-                    loc_bs = float(np.mean(pre_s[pre_ok]))
-                    loc_bt = float(np.mean(pre_t[pre_ok]))
-                    seg_s = y_src[idxs] - loc_bs
-                    seg_t = y_tgt[idxs] - loc_bt
-                    eff_var_src = var_src * (1.0 + 1.0 / float(pre_ok.sum()))
-                else:
-                    seg_s = d_src[idxs]
-                    seg_t = d_tgt[idxs]
-                    eff_var_src = var_src
-                ok = np.isfinite(seg_s) & np.isfinite(seg_t)
-                if not ok.any():
-                    continue
-                if float(np.mean(seg_s[ok])) <= 0.0:
-                    continue
-                num = float(np.sum(seg_t[ok] * seg_s[ok]))
-                den = float(np.sum(seg_s[ok] ** 2) - ok.sum() * eff_var_src)
-                if den > 0.0:
-                    event_nums.append(num)
-                    event_dens.append(den)
-                    event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
-
-            qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
-            if int(qok.sum()) >= 20:
-                quiet_src_all.append(d_src[qok])
-                quiet_tgt_all.append(d_tgt[qok])
+        qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
+        if int(qok.sum()) >= 20:
+            quiet_src_all.append(d_src[qok])
+            quiet_tgt_all.append(d_tgt[qok])
 
     nums_arr = np.array(event_nums, dtype=np.float64)
     dens_arr = np.array(event_dens, dtype=np.float64)

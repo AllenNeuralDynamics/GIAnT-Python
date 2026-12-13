@@ -30,6 +30,8 @@ import json
 import math
 import os
 import re
+import tempfile
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -1209,7 +1211,7 @@ class UnmixingRegistry:
         }
 
     def save(self, path: str | Path) -> Path:
-        """Write the registry to ``path`` atomically as formatted JSON.
+        """Write the registry to ``path`` atomically via a unique temporary file.
 
         Parameters
         ----------
@@ -1223,12 +1225,87 @@ class UnmixingRegistry:
         """
         dst = Path(path)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_suffix(dst.suffix + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, indent=2, sort_keys=False)
-            f.write("\n")
-        os.replace(tmp, dst)
+        fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.to_dict(), f, indent=2, sort_keys=False)
+                f.write("\n")
+            os.replace(tmp_name, dst)
+        except BaseException:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
         return dst
+
+    @classmethod
+    def atomic_update(
+        cls,
+        path: str | Path,
+        key: CalibrationKey,
+        measurement: SessionMeasurement,
+        *,
+        seed_path: str | Path | None = None,
+        lock_timeout_s: float = 30.0,
+    ) -> MixingCalibration:
+        """Serialize a load-update-save transaction across concurrent writers.
+
+        Acquires an exclusive lock file beside ``path`` before reading,
+        updating, and atomically replacing the registry so concurrent
+        calibration jobs cannot lose updates.
+
+        Parameters
+        ----------
+        path : str or Path
+            Destination registry JSON path.
+        key : CalibrationKey
+            Rig + optics + indicator key to update.
+        measurement : SessionMeasurement
+            New session calibration measurement.
+        seed_path : str or Path, optional
+            Optional seed registry (e.g., bundled defaults) loaded when
+            ``path`` does not yet exist.
+        lock_timeout_s : float
+            Maximum seconds to wait for the lock file (default 30.0).
+
+        Returns
+        -------
+        MixingCalibration
+            The updated calibration entry.
+
+        Raises
+        ------
+        TimeoutError
+            If the lock cannot be acquired within ``lock_timeout_s``.
+        """
+        dst = Path(path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = dst.with_name(f".{dst.name}.lock")
+        deadline = time.monotonic() + float(lock_timeout_s)
+        lock_fd: int | None = None
+        while True:
+            try:
+                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(lock_fd, f"{os.getpid()}\n".encode("ascii"))
+                break
+            except FileExistsError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for registry lock {lock_path}") from None
+                time.sleep(0.05)
+        try:
+            if dst.exists():
+                reg = cls.load(dst)
+            elif seed_path is not None and Path(seed_path).exists():
+                reg = cls.load(seed_path)
+            else:
+                reg = cls()
+            entry = reg.update(key, measurement)
+            reg.save(dst)
+            return entry
+        finally:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            if lock_path.exists():
+                lock_path.unlink()
 
     @classmethod
     def load(cls, path: str | Path) -> UnmixingRegistry:
