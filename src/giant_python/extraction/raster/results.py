@@ -239,6 +239,12 @@ def write_results(
                     g["f0_image"] = np.asarray(r.f0_image, np.float64)
                 if r.f0_core is not None:
                     g["f0_core"] = np.asarray(r.f0_core)
+                if r.snr_ch2 is not None:
+                    g["snr_ch2"] = np.asarray(r.snr_ch2)
+                if r.shaft_events_ch2 is not None:
+                    g["shaft_events_ch2"] = np.asarray(r.shaft_events_ch2)
+                if r.shaft_ls_ch2 is not None:
+                    g["shaft_ls_ch2"] = np.asarray(r.shaft_ls_ch2)
                 g.attrs["info"] = json.dumps(r.info, sort_keys=True, default=_json_default)
         os.replace(tmp, path)
     except BaseException:
@@ -333,6 +339,11 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
                     info=json.loads(g.attrs["info"]),
                     f0_image=(g["f0_image"][()] if "f0_image" in g else None),
                     f0_core=(g["f0_core"][()] if "f0_core" in g else None),
+                    snr_ch2=(g["snr_ch2"][()] if "snr_ch2" in g else None),
+                    shaft_events_ch2=(
+                        g["shaft_events_ch2"][()] if "shaft_events_ch2" in g else None
+                    ),
+                    shaft_ls_ch2=(g["shaft_ls_ch2"][()] if "shaft_ls_ch2" in g else None),
                 ),
             )
         return ResultsFile(record=record, results=results, attrs=attrs)

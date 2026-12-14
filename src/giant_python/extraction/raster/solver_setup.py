@@ -84,6 +84,7 @@ _POSITIVE = (
     "sigma_px",
     "sel_radius",
     "baseline_window_s",
+    "baseline_window_ch2_s",
     "denoise_window_s",
     "min_baseline",
     "baseline_knot_factor",
@@ -104,8 +105,15 @@ _PARAM_CHOICES = {
     "gain_fit_mode": ("qp", "wls"),
     "ls_mode": ("ols", "wls"),
     "debias_support": ("floor", "positive"),
+    "ch2_baseline_mode": ("bspline", "split_freq"),
 }
-_BOOL_PARAMS = ("lam_per_frame", "skip_activity_floor", "consistent_init")
+_BOOL_PARAMS = (
+    "lam_per_frame",
+    "skip_activity_floor",
+    "consistent_init",
+    "ch2_fit_shaft",
+    "ch2_shared_drift",
+)
 _CROSS_OFFSETS = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
 
 LAM_Z_MAX = 37.0
@@ -580,6 +588,23 @@ class SolverParams:
     debias_support : {'floor', 'positive'}
         Active event support in debias refit: ``>= 0.1`` or scale-invariant
         ``>= 0.02`` noise-equivalent photons.
+    unmixing_matrix : tuple of ((float, float), (float, float)) or None
+        Optional 2x2 forward spectral mixing matrix in analysis order
+        ``[activity, secondary]``. When set on a 2-channel subproblem,
+        baseline-preserving dynamic unmixing and exact variance propagation
+        are applied before solving.
+    ch2_baseline_mode : {'bspline', 'split_freq'}
+        Channel-2 baseline method in principled mode: penalized B-spline with
+        iterative activity-masked refit (``'bspline'``, default) or legacy
+        ``splitFreq`` (``'split_freq'``).
+    baseline_window_ch2_s : float
+        Baseline knot window for channel 2 (calcium) in seconds (default 15.0).
+    ch2_fit_shaft : bool
+        Include a baseline-weighted diffuse/shaft calcium component alongside
+        the spine footprints when fitting channel 2 in principled mode.
+    ch2_shared_drift : bool
+        Transfer channel 1's median relative baseline drift as a shared
+        motion/defocus predictor into channel 2's B-spline baseline fit.
     """
 
     analyze_hz: float = 200.0
@@ -619,6 +644,11 @@ class SolverParams:
     consistent_init: bool = False
     ls_mode: str = "ols"
     debias_support: str = "floor"
+    unmixing_matrix: tuple[tuple[float, float], tuple[float, float]] | None = None
+    ch2_baseline_mode: str = "split_freq"
+    baseline_window_ch2_s: float = 15.0
+    ch2_fit_shaft: bool = False
+    ch2_shared_drift: bool = False
 
     def __post_init__(self) -> None:
         """Reject values the solver cannot run with.
@@ -642,6 +672,25 @@ class SolverParams:
             raise ValueError(f"valid_kernel must be odd and positive, not {vk}")
         if self.nmf_iter < 1:
             raise ValueError(f"nmf_iter must be >= 1, not {self.nmf_iter}")
+        if self.unmixing_matrix is not None:
+            from ...numerics.unmixing import invert_mixing_matrix
+
+            invert_mixing_matrix(np.asarray(self.unmixing_matrix, dtype=np.float64))
+            if (
+                self.activity_variance != "fixed"
+                or self.footprint_variance != "fixed"
+                or self.debias_variance != "fixed"
+            ):
+                raise ValueError(
+                    "unmixing_matrix requires fixed variance on all passes "
+                    "(activity_variance='fixed', footprint_variance='fixed', "
+                    "debias_variance='fixed')"
+                )
+            if self.ls_mode == "ols" and self.variance_model == "legacy":
+                raise ValueError(
+                    "unmixing_matrix is not supported in legacy OLS mode; "
+                    "use variance_model='law' or ls_mode='wls'"
+                )
         _check_numbers(self)
         _check_lam_level(self)
         if self.lp_factor < 2:

@@ -1673,3 +1673,166 @@ def source_core_f0(
         out = num / w[:, None]
     out[~(w > 0)] = np.nan
     return out
+
+
+def shared_relative_drift(b1: np.ndarray) -> np.ndarray | None:
+    """Compute a zero-mean shared relative baseline drift trace from channel 1.
+
+    Takes the per-frame median over pixels of ``(b1 - mean(b1)) / mean(b1)``.
+    Because residual motion and Z-defocus affect both SLAP2 SiPM channels
+    together, this predictor lets channel 2's baseline track fast shared
+    fluctuations without absorbing global calcium bAPs.
+
+    Parameters
+    ----------
+    b1 : np.ndarray
+        Channel-1 baseline of shape ``(pixels, frames)``.
+
+    Returns
+    -------
+    np.ndarray or None
+        Zero-mean 1-D drift trace of shape ``(frames,)``, or None if the
+        baseline is flat or has no positive pixels.
+    """
+    b = np.asarray(b1, dtype=np.float64)
+    if b.ndim != 2 or b.shape[1] < 4:
+        return None
+    mu = np.nanmean(b, axis=1)
+    ok = np.isfinite(mu) & (mu > 0.0)
+    if not ok.any():
+        return None
+    rel = (b[ok] - mu[ok, None]) / mu[ok, None]
+    drift = np.nanmedian(rel, axis=0)
+    if not np.all(np.isfinite(drift)):
+        return None
+    drift = drift - float(np.mean(drift))
+    if float(np.std(drift)) <= 1e-8:
+        return None
+    return drift
+
+
+def fit_ch2_bspline_baseline(
+    y: np.ndarray,
+    finv: np.ndarray,
+    params: SolverParams,
+    *,
+    min_baseline: float | None = None,
+    active_mask: np.ndarray | None = None,
+    shared_drift: np.ndarray | None = None,
+    n_irls: int = 3,
+) -> np.ndarray:
+    """Fit a penalized B-spline baseline for channel 2, replacing ``split_freq``.
+
+    Uses a calcium-appropriate knot spacing (``baseline_window_ch2_s``) and
+    curvature penalty (:func:`curvature_penalty`). Without ``active_mask``,
+    runs asymmetric-Huber IRLS (downweighting positive upward calcium spikes
+    while keeping unit weight on quiet/negative residuals, avoiding the
+    downward quantile bias of ``split_freq``). With ``active_mask``, performs
+    one activity-masked penalized WLS refit. When ``shared_drift`` is given,
+    appends it as an extra drift column to track shared motion/Z-defocus.
+
+    Parameters
+    ----------
+    y : np.ndarray
+        Channel-2 pixel traces of shape ``(pixels, frames)``.
+    finv : np.ndarray
+        Per-sample variance multiplier of shape ``(pixels, frames)``.
+    params : SolverParams
+        Solver parameters (uses ``baseline_window_ch2_s``, ``analyze_hz``,
+        ``baseline_knot_factor``, ``baseline_penalty``, ``min_baseline``).
+    min_baseline : float, optional
+        Lower clamp on the returned baseline (default: ``params.min_baseline``).
+    active_mask : np.ndarray, optional
+        Boolean mask of shape ``(pixels, frames)`` marking active calcium
+        samples to downweight during the refit pass.
+    shared_drift : np.ndarray, optional
+        Zero-mean 1-D shared relative drift trace of shape ``(frames,)`` from
+        channel 1 (:func:`shared_relative_drift`).
+    n_irls : int
+        Number of asymmetric-Huber IRLS passes when ``active_mask`` is None.
+
+    Returns
+    -------
+    np.ndarray
+        Fitted baseline of shape ``(pixels, frames)`` (float64).
+    """
+    y_arr = np.asarray(y, dtype=np.float64)
+    n_px, n_t = y_arr.shape
+    mb = params.min_baseline if min_baseline is None else float(min_baseline)
+    if n_t < 4 or n_px == 0:
+        with np.errstate(invalid="ignore"):
+            mu = np.nanmean(y_arr, axis=1, keepdims=True)
+        return np.fmax(mb, np.broadcast_to(np.nan_to_num(mu, nan=mb), (n_px, n_t))).copy()
+
+    from scipy.sparse.linalg import spsolve
+
+    delta = max(4.0, params.baseline_window_ch2_s * params.analyze_hz * params.baseline_knot_factor)
+    # Keep B-spline basis and normal matrix sparse (4 nonzeros/row -> banded Gram)
+    # so both memory and solve cost stay O(n_t) on long recordings.
+    basis_sp = bspline_basis(n_t, delta).tocsr()
+    basis_t = basis_sp.T.tocsr()
+    n_sp = basis_sp.shape[1]
+    pen_sp_csr = sparse.csr_matrix(curvature_penalty(n_sp) * (params.baseline_penalty * delta))
+
+    has_drift = shared_drift is not None and shared_drift.shape == (n_t,)
+    drift_vec = np.asarray(shared_drift, dtype=np.float64) if has_drift else None
+    n_cols = n_sp + (1 if has_drift else 0)
+    if has_drift and drift_vec is not None:
+        x_sp = sparse.hstack([basis_sp, sparse.csc_matrix(drift_vec[:, None])], format="csr")
+        x_t = x_sp.T.tocsr()
+        pen_csr = sparse.block_diag(
+            [pen_sp_csr, sparse.csr_matrix([[1e-4 * n_t]], dtype=np.float64)], format="csr"
+        )
+    else:
+        x_sp = basis_sp
+        x_t = basis_t
+        pen_csr = pen_sp_csr
+    ridge_sp = sparse.eye(n_cols, format="csr", dtype=np.float64) * 1e-6
+
+    obs = _observed_finv_mask(finv) & np.isfinite(y_arr)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w_base = np.where(obs, 1.0 / np.asarray(finv, dtype=np.float64), 0.0)
+    y_clean = np.where(obs, y_arr, 0.0)
+
+    if active_mask is not None:
+        w_cur = np.where(np.asarray(active_mask, dtype=bool), w_base * 1e-4, w_base)
+        passes = 1
+    else:
+        w_cur = w_base.copy()
+        passes = max(1, int(n_irls))
+
+    out = np.empty((n_px, n_t), dtype=np.float64)
+    for it in range(passes):
+        for p_idx in range(n_px):
+            wp = w_cur[p_idx]
+            w_sum = float(wp.sum())
+            if w_sum <= 0.0:
+                out[p_idx] = mb
+                continue
+            w_mean = w_sum / float(n_t)
+            gram_sp = (x_t @ x_sp.multiply(wp[:, None]) + w_mean * pen_csr + ridge_sp).tocsc()
+            rhs = np.asarray(x_t @ (wp * y_clean[p_idx]), dtype=np.float64).ravel()
+            coef = np.asarray(spsolve(gram_sp, rhs), dtype=np.float64).ravel()
+            out[p_idx] = np.asarray(x_sp @ coef, dtype=np.float64).ravel()
+
+        if active_mask is None and it + 1 < passes:
+            resid = y_clean - out
+            for p_idx in range(n_px):
+                ok = obs[p_idx]
+                if int(ok.sum()) < 8:
+                    continue
+                r = resid[p_idx, ok]
+                neg = r[r <= 0.0]
+                if neg.size >= 4:
+                    sd = float(np.sqrt(np.mean(neg * neg)))
+                else:
+                    sd = 1.4826 * float(np.median(np.abs(r - np.median(r))))
+                if not (math.isfinite(sd) and sd > 0.0):
+                    continue
+                thresh = 1.5 * sd
+                # Asymmetric Huber: downweight positive spikes only
+                r_all = resid[p_idx]
+                scale = np.where(r_all > thresh, thresh / np.maximum(r_all, thresh), 1.0)
+                w_cur[p_idx] = w_base[p_idx] * scale
+
+    return np.fmax(mb, out)
