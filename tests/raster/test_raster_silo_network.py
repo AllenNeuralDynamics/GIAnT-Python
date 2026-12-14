@@ -869,6 +869,9 @@ def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> 
         consistent_init=True,
         ls_mode="wls",
         debias_support="positive",
+        ch2_baseline_mode="bspline",
+        ch2_fit_shaft=True,
+        ch2_shared_drift=True,
     )
     for stage in ("localize", "solve", "collect"):
         assert alt.stage_settings(stage) == NET.stage_settings(stage)
