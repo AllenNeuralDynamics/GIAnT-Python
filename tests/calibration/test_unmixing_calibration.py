@@ -570,3 +570,135 @@ def test_soma_bleedthrough_finite_rise_excludes_onset_glutamate() -> None:
     )
     assert res.n_events >= 10
     assert res.estimate == pytest.approx(true_alpha, abs=0.015)
+
+
+def test_single_indicator_detects_undeclared_target_indicator() -> None:
+    """Detect independent or slow locked target-channel events in single-indicator mode."""
+    rng = np.random.default_rng(109)
+    hz = 80.0
+    n_f, h, w = 1600, 20, 20
+    t = np.arange(n_f, dtype=np.float64) / hz
+    glu = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(1.0, 18.0, 12):
+        dt = t - t_ev
+        pos = dt >= 0.0
+        glu[pos] += 300.0 * np.exp(-dt[pos] / 0.035)
+
+    # Case A: clean green-only recording (no undeclared red indicator)
+    src = np.full((n_f, h, w), 60.0, dtype=np.float32) + rng.normal(
+        0.0, 5.0, (n_f, h, w)
+    ).astype(np.float32)
+    tgt_clean = np.full((n_f, h, w), 25.0, dtype=np.float32) + rng.normal(
+        0.0, 4.0, (n_f, h, w)
+    ).astype(np.float32)
+    src[:, 9:12, 9:12] += glu[:, None, None].astype(np.float32)
+    tgt_clean[:, 9:12, 9:12] += (0.06 * glu)[:, None, None].astype(np.float32)
+
+    res_clean = estimate_single_indicator_bleedthrough(
+        src,
+        tgt_clean,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=False, decay_frames=(1, 2, 3)),
+        spot_centers=[(10, 10)],
+    )
+    assert res_clean.diagnostics["n_indep_tgt_events"] == 0
+    assert (
+        res_clean.diagnostics["tgt_slow_tail_z"] is None
+        or res_clean.diagnostics["tgt_slow_tail_z"] < 3.5
+    )
+
+    # Case B: undeclared red calcium events independent of green events
+    ca_indep = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(1.8, 17.5, 8):
+        dt = t - t_ev
+        pos = dt >= 0.0
+        ca_indep[pos] += 250.0 * np.exp(-dt[pos] / 0.35)
+    tgt_indep = tgt_clean.copy()
+    tgt_indep[:, 9:12, 9:12] += ca_indep[:, None, None].astype(np.float32)
+    res_indep = estimate_single_indicator_bleedthrough(
+        src,
+        tgt_indep,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=False, decay_frames=(1, 2, 3)),
+        spot_centers=[(10, 10)],
+    )
+    assert res_indep.diagnostics["n_indep_tgt_events"] >= 5
+
+    # Case C: undeclared slow red calcium locked to every green glutamate event
+    ca_locked = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(1.0, 18.0, 12):
+        dt = t - t_ev
+        pos = dt >= 0.0
+        ca_locked[pos] += 180.0 * np.exp(-dt[pos] / 0.35)
+    tgt_locked = tgt_clean.copy()
+    tgt_locked[:, 9:12, 9:12] += ca_locked[:, None, None].astype(np.float32)
+    res_locked = estimate_single_indicator_bleedthrough(
+        src,
+        tgt_locked,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=False, decay_frames=(1, 2, 3)),
+        spot_centers=[(10, 10)],
+    )
+    assert res_locked.diagnostics["tgt_slow_tail_z"] is not None
+    assert res_locked.diagnostics["tgt_slow_tail_z"] > 5.0
+
+
+def test_cli_validates_metadata_against_mode_and_supports_force(tmp_path: Path) -> None:
+    """CLI rejects indicator/mode conflicts unless --force is passed."""
+    from giant_python.cli import build_parser
+    from giant_python.cli_unmixing import _resolve_key, _validate_mode_against_metadata
+
+    inst_path = tmp_path / "instrument.json"
+    acq_dual = tmp_path / "acq_dual.json"
+    acq_green = tmp_path / "acq_green.json"
+    inst_path.write_text(json.dumps(_sample_instrument_dict()), encoding="utf-8")
+    acq_dual.write_text(
+        json.dumps(_sample_acquisition_dict("iGluSnFR4f", "jRGECO1a")), encoding="utf-8"
+    )
+    acq_green.write_text(
+        json.dumps(_sample_acquisition_dict("iGluSnFR4f", "none")), encoding="utf-8"
+    )
+
+    # single-indicator mode with declared red indicator should fail without --force
+    args_bad_si = build_parser().parse_args([
+        "calibrate-unmixing",
+        str(tmp_path),
+        "--mode",
+        "single-indicator",
+        "--instrument-json",
+        str(inst_path),
+        "--acquisition-json",
+        str(acq_dual),
+    ])
+    with pytest.raises(ValueError, match="expects no indicator on the target channel"):
+        _validate_mode_against_metadata(args_bad_si, _resolve_key(args_bad_si))
+
+    args_forced = build_parser().parse_args([
+        "calibrate-unmixing",
+        str(tmp_path),
+        "--mode",
+        "single-indicator",
+        "--instrument-json",
+        str(inst_path),
+        "--acquisition-json",
+        str(acq_dual),
+        "--force",
+    ])
+    _validate_mode_against_metadata(args_forced, _resolve_key(args_forced))
+
+    # soma mode with no declared secondary indicator should fail without --force
+    args_bad_soma = build_parser().parse_args([
+        "calibrate-unmixing",
+        str(tmp_path),
+        "--mode",
+        "soma",
+        "--instrument-json",
+        str(inst_path),
+        "--acquisition-json",
+        str(acq_green),
+    ])
+    with pytest.raises(ValueError, match="expects a declared secondary-channel indicator"):
+        _validate_mode_against_metadata(args_bad_soma, _resolve_key(args_bad_soma))
