@@ -716,3 +716,50 @@ def test_cli_validates_metadata_against_mode_and_supports_force(tmp_path: Path) 
     ])
     with pytest.raises(ValueError, match="expects a declared secondary-channel indicator"):
         _validate_mode_against_metadata(args_bad_soma, _resolve_key(args_bad_soma))
+
+
+def test_soma_bleedthrough_partial_imaged_support() -> None:
+    """Drawn soma masks covering unimaged DMD NaN margins still recover alpha cleanly."""
+    rng = np.random.default_rng(211)
+    hz = 80.0
+    n_f, h, w = 2400, 28, 28
+    yy, xx = np.ogrid[:h, :w]
+    soma_mask = ((yy - 14) ** 2 + (xx - 14) ** 2) <= 7**2
+    # Only rows 10..14 inside the drawn soma are consistently imaged; rows 15..20
+    # form a thick low-occupancy halo that survives 2-px erosion and would drop
+    # per-frame coverage below 75% without the occupancy filter.
+    imaged_strip = soma_mask & (yy >= 10) & (yy <= 14)
+    halo_rows = soma_mask & (yy >= 15) & (yy <= 20)
+
+    t = np.arange(n_f, dtype=np.float64) / hz
+    ca = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(1.5, 26.0, 10):
+        dt = t - t_ev
+        pos = dt >= 0.0
+        ca[pos] += 350.0 * np.exp(-dt[pos] / 0.35)
+
+    true_alpha = 0.04
+    src = np.full((n_f, h, w), np.nan, dtype=np.float32)
+    tgt = np.full((n_f, h, w), np.nan, dtype=np.float32)
+    n_strip = int(imaged_strip.sum())
+    src[:, imaged_strip] = (80.0 + ca[:, None] + rng.normal(0.0, 5.0, (n_f, n_strip))).astype(
+        np.float32
+    )
+    tgt[:, imaged_strip] = (
+        30.0 + true_alpha * ca[:, None] + rng.normal(0.0, 3.0, (n_f, n_strip))
+    ).astype(np.float32)
+    # Motion-swept halo rows finite on only 15% of frames
+    n_halo = int(halo_rows.sum())
+    src[: n_f // 7, halo_rows] = 80.0
+    tgt[: n_f // 7, halo_rows] = 30.0
+    assert n_halo >= n_strip
+
+    res = estimate_soma_bleedthrough(
+        src,
+        tgt,
+        [soma_mask],
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+    )
+    assert res.n_events >= 8
+    assert res.estimate == pytest.approx(true_alpha, abs=0.01)

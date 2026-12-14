@@ -748,9 +748,15 @@ def estimate_soma_bleedthrough(
     p = params or SomaCalibrationParams()
     n_frames = src_movie.shape[0]
     bad = np.asarray(bad_frames, dtype=bool)
+    ok_f = ~bad if (~bad).any() else np.ones(bad.shape, dtype=bool)
     with np.errstate(invalid="ignore"):
-        mean_src = np.nanmean(src_movie[~bad], axis=0) if (~bad).any() else np.nanmean(src_movie, 0)
-        mean_tgt = np.nanmean(tgt_movie[~bad], axis=0) if (~bad).any() else np.nanmean(tgt_movie, 0)
+        mean_src = np.nanmean(src_movie[ok_f], axis=0)
+        mean_tgt = np.nanmean(tgt_movie[ok_f], axis=0)
+    # Require pixels to be finite in both channels on >= 75% of good frames so
+    # unimaged DMD margins and motion-swept edges inside drawn soma polygons
+    # cannot dilute per-frame coverage below _common_support_mean's threshold.
+    occ = (np.isfinite(src_movie[ok_f]) & np.isfinite(tgt_movie[ok_f])).mean(axis=0)
+    consistently_imaged = occ >= 0.75
 
     event_nums: list[float] = []
     event_dens: list[float] = []
@@ -773,7 +779,7 @@ def estimate_soma_bleedthrough(
     pre_hi_off = max(2, int(round(0.10 * align_hz)))
 
     for raw_mask in soma_masks:
-        mask = np.asarray(raw_mask, dtype=bool)
+        mask = np.asarray(raw_mask, dtype=bool) & consistently_imaged
         if not mask.any():
             continue
         eroded = mask
