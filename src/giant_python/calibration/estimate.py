@@ -395,9 +395,7 @@ def _common_support_pair_mean(
     vt = tgt_movie[:, mask].astype(np.float64)
     ms = mean_src[mask].astype(np.float64)
     mt = mean_tgt[mask].astype(np.float64)
-    finite = (
-        np.isfinite(vs) & np.isfinite(vt) & np.isfinite(ms)[None, :] & np.isfinite(mt)[None, :]
-    )
+    finite = np.isfinite(vs) & np.isfinite(vt) & np.isfinite(ms)[None, :] & np.isfinite(mt)[None, :]
     cov = finite.sum(axis=1) / float(n_px)
     count = np.maximum(finite.sum(axis=1), 1)
     bs_mean = float(np.nanmean(ms)) if np.isfinite(ms).any() else 0.0
@@ -1023,6 +1021,15 @@ def estimate_single_indicator_bleedthrough(
     event_dens: list[float] = []
     quiet_src_all: list[np.ndarray] = []
     quiet_tgt_all: list[np.ndarray] = []
+    n_indep_tgt_events = 0
+    tail_t_vals: list[float] = []
+    tail_s_vals: list[float] = []
+    spot_traces: list[tuple[np.ndarray, np.ndarray]] = []
+    examined_px = np.zeros((n_rows, n_cols), dtype=bool)
+    tau_slow_frames = max(2.0, 0.35 * align_hz)
+    tail_lo = max(2, int(round(0.15 * align_hz)))
+    tail_hi = max(tail_lo + 2, int(round(0.45 * align_hz)))
+    tgt_z_thresh = max(5.5, p.event_z_thresh + 1.0)
 
     lag_noise = max(4, int(round(0.05 * align_hz)))
     pre_lo_off = max(4, int(round(0.20 * align_hz)))
@@ -1152,7 +1159,7 @@ def estimate_single_indicator_bleedthrough(
         )
 
         event_mask = np.zeros(n_frames, dtype=bool)
-        for pk in peaks:
+        for pk_i, pk in enumerate(peaks):
             idxs = [int(pk) + off for off in p.decay_frames if 0 <= int(pk) + off < n_frames]
             if not idxs:
                 continue
@@ -1187,6 +1194,28 @@ def estimate_single_indicator_bleedthrough(
             event_dens.append(den)
             event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
 
+            # Record isolated post-event slow-tail means (0.15-0.45 s) on detrended
+            # traces to detect an undeclared slow target indicator locked to source
+            # spikes, guarding against both preceding and following bursts.
+            prev_pk = int(peaks[pk_i - 1]) if pk_i > 0 else -n_frames
+            next_pk = int(peaks[pk_i + 1]) if pk_i + 1 < peaks.size else n_frames
+            t_a = int(pk) + tail_lo
+            t_b = min(n_frames, int(pk) + tail_hi)
+            if t_b - t_a >= 3 and next_pk >= t_b and (int(pk) - prev_pk) >= tail_hi + pre_lo_off:
+                d_pre_s = d_src[p0:p1]
+                d_pre_t = d_tgt[p0:p1]
+                dp_ok = np.isfinite(d_pre_s) & np.isfinite(d_pre_t)
+                if int(dp_ok.sum()) >= 3:
+                    ts_seg = d_src[t_a:t_b] - float(np.mean(d_pre_s[dp_ok]))
+                    tt_seg = d_tgt[t_a:t_b] - float(np.mean(d_pre_t[dp_ok]))
+                    tok = np.isfinite(ts_seg) & np.isfinite(tt_seg)
+                    if int(tok.sum()) >= 3:
+                        tail_s_vals.append(float(np.mean(ts_seg[tok])))
+                        tail_t_vals.append(float(np.mean(tt_seg[tok])))
+
+        spot_traces.append((d_src, d_tgt))
+        examined_px[ra:rb, ca:cb] |= reg_mask
+
         qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
         if int(qok.sum()) >= 20:
             quiet_src_all.append(d_src[qok])
@@ -1198,12 +1227,139 @@ def estimate_single_indicator_bleedthrough(
     tot_den = float(dens_arr.sum()) if dens_arr.size else 0.0
     est = tot_num / tot_den if tot_den > 0.0 else math.nan
     se = _bootstrap_ratio_se(nums_arr, dens_arr, p.n_bootstrap)
+
+    # Check bleedthrough-subtracted target residuals on both source-selected spots
+    # and target-driven spatial candidates (catches spatially separated target-only
+    # somata and dense-activity target transients).
+    slope_pos = max(0.0, est) if math.isfinite(est) else 0.0
+    res_traces: list[np.ndarray] = [dt - slope_pos * ds for ds, dt in spot_traces]
+    if valid_px.any() and int(ok_frames.sum()) >= 20:
+        tgt_res_v = (
+            tgt_movie[:, valid_px][ok_frames] - slope_pos * src_movie[:, valid_px][ok_frames]
+        )
+        with np.errstate(invalid="ignore"):
+            m_res = np.nanmean(tgt_res_v, axis=0)
+            q995_t, q50_t, q25_t = np.nanpercentile(
+                tgt_res_v - m_res[None, :], [99.5, 50.0, 25.0], axis=0
+            )
+        tgt_score = np.full((n_rows, n_cols), -np.inf, dtype=np.float64)
+        tgt_score[valid_px] = (q995_t - q50_t) / np.maximum(q50_t - q25_t, 1e-6)
+        tgt_active_px = valid_px & np.isfinite(tgt_score) & (tgt_score > 4.0)
+        tgt_search_px = usable_px | tgt_active_px
+        foot_t = np.ones((2 * r_box + 3, 2 * r_box + 3), dtype=bool)
+        is_tmax = (tgt_score == ndimage.maximum_filter(tgt_score, footprint=foot_t)) & np.isfinite(
+            tgt_score
+        )
+        trr, tcc = np.nonzero(is_tmax & (tgt_score > 4.0))
+        t_order = np.argsort(tgt_score[trr, tcc])[::-1]
+        t_quiet_cand = usable_px & ~active_px & ~tgt_active_px
+        t_quiet_px = t_quiet_cand if int(t_quiet_cand.sum()) >= 16 else usable_px
+        added_t = 0
+        for idx_t in t_order:
+            rt, ct = int(trr[idx_t]), int(tcc[idx_t])
+            ra, rb = max(0, rt - r_box), min(n_rows, rt + r_box + 1)
+            ca, cb = max(0, ct - r_box), min(n_cols, ct + r_box + 1)
+            sub_m = tgt_search_px[ra:rb, ca:cb] & ~examined_px[ra:rb, ca:cb]
+            if not sub_m.any():
+                continue
+            examined_px[ra:rb, ca:cb] |= sub_m
+            ys_c, yt_c = _common_support_pair_mean(
+                src_movie[:, ra:rb, ca:cb],
+                tgt_movie[:, ra:rb, ca:cb],
+                sub_m,
+                mean_src[ra:rb, ca:cb],
+                mean_tgt[ra:rb, ca:cb],
+                bad,
+            )
+            if p.subtract_surround:
+                r_out = max(r_box + 2, int(p.surround_outer_px))
+                r_in = max(r_box + 2, int(p.surround_inner_px))
+                sa, sb = max(0, rt - r_out), min(n_rows, rt + r_out + 1)
+                sca, scb = max(0, ct - r_out), min(n_cols, ct + r_out + 1)
+                rr_s, cc_s = np.ogrid[sa:sb, sca:scb]
+                ann_t = (np.maximum(np.abs(rr_s - rt), np.abs(cc_s - ct)) >= r_in) & t_quiet_px[
+                    sa:sb, sca:scb
+                ]
+                if int(ann_t.sum()) >= 4:
+                    sur_s, sur_t = _common_support_pair_mean(
+                        src_movie[:, sa:sb, sca:scb],
+                        tgt_movie[:, sa:sb, sca:scb],
+                        ann_t,
+                        mean_src[sa:sb, sca:scb],
+                        mean_tgt[sa:sb, sca:scb],
+                        bad,
+                    )
+                else:
+                    bg_t = t_quiet_px.copy()
+                    bg_t[
+                        max(0, ra - 1) : min(n_rows, rb + 1), max(0, ca - 1) : min(n_cols, cb + 1)
+                    ] = False
+                    if int(bg_t.sum()) >= 4:
+                        sur_s, sur_t = _common_support_pair_mean(
+                            src_movie, tgt_movie, bg_t, mean_src, mean_tgt, bad
+                        )
+                    else:
+                        sur_s = sur_t = None
+                if sur_s is not None and sur_t is not None:
+                    sur_s[bad] = np.nan
+                    sur_t[bad] = np.nan
+                    sur_sm = float(np.nanmean(sur_s)) if np.isfinite(sur_s).any() else 0.0
+                    sur_tm = float(np.nanmean(sur_t)) if np.isfinite(sur_t).any() else 0.0
+                    sp_sm = float(np.nanmean(ys_c)) if np.isfinite(ys_c).any() else 0.0
+                    sp_tm = float(np.nanmean(yt_c)) if np.isfinite(yt_c).any() else 0.0
+                    if sur_sm > 0.0 and sp_sm > 0.0:
+                        ys_c = ys_c - (sp_sm / sur_sm) * (
+                            sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
+                        )
+                    if sur_tm > 0.0 and sp_tm > 0.0:
+                        yt_c = yt_c - (sp_tm / sur_tm) * (
+                            sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
+                        )
+            ds_c = ys_c - slow_baseline_1d(ys_c, win_frames, 0.5)
+            dt_c = yt_c - slow_baseline_1d(yt_c, win_frames, 0.5)
+            res_traces.append(dt_c - slope_pos * ds_c)
+            added_t += 1
+            if added_t >= 8:
+                break
+
+    trial_indep_pks: list[int] = []
+    for d_tgt_res in res_traces:
+        for tau_t in (tau_frames, tau_slow_frames):
+            mf_t = _matched_filter_1d(d_tgt_res, tau_t)
+            mf_t[bad] = np.nan
+            mt_med = float(np.nanmedian(mf_t)) if np.isfinite(mf_t).any() else 0.0
+            mt_sd = _robust_sd(mf_t)
+            if not (math.isfinite(mt_sd) and mt_sd > 0.0):
+                continue
+            zt = np.nan_to_num((mf_t - mt_med) / mt_sd, nan=-np.inf)
+            tpks, _ = signal.find_peaks(
+                zt,
+                height=tgt_z_thresh,
+                prominence=3.0,
+                distance=min_dist,
+            )
+            for tpk in tpks:
+                itpk = int(tpk)
+                if any(abs(itpk - prev) < min_dist for prev in trial_indep_pks):
+                    continue
+                trial_indep_pks.append(itpk)
+    n_indep_tgt_events = len(trial_indep_pks)
     q_corr = math.nan
     if quiet_src_all:
         qs = np.concatenate(quiet_src_all)
         qt = np.concatenate(quiet_tgt_all)
         if np.std(qs) > 0 and np.std(qt) > 0:
             q_corr = float(np.corrcoef(qs, qt)[0, 1])
+
+    tgt_slow_tail_z = math.nan
+    if len(tail_t_vals) >= 5:
+        slope_pos = max(0.0, est) if math.isfinite(est) else 0.0
+        t_res = np.asarray(tail_t_vals, dtype=np.float64) - slope_pos * np.asarray(
+            tail_s_vals, dtype=np.float64
+        )
+        t_sd = float(np.std(t_res, ddof=1))
+        if t_sd > 0.0:
+            tgt_slow_tail_z = float(np.mean(t_res) / (t_sd / math.sqrt(t_res.size)))
 
     lipo_frac = float(lipo.sum() / valid_px.sum()) if valid_px.any() else 0.0
     return TrialBleedthroughEstimate(
@@ -1216,7 +1372,14 @@ def estimate_single_indicator_bleedthrough(
         event_dens=dens_arr,
         quiet_corr=q_corr,
         lipofuscin_fraction=lipo_frac,
-        diagnostics={"n_spots": len(centers), "n_valid_px": int(valid_px.sum())},
+        diagnostics={
+            "n_spots": len(centers),
+            "n_valid_px": int(valid_px.sum()),
+            "n_indep_tgt_events": int(n_indep_tgt_events),
+            "tgt_slow_tail_z": None if math.isnan(tgt_slow_tail_z) else tgt_slow_tail_z,
+            "tail_t_vals": tail_t_vals,
+            "tail_s_vals": tail_s_vals,
+        },
     )
 
 
@@ -1701,6 +1864,9 @@ def calibrate_session(
     gain_ratios: list[float] = []
     trial_reports: list[dict[str, Any]] = []
     qc_notes: list[str] = []
+    total_indep_tgt_events = 0
+    pooled_tail_t: list[float] = []
+    pooled_tail_s: list[float] = []
 
     for dmd, mov_path, adata_path in trials:
         align = _read_alignment(adata_path)
@@ -1797,7 +1963,13 @@ def calibrate_session(
             "rising_estimate": None if math.isnan(res.rising_estimate) else res.rising_estimate,
             "quiet_corr": None if math.isnan(res.quiet_corr) else res.quiet_corr,
             "lipofuscin_fraction": res.lipofuscin_fraction,
+            "n_indep_tgt_events": res.diagnostics.get("n_indep_tgt_events"),
+            "tgt_slow_tail_z": res.diagnostics.get("tgt_slow_tail_z"),
         })
+        if mode == "single-indicator":
+            total_indep_tgt_events += int(res.diagnostics.get("n_indep_tgt_events") or 0)
+            pooled_tail_t.extend(res.diagnostics.get("tail_t_vals") or ())
+            pooled_tail_s.extend(res.diagnostics.get("tail_s_vals") or ())
         if res.n_events > 0:
             all_nums.append(res.event_nums)
             all_dens.append(res.event_dens)
@@ -1847,12 +2019,42 @@ def calibrate_session(
                     f"{k2}={dmd_est[k2]:.4f} (z={dmd_diff_z:.2f})"
                 )
 
+    undeclared_target = False
+    if mode == "single-indicator":
+        indep_thresh = min(5, max(3, int(round(0.2 * max(n_events, 1)))))
+        if total_indep_tgt_events >= indep_thresh:
+            undeclared_target = True
+            qc_notes.append(
+                f"Possible undeclared target-channel indicator: detected "
+                f"{total_indep_tgt_events} independent target-channel events"
+            )
+        if len(pooled_tail_t) >= 5:
+            slope_pos = max(0.0, est) if den_valid else 0.0
+            t_res = np.asarray(pooled_tail_t, dtype=np.float64) - slope_pos * np.asarray(
+                pooled_tail_s, dtype=np.float64
+            )
+            t_sd = float(np.std(t_res, ddof=1))
+            if t_sd > 0.0:
+                tail_z = float(np.mean(t_res) / (t_sd / math.sqrt(t_res.size)))
+                if tail_z > 5.0:
+                    undeclared_target = True
+                    qc_notes.append(
+                        f"Possible undeclared slow target-channel indicator: "
+                        f"post-event target tail excess z={tail_z:.2f}"
+                    )
+
     if n_events < min_events:
         qc_notes.append(f"Only {n_events} events found (minimum {min_events})")
     if not (-0.05 <= est <= 0.5):
         qc_notes.append(f"Estimate {est:.4f} outside physically plausible range [-0.05, 0.5]")
 
-    qc_pass = den_valid and se_valid and n_events >= min_events and (-0.05 <= est <= 0.5)
+    qc_pass = (
+        den_valid
+        and se_valid
+        and n_events >= min_events
+        and (-0.05 <= est <= 0.5)
+        and not undeclared_target
+    )
     med_gain = float(np.median(gain_ratios)) if gain_ratios else None
     meas = SessionMeasurement(
         session_id=sid,

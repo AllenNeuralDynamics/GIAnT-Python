@@ -15,6 +15,7 @@ from .calibration.unmixing import (
     CalibrationKey,
     UnmixingRegistry,
     bundled_registry_path,
+    normalize_indicator,
     parse_acquisition_json,
     parse_instrument_json,
     user_registry_path,
@@ -133,6 +134,11 @@ def add_unmixing_commands(
         default=5.0,
         help="Minimum matched-filter Z-score for detected events (default: 5.0).",
     )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow calibration even when declared channel indicators conflict with --mode.",
+    )
 
 
 def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
@@ -196,6 +202,67 @@ def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
     return key
 
 
+def _validate_mode_against_metadata(
+    args: argparse.Namespace,
+    key: CalibrationKey | None = None,
+) -> None:
+    """Validate that declared channel indicators are compatible with ``args.mode``.
+
+    Resolves indicators from ``key`` when provided, or directly from
+    ``--acquisition-json`` and ``--ch1-indicator`` / ``--ch2-indicator`` so
+    validation runs even when no rig identifier is present.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        Parsed CLI arguments.
+    key : CalibrationKey, optional
+        Pre-resolved rig and indicator key, if available.
+
+    Raises
+    ------
+    ValueError
+        If declared indicators conflict with ``args.mode`` and ``--force`` is
+        not set.
+    """
+    if getattr(args, "force", False):
+        return
+    if key is not None:
+        ch1_ind, ch2_ind = key.ch1_indicator, key.ch2_indicator
+    elif args.acquisition_json or args.ch1_indicator or args.ch2_indicator:
+        optics = parse_instrument_json(args.instrument_json) if args.instrument_json else None
+        meta = (
+            parse_acquisition_json(args.acquisition_json, optics=optics)
+            if args.acquisition_json
+            else None
+        )
+        g_ind = meta.green_indicator if meta else "none"
+        r_ind = meta.red_indicator if meta else "none"
+        ch1_ind = normalize_indicator(args.ch1_indicator or g_ind)
+        ch2_ind = normalize_indicator(args.ch2_indicator or r_ind)
+    else:
+        return
+    act_ind = ch1_ind if args.activity_channel == 1 else ch2_ind
+    sec_ind = ch2_ind if args.activity_channel == 1 else ch1_ind
+    if args.mode == "single-indicator":
+        if act_ind == "none":
+            raise ValueError(
+                "mode='single-indicator' expects a declared indicator on the activity "
+                "channel, but metadata resolved to 'none' (pass --force to override)"
+            )
+        if sec_ind != "none":
+            raise ValueError(
+                f"mode='single-indicator' expects no indicator on the target channel, "
+                f"but metadata declares {sec_ind!r} (pass --force to override)"
+            )
+    elif args.mode == "soma":
+        if sec_ind == "none":
+            raise ValueError(
+                "mode='soma' expects a declared secondary-channel indicator, "
+                "but metadata resolved to 'none' (pass --force to override)"
+            )
+
+
 def run_unmixing_command(args: argparse.Namespace) -> int:
     """Execute ``giant calibrate-unmixing``.
 
@@ -212,8 +279,12 @@ def run_unmixing_command(args: argparse.Namespace) -> int:
     Raises
     ------
     ValueError
-        If registry update is requested without a rig identifier.
+        If registry update is requested without a rig identifier or if
+        declared metadata conflicts with ``--mode``.
     """
+    _validate_mode_against_metadata(args)
+    key = _resolve_key(args) if (args.update_registry or args.registry) else None
+
     soma_p = SomaCalibrationParams(event_z_thresh=args.event_z)
     single_p = SingleIndicatorParams(event_z_thresh=args.event_z)
     meas, report = calibrate_session(
@@ -243,7 +314,6 @@ def run_unmixing_command(args: argparse.Namespace) -> int:
         print(f"  QC note: {note}")
 
     if args.update_registry or args.registry:
-        key = _resolve_key(args)
         if key is None:
             raise ValueError(
                 "Updating a registry requires --instrument-json, --acquisition-json, "
