@@ -342,6 +342,7 @@ class InstrumentOptics:
     filters: tuple[FilterSpec, ...] = ()
     lasers: tuple[LaserSpec, ...] = ()
     optical_signature: str = ""
+    legacy_optical_signature: str = ""
 
     @property
     def excitation_nm(self) -> tuple[int, ...]:
@@ -404,27 +405,80 @@ def _opt_float(value: object) -> float | None:
 def compute_optical_signature(
     detectors: Sequence[DetectorSpec],
     filters: Sequence[FilterSpec],
-    lasers: Sequence[LaserSpec],
+    lasers: Sequence[LaserSpec] = (),
 ) -> str:
-    """Compute a deterministic SHA-256 signature of a rig's detection optics.
+    """Compute a deterministic SHA-256 signature of a rig's emission path optics.
 
-    Changes to filter passbands, detector models, or laser wavelengths change
-    the signature so stale calibrations are not silently reused after an optics
-    modification.
+    Hashes emission filters, dichroics, and detector models so changes to the
+    detection path invalidate stale calibrations. Small excitation wavelength
+    variations (~1030–1035 nm) are intentionally excluded.
 
     Parameters
     ----------
     detectors : sequence of DetectorSpec
         Fluorescence detectors.
     filters : sequence of FilterSpec
-        Emission filters.
+        Emission filters and dichroics.
+    lasers : sequence of LaserSpec, optional
+        Ignored; retained for backwards compatibility.
+
+    Returns
+    -------
+    str
+        Hex digest prefixed with ``'sha256:'`` (16 hex chars).
+    """
+    _ = lasers
+    payload = {
+        "detectors": sorted(
+            [
+                {
+                    "name": d.name.strip().lower(),
+                    "model": d.model.strip(),
+                    "type": d.detector_type.strip().lower(),
+                }
+                for d in detectors
+            ],
+            key=lambda x: (x["name"], x["model"]),
+        ),
+        "filters": sorted(
+            [
+                {
+                    "name": f.name.strip().lower(),
+                    "cut_on_nm": f.cut_on_nm,
+                    "center_nm": f.center_nm,
+                    "cut_off_nm": f.cut_off_nm,
+                    "type": f.filter_type.strip().lower(),
+                    "notes": re.sub(r"\s+", " ", f.notes.strip().lower()),
+                }
+                for f in filters
+            ],
+            key=lambda x: (x["center_nm"] or 0.0, x["name"], x["notes"]),
+        ),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+def compute_legacy_optical_signature(
+    detectors: Sequence[DetectorSpec],
+    filters: Sequence[FilterSpec],
+    lasers: Sequence[LaserSpec],
+) -> str:
+    """Compute the legacy laser-inclusive SHA-256 signature for saved registries.
+
+    Parameters
+    ----------
+    detectors : sequence of DetectorSpec
+        Fluorescence detectors.
+    filters : sequence of FilterSpec
+        Emission filters and dichroics.
     lasers : sequence of LaserSpec
         Excitation lasers.
 
     Returns
     -------
     str
-        Hex digest prefixed with ``'sha256:'`` (16 hex chars).
+        Legacy hex digest prefixed with ``'sha256:'`` (16 hex chars).
     """
     payload = {
         "detectors": sorted(
@@ -536,6 +590,7 @@ def parse_instrument_json(source: str | Path | Mapping[str, Any]) -> InstrumentO
     flt_t = tuple(sorted(filters, key=lambda f: (f.center_nm or 0.0, f.name.lower())))
     las_t = tuple(sorted(lasers, key=lambda x: (x.wavelength_nm or 0.0, x.name.lower())))
     sig = compute_optical_signature(det_t, flt_t, las_t)
+    legacy_sig = compute_legacy_optical_signature(det_t, flt_t, las_t)
     return InstrumentOptics(
         instrument_id=instrument_id,
         modification_date=mod_date,
@@ -543,6 +598,7 @@ def parse_instrument_json(source: str | Path | Mapping[str, Any]) -> InstrumentO
         filters=flt_t,
         lasers=las_t,
         optical_signature=sig,
+        legacy_optical_signature=legacy_sig,
     )
 
 
@@ -653,7 +709,7 @@ class CalibrationKey:
     optical_signature: str
     ch1_indicator: str
     ch2_indicator: str
-    excitation_nm: tuple[int, ...] = (1035,)
+    excitation_nm: tuple[int, ...] = field(default=(), compare=False, hash=False)
 
     def __post_init__(self) -> None:
         """Canonicalize indicator names and excitation wavelengths."""
@@ -1119,8 +1175,51 @@ class UnmixingRegistry:
     """
 
     def __init__(self, entries: Iterable[MixingCalibration] = ()) -> None:
-        """Initialize the registry with optional calibration entries."""
-        self._entries: dict[CalibrationKey, MixingCalibration] = {e.key: e for e in entries}
+        """Initialize the registry, merging provenance if loaded keys collide."""
+        self._entries: dict[CalibrationKey, MixingCalibration] = {}
+        for entry in entries:
+            existing = self._entries.get(entry.key)
+            if existing is None:
+                self._entries[entry.key] = entry
+                continue
+            if not existing.provenance and not entry.provenance:
+                self._entries[entry.key] = entry
+                continue
+            merged_prov = list(existing.provenance)
+            for meas in entry.provenance:
+                merged_prov = [
+                    m
+                    for m in merged_prov
+                    if not (
+                        m.session_id == meas.session_id
+                        and m.direction == meas.direction
+                        and m.method == meas.method
+                    )
+                ]
+                merged_prov.append(meas)
+            merged = MixingCalibration(
+                key=existing.key,
+                calibration_version=max(existing.calibration_version, entry.calibration_version),
+                updated_at=max(existing.updated_at, entry.updated_at),
+                provenance=merged_prov,
+            )
+            merged.recompute_from_provenance()
+            # Preserve stored coefficients for any direction without provenance
+            if not any(m.direction == "ch2_to_ch1" for m in merged_prov):
+                has_in = entry.alpha_2_to_1 != 0.0 or (
+                    entry.alpha_2_to_1_se is not None and math.isfinite(entry.alpha_2_to_1_se)
+                )
+                src = entry if has_in else existing
+                merged.alpha_2_to_1 = src.alpha_2_to_1
+                merged.alpha_2_to_1_se = src.alpha_2_to_1_se
+            if not any(m.direction == "ch1_to_ch2" for m in merged_prov):
+                has_in = entry.alpha_1_to_2 != 0.0 or (
+                    entry.alpha_1_to_2_se is not None and math.isfinite(entry.alpha_1_to_2_se)
+                )
+                src = entry if has_in else existing
+                merged.alpha_1_to_2 = src.alpha_1_to_2
+                merged.alpha_1_to_2_se = src.alpha_1_to_2_se
+            self._entries[entry.key] = merged
 
     @property
     def entries(self) -> list[MixingCalibration]:
@@ -1159,13 +1258,15 @@ class UnmixingRegistry:
         ch2_indicator: str,
         optical_signature: str | None = None,
         excitation_nm: Sequence[int] | None = None,
+        legacy_optical_signature: str | None = None,
     ) -> MixingCalibration | None:
         """Find a calibration for a rig and indicator pair.
 
-        When ``optical_signature`` or ``excitation_nm`` is given, requires an
-        exact match so optics or laser-wavelength changes never reuse stale
-        matrices. When omitted, returns the matching entry only if it is
-        unambiguous for that rig and indicator pair.
+        When ``optical_signature`` is given, matches it (or
+        ``legacy_optical_signature`` for pre-migration registries) so emission
+        optics changes never reuse stale matrices. When omitted, returns the
+        matching entry only if it is unambiguous for that rig and indicator
+        pair.
 
         Parameters
         ----------
@@ -1174,9 +1275,11 @@ class UnmixingRegistry:
         ch1_indicator, ch2_indicator : str
             Physical channel 1 and 2 indicator names.
         optical_signature : str, optional
-            Optical signature hash from ``instrument.json``.
+            Emission-path optical signature hash from ``instrument.json``.
         excitation_nm : sequence of int, optional
-            Session excitation wavelength(s) in nanometers.
+            Ignored; retained for backwards compatibility.
+        legacy_optical_signature : str, optional
+            Optional legacy laser-inclusive optical signature fallback.
 
         Returns
         -------
@@ -1191,28 +1294,87 @@ class UnmixingRegistry:
         """
         c1 = normalize_indicator(ch1_indicator)
         c2 = normalize_indicator(ch2_indicator)
-        exc_key = (
-            tuple(sorted({int(round(w)) for w in excitation_nm}))
-            if excitation_nm is not None
-            else None
-        )
-        matches = [
+        _ = excitation_nm
+        base = [
             e
             for e in self._entries.values()
             if e.key.instrument_id == instrument_id
             and e.key.ch1_indicator == c1
             and e.key.ch2_indicator == c2
-            and (optical_signature is None or e.key.optical_signature == optical_signature)
-            and (exc_key is None or e.key.excitation_nm == exc_key)
         ]
+        if optical_signature is not None:
+            matches = [e for e in base if e.key.optical_signature == optical_signature]
+            if not matches and legacy_optical_signature:
+                matches = [e for e in base if e.key.optical_signature == legacy_optical_signature]
+        else:
+            matches = base
         if not matches:
             return None
         if len(matches) > 1:
             raise ValueError(
                 f"Multiple calibrations exist for {instrument_id} ({c1}, {c2}); "
-                "specify optical_signature and excitation_nm"
+                "specify optical_signature"
             )
         return matches[0]
+
+    def migrate_optical_signature(
+        self,
+        instrument_id: str,
+        old_signatures: Iterable[str],
+        new_signature: str,
+    ) -> int:
+        """Re-key legacy optical signature entries for a rig onto ``new_signature``.
+
+        Merges provenance when multiple legacy wavelength-specific entries
+        collapse onto the same emission-only signature.
+
+        Parameters
+        ----------
+        instrument_id : str
+            Rig identifier whose entries should be migrated.
+        old_signatures : iterable of str
+            Legacy signature hashes verified to share the same emission optics.
+        new_signature : str
+            Target emission-only optical signature hash.
+
+        Returns
+        -------
+        int
+            Number of entries re-keyed.
+        """
+        old_set = {str(s).strip() for s in old_signatures if str(s).strip()}
+        if not old_set:
+            return 0
+        new_sig = str(new_signature).strip()
+        rekeyed = 0
+        updated: list[MixingCalibration] = []
+        for e in self._entries.values():
+            if e.key.instrument_id == instrument_id and e.key.optical_signature in old_set:
+                new_key = CalibrationKey(
+                    instrument_id=e.key.instrument_id,
+                    optical_signature=new_sig,
+                    ch1_indicator=e.key.ch1_indicator,
+                    ch2_indicator=e.key.ch2_indicator,
+                    excitation_nm=e.key.excitation_nm,
+                )
+                updated.append(
+                    MixingCalibration(
+                        key=new_key,
+                        alpha_2_to_1=e.alpha_2_to_1,
+                        alpha_2_to_1_se=e.alpha_2_to_1_se,
+                        alpha_1_to_2=e.alpha_1_to_2,
+                        alpha_1_to_2_se=e.alpha_1_to_2_se,
+                        calibration_version=e.calibration_version,
+                        updated_at=e.updated_at,
+                        provenance=list(e.provenance),
+                    )
+                )
+                rekeyed += 1
+            else:
+                updated.append(e)
+        if rekeyed:
+            self._entries = UnmixingRegistry(updated)._entries
+        return rekeyed
 
     def update(
         self,
@@ -1347,6 +1509,7 @@ class UnmixingRegistry:
         measurement: SessionMeasurement,
         *,
         seed_path: str | Path | None = None,
+        legacy_optical_signature: str | None = None,
         lock_timeout_s: float = 30.0,
     ) -> MixingCalibration:
         """Serialize a load-update-save transaction across concurrent writers.
@@ -1366,6 +1529,9 @@ class UnmixingRegistry:
         seed_path : str or Path, optional
             Optional seed registry (e.g., bundled defaults) loaded when
             ``path`` does not yet exist.
+        legacy_optical_signature : str, optional
+            Optional legacy laser-inclusive optical signature to migrate onto
+            ``key.optical_signature`` inside the lock before updating.
         lock_timeout_s : float
             Maximum seconds to wait for the lock file (default 30.0).
 
@@ -1392,6 +1558,12 @@ class UnmixingRegistry:
                     reg = cls.load(seed_path)
                 else:
                     reg = cls()
+                if legacy_optical_signature and legacy_optical_signature != key.optical_signature:
+                    reg.migrate_optical_signature(
+                        key.instrument_id,
+                        (legacy_optical_signature,),
+                        key.optical_signature,
+                    )
                 entry = reg.update(key, measurement)
                 reg.save(dst)
                 return entry
