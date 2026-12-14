@@ -1525,15 +1525,29 @@ def _read_two_channel_movie(
                 chunk = np.asarray(ds[a * 2 : b * 2, c0:c1, r0:r1], dtype=np.float32)
                 out[a:b] = np.transpose(chunk.reshape(b - a, 2, c1 - c0, r1 - r0), (0, 1, 3, 2))
             return out
+    if crop is not None:
+        import tifffile
+
+        with tifffile.TiffFile(src) as tf:
+            pages = tf.pages
+            n_pages = len(pages)
+            if n_pages % 2 != 0:
+                raise ValueError(
+                    f"Expected 2-channel interleaved movie in {src}, got {n_pages} pages"
+                )
+            n_frames = n_pages // 2
+            r0, r1, c0, c1 = crop
+            out = np.empty((n_frames, 2, max(0, r1 - r0), max(0, c1 - c0)), dtype=np.float32)
+            for t in range(n_frames):
+                for ch in (0, 1):
+                    pg = np.asarray(pages[2 * t + ch].asarray(), dtype=np.float32).T
+                    out[t, ch] = pg[r0:r1, c0:c1]
+            return out
     raw = np.asarray(_read_tiff_pages(src), dtype=np.float32)
     if raw.shape[0] % 2 != 0:
         raise ValueError(f"Expected 2-channel interleaved movie in {src}, got {raw.shape[0]} pages")
     n_frames = raw.shape[0] // 2
-    stacked = np.transpose(raw.reshape(n_frames, 2, raw.shape[1], raw.shape[2]), (0, 1, 3, 2))
-    if crop is not None:
-        r0, r1, c0, c1 = crop
-        return np.ascontiguousarray(stacked[:, :, r0:r1, c0:c1])
-    return stacked
+    return np.transpose(raw.reshape(n_frames, 2, raw.shape[1], raw.shape[2]), (0, 1, 3, 2))
 
 
 def _load_trial_movie(
@@ -1577,7 +1591,11 @@ def _load_trial_movie(
         if crop_hint is not None:
             n_rows, n_cols = mean_sum.shape
             r0, r1, c0, c1 = crop_hint
-            bbox = (max(0, r0), min(n_rows, r1), max(0, c0), min(n_cols, c1))
+            r0 = min(max(0, r0), n_rows)
+            r1 = min(max(r0, r1), n_rows)
+            c0 = min(max(0, c0), n_cols)
+            c1 = min(max(c0, c1), n_cols)
+            bbox = (r0, r1, c0, c1)
         stack = _read_two_channel_movie(src, crop=bbox)
         return mean_sum, bbox, stack
 
@@ -1596,8 +1614,10 @@ def _load_trial_movie(
 
         if crop_hint is not None:
             r0, r1, c0, c1 = crop_hint
-            r0, r1 = max(0, r0), min(n_rows, r1)
-            c0, c1 = max(0, c0), min(n_cols, c1)
+            r0 = min(max(0, r0), n_rows)
+            r1 = min(max(r0, r1), n_rows)
+            c0 = min(max(0, c0), n_cols)
+            c1 = min(max(c0, c1), n_cols)
         else:
             r0, r1, c0, c1 = 0, n_rows, 0, n_cols
 
