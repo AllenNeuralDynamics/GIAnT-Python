@@ -1245,9 +1245,10 @@ def _augment_with_shaft(
 def _joint_finv(f_dest: np.ndarray, f_other: np.ndarray, couple: bool) -> np.ndarray:
     """Combine observation masks when unmixing couples another channel into ``f_dest``.
 
-    Where the contributing channel had a filled/missing sample, elevates
-    ``finv`` to ``max(f_dest, f_other)`` so WLS and SNR treat the unmixed
-    sample as filled/downweighted too.
+    Where either channel had a filled/missing sample, replaces ``f_dest`` with
+    a fill value above ``f_dest``'s observed scale (matching
+    :func:`_observed_finv_mask`) regardless of any scale difference between
+    ``f_dest`` and ``f_other``.
 
     Returns
     -------
@@ -1256,8 +1257,14 @@ def _joint_finv(f_dest: np.ndarray, f_other: np.ndarray, couple: bool) -> np.nda
     """
     if not couple:
         return f_dest
-    obs_both = _observed_finv_mask(f_dest) & _observed_finv_mask(f_other)
-    return np.where(obs_both, f_dest, np.maximum(f_dest, f_other))
+    obs_dest = _observed_finv_mask(f_dest)
+    obs_both = obs_dest & _observed_finv_mask(f_other)
+    if np.array_equal(obs_both, obs_dest):
+        return f_dest
+    obs_vals = f_dest[obs_dest]
+    ref_max = float(np.nanmax(obs_vals)) if obs_vals.size else 1.0
+    fill_val = max(float(np.nanmax(f_dest)), ref_max * 1e4, 1e6)
+    return np.where(obs_both, f_dest, fill_val)
 
 
 def _pack_sources_frames(
@@ -1630,9 +1637,15 @@ def _fit_channel2(
             hx2 = h_fit_np[i] @ xi
             pix_sd = np.sqrt(np.maximum(a2_list[i] * np.maximum(b2_np[i], 0.0) * f2_list[i], 1e-8))
             active_m = hx2 > 1.5 * pix_sd
+            # Refit raw-coordinate Ch2 baseline after removing fitted Ch2 calcium
+            # and forward Ch1 dynamic bleedthrough (so b2_refit stays in raw Ch2
+            # coordinates for _build_unmixed_y2).
+            y2_for_b = y2_raw[i] - hx2
+            if unmix_m is not None and y1_raw is not None and b1_np is not None:
+                y2_for_b = y2_for_b - float(unmix_m[1, 0]) * (y1_raw[i] - b1_np[i])
             b2_refit.append(
                 fit_ch2_bspline_baseline(
-                    y2[i] - hx2,
+                    y2_for_b,
                     f2_eff_list[i],
                     p,
                     min_baseline=min_b2_list[i],

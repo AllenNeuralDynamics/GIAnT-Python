@@ -138,7 +138,7 @@ def unmix_traces_1d(
     f2: np.ndarray,
     matrix: np.ndarray,
     baseline_window_frames: int = 1600,
-    quantile: float = 0.15,
+    quantile: float = 0.5,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Apply baseline-preserving dynamic unmixing to 1-D or 2-D ROI/global traces.
 

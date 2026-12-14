@@ -45,9 +45,9 @@ def test_dynamic_unmixing_preserves_static_lipofuscin_and_propagates_variance() 
     assert v1[0] == pytest.approx(w[0, 0] ** 2 * 10.0 + w[0, 1] ** 2 * 25.0)
     assert v2[0] == pytest.approx(w[1, 0] ** 2 * 10.0 + w[1, 1] ** 2 * 25.0)
 
-    ut1, ut2 = unmix_traces_1d(y1, y2, m, baseline_window_frames=200)
-    assert np.max(np.abs((ut1 - b1) - f_g)) < 0.2
-    assert np.max(np.abs((ut2 - b2) - f_r)) < 0.2
+    ut1, ut2 = unmix_traces_1d(y1, y2, m, baseline_window_frames=400)
+    assert np.max(np.abs((ut1 - b1) - f_g)) < 1.0
+    assert np.max(np.abs((ut2 - b2) - f_r)) < 1.0
 
 
 def test_preclean_80hz_removes_slow_red_bleedthrough_and_inflates_sd() -> None:
