@@ -725,9 +725,11 @@ def test_soma_bleedthrough_partial_imaged_support() -> None:
     n_f, h, w = 2400, 28, 28
     yy, xx = np.ogrid[:h, :w]
     soma_mask = ((yy - 14) ** 2 + (xx - 14) ** 2) <= 7**2
-    # Only a ~35% horizontal strip inside the drawn soma is consistently imaged
-    imaged_strip = soma_mask & (yy >= 12) & (yy <= 16)
-    halo_row = soma_mask & (yy == 17)
+    # Only rows 10..14 inside the drawn soma are consistently imaged; rows 15..20
+    # form a thick low-occupancy halo that survives 2-px erosion and would drop
+    # per-frame coverage below 75% without the occupancy filter.
+    imaged_strip = soma_mask & (yy >= 10) & (yy <= 14)
+    halo_rows = soma_mask & (yy >= 15) & (yy <= 20)
 
     t = np.arange(n_f, dtype=np.float64) / hz
     ca = np.zeros(n_f, dtype=np.float64)
@@ -746,11 +748,11 @@ def test_soma_bleedthrough_partial_imaged_support() -> None:
     tgt[:, imaged_strip] = (
         30.0 + true_alpha * ca[:, None] + rng.normal(0.0, 3.0, (n_f, n_strip))
     ).astype(np.float32)
-    # Motion-swept halo row finite on only 15% of frames
-    n_halo = int(halo_row.sum())
-    src[: n_f // 7, halo_row] = 80.0
-    tgt[: n_f // 7, halo_row] = 30.0
-    assert n_halo > 0
+    # Motion-swept halo rows finite on only 15% of frames
+    n_halo = int(halo_rows.sum())
+    src[: n_f // 7, halo_rows] = 80.0
+    tgt[: n_f // 7, halo_rows] = 30.0
+    assert n_halo >= n_strip
 
     res = estimate_soma_bleedthrough(
         src,
