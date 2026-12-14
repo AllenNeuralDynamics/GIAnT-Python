@@ -826,6 +826,7 @@ def estimate_soma_bleedthrough(
         all_onsets, _ = signal.find_peaks(
             z_clean,
             height=p.event_z_thresh,
+            prominence=max(2.0, 0.5 * p.event_z_thresh),
             distance=max(1, rise_half),
         )
         peaks, _ = signal.find_peaks(
@@ -834,13 +835,23 @@ def estimate_soma_bleedthrough(
             distance=min_dist,
         )
 
+        # Lightly smooth independent detection trace to locate each event's
+        # fluorescence peak (after finite rise) without noise jitter.
+        det_sm = np.convolve(np.nan_to_num(d_det, nan=0.0), np.ones(3) / 3.0, mode="same")
+        det_sm[bad] = -np.inf
+        rise_search = max(2, int(round(0.25 * align_hz)))
+
         event_mask = np.zeros(n_frames, dtype=bool)
         for pk in peaks:
-            t0 = int(pk) + lag_start
-            t1 = min(n_frames, int(pk) + lag_end + 1)
             later = all_onsets[all_onsets > int(pk)]
-            if later.size > 0:
-                t1 = min(t1, int(later[0]) - rise_half)
+            next_lim = int(later[0]) - rise_half if later.size > 0 else n_frames
+            search_end = min(n_frames, next_lim, int(pk) + rise_search + 1)
+            if search_end > int(pk):
+                pk_fl = int(pk) + int(np.argmax(det_sm[int(pk) : search_end]))
+            else:
+                pk_fl = int(pk)
+            t0 = pk_fl + lag_start
+            t1 = min(n_frames, next_lim, pk_fl + lag_end + 1)
             if t1 - t0 < 2:
                 continue
 

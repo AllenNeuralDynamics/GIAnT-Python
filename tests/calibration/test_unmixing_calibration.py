@@ -531,3 +531,42 @@ def test_correlated_noise_var_and_isolated_spot_fallback() -> None:
     )
     assert res.n_events >= 10
     assert res.estimate == pytest.approx(true_alpha, abs=0.015)
+
+
+def test_soma_bleedthrough_finite_rise_excludes_onset_glutamate() -> None:
+    """Finite-rise calcium transients refine the peak before excluding onset glutamate."""
+    rng = np.random.default_rng(77)
+    hz = 80.0
+    n_f, h, w = 3200, 24, 24
+    yy, xx = np.ogrid[:h, :w]
+    soma_mask = ((yy - 12) ** 2 + (xx - 12) ** 2) <= 6**2
+
+    t = np.arange(n_f, dtype=np.float64) / hz
+    ca = np.zeros(n_f, dtype=np.float64)
+    glu = np.zeros(n_f, dtype=np.float64)
+    for t_ev in np.linspace(2.0, 36.0, 10):
+        dt = t - t_ev
+        pos = dt >= 0.0
+        # 100 ms rise + 350 ms decay calcium transient (peak at ~175 ms = 14 frames)
+        ca_ev = (1.0 - np.exp(-dt[pos] / 0.10)) * np.exp(-dt[pos] / 0.35)
+        ca[pos] += 400.0 * ca_ev / max(float(ca_ev.max()), 1e-6)
+        # Fast glutamate transient locked to onset (peaks during the calcium rise)
+        glu[pos] += 300.0 * np.exp(-dt[pos] / 0.035)
+
+    true_alpha = 0.03
+    src = np.full((n_f, h, w), 80.0, dtype=np.float32)
+    tgt = np.full((n_f, h, w), 40.0, dtype=np.float32)
+    src[:, soma_mask] += ca[:, None].astype(np.float32)
+    tgt[:, soma_mask] += (true_alpha * ca + glu)[:, None].astype(np.float32)
+    src += rng.normal(0.0, 6.0, src.shape).astype(np.float32)
+    tgt += rng.normal(0.0, 4.0, tgt.shape).astype(np.float32)
+
+    res = estimate_soma_bleedthrough(
+        src,
+        tgt,
+        [soma_mask],
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+    )
+    assert res.n_events >= 10
+    assert res.estimate == pytest.approx(true_alpha, abs=0.015)
