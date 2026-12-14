@@ -1026,9 +1026,8 @@ def estimate_single_indicator_bleedthrough(
     n_indep_tgt_events = 0
     tail_t_vals: list[float] = []
     tail_s_vals: list[float] = []
-    spot_traces: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    spot_traces: list[tuple[np.ndarray, np.ndarray]] = []
     tau_slow_frames = max(2.0, 0.35 * align_hz)
-    coinc_tol = max(4, int(round(0.25 * align_hz)))
     tail_lo = max(2, int(round(0.15 * align_hz)))
     tail_hi = max(tail_lo + 2, int(round(0.45 * align_hz)))
     tgt_z_thresh = max(5.5, p.event_z_thresh + 1.0)
@@ -1196,20 +1195,26 @@ def estimate_single_indicator_bleedthrough(
             event_dens.append(den)
             event_mask[max(0, int(pk) - 1) : min(n_frames, max(idxs) + 2)] = True
 
-            # Record isolated post-event slow-tail means (0.15-0.45 s) to detect
-            # an undeclared slow target indicator (e.g. calcium) locked to source spikes.
+            # Record isolated post-event slow-tail means (0.15-0.45 s) on detrended
+            # traces to detect an undeclared slow target indicator locked to source
+            # spikes, guarding against both preceding and following bursts.
+            prev_pk = int(peaks[pk_i - 1]) if pk_i > 0 else -n_frames
             next_pk = int(peaks[pk_i + 1]) if pk_i + 1 < peaks.size else n_frames
             t_a = int(pk) + tail_lo
             t_b = min(n_frames, int(pk) + tail_hi)
-            if t_b - t_a >= 3 and next_pk >= t_b:
-                ts_seg = y_src[t_a:t_b] - loc_bs
-                tt_seg = y_tgt[t_a:t_b] - loc_bt
-                tok = np.isfinite(ts_seg) & np.isfinite(tt_seg)
-                if int(tok.sum()) >= 3:
-                    tail_s_vals.append(float(np.mean(ts_seg[tok])))
-                    tail_t_vals.append(float(np.mean(tt_seg[tok])))
+            if t_b - t_a >= 3 and next_pk >= t_b and (int(pk) - prev_pk) >= tail_hi + pre_lo_off:
+                d_pre_s = d_src[p0:p1]
+                d_pre_t = d_tgt[p0:p1]
+                dp_ok = np.isfinite(d_pre_s) & np.isfinite(d_pre_t)
+                if int(dp_ok.sum()) >= 3:
+                    ts_seg = d_src[t_a:t_b] - float(np.mean(d_pre_s[dp_ok]))
+                    tt_seg = d_tgt[t_a:t_b] - float(np.mean(d_pre_t[dp_ok]))
+                    tok = np.isfinite(ts_seg) & np.isfinite(tt_seg)
+                    if int(tok.sum()) >= 3:
+                        tail_s_vals.append(float(np.mean(ts_seg[tok])))
+                        tail_t_vals.append(float(np.mean(tt_seg[tok])))
 
-        spot_traces.append((d_src, d_tgt, peaks))
+        spot_traces.append((d_src, d_tgt))
 
         qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
         if int(qok.sum()) >= 20:
@@ -1223,11 +1228,55 @@ def estimate_single_indicator_bleedthrough(
     est = tot_num / tot_den if tot_den > 0.0 else math.nan
     se = _bootstrap_ratio_se(nums_arr, dens_arr, p.n_bootstrap)
 
-    # Check bleedthrough-subtracted target residual for independent events
-    # (avoids false positives from sub-threshold source bleedthrough).
+    # Check bleedthrough-subtracted target residuals on both source-selected spots
+    # and target-driven spatial candidates (catches spatially separated target-only
+    # somata and dense-activity target transients).
     slope_pos = max(0.0, est) if math.isfinite(est) else 0.0
-    for d_src_i, d_tgt_i, peaks_i in spot_traces:
-        d_tgt_res = d_tgt_i - slope_pos * d_src_i
+    res_traces: list[np.ndarray] = [dt - slope_pos * ds for ds, dt in spot_traces]
+    if usable_px.any() and int(ok_frames.sum()) >= 20:
+        tgt_res_v = (
+            tgt_movie[:, usable_px][ok_frames] - slope_pos * src_movie[:, usable_px][ok_frames]
+        )
+        with np.errstate(invalid="ignore"):
+            m_res = np.nanmean(tgt_res_v, axis=0)
+            q995_t, q50_t, q25_t = np.nanpercentile(
+                tgt_res_v - m_res[None, :], [99.5, 50.0, 25.0], axis=0
+            )
+        tgt_score = np.full((n_rows, n_cols), -np.inf, dtype=np.float64)
+        tgt_score[usable_px] = (q995_t - q50_t) / np.maximum(q50_t - q25_t, 1e-6)
+        foot_t = np.ones((2 * r_box + 3, 2 * r_box + 3), dtype=bool)
+        is_tmax = (tgt_score == ndimage.maximum_filter(tgt_score, footprint=foot_t)) & np.isfinite(
+            tgt_score
+        )
+        trr, tcc = np.nonzero(is_tmax & (tgt_score > 4.0))
+        t_order = np.argsort(tgt_score[trr, tcc])[::-1]
+        min_sep_t = 2 * r_box + 1
+        added_t = 0
+        for idx_t in t_order:
+            rt, ct = int(trr[idx_t]), int(tcc[idx_t])
+            if any(abs(rt - r0) <= min_sep_t and abs(ct - c0) <= min_sep_t for r0, c0 in centers):
+                continue
+            ra, rb = max(0, rt - r_box), min(n_rows, rt + r_box + 1)
+            ca, cb = max(0, ct - r_box), min(n_cols, ct + r_box + 1)
+            sub_m = usable_px[ra:rb, ca:cb]
+            if not sub_m.any():
+                continue
+            ys_c, yt_c = _common_support_pair_mean(
+                src_movie[:, ra:rb, ca:cb],
+                tgt_movie[:, ra:rb, ca:cb],
+                sub_m,
+                mean_src[ra:rb, ca:cb],
+                mean_tgt[ra:rb, ca:cb],
+                bad,
+            )
+            ds_c = ys_c - slow_baseline_1d(ys_c, win_frames, 0.5)
+            dt_c = yt_c - slow_baseline_1d(yt_c, win_frames, 0.5)
+            res_traces.append(dt_c - slope_pos * ds_c)
+            added_t += 1
+            if added_t >= 8:
+                break
+
+    for d_tgt_res in res_traces:
         indep_pks: list[int] = []
         for tau_t in (tau_frames, tau_slow_frames):
             mf_t = _matched_filter_1d(d_tgt_res, tau_t)
@@ -1245,8 +1294,6 @@ def estimate_single_indicator_bleedthrough(
             )
             for tpk in tpks:
                 itpk = int(tpk)
-                if peaks_i.size > 0 and int(np.min(np.abs(peaks_i - itpk))) <= coinc_tol:
-                    continue
                 if any(abs(itpk - prev) < min_dist for prev in indep_pks):
                     continue
                 indep_pks.append(itpk)

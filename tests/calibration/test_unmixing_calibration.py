@@ -645,6 +645,19 @@ def test_single_indicator_detects_undeclared_target_indicator() -> None:
     assert res_locked.diagnostics["tgt_slow_tail_z"] is not None
     assert res_locked.diagnostics["tgt_slow_tail_z"] > 5.0
 
+    # Case D: spatially separated target-only soma elsewhere in the FOV
+    tgt_sep = tgt_clean.copy()
+    tgt_sep[:, 2:6, 2:6] += ca_indep[:, None, None].astype(np.float32)
+    res_sep = estimate_single_indicator_bleedthrough(
+        src,
+        tgt_sep,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=False, decay_frames=(1, 2, 3)),
+        spot_centers=[(10, 10)],
+    )
+    assert res_sep.diagnostics["n_indep_tgt_events"] >= 5
+
 
 def test_cli_validates_metadata_against_mode_and_supports_force(tmp_path: Path) -> None:
     """CLI rejects indicator/mode conflicts unless --force is passed."""
