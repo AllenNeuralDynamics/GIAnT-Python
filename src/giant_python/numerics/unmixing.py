@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy.special import ndtri
 
 from ..calibration.estimate import slow_baseline_1d
 
@@ -233,12 +234,37 @@ def preclean_activity_movie_80hz(
     if bad_frames is not None:
         sec_v[~ok_f] = np.nan
 
+    if n_f >= 2:
+        diffs = np.abs(np.diff(sec_v, axis=0))
+        with np.errstate(invalid="ignore"):
+            mad_diff = np.nanmedian(diffs, axis=0)
+        sd_px = np.where(
+            np.isfinite(mad_diff),
+            mad_diff / (0.6744897501960817 * math.sqrt(2.0)),
+            0.0,
+        )
+    else:
+        sd_px = np.zeros(sec_v.shape[1], dtype=np.float64)
+
+    z_q = float(ndtri(np.clip(sec_baseline_quantile, 1e-6, 1.0 - 1e-6)))
     knot_vals = np.full((knots.size, sec_v.shape[1]), np.nan, dtype=np.float64)
     for i, k in enumerate(knots):
         lo = max(0, int(k) - half)
         hi = min(n_f, int(k) + half + 1)
+        seg = sec_v[lo:hi]
         with np.errstate(invalid="ignore"):
-            knot_vals[i] = np.nanquantile(sec_v[lo:hi], sec_baseline_quantile, axis=0)
+            q_lo = np.nanquantile(seg, sec_baseline_quantile, axis=0)
+        b_init = q_lo - z_q * sd_px
+        # Refine with a symmetric quiet-band mean around b_init so stationary
+        # Gaussian noise has zero baseline bias while positive spikes are excluded.
+        in_band = np.isfinite(seg) & (np.abs(seg - b_init[None, :]) <= 2.5 * sd_px[None, :])
+        cnt = in_band.sum(axis=0)
+        band_sum = np.where(in_band, seg, 0.0).sum(axis=0)
+        knot_vals[i] = np.where(
+            (sd_px > 0.0) & (cnt >= 3),
+            band_sum / np.maximum(cnt, 1),
+            b_init,
+        )
 
     # Interpolate knot values per pixel across frames
     t_all = np.arange(n_f, dtype=np.float64)

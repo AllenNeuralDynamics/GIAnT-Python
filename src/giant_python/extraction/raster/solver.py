@@ -1424,6 +1424,8 @@ def _fit_channel2(
     w11_sq = float(unmix_w[1, 1] ** 2) if unmix_w is not None else 1.0
     w10_sq = float(unmix_w[1, 0] ** 2) if unmix_w is not None else 0.0
     couple_1_to_2 = unmix_w is not None and w10_sq > 0.0 and b1_np is not None
+    if couple_1_to_2:
+        w2 = torch.where(bt.w > 0, w2, torch.zeros_like(w2))
     pvar1_raw_list: list[np.ndarray] = []
     f2_eff_list: list[np.ndarray] = []
     for i in range(bt.n):
@@ -1637,10 +1639,11 @@ def _fit_channel2(
             hx2 = h_fit_np[i] @ xi
             pix_sd = np.sqrt(np.maximum(a2_list[i] * np.maximum(b2_np[i], 0.0) * f2_list[i], 1e-8))
             active_m = hx2 > 1.5 * pix_sd
-            # Refit raw-coordinate Ch2 baseline after removing fitted Ch2 calcium
-            # and forward Ch1 bleedthrough from the *unmixed* Ch1 dynamic signal
-            # (y2_raw - f2 - M[1,0]*f1 = b2 exactly, even under bidirectional mixing).
-            y2_for_b = y2_raw[i] - hx2
+            # Refit raw-coordinate Ch2 baseline after removing forward-scaled Ch2
+            # calcium and forward Ch1 bleedthrough from the *unmixed* Ch1 dynamic
+            # signal (y2_raw - M[1,1]*f2 - M[1,0]*f1 = b2 exactly).
+            m11 = float(unmix_m[1, 1]) if unmix_m is not None else 1.0
+            y2_for_b = y2_raw[i] - m11 * hx2
             if unmix_m is not None and y1_raw is not None and b1_np is not None:
                 u1_i, _ = unmix_dynamic_pair(y1_raw[i], y2_raw[i], b1_np[i], b2_np[i], unmix_m)
                 y2_for_b = y2_for_b - float(unmix_m[1, 0]) * (u1_i - b1_np[i])
