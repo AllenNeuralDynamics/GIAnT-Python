@@ -1204,6 +1204,23 @@ class UnmixingRegistry:
                 provenance=merged_prov,
             )
             merged.recompute_from_provenance()
+            # Preserve stored coefficients for any direction without provenance
+            if not any(m.direction == "ch2_to_ch1" for m in merged_prov):
+                src = (
+                    entry
+                    if entry.alpha_2_to_1 != 0.0 or entry.alpha_2_to_1_se is not None
+                    else existing
+                )
+                merged.alpha_2_to_1 = src.alpha_2_to_1
+                merged.alpha_2_to_1_se = src.alpha_2_to_1_se
+            if not any(m.direction == "ch1_to_ch2" for m in merged_prov):
+                src = (
+                    entry
+                    if entry.alpha_1_to_2 != 0.0 or entry.alpha_1_to_2_se is not None
+                    else existing
+                )
+                merged.alpha_1_to_2 = src.alpha_1_to_2
+                merged.alpha_1_to_2_se = src.alpha_1_to_2_se
             self._entries[entry.key] = merged
 
     @property
@@ -1494,6 +1511,7 @@ class UnmixingRegistry:
         measurement: SessionMeasurement,
         *,
         seed_path: str | Path | None = None,
+        legacy_optical_signature: str | None = None,
         lock_timeout_s: float = 30.0,
     ) -> MixingCalibration:
         """Serialize a load-update-save transaction across concurrent writers.
@@ -1513,6 +1531,9 @@ class UnmixingRegistry:
         seed_path : str or Path, optional
             Optional seed registry (e.g., bundled defaults) loaded when
             ``path`` does not yet exist.
+        legacy_optical_signature : str, optional
+            Optional legacy laser-inclusive optical signature to migrate onto
+            ``key.optical_signature`` inside the lock before updating.
         lock_timeout_s : float
             Maximum seconds to wait for the lock file (default 30.0).
 
@@ -1539,6 +1560,12 @@ class UnmixingRegistry:
                     reg = cls.load(seed_path)
                 else:
                     reg = cls()
+                if legacy_optical_signature and legacy_optical_signature != key.optical_signature:
+                    reg.migrate_optical_signature(
+                        key.instrument_id,
+                        (legacy_optical_signature,),
+                        key.optical_signature,
+                    )
                 entry = reg.update(key, measurement)
                 reg.save(dst)
                 return entry
