@@ -1206,19 +1206,17 @@ class UnmixingRegistry:
             merged.recompute_from_provenance()
             # Preserve stored coefficients for any direction without provenance
             if not any(m.direction == "ch2_to_ch1" for m in merged_prov):
-                src = (
-                    entry
-                    if entry.alpha_2_to_1 != 0.0 or entry.alpha_2_to_1_se is not None
-                    else existing
+                has_in = entry.alpha_2_to_1 != 0.0 or (
+                    entry.alpha_2_to_1_se is not None and math.isfinite(entry.alpha_2_to_1_se)
                 )
+                src = entry if has_in else existing
                 merged.alpha_2_to_1 = src.alpha_2_to_1
                 merged.alpha_2_to_1_se = src.alpha_2_to_1_se
             if not any(m.direction == "ch1_to_ch2" for m in merged_prov):
-                src = (
-                    entry
-                    if entry.alpha_1_to_2 != 0.0 or entry.alpha_1_to_2_se is not None
-                    else existing
+                has_in = entry.alpha_1_to_2 != 0.0 or (
+                    entry.alpha_1_to_2_se is not None and math.isfinite(entry.alpha_1_to_2_se)
                 )
+                src = entry if has_in else existing
                 merged.alpha_1_to_2 = src.alpha_1_to_2
                 merged.alpha_1_to_2_se = src.alpha_1_to_2_se
             self._entries[entry.key] = merged
