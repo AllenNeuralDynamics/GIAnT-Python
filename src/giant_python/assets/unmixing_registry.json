@@ -3,6 +3,56 @@
   "format_version": 1,
   "assets": [
     {
+      "session_id": "837962_2026-09-22_10-51-29",
+      "instrument_id": "SLAP2_1_VCO_1",
+      "asset_uri": "s3://aind-open-data/837962_2026-09-22_10-51-29",
+      "codeocean_asset_id": "791ea065-bedc-4e0c-947b-f2ea6b82ab83",
+      "directions": [
+        "ch2_to_ch1"
+      ],
+      "qc_pass": true
+    },
+    {
+      "session_id": "837963_2026-09-22_12-07-14",
+      "instrument_id": "SLAP2_1_VCO_1",
+      "asset_uri": "s3://aind-open-data/837963_2026-09-22_12-07-14",
+      "codeocean_asset_id": "3a4035e5-9c66-42a9-aaf0-62af8e43f4ae",
+      "directions": [
+        "ch2_to_ch1"
+      ],
+      "qc_pass": true
+    },
+    {
+      "session_id": "885233_2026-10-02_14-34-25",
+      "instrument_id": "SLAP2_1_VCO_1",
+      "asset_uri": "s3://aind-open-data/885233_2026-10-02_14-34-25",
+      "codeocean_asset_id": "9a811050-ab8b-4757-b71c-aeba357313d3",
+      "directions": [
+        "ch2_to_ch1"
+      ],
+      "qc_pass": true
+    },
+    {
+      "session_id": "885234_2026-10-02_10-17-48",
+      "instrument_id": "SLAP2_1_VCO_1",
+      "asset_uri": "s3://aind-open-data/885234_2026-10-02_10-17-48",
+      "codeocean_asset_id": "b84053ab-58ba-4655-8f18-4095f2c60e11",
+      "directions": [
+        "ch2_to_ch1"
+      ],
+      "qc_pass": true
+    },
+    {
+      "session_id": "885235_2026-09-24_13-35-16",
+      "instrument_id": "SLAP2_1_VCO_1",
+      "asset_uri": "s3://aind-open-data/885235_2026-09-24_13-35-16",
+      "codeocean_asset_id": "784dfb82-aa0d-48f6-ab9b-19b0cb9678c8",
+      "directions": [
+        "ch2_to_ch1"
+      ],
+      "qc_pass": true
+    },
+    {
       "session_id": "WISC_TEST_REC",
       "instrument_id": "WISC2_external",
       "asset_uri": "",
@@ -14,6 +64,142 @@
     }
   ],
   "entries": [
+    {
+      "key": {
+        "instrument_id": "SLAP2_1_VCO_1",
+        "optical_signature": "sha256:22c12d5cb09a6110",
+        "ch1_indicator": "iGluSnFR4f",
+        "ch2_indicator": "RCaMP3",
+        "excitation_nm": [
+          1035
+        ]
+      },
+      "alpha_2_to_1": 0.22410976518244016,
+      "alpha_2_to_1_se": 0.025741767537533124,
+      "alpha_1_to_2": 0.0,
+      "alpha_1_to_2_se": null,
+      "calibration_version": 3,
+      "updated_at": "2026-12-14T17:56:44Z",
+      "provenance": [
+        {
+          "session_id": "885234_2026-10-02_10-17-48",
+          "direction": "ch2_to_ch1",
+          "method": "soma_decay_tail",
+          "estimate": 0.349074095595294,
+          "se": 0.10068120746728904,
+          "n_events": 9,
+          "n_trials": 39,
+          "dmd_estimates": {
+            "DMD2": 0.349074095595294
+          },
+          "dmd_diff_z": null,
+          "gain_ratio": null,
+          "qc_pass": true,
+          "qc_notes": [
+            "Excluded E1T126DMD1: registrationFailed",
+            "Excluded E1T12DMD2: registrationFailed"
+          ],
+          "asset_uri": "s3://aind-open-data/885234_2026-10-02_10-17-48",
+          "codeocean_asset_id": "b84053ab-58ba-4655-8f18-4095f2c60e11",
+          "measured_at": "2026-12-14T17:15:16Z"
+        },
+        {
+          "session_id": "885233_2026-10-02_14-34-25",
+          "direction": "ch2_to_ch1",
+          "method": "soma_decay_tail",
+          "estimate": 0.18560247509561079,
+          "se": 0.024670848619264708,
+          "n_events": 16,
+          "n_trials": 40,
+          "dmd_estimates": {
+            "DMD2": 0.18560247509561079
+          },
+          "dmd_diff_z": null,
+          "gain_ratio": null,
+          "qc_pass": true,
+          "qc_notes": [],
+          "asset_uri": "s3://aind-open-data/885233_2026-10-02_14-34-25",
+          "codeocean_asset_id": "9a811050-ab8b-4757-b71c-aeba357313d3",
+          "measured_at": "2026-12-14T17:46:58Z"
+        },
+        {
+          "session_id": "885235_2026-09-24_13-35-16",
+          "direction": "ch2_to_ch1",
+          "method": "soma_decay_tail",
+          "estimate": 0.23803022205557026,
+          "se": 0.01076453008178674,
+          "n_events": 19,
+          "n_trials": 40,
+          "dmd_estimates": {
+            "DMD1": 0.23803022205557026
+          },
+          "dmd_diff_z": null,
+          "gain_ratio": null,
+          "qc_pass": true,
+          "qc_notes": [],
+          "asset_uri": "s3://aind-open-data/885235_2026-09-24_13-35-16",
+          "codeocean_asset_id": "784dfb82-aa0d-48f6-ab9b-19b0cb9678c8",
+          "measured_at": "2026-12-14T17:54:15Z"
+        }
+      ]
+    },
+    {
+      "key": {
+        "instrument_id": "SLAP2_1_VCO_1",
+        "optical_signature": "sha256:22c12d5cb09a6110",
+        "ch1_indicator": "iGluSnFR4s",
+        "ch2_indicator": "RCaMP3",
+        "excitation_nm": [
+          1035
+        ]
+      },
+      "alpha_2_to_1": 0.22058164243968303,
+      "alpha_2_to_1_se": 0.012638795616136705,
+      "alpha_1_to_2": 0.0,
+      "alpha_1_to_2_se": null,
+      "calibration_version": 2,
+      "updated_at": "2026-12-14T17:56:44Z",
+      "provenance": [
+        {
+          "session_id": "837963_2026-09-22_12-07-14",
+          "direction": "ch2_to_ch1",
+          "method": "soma_decay_tail",
+          "estimate": 0.2023735791424385,
+          "se": 0.04168834150995344,
+          "n_events": 16,
+          "n_trials": 40,
+          "dmd_estimates": {
+            "DMD2": 0.2023735791424385
+          },
+          "dmd_diff_z": null,
+          "gain_ratio": null,
+          "qc_pass": true,
+          "qc_notes": [],
+          "asset_uri": "s3://aind-open-data/837963_2026-09-22_12-07-14",
+          "codeocean_asset_id": "3a4035e5-9c66-42a9-aaf0-62af8e43f4ae",
+          "measured_at": "2026-12-14T17:16:58Z"
+        },
+        {
+          "session_id": "837962_2026-09-22_10-51-29",
+          "direction": "ch2_to_ch1",
+          "method": "soma_decay_tail",
+          "estimate": 0.2224246154225679,
+          "se": 0.013263013907572776,
+          "n_events": 35,
+          "n_trials": 40,
+          "dmd_estimates": {
+            "DMD1": 0.2224246154225679
+          },
+          "dmd_diff_z": null,
+          "gain_ratio": null,
+          "qc_pass": true,
+          "qc_notes": [],
+          "asset_uri": "s3://aind-open-data/837962_2026-09-22_10-51-29",
+          "codeocean_asset_id": "791ea065-bedc-4e0c-947b-f2ea6b82ab83",
+          "measured_at": "2026-12-14T17:27:29Z"
+        }
+      ]
+    },
     {
       "key": {
         "instrument_id": "WISC2_external",
