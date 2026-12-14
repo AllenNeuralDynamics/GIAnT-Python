@@ -1599,21 +1599,11 @@ def _load_trial_movie(
             r0, r1 = max(0, r0), min(n_rows, r1)
             c0, c1 = max(0, c0), min(n_cols, c1)
         else:
-            imaged = np.isfinite(first)
-            step_s = max(1, n_frames // 8)
-            for t_s in range(0, n_frames, step_s):
-                if t_s > 0:
-                    imaged |= np.isfinite(np.asarray(pages[2 * t_s].asarray(), dtype=np.float32).T)
-                imaged |= np.isfinite(np.asarray(pages[2 * t_s + 1].asarray(), dtype=np.float32).T)
-            if imaged.any():
-                rr, cc = np.nonzero(imaged)
-                r0, r1 = int(rr.min()), int(rr.max()) + 1
-                c0, c1 = int(cc.min()), int(cc.max()) + 1
-            else:
-                r0, r1, c0, c1 = 0, n_rows, 0, n_cols
+            r0, r1, c0, c1 = 0, n_rows, 0, n_cols
 
         sums = np.zeros((2, n_rows, n_cols), dtype=np.float64)
         cnts = np.zeros((2, n_rows, n_cols), dtype=np.int64)
+        imaged = np.zeros((n_rows, n_cols), dtype=bool)
         out = np.empty((n_frames, 2, r1 - r0, c1 - c0), dtype=np.float32)
         for t in range(n_frames):
             use_mean = bad is None or t >= bad.size or not bool(bad[t])
@@ -1624,10 +1614,19 @@ def _load_trial_movie(
                     else np.asarray(pages[2 * t + ch].asarray(), dtype=np.float32).T
                 )
                 out[t, ch] = pg[r0:r1, c0:c1]
+                fin = np.isfinite(pg)
+                if crop_hint is None:
+                    imaged |= fin
                 if use_mean:
-                    fin = np.isfinite(pg)
                     sums[ch] += np.where(fin, pg, 0.0)
                     cnts[ch] += fin
+
+    if crop_hint is None and imaged.any():
+        rr, cc = np.nonzero(imaged)
+        r0, r1 = int(rr.min()), int(rr.max()) + 1
+        c0, c1 = int(cc.min()), int(cc.max()) + 1
+        if (r0, r1, c0, c1) != (0, n_rows, 0, n_cols):
+            out = np.ascontiguousarray(out[:, :, r0:r1, c0:c1])
 
     with np.errstate(divide="ignore", invalid="ignore"):
         ch_mean = np.where(cnts > 0, sums / np.maximum(cnts, 1), 0.0)
@@ -2072,7 +2071,32 @@ def calibrate_session(
                     f"Skipped {stem}: annotation reference trial for {dmd} not found in {moco}"
                 )
                 continue
-            fitted_somas = [_shift_mask(m, d_row, d_col, full_shape)[r0:r1, c0:c1] for m in somas]
+            shifted_full = [_shift_mask(m, d_row, d_col, full_shape) for m in somas]
+            aligned_union = np.zeros(full_shape, dtype=bool)
+            for sm in shifted_full:
+                aligned_union |= sm
+            if aligned_union.any():
+                ar, ac = np.nonzero(aligned_union)
+                ar0, ar1 = int(ar.min()), int(ar.max()) + 1
+                ac0, ac1 = int(ac.min()), int(ac.max()) + 1
+                if ar0 < r0 or ar1 > r1 or ac0 < c0 or ac1 > c1:
+                    r0, r1 = min(r0, ar0), max(r1, ar1)
+                    c0, c1 = min(c0, ac0), max(c1, ac1)
+                    bbox = (r0, r1, c0, c1)
+                    stack = _read_two_channel_movie(mov_path, crop=bbox)
+                    src_mov = stack[:, src_idx]
+                    tgt_mov = stack[:, tgt_idx]
+                    frel_src = (
+                        frel[src_idx, r0:r1, c0:c1]
+                        if frel is not None and frel.shape[0] > src_idx
+                        else None
+                    )
+                    frel_tgt = (
+                        frel[tgt_idx, r0:r1, c0:c1]
+                        if frel is not None and frel.shape[0] > tgt_idx
+                        else None
+                    )
+            fitted_somas = [m[r0:r1, c0:c1] for m in shifted_full]
             res = estimate_soma_bleedthrough(
                 src_mov,
                 tgt_mov,
