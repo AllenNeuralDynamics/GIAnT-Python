@@ -204,16 +204,20 @@ def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
 
 def _validate_mode_against_metadata(
     args: argparse.Namespace,
-    key: CalibrationKey | None,
+    key: CalibrationKey | None = None,
 ) -> None:
     """Validate that declared channel indicators are compatible with ``args.mode``.
+
+    Resolves indicators from ``key`` when provided, or directly from
+    ``--acquisition-json`` and ``--ch1-indicator`` / ``--ch2-indicator`` so
+    validation runs even when no rig identifier is present.
 
     Parameters
     ----------
     args : argparse.Namespace
         Parsed CLI arguments.
-    key : CalibrationKey or None
-        Resolved rig and indicator key, if metadata was supplied.
+    key : CalibrationKey, optional
+        Pre-resolved rig and indicator key, if available.
 
     Raises
     ------
@@ -225,9 +229,17 @@ def _validate_mode_against_metadata(
         return
     if key is not None:
         ch1_ind, ch2_ind = key.ch1_indicator, key.ch2_indicator
-    elif args.ch1_indicator or args.ch2_indicator:
-        ch1_ind = normalize_indicator(args.ch1_indicator)
-        ch2_ind = normalize_indicator(args.ch2_indicator)
+    elif args.acquisition_json or args.ch1_indicator or args.ch2_indicator:
+        optics = parse_instrument_json(args.instrument_json) if args.instrument_json else None
+        meta = (
+            parse_acquisition_json(args.acquisition_json, optics=optics)
+            if args.acquisition_json
+            else None
+        )
+        g_ind = meta.green_indicator if meta else "none"
+        r_ind = meta.red_indicator if meta else "none"
+        ch1_ind = normalize_indicator(args.ch1_indicator or g_ind)
+        ch2_ind = normalize_indicator(args.ch2_indicator or r_ind)
     else:
         return
     act_ind = ch1_ind if args.activity_channel == 1 else ch2_ind
@@ -270,9 +282,8 @@ def run_unmixing_command(args: argparse.Namespace) -> int:
         If registry update is requested without a rig identifier or if
         declared metadata conflicts with ``--mode``.
     """
-    has_ind_meta = bool(args.acquisition_json or args.ch1_indicator or args.ch2_indicator)
-    key = _resolve_key(args) if (args.update_registry or args.registry or has_ind_meta) else None
-    _validate_mode_against_metadata(args, key)
+    _validate_mode_against_metadata(args)
+    key = _resolve_key(args) if (args.update_registry or args.registry) else None
 
     soma_p = SomaCalibrationParams(event_z_thresh=args.event_z)
     single_p = SingleIndicatorParams(event_z_thresh=args.event_z)

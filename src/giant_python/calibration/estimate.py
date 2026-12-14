@@ -1228,6 +1228,7 @@ def estimate_single_indicator_bleedthrough(
     slope_pos = max(0.0, est) if math.isfinite(est) else 0.0
     for d_src_i, d_tgt_i, peaks_i in spot_traces:
         d_tgt_res = d_tgt_i - slope_pos * d_src_i
+        indep_pks: list[int] = []
         for tau_t in (tau_frames, tau_slow_frames):
             mf_t = _matched_filter_1d(d_tgt_res, tau_t)
             mf_t[bad] = np.nan
@@ -1242,13 +1243,14 @@ def estimate_single_indicator_bleedthrough(
                 prominence=3.0,
                 distance=min_dist,
             )
-            indep = 0
             for tpk in tpks:
-                if peaks_i.size == 0 or int(np.min(np.abs(peaks_i - int(tpk)))) > coinc_tol:
-                    indep += 1
-            if indep > 0:
-                n_indep_tgt_events += indep
-                break
+                itpk = int(tpk)
+                if peaks_i.size > 0 and int(np.min(np.abs(peaks_i - itpk))) <= coinc_tol:
+                    continue
+                if any(abs(itpk - prev) < min_dist for prev in indep_pks):
+                    continue
+                indep_pks.append(itpk)
+        n_indep_tgt_events += len(indep_pks)
     q_corr = math.nan
     if quiet_src_all:
         qs = np.concatenate(quiet_src_all)
