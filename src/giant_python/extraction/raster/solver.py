@@ -1638,11 +1638,12 @@ def _fit_channel2(
             pix_sd = np.sqrt(np.maximum(a2_list[i] * np.maximum(b2_np[i], 0.0) * f2_list[i], 1e-8))
             active_m = hx2 > 1.5 * pix_sd
             # Refit raw-coordinate Ch2 baseline after removing fitted Ch2 calcium
-            # and forward Ch1 dynamic bleedthrough (so b2_refit stays in raw Ch2
-            # coordinates for _build_unmixed_y2).
+            # and forward Ch1 bleedthrough from the *unmixed* Ch1 dynamic signal
+            # (y2_raw - f2 - M[1,0]*f1 = b2 exactly, even under bidirectional mixing).
             y2_for_b = y2_raw[i] - hx2
             if unmix_m is not None and y1_raw is not None and b1_np is not None:
-                y2_for_b = y2_for_b - float(unmix_m[1, 0]) * (y1_raw[i] - b1_np[i])
+                u1_i, _ = unmix_dynamic_pair(y1_raw[i], y2_raw[i], b1_np[i], b2_np[i], unmix_m)
+                y2_for_b = y2_for_b - float(unmix_m[1, 0]) * (u1_i - b1_np[i])
             b2_refit.append(
                 fit_ch2_bspline_baseline(
                     y2_for_b,
