@@ -1041,7 +1041,6 @@ def estimate_single_indicator_bleedthrough(
         sub_mask = usable_px[ra:rb, ca:cb]
         if not sub_mask.any():
             continue
-        examined_px[ra:rb, ca:cb] |= sub_mask
 
         split = _split_mask_separated(sub_mask)
         if split is None:
@@ -1215,6 +1214,7 @@ def estimate_single_indicator_bleedthrough(
                         tail_t_vals.append(float(np.mean(tt_seg[tok])))
 
         spot_traces.append((d_src, d_tgt))
+        examined_px[ra:rb, ca:cb] |= reg_mask
 
         qok = (~bad) & (~event_mask) & np.isfinite(d_src) & np.isfinite(d_tgt)
         if int(qok.sum()) >= 20:
@@ -1233,9 +1233,9 @@ def estimate_single_indicator_bleedthrough(
     # somata and dense-activity target transients).
     slope_pos = max(0.0, est) if math.isfinite(est) else 0.0
     res_traces: list[np.ndarray] = [dt - slope_pos * ds for ds, dt in spot_traces]
-    if usable_px.any() and int(ok_frames.sum()) >= 20:
+    if valid_px.any() and int(ok_frames.sum()) >= 20:
         tgt_res_v = (
-            tgt_movie[:, usable_px][ok_frames] - slope_pos * src_movie[:, usable_px][ok_frames]
+            tgt_movie[:, valid_px][ok_frames] - slope_pos * src_movie[:, valid_px][ok_frames]
         )
         with np.errstate(invalid="ignore"):
             m_res = np.nanmean(tgt_res_v, axis=0)
@@ -1243,14 +1243,15 @@ def estimate_single_indicator_bleedthrough(
                 tgt_res_v - m_res[None, :], [99.5, 50.0, 25.0], axis=0
             )
         tgt_score = np.full((n_rows, n_cols), -np.inf, dtype=np.float64)
-        tgt_score[usable_px] = (q995_t - q50_t) / np.maximum(q50_t - q25_t, 1e-6)
+        tgt_score[valid_px] = (q995_t - q50_t) / np.maximum(q50_t - q25_t, 1e-6)
+        tgt_active_px = valid_px & np.isfinite(tgt_score) & (tgt_score > 4.0)
+        tgt_search_px = usable_px | tgt_active_px
         foot_t = np.ones((2 * r_box + 3, 2 * r_box + 3), dtype=bool)
         is_tmax = (tgt_score == ndimage.maximum_filter(tgt_score, footprint=foot_t)) & np.isfinite(
             tgt_score
         )
         trr, tcc = np.nonzero(is_tmax & (tgt_score > 4.0))
         t_order = np.argsort(tgt_score[trr, tcc])[::-1]
-        tgt_active_px = usable_px & np.isfinite(tgt_score) & (tgt_score > 4.0)
         t_quiet_cand = usable_px & ~active_px & ~tgt_active_px
         t_quiet_px = t_quiet_cand if int(t_quiet_cand.sum()) >= 16 else usable_px
         added_t = 0
@@ -1258,7 +1259,7 @@ def estimate_single_indicator_bleedthrough(
             rt, ct = int(trr[idx_t]), int(tcc[idx_t])
             ra, rb = max(0, rt - r_box), min(n_rows, rt + r_box + 1)
             ca, cb = max(0, ct - r_box), min(n_cols, ct + r_box + 1)
-            sub_m = usable_px[ra:rb, ca:cb] & ~examined_px[ra:rb, ca:cb]
+            sub_m = tgt_search_px[ra:rb, ca:cb] & ~examined_px[ra:rb, ca:cb]
             if not sub_m.any():
                 continue
             examined_px[ra:rb, ca:cb] |= sub_m
