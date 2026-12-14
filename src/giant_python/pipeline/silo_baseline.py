@@ -625,3 +625,121 @@ def predict_baselines(
         )
     record["predicted"] = [[d + 1, t + 1] for d, t, _ in todo]
     return record
+
+
+def preclean_movie_file(
+    movie_path: str | Path,
+    alignment_path: str | Path,
+    out_path: str | Path,
+    *,
+    activity_channel: int = 1,
+    alpha_sec_to_act: float = 0.0,
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
+) -> Path:
+    """Write a bleedthrough-precleaned 80 Hz HDF5 movie for ``slap2-f0`` (``s8_ft``).
+
+    Reads a 2-channel registered 80 Hz movie (``.h5`` or ``.tif``), subtracts
+    the dynamic secondary-channel bleedthrough from the activity channel via
+    :func:`~giant_python.numerics.unmixing.preclean_activity_movie_80hz`
+    (preserving static baselines, NaN masks, and the secondary channel), and
+    writes an interleaved HDF5 movie ``/data`` (pages x MATLAB col x row)
+    ready for ``slap2-f0 predict-registered``.
+
+    Parameters
+    ----------
+    movie_path : str or Path
+        Input 2-channel registered 80 Hz movie (``.h5`` or ``.tif``).
+    alignment_path : str or Path
+        Corresponding ``*_ALIGNMENTDATA.h5``.
+    out_path : str or Path
+        Destination ``.h5`` movie path.
+    activity_channel : int
+        One-based physical channel of the primary activity signal (1 or 2).
+    alpha_sec_to_act : float
+        Secondary-to-activity bleedthrough slope to subtract dynamically.
+    motion_thresh, discard_initial_s : float
+        Discard-frame parameters matching SILo localization.
+
+    Returns
+    -------
+    Path
+        Path to the written HDF5 movie.
+
+    Raises
+    ------
+    ValueError
+        If ``activity_channel`` is not 1 or 2, or the movie is not 2-channel.
+    """
+    import tempfile
+
+    import h5py
+    import numpy as np
+
+    from ..calibration.estimate import _read_alignment, _read_two_channel_movie
+    from ..extraction.raster.trial import discard_frames
+    from ..numerics.unmixing import preclean_activity_movie_80hz
+
+    if activity_channel not in (1, 2):
+        raise ValueError(f"activity_channel must be 1 or 2, not {activity_channel!r}")
+    align = _read_alignment(alignment_path)
+    if align["num_channels"] != 2:
+        raise ValueError(
+            f"preclean_movie_file requires a 2-channel movie, got {align['num_channels']}"
+        )
+
+    stack = _read_two_channel_movie(movie_path)  # (frames, 2, rows, cols)
+    n_f = stack.shape[0]
+    if align["rec_neg_err"] is not None:
+        disc = discard_frames(
+            align["rec_neg_err"][:n_f], align["align_hz"], motion_thresh, discard_initial_s
+        )
+    else:
+        import math
+
+        disc = np.zeros(n_f, dtype=bool)
+        if discard_initial_s > 0.0:
+            disc[: math.ceil(float(discard_initial_s) * float(align["align_hz"]))] = True
+    act_idx = activity_channel - 1
+    sec_idx = 1 - act_idx
+    stack[:, act_idx] = preclean_activity_movie_80hz(
+        stack[:, act_idx],
+        stack[:, sec_idx],
+        float(alpha_sec_to_act),
+        bad_frames=disc,
+        align_hz=align["align_hz"],
+    )
+
+    # Write interleaved (frames * 2, cols, rows) in 256-frame blocks to avoid
+    # copying the full non-contiguous transposed 2-channel array in RAM.
+    n_rows, n_cols = stack.shape[2], stack.shape[3]
+    dst = Path(out_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with h5py.File(tmp_name, "w") as f:
+            ds = f.create_dataset(
+                "data",
+                shape=(n_f * 2, n_cols, n_rows),
+                dtype=np.float32,
+                chunks=(1, n_cols, n_rows),
+                compression="gzip",
+                compression_opts=1,
+            )
+            block = 256
+            for a in range(0, n_f, block):
+                b = min(n_f, a + block)
+                chunk = np.ascontiguousarray(
+                    np.transpose(stack[a:b], (0, 1, 3, 2)).reshape((b - a) * 2, n_cols, n_rows),
+                    dtype=np.float32,
+                )
+                ds[a * 2 : b * 2] = chunk
+            f.attrs["preclean_activity_channel"] = int(activity_channel)
+            f.attrs["preclean_alpha_sec_to_act"] = float(alpha_sec_to_act)
+        os.replace(tmp_name, dst)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return dst

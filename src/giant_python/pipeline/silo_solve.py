@@ -458,6 +458,7 @@ def results_attrs(
         "n_pixels": int(container.pixel_rc.shape[0]),
         "n_sources": int(container.sources_rc.shape[0]),
         "photon_scale": float(container.photon_scale),
+        "activity_channel": int(params.activity_channel),
         "extracted": int(extracted),
         "span": np.asarray(span, np.int64),
         "lam_level": level,

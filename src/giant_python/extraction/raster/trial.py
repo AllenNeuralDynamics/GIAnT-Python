@@ -716,6 +716,7 @@ def load_registered_trial(
     nan_thresh: float = 0.33,
     half_ims: bool = False,
     lazy: bool = False,
+    alpha_sec_to_act: float = 0.0,
 ) -> RegisteredTrial:
     """Read a registered trial as loadAndProcessTrialAsync does.
 
@@ -742,6 +743,10 @@ def load_registered_trial(
         :class:`SparseMovie` instead of an array), and the variance factor
         is returned as a :class:`PixelReader` (read when localization knows
         the valid pixels).
+    alpha_sec_to_act : float
+        Optional secondary-to-activity bleedthrough slope subtracted from the
+        80 Hz activity channel (dynamic component only) before localization
+        when ``num_channels == 2`` (default 0.0: no pre-cleaning).
 
     Returns
     -------
@@ -763,7 +768,12 @@ def load_registered_trial(
     moco_dir = Path(moco_dir)
     path = moco_dir / fn
     stem = fn[: fn.index("_REGISTERED")]
-    if lazy and path.suffix == ".h5":
+    do_preclean = (
+        num_channels == 2
+        and math.isfinite(float(alpha_sec_to_act))
+        and float(alpha_sec_to_act) != 0.0
+    )
+    if lazy and not do_preclean and path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             n_frames = f[next(iter(f.keys()))].shape[0] // num_channels
         half = None
@@ -811,6 +821,7 @@ def load_registered_trial(
                 nan_thresh,
             )
         movie = np.ascontiguousarray(stack[:, activity_channel - 1])
+        sec_movie = np.ascontiguousarray(stack[:, 2 - activity_channel]) if do_preclean else None
         del stack, raw
 
     with h5py.File(moco_dir / f"{stem}_ALIGNMENTDATA.h5", "r") as f:
@@ -819,7 +830,7 @@ def load_registered_trial(
         vf = None
         if "slap2" in f and "varFacDS" in f["slap2"]:
             # HDF5 holds MATLAB's rows x cols x frames as (frames, cols, rows)
-            if lazy:
+            if lazy and not do_preclean:
                 vf = PixelReader(
                     moco_dir / f"{stem}_ALIGNMENTDATA.h5",
                     "slap2/varFacDS",
@@ -829,6 +840,16 @@ def load_registered_trial(
                 vf = np.asarray(f["slap2/varFacDS"][()], np.float32)
                 vf = np.ascontiguousarray(vf.transpose(0, 2, 1))
     discard = discard_frames(rne[:n_frames], align_hz, motion_thresh, discard_initial_s)
+    if do_preclean and sec_movie is not None and not isinstance(movie, SparseMovie):
+        from ...numerics.unmixing import preclean_activity_movie_80hz
+
+        movie = preclean_activity_movie_80hz(
+            movie,
+            sec_movie,
+            float(alpha_sec_to_act),
+            bad_frames=discard,
+            align_hz=align_hz,
+        )
     if not isinstance(movie, SparseMovie):
         movie[discard] = np.nan
     return RegisteredTrial(movie, vf, mean_im, discard, align_hz, halves)
