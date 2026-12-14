@@ -395,9 +395,7 @@ def _common_support_pair_mean(
     vt = tgt_movie[:, mask].astype(np.float64)
     ms = mean_src[mask].astype(np.float64)
     mt = mean_tgt[mask].astype(np.float64)
-    finite = (
-        np.isfinite(vs) & np.isfinite(vt) & np.isfinite(ms)[None, :] & np.isfinite(mt)[None, :]
-    )
+    finite = np.isfinite(vs) & np.isfinite(vt) & np.isfinite(ms)[None, :] & np.isfinite(mt)[None, :]
     cov = finite.sum(axis=1) / float(n_px)
     count = np.maximum(finite.sum(axis=1), 1)
     bs_mean = float(np.nanmean(ms)) if np.isfinite(ms).any() else 0.0
@@ -1027,6 +1025,7 @@ def estimate_single_indicator_bleedthrough(
     tail_t_vals: list[float] = []
     tail_s_vals: list[float] = []
     spot_traces: list[tuple[np.ndarray, np.ndarray]] = []
+    examined_px = np.zeros((n_rows, n_cols), dtype=bool)
     tau_slow_frames = max(2.0, 0.35 * align_hz)
     tail_lo = max(2, int(round(0.15 * align_hz)))
     tail_hi = max(tail_lo + 2, int(round(0.45 * align_hz)))
@@ -1042,6 +1041,7 @@ def estimate_single_indicator_bleedthrough(
         sub_mask = usable_px[ra:rb, ca:cb]
         if not sub_mask.any():
             continue
+        examined_px[ra:rb, ca:cb] |= sub_mask
 
         split = _split_mask_separated(sub_mask)
         if split is None:
@@ -1250,17 +1250,18 @@ def estimate_single_indicator_bleedthrough(
         )
         trr, tcc = np.nonzero(is_tmax & (tgt_score > 4.0))
         t_order = np.argsort(tgt_score[trr, tcc])[::-1]
-        min_sep_t = 2 * r_box + 1
+        tgt_active_px = usable_px & np.isfinite(tgt_score) & (tgt_score > 4.0)
+        t_quiet_cand = usable_px & ~active_px & ~tgt_active_px
+        t_quiet_px = t_quiet_cand if int(t_quiet_cand.sum()) >= 16 else usable_px
         added_t = 0
         for idx_t in t_order:
             rt, ct = int(trr[idx_t]), int(tcc[idx_t])
-            if any(abs(rt - r0) <= min_sep_t and abs(ct - c0) <= min_sep_t for r0, c0 in centers):
-                continue
             ra, rb = max(0, rt - r_box), min(n_rows, rt + r_box + 1)
             ca, cb = max(0, ct - r_box), min(n_cols, ct + r_box + 1)
-            sub_m = usable_px[ra:rb, ca:cb]
+            sub_m = usable_px[ra:rb, ca:cb] & ~examined_px[ra:rb, ca:cb]
             if not sub_m.any():
                 continue
+            examined_px[ra:rb, ca:cb] |= sub_m
             ys_c, yt_c = _common_support_pair_mean(
                 src_movie[:, ra:rb, ca:cb],
                 tgt_movie[:, ra:rb, ca:cb],
@@ -1269,6 +1270,50 @@ def estimate_single_indicator_bleedthrough(
                 mean_tgt[ra:rb, ca:cb],
                 bad,
             )
+            if p.subtract_surround:
+                r_out = max(r_box + 2, int(p.surround_outer_px))
+                r_in = max(r_box + 2, int(p.surround_inner_px))
+                sa, sb = max(0, rt - r_out), min(n_rows, rt + r_out + 1)
+                sca, scb = max(0, ct - r_out), min(n_cols, ct + r_out + 1)
+                rr_s, cc_s = np.ogrid[sa:sb, sca:scb]
+                ann_t = (np.maximum(np.abs(rr_s - rt), np.abs(cc_s - ct)) >= r_in) & t_quiet_px[
+                    sa:sb, sca:scb
+                ]
+                if int(ann_t.sum()) >= 4:
+                    sur_s, sur_t = _common_support_pair_mean(
+                        src_movie[:, sa:sb, sca:scb],
+                        tgt_movie[:, sa:sb, sca:scb],
+                        ann_t,
+                        mean_src[sa:sb, sca:scb],
+                        mean_tgt[sa:sb, sca:scb],
+                        bad,
+                    )
+                else:
+                    bg_t = t_quiet_px.copy()
+                    bg_t[
+                        max(0, ra - 1) : min(n_rows, rb + 1), max(0, ca - 1) : min(n_cols, cb + 1)
+                    ] = False
+                    if int(bg_t.sum()) >= 4:
+                        sur_s, sur_t = _common_support_pair_mean(
+                            src_movie, tgt_movie, bg_t, mean_src, mean_tgt, bad
+                        )
+                    else:
+                        sur_s = sur_t = None
+                if sur_s is not None and sur_t is not None:
+                    sur_s[bad] = np.nan
+                    sur_t[bad] = np.nan
+                    sur_sm = float(np.nanmean(sur_s)) if np.isfinite(sur_s).any() else 0.0
+                    sur_tm = float(np.nanmean(sur_t)) if np.isfinite(sur_t).any() else 0.0
+                    sp_sm = float(np.nanmean(ys_c)) if np.isfinite(ys_c).any() else 0.0
+                    sp_tm = float(np.nanmean(yt_c)) if np.isfinite(yt_c).any() else 0.0
+                    if sur_sm > 0.0 and sp_sm > 0.0:
+                        ys_c = ys_c - (sp_sm / sur_sm) * (
+                            sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
+                        )
+                    if sur_tm > 0.0 and sp_tm > 0.0:
+                        yt_c = yt_c - (sp_tm / sur_tm) * (
+                            sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
+                        )
             ds_c = ys_c - slow_baseline_1d(ys_c, win_frames, 0.5)
             dt_c = yt_c - slow_baseline_1d(yt_c, win_frames, 0.5)
             res_traces.append(dt_c - slope_pos * ds_c)

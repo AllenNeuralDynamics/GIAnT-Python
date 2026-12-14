@@ -379,6 +379,7 @@ def test_single_indicator_surround_rejects_global_defocus() -> None:
         src, tgt, bad, align_hz=hz, params=p, spot_centers=[(14, 14)]
     )
     assert res.n_events == 0
+    assert res.diagnostics["n_indep_tgt_events"] == 0
 
 
 def test_dichroic_change_and_empty_pool_reset() -> None:
@@ -585,9 +586,9 @@ def test_single_indicator_detects_undeclared_target_indicator() -> None:
         glu[pos] += 300.0 * np.exp(-dt[pos] / 0.035)
 
     # Case A: clean green-only recording (no undeclared red indicator)
-    src = np.full((n_f, h, w), 60.0, dtype=np.float32) + rng.normal(
-        0.0, 5.0, (n_f, h, w)
-    ).astype(np.float32)
+    src = np.full((n_f, h, w), 60.0, dtype=np.float32) + rng.normal(0.0, 5.0, (n_f, h, w)).astype(
+        np.float32
+    )
     tgt_clean = np.full((n_f, h, w), 25.0, dtype=np.float32) + rng.normal(
         0.0, 4.0, (n_f, h, w)
     ).astype(np.float32)
