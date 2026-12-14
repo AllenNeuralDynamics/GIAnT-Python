@@ -1504,7 +1504,7 @@ def _fit_channel2(
             f1_i = np.asarray(subs[i].finv, dtype=np.float64)
             f2_i = f2_list[i]
             a2 = a2_list[i]
-            t2_exp = np.maximum(b2_np[i], 0.0)
+            t2_exp = _loo_neighbor_mean(y2_raw[i], b2_np[i])
             if p.variance_model == "law":
                 s0_2_raw = np.maximum(a2 * t2_exp + 1e-3 * a2 * a2, 1e-8 * a2 * a2)
             else:
@@ -1886,7 +1886,7 @@ def _solve_batch(
                 b2_pre = initial_baseline(y2_i, p, min_baseline=mb2_pre)
             u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
             y1.append(u1_i)
-            t1_exp = np.maximum(b1_i, 0.0)
+            t1_exp = _loo_neighbor_mean(y1_i, b1_i)
             t2_exp = _loo_neighbor_mean(y2_i, b2_pre)
             if p.variance_model == "law":
                 c2_i = 1e-3 * (a2_i * a2_i)
