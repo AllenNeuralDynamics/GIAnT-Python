@@ -710,21 +710,31 @@ def preclean_movie_file(
         align_hz=align["align_hz"],
     )
 
-    # Store interleaved (frames * 2, cols, rows) matching GIAnT-Python HDF5 layout
-    pages = np.transpose(stack, (0, 1, 3, 2)).reshape(n_f * 2, stack.shape[3], stack.shape[2])
+    # Write interleaved (frames * 2, cols, rows) in 256-frame blocks to avoid
+    # copying the full non-contiguous transposed 2-channel array in RAM.
+    n_rows, n_cols = stack.shape[2], stack.shape[3]
     dst = Path(out_path)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
     os.close(fd)
     try:
         with h5py.File(tmp_name, "w") as f:
-            f.create_dataset(
+            ds = f.create_dataset(
                 "data",
-                data=pages.astype(np.float32, copy=False),
-                chunks=(1, pages.shape[1], pages.shape[2]),
+                shape=(n_f * 2, n_cols, n_rows),
+                dtype=np.float32,
+                chunks=(1, n_cols, n_rows),
                 compression="gzip",
                 compression_opts=1,
             )
+            block = 256
+            for a in range(0, n_f, block):
+                b = min(n_f, a + block)
+                chunk = np.ascontiguousarray(
+                    np.transpose(stack[a:b], (0, 1, 3, 2)).reshape((b - a) * 2, n_cols, n_rows),
+                    dtype=np.float32,
+                )
+                ds[a * 2 : b * 2] = chunk
             f.attrs["preclean_activity_channel"] = int(activity_channel)
             f.attrs["preclean_alpha_sec_to_act"] = float(alpha_sec_to_act)
         os.replace(tmp_name, dst)
