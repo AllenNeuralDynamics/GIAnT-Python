@@ -1406,6 +1406,11 @@ def _stream_mean_and_bbox(
         Float64 2-D channel-summed mean image ``(rows, cols)``.
     bbox : tuple of (int, int, int, int)
         Tight imaged bounding box ``(r0, r1, c0, c1)``.
+
+    Raises
+    ------
+    ValueError
+        If a TIFF movie does not have an even non-zero number of pages.
     """
     src = Path(path)
     if src.suffix.lower() == ".h5":
@@ -1431,14 +1436,36 @@ def _stream_mean_and_bbox(
                 sums += np.where(fin, st, 0.0).sum(axis=0)
                 cnts += fin.sum(axis=0)
     else:
-        st = _read_two_channel_movie(src)
-        if bad is not None:
-            st = st[~bad[: st.shape[0]]]
-        fin = np.isfinite(st)
-        imaged = fin.any(axis=(0, 1))
-        sums = np.where(fin, st, 0.0).sum(axis=0, dtype=np.float64)
-        cnts = fin.sum(axis=0, dtype=np.int64)
-        n_rows, n_cols = imaged.shape
+        import tifffile
+
+        with tifffile.TiffFile(src) as tf:
+            pages = tf.pages
+            n_pages = len(pages)
+            if n_pages % 2 != 0:
+                raise ValueError(
+                    f"Expected 2-channel interleaved movie in {src}, got {n_pages} pages"
+                )
+            n_frames = n_pages // 2
+            if n_frames == 0:
+                raise ValueError(f"Empty TIFF movie in {src}")
+            first = np.asarray(pages[0].asarray(), dtype=np.float32).T
+            n_rows, n_cols = first.shape
+            sums = np.zeros((2, n_rows, n_cols), dtype=np.float64)
+            cnts = np.zeros((2, n_rows, n_cols), dtype=np.int64)
+            imaged = np.zeros((n_rows, n_cols), dtype=bool)
+            for t in range(n_frames):
+                if bad is not None and t < bad.size and bool(bad[t]):
+                    continue
+                for ch in (0, 1):
+                    pg = (
+                        first
+                        if (t == 0 and ch == 0)
+                        else np.asarray(pages[2 * t + ch].asarray(), dtype=np.float32).T
+                    )
+                    fin = np.isfinite(pg)
+                    imaged |= fin
+                    sums[ch] += np.where(fin, pg, 0.0)
+                    cnts[ch] += fin
 
     with np.errstate(divide="ignore", invalid="ignore"):
         ch_mean = np.where(cnts > 0, sums / np.maximum(cnts, 1), 0.0)
@@ -1507,6 +1534,104 @@ def _read_two_channel_movie(
         r0, r1, c0, c1 = crop
         return np.ascontiguousarray(stacked[:, :, r0:r1, c0:c1])
     return stacked
+
+
+def _load_trial_movie(
+    path: str | Path,
+    bad: np.ndarray | None = None,
+    crop_hint: tuple[int, int, int, int] | None = None,
+) -> tuple[np.ndarray, tuple[int, int, int, int], np.ndarray]:
+    """Load a cropped 2-channel movie and full-FOV channel-summed mean in one pass.
+
+    For HDF5 movies, uses chunked blockwise reads; for TIFF movies, streams
+    pages once via ``tifffile.TiffFile`` without materializing the full dense
+    canvas in RAM or reading the file twice.
+
+    Parameters
+    ----------
+    path : str or Path
+        Registered 2-channel movie (``.h5`` or ``.tif``).
+    bad : np.ndarray, optional
+        Boolean mask of discarded frames excluded from the mean image.
+    crop_hint : tuple of (int, int, int, int), optional
+        Optional ``(r0, r1, c0, c1)`` spatial crop in MATLAB ``(row, col)``
+        coordinates (e.g., padded soma bounding box).
+
+    Returns
+    -------
+    mean_sum : np.ndarray
+        Float64 2-D channel-summed mean image ``(rows, cols)``.
+    bbox : tuple of (int, int, int, int)
+        Spatial crop ``(r0, r1, c0, c1)`` applied to ``stack``.
+    stack : np.ndarray
+        Float32 array of shape ``(frames, 2, r1 - r0, c1 - c0)``.
+
+    Raises
+    ------
+    ValueError
+        If the movie does not have an even non-zero number of pages.
+    """
+    src = Path(path)
+    if src.suffix.lower() == ".h5":
+        mean_sum, bbox = _stream_mean_and_bbox(src, bad)
+        if crop_hint is not None:
+            n_rows, n_cols = mean_sum.shape
+            r0, r1, c0, c1 = crop_hint
+            bbox = (max(0, r0), min(n_rows, r1), max(0, c0), min(n_cols, c1))
+        stack = _read_two_channel_movie(src, crop=bbox)
+        return mean_sum, bbox, stack
+
+    import tifffile
+
+    with tifffile.TiffFile(src) as tf:
+        pages = tf.pages
+        n_pages = len(pages)
+        if n_pages % 2 != 0:
+            raise ValueError(f"Expected 2-channel interleaved movie in {src}, got {n_pages} pages")
+        n_frames = n_pages // 2
+        if n_frames == 0:
+            raise ValueError(f"Empty TIFF movie in {src}")
+        first = np.asarray(pages[0].asarray(), dtype=np.float32).T
+        n_rows, n_cols = first.shape
+
+        if crop_hint is not None:
+            r0, r1, c0, c1 = crop_hint
+            r0, r1 = max(0, r0), min(n_rows, r1)
+            c0, c1 = max(0, c0), min(n_cols, c1)
+        else:
+            imaged = np.isfinite(first)
+            step_s = max(1, n_frames // 8)
+            for t_s in range(0, n_frames, step_s):
+                if t_s > 0:
+                    imaged |= np.isfinite(np.asarray(pages[2 * t_s].asarray(), dtype=np.float32).T)
+                imaged |= np.isfinite(np.asarray(pages[2 * t_s + 1].asarray(), dtype=np.float32).T)
+            if imaged.any():
+                rr, cc = np.nonzero(imaged)
+                r0, r1 = int(rr.min()), int(rr.max()) + 1
+                c0, c1 = int(cc.min()), int(cc.max()) + 1
+            else:
+                r0, r1, c0, c1 = 0, n_rows, 0, n_cols
+
+        sums = np.zeros((2, n_rows, n_cols), dtype=np.float64)
+        cnts = np.zeros((2, n_rows, n_cols), dtype=np.int64)
+        out = np.empty((n_frames, 2, r1 - r0, c1 - c0), dtype=np.float32)
+        for t in range(n_frames):
+            use_mean = bad is None or t >= bad.size or not bool(bad[t])
+            for ch in (0, 1):
+                pg = (
+                    first
+                    if (t == 0 and ch == 0)
+                    else np.asarray(pages[2 * t + ch].asarray(), dtype=np.float32).T
+                )
+                out[t, ch] = pg[r0:r1, c0:c1]
+                if use_mean:
+                    fin = np.isfinite(pg)
+                    sums[ch] += np.where(fin, pg, 0.0)
+                    cnts[ch] += fin
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ch_mean = np.where(cnts > 0, sums / np.maximum(cnts, 1), 0.0)
+    return ch_mean.sum(axis=0), (r0, r1, c0, c1), out
 
 
 def _read_alignment(path: str | Path) -> dict[str, Any]:
@@ -1876,15 +2001,30 @@ def calibrate_session(
             continue
         if align["num_channels"] != 2 or round(align["align_hz"]) != target_hz:
             continue
+        if mode == "soma" and dmd not in soma_by_dmd:
+            continue
         disc_full = (
             discard_frames(align["rec_neg_err"], align["align_hz"])
             if align["rec_neg_err"] is not None
             else None
         )
-        mov_im, bbox = _stream_mean_and_bbox(mov_path, disc_full)
+        crop_hint: tuple[int, int, int, int] | None = None
+        if mode == "soma" and dmd in soma_by_dmd:
+            union_m = np.zeros_like(soma_by_dmd[dmd][0], dtype=bool)
+            for sm in soma_by_dmd[dmd]:
+                union_m |= sm
+            if union_m.any():
+                sr, sc = np.nonzero(union_m)
+                pad = 40
+                crop_hint = (
+                    int(sr.min()) - pad,
+                    int(sr.max()) + 1 + pad,
+                    int(sc.min()) - pad,
+                    int(sc.max()) + 1 + pad,
+                )
+        mov_im, bbox, stack = _load_trial_movie(mov_path, disc_full, crop_hint=crop_hint)
         r0, r1, c0, c1 = bbox
         full_shape = mov_im.shape
-        stack = _read_two_channel_movie(mov_path, crop=bbox)
         n_f = stack.shape[0]
         disc = disc_full[:n_f] if disc_full is not None else np.zeros(n_f, dtype=bool)
         max_step = (
