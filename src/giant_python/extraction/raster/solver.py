@@ -1463,13 +1463,16 @@ def _fit_channel2(
     w11_sq = float(unmix_w[1, 1] ** 2) if unmix_w is not None else 1.0
     w10_sq = float(unmix_w[1, 0] ** 2) if unmix_w is not None else 0.0
     couple_1_to_2 = unmix_w is not None and w10_sq > 0.0 and b1_np is not None
-    if couple_1_to_2:
-        w2 = torch.where(bt.w > 0, w2, torch.zeros_like(w2))
     pvar1_raw_list: list[np.ndarray] = []
     f2_eff_list: list[np.ndarray] = []
     for i in range(bt.n):
         f1_i = np.asarray(subs[i].finv, dtype=np.float64)
         f2_eff_list.append(_joint_finv(f2_list[i], f1_i, couple_1_to_2))
+    if couple_1_to_2:
+        w2 = bt.pixels_frames(
+            [np.where(_observed_finv_mask(f_eff), 1.0 / f_eff, 0.0) for f_eff in f2_eff_list],
+            0.0,
+        )
     if couple_1_to_2 and b1_np is not None:
         for i in range(bt.n):
             f1_i = np.asarray(subs[i].finv, dtype=np.float64)
@@ -1903,6 +1906,11 @@ def _solve_batch(
             ratio_f = np.where(f1_i > 0.0, f2_i / np.maximum(f1_i, 1e-12), 1.0)
             v2_extra_ch1.append(w00_sq * s0_1_raw + w01_sq * ratio_f * s0_2_raw)
         bt.unmix_s0_fixed = bt.pixels_frames(v2_extra_ch1, 1.0)
+        if couple_2_to_1:
+            bt.w = bt.pixels_frames(
+                [np.where(_observed_finv_mask(f_eff), 1.0 / f_eff, 0.0) for f_eff in finv1_eff],
+                0.0,
+            )
     else:
         y1 = y1_raw
     k_peak = p.k[p.k.size // 2]
