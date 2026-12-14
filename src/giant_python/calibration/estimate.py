@@ -1322,8 +1322,8 @@ def estimate_single_indicator_bleedthrough(
             if added_t >= 8:
                 break
 
+    trial_indep_pks: list[int] = []
     for d_tgt_res in res_traces:
-        indep_pks: list[int] = []
         for tau_t in (tau_frames, tau_slow_frames):
             mf_t = _matched_filter_1d(d_tgt_res, tau_t)
             mf_t[bad] = np.nan
@@ -1340,10 +1340,10 @@ def estimate_single_indicator_bleedthrough(
             )
             for tpk in tpks:
                 itpk = int(tpk)
-                if any(abs(itpk - prev) < min_dist for prev in indep_pks):
+                if any(abs(itpk - prev) < min_dist for prev in trial_indep_pks):
                     continue
-                indep_pks.append(itpk)
-        n_indep_tgt_events += len(indep_pks)
+                trial_indep_pks.append(itpk)
+    n_indep_tgt_events = len(trial_indep_pks)
     q_corr = math.nan
     if quiet_src_all:
         qs = np.concatenate(quiet_src_all)
