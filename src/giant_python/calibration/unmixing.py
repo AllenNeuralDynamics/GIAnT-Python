@@ -1182,6 +1182,9 @@ class UnmixingRegistry:
             if existing is None:
                 self._entries[entry.key] = entry
                 continue
+            if not existing.provenance and not entry.provenance:
+                self._entries[entry.key] = entry
+                continue
             merged_prov = list(existing.provenance)
             for meas in entry.provenance:
                 merged_prov = [
@@ -1277,19 +1280,19 @@ class UnmixingRegistry:
         c1 = normalize_indicator(ch1_indicator)
         c2 = normalize_indicator(ch2_indicator)
         _ = excitation_nm
-        allowed_sigs: set[str] | None = None
-        if optical_signature is not None:
-            allowed_sigs = {optical_signature}
-            if legacy_optical_signature:
-                allowed_sigs.add(legacy_optical_signature)
-        matches = [
+        base = [
             e
             for e in self._entries.values()
             if e.key.instrument_id == instrument_id
             and e.key.ch1_indicator == c1
             and e.key.ch2_indicator == c2
-            and (allowed_sigs is None or e.key.optical_signature in allowed_sigs)
         ]
+        if optical_signature is not None:
+            matches = [e for e in base if e.key.optical_signature == optical_signature]
+            if not matches and legacy_optical_signature:
+                matches = [e for e in base if e.key.optical_signature == legacy_optical_signature]
+        else:
+            matches = base
         if not matches:
             return None
         if len(matches) > 1:
@@ -1298,6 +1301,65 @@ class UnmixingRegistry:
                 "specify optical_signature"
             )
         return matches[0]
+
+    def migrate_optical_signature(
+        self,
+        instrument_id: str,
+        old_signatures: Iterable[str],
+        new_signature: str,
+    ) -> int:
+        """Re-key legacy optical signature entries for a rig onto ``new_signature``.
+
+        Merges provenance when multiple legacy wavelength-specific entries
+        collapse onto the same emission-only signature.
+
+        Parameters
+        ----------
+        instrument_id : str
+            Rig identifier whose entries should be migrated.
+        old_signatures : iterable of str
+            Legacy signature hashes verified to share the same emission optics.
+        new_signature : str
+            Target emission-only optical signature hash.
+
+        Returns
+        -------
+        int
+            Number of entries re-keyed.
+        """
+        old_set = {str(s).strip() for s in old_signatures if str(s).strip()}
+        if not old_set:
+            return 0
+        new_sig = str(new_signature).strip()
+        rekeyed = 0
+        updated: list[MixingCalibration] = []
+        for e in self._entries.values():
+            if e.key.instrument_id == instrument_id and e.key.optical_signature in old_set:
+                new_key = CalibrationKey(
+                    instrument_id=e.key.instrument_id,
+                    optical_signature=new_sig,
+                    ch1_indicator=e.key.ch1_indicator,
+                    ch2_indicator=e.key.ch2_indicator,
+                    excitation_nm=e.key.excitation_nm,
+                )
+                updated.append(
+                    MixingCalibration(
+                        key=new_key,
+                        alpha_2_to_1=e.alpha_2_to_1,
+                        alpha_2_to_1_se=e.alpha_2_to_1_se,
+                        alpha_1_to_2=e.alpha_1_to_2,
+                        alpha_1_to_2_se=e.alpha_1_to_2_se,
+                        calibration_version=e.calibration_version,
+                        updated_at=e.updated_at,
+                        provenance=list(e.provenance),
+                    )
+                )
+                rekeyed += 1
+            else:
+                updated.append(e)
+        if rekeyed:
+            self._entries = UnmixingRegistry(updated)._entries
+        return rekeyed
 
     def update(
         self,
