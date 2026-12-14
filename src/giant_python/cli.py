@@ -23,6 +23,7 @@ import numpy.typing as npt
 
 from .cli_silo import SILO_COMMANDS, add_silo_commands, run_silo_command
 from .cli_spine import SPINE_COMMANDS, add_spine_commands, run_spine_command
+from .cli_unmixing import UNMIXING_COMMANDS, add_unmixing_commands, run_unmixing_command
 from .models.params import (
     AnnotationOptions,
     BandSiloParams,
@@ -326,6 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_silo_commands(subparsers)
     add_spine_commands(subparsers)
+    add_unmixing_commands(subparsers)
     _add_view_command(subparsers)
     _add_annotate_raster_command(subparsers)
     _add_export_f0_command(subparsers)
@@ -726,6 +728,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     handlers.update({name: run_silo_command for name in SILO_COMMANDS})
     handlers.update({name: run_spine_command for name in SPINE_COMMANDS})
+    handlers.update({name: run_unmixing_command for name in UNMIXING_COMMANDS})
     if args.command is None:
         parser.print_help()
         return 2
