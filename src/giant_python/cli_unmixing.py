@@ -167,7 +167,12 @@ def _resolve_key(args: argparse.Namespace) -> CalibrationKey | None:
     if not iid:
         return None
     sig = optics.optical_signature if optics else ""
-    exc = optics.excitation_nm if optics and optics.excitation_nm else (1035,)
+    if meta and meta.excitation_nm:
+        exc = meta.excitation_nm
+    elif optics and optics.excitation_nm:
+        exc = optics.excitation_nm
+    else:
+        exc = (1035,)
 
     # Physical file channel wiring is independent of activity_channel (which only
     # selects analysis order). Standard AIND acquisitions wire green->ch1 and

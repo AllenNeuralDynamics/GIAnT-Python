@@ -375,6 +375,7 @@ class SessionMetadata:
     green_indicator: str = "none"
     red_indicator: str = "none"
     acquisition_type: str = ""
+    excitation_nm: tuple[int, ...] = ()
     optics: InstrumentOptics | None = None
 
 
@@ -577,6 +578,7 @@ def parse_acquisition_json(
 
     green_set: set[str] = set()
     red_set: set[str] = set()
+    exc_set: set[int] = set()
     for ds in data.get("data_streams") or []:
         if not isinstance(ds, Mapping):
             continue
@@ -586,6 +588,15 @@ def parse_acquisition_json(
             for ch in cfg.get("channels") or []:
                 if not isinstance(ch, Mapping):
                     continue
+                ls = ch.get("light_sources") or ()
+                for src_cfg in ls if isinstance(ls, Sequence) else ():
+                    if isinstance(src_cfg, Mapping):
+                        wl = _opt_float(src_cfg.get("wavelength"))
+                        if wl:
+                            exc_set.add(int(round(wl)))
+                wl_ch = _opt_float(ch.get("excitation_wavelength"))
+                if wl_ch:
+                    exc_set.add(int(round(wl_ch)))
                 meas = normalize_indicator(ch.get("intended_measurement"))
                 if meas == "none":
                     continue
@@ -612,6 +623,7 @@ def parse_acquisition_json(
         green_indicator=green,
         red_indicator=red,
         acquisition_type=str(data.get("acquisition_type") or ""),
+        excitation_nm=tuple(sorted(exc_set)),
         optics=optics,
     )
 

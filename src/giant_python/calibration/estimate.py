@@ -367,6 +367,49 @@ def _common_support_mean(
     return out
 
 
+def _common_support_pair_mean(
+    src_movie: np.ndarray,
+    tgt_movie: np.ndarray,
+    mask: np.ndarray,
+    mean_src: np.ndarray,
+    mean_tgt: np.ndarray,
+    bad: np.ndarray,
+    min_coverage: float = 0.75,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Average ``src_movie`` and ``tgt_movie`` over identical per-frame finite pixels.
+
+    Uses the joint finite mask ``isfinite(src) & isfinite(tgt)`` so
+    channel-specific NaNs never cause source and target traces to average
+    different dynamic pixels, while subtracting static pixel means first.
+
+    Returns
+    -------
+    tuple of (np.ndarray, np.ndarray)
+        Paired 1-D float64 traces ``(y_src, y_tgt)`` of shape ``(frames,)``.
+    """
+    n_px = int(mask.sum())
+    if n_px == 0:
+        nan_v = np.full(src_movie.shape[0], np.nan, dtype=np.float64)
+        return nan_v, nan_v.copy()
+    vs = src_movie[:, mask].astype(np.float64)
+    vt = tgt_movie[:, mask].astype(np.float64)
+    ms = mean_src[mask].astype(np.float64)
+    mt = mean_tgt[mask].astype(np.float64)
+    finite = (
+        np.isfinite(vs) & np.isfinite(vt) & np.isfinite(ms)[None, :] & np.isfinite(mt)[None, :]
+    )
+    cov = finite.sum(axis=1) / float(n_px)
+    count = np.maximum(finite.sum(axis=1), 1)
+    bs_mean = float(np.nanmean(ms)) if np.isfinite(ms).any() else 0.0
+    bt_mean = float(np.nanmean(mt)) if np.isfinite(mt).any() else 0.0
+    ys = np.where(finite, vs - ms[None, :], 0.0).sum(axis=1) / count + bs_mean
+    yt = np.where(finite, vt - mt[None, :], 0.0).sum(axis=1) / count + bt_mean
+    drop = bad | (cov < min_coverage)
+    ys[drop] = np.nan
+    yt[drop] = np.nan
+    return ys, yt
+
+
 def _brightness_scaled_var(
     y_seg: np.ndarray,
     loc_b: float,
@@ -758,8 +801,9 @@ def estimate_soma_bleedthrough(
             continue
         det_mask, reg_mask = split
         det_src = _common_support_mean(src_movie, det_mask, mean_src, bad)
-        y_src = _common_support_mean(src_movie, reg_mask, mean_src, bad)
-        y_tgt = _common_support_mean(tgt_movie, reg_mask, mean_tgt, bad)
+        y_src, y_tgt = _common_support_pair_mean(
+            src_movie, tgt_movie, reg_mask, mean_src, mean_tgt, bad
+        )
 
         d_det = det_src - slow_baseline_1d(det_src, win_frames, p.baseline_quantile)
         b_src = slow_baseline_1d(y_src, win_frames, p.baseline_quantile)
@@ -1011,11 +1055,13 @@ def estimate_single_indicator_bleedthrough(
                 sur_ds = _common_support_mean(
                     src_movie[:, sa:sb, sca:scb], sd_m, mean_src[sa:sb, sca:scb], bad
                 )
-                sur_rs = _common_support_mean(
-                    src_movie[:, sa:sb, sca:scb], sr_m, mean_src[sa:sb, sca:scb], bad
-                )
-                sur_rt = _common_support_mean(
-                    tgt_movie[:, sa:sb, sca:scb], sr_m, mean_tgt[sa:sb, sca:scb], bad
+                sur_rs, sur_rt = _common_support_pair_mean(
+                    src_movie[:, sa:sb, sca:scb],
+                    tgt_movie[:, sa:sb, sca:scb],
+                    sr_m,
+                    mean_src[sa:sb, sca:scb],
+                    mean_tgt[sa:sb, sca:scb],
+                    bad,
                 )
             else:
                 bg_mask = quiet_px.copy()
@@ -1028,8 +1074,9 @@ def estimate_single_indicator_bleedthrough(
                 if bg_split is not None:
                     sd_m, sr_m = bg_split
                     sur_ds = _common_support_mean(src_movie, sd_m, mean_src, bad)
-                    sur_rs = _common_support_mean(src_movie, sr_m, mean_src, bad)
-                    sur_rt = _common_support_mean(tgt_movie, sr_m, mean_tgt, bad)
+                    sur_rs, sur_rt = _common_support_pair_mean(
+                        src_movie, tgt_movie, sr_m, mean_src, mean_tgt, bad
+                    )
                 else:
                     sur_ds = sur_rs = sur_rt = None
             if sur_ds is not None and sur_rs is not None and sur_rt is not None:
@@ -1046,11 +1093,13 @@ def estimate_single_indicator_bleedthrough(
         det_src = _common_support_mean(
             src_movie[:, ra:rb, ca:cb], det_mask, mean_src[ra:rb, ca:cb], bad
         )
-        y_src = _common_support_mean(
-            src_movie[:, ra:rb, ca:cb], reg_mask, mean_src[ra:rb, ca:cb], bad
-        )
-        y_tgt = _common_support_mean(
-            tgt_movie[:, ra:rb, ca:cb], reg_mask, mean_tgt[ra:rb, ca:cb], bad
+        y_src, y_tgt = _common_support_pair_mean(
+            src_movie[:, ra:rb, ca:cb],
+            tgt_movie[:, ra:rb, ca:cb],
+            reg_mask,
+            mean_src[ra:rb, ca:cb],
+            mean_tgt[ra:rb, ca:cb],
+            bad,
         )
 
         y_src_raw = y_src.copy()
