@@ -404,28 +404,29 @@ def _opt_float(value: object) -> float | None:
 def compute_optical_signature(
     detectors: Sequence[DetectorSpec],
     filters: Sequence[FilterSpec],
-    lasers: Sequence[LaserSpec],
+    lasers: Sequence[LaserSpec] = (),
 ) -> str:
-    """Compute a deterministic SHA-256 signature of a rig's detection optics.
+    """Compute a deterministic SHA-256 signature of a rig's emission path optics.
 
-    Changes to filter passbands, detector models, or laser wavelengths change
-    the signature so stale calibrations are not silently reused after an optics
-    modification.
+    Hashes emission filters, dichroics, and detector models so changes to the
+    detection path invalidate stale calibrations. Small excitation wavelength
+    variations (~1030–1035 nm) are intentionally excluded.
 
     Parameters
     ----------
     detectors : sequence of DetectorSpec
         Fluorescence detectors.
     filters : sequence of FilterSpec
-        Emission filters.
-    lasers : sequence of LaserSpec
-        Excitation lasers.
+        Emission filters and dichroics.
+    lasers : sequence of LaserSpec, optional
+        Ignored; retained for backwards compatibility.
 
     Returns
     -------
     str
         Hex digest prefixed with ``'sha256:'`` (16 hex chars).
     """
+    _ = lasers
     payload = {
         "detectors": sorted(
             [
@@ -451,16 +452,6 @@ def compute_optical_signature(
                 for f in filters
             ],
             key=lambda x: (x["center_nm"] or 0.0, x["name"], x["notes"]),
-        ),
-        "lasers": sorted(
-            [
-                {
-                    "wavelength_nm": las.wavelength_nm,
-                    "model": las.model.strip(),
-                }
-                for las in lasers
-            ],
-            key=lambda x: (x["wavelength_nm"] or 0.0, x["model"]),
         ),
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -653,7 +644,7 @@ class CalibrationKey:
     optical_signature: str
     ch1_indicator: str
     ch2_indicator: str
-    excitation_nm: tuple[int, ...] = (1035,)
+    excitation_nm: tuple[int, ...] = field(default=(), compare=False, hash=False)
 
     def __post_init__(self) -> None:
         """Canonicalize indicator names and excitation wavelengths."""
@@ -1191,11 +1182,7 @@ class UnmixingRegistry:
         """
         c1 = normalize_indicator(ch1_indicator)
         c2 = normalize_indicator(ch2_indicator)
-        exc_key = (
-            tuple(sorted({int(round(w)) for w in excitation_nm}))
-            if excitation_nm is not None
-            else None
-        )
+        _ = excitation_nm
         matches = [
             e
             for e in self._entries.values()
@@ -1203,14 +1190,13 @@ class UnmixingRegistry:
             and e.key.ch1_indicator == c1
             and e.key.ch2_indicator == c2
             and (optical_signature is None or e.key.optical_signature == optical_signature)
-            and (exc_key is None or e.key.excitation_nm == exc_key)
         ]
         if not matches:
             return None
         if len(matches) > 1:
             raise ValueError(
                 f"Multiple calibrations exist for {instrument_id} ({c1}, {c2}); "
-                "specify optical_signature and excitation_nm"
+                "specify optical_signature"
             )
         return matches[0]
 

@@ -763,3 +763,32 @@ def test_soma_bleedthrough_partial_imaged_support() -> None:
     )
     assert res.n_events >= 8
     assert res.estimate == pytest.approx(true_alpha, abs=0.01)
+
+
+def test_excitation_wavelength_variation_shares_calibration_key() -> None:
+    """Small excitation wavelength differences (~1030 vs 1035 nm) share one rig key."""
+    d1 = _sample_instrument_dict()
+    d2 = _sample_instrument_dict()
+    d2["components"][4]["wavelength"] = 1030
+    opt1 = parse_instrument_json(d1)
+    opt2 = parse_instrument_json(d2)
+    assert opt1.optical_signature == opt2.optical_signature
+
+    k1 = CalibrationKey("SLAP2_1_VCO_1", opt1.optical_signature, "iGluSnFR4f", "RCaMP3", (1030,))
+    k2 = CalibrationKey("SLAP2_1_VCO_1", opt2.optical_signature, "iGluSnFR4f", "RCaMP3", (1035,))
+    assert k1 == k2
+    assert hash(k1) == hash(k2)
+    reg = UnmixingRegistry()
+    reg.update(
+        k1,
+        SessionMeasurement("s1", "ch2_to_ch1", "soma_decay_tail", 0.24, 0.02, 10, 5),
+    )
+    reg.update(
+        k2,
+        SessionMeasurement("s2", "ch2_to_ch1", "soma_decay_tail", 0.22, 0.02, 10, 5),
+    )
+    assert len(reg.entries) == 1
+    assert (
+        reg.lookup_by_rig("SLAP2_1_VCO_1", "iGluSnFR4f", "RCaMP3", opt1.optical_signature)
+        is not None
+    )
