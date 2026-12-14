@@ -835,7 +835,7 @@ def estimate_soma_bleedthrough(
         )
 
         event_mask = np.zeros(n_frames, dtype=bool)
-        for pk_idx, pk in enumerate(peaks):
+        for pk in peaks:
             t0 = int(pk) + lag_start
             t1 = min(n_frames, int(pk) + lag_end + 1)
             later = all_onsets[all_onsets > int(pk)]
@@ -845,8 +845,9 @@ def estimate_soma_bleedthrough(
                 continue
 
             p0 = max(0, int(pk) - pre_lo_off)
-            if pk_idx > 0:
-                p0 = max(p0, int(peaks[pk_idx - 1]) + lag_end)
+            earlier = all_onsets[all_onsets < int(pk)]
+            if earlier.size > 0:
+                p0 = max(p0, int(earlier[-1]) + lag_end)
             p1 = max(p0, int(pk) - pre_hi_off)
             pre_s = y_src[p0:p1]
             pre_t = y_tgt[p0:p1]
