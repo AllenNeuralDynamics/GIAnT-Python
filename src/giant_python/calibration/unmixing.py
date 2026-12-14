@@ -1158,12 +1158,14 @@ class UnmixingRegistry:
         ch1_indicator: str,
         ch2_indicator: str,
         optical_signature: str | None = None,
+        excitation_nm: Sequence[int] | None = None,
     ) -> MixingCalibration | None:
         """Find a calibration for a rig and indicator pair.
 
-        When ``optical_signature`` is given, requires an exact match on it so
-        optics changes never reuse stale matrices. When omitted, returns the
-        matching entry only if it is unambiguous for that rig and indicator pair.
+        When ``optical_signature`` or ``excitation_nm`` is given, requires an
+        exact match so optics or laser-wavelength changes never reuse stale
+        matrices. When omitted, returns the matching entry only if it is
+        unambiguous for that rig and indicator pair.
 
         Parameters
         ----------
@@ -1173,6 +1175,8 @@ class UnmixingRegistry:
             Physical channel 1 and 2 indicator names.
         optical_signature : str, optional
             Optical signature hash from ``instrument.json``.
+        excitation_nm : sequence of int, optional
+            Session excitation wavelength(s) in nanometers.
 
         Returns
         -------
@@ -1182,11 +1186,16 @@ class UnmixingRegistry:
         Raises
         ------
         ValueError
-            If ``optical_signature`` is omitted and multiple optical signatures
-            exist for the same rig and indicator pair.
+            If multiple entries match the given filters for that rig and
+            indicator pair.
         """
         c1 = normalize_indicator(ch1_indicator)
         c2 = normalize_indicator(ch2_indicator)
+        exc_key = (
+            tuple(sorted({int(round(w)) for w in excitation_nm}))
+            if excitation_nm is not None
+            else None
+        )
         matches = [
             e
             for e in self._entries.values()
@@ -1194,13 +1203,14 @@ class UnmixingRegistry:
             and e.key.ch1_indicator == c1
             and e.key.ch2_indicator == c2
             and (optical_signature is None or e.key.optical_signature == optical_signature)
+            and (exc_key is None or e.key.excitation_nm == exc_key)
         ]
         if not matches:
             return None
         if len(matches) > 1:
             raise ValueError(
-                f"Multiple optical signatures exist for {instrument_id} ({c1}, {c2}); "
-                "specify optical_signature from instrument.json"
+                f"Multiple calibrations exist for {instrument_id} ({c1}, {c2}); "
+                "specify optical_signature and excitation_nm"
             )
         return matches[0]
 
