@@ -663,6 +663,45 @@ def _trial_min_baseline(p: SolverParams, a_val: float) -> float:
     return float(p.min_baseline)
 
 
+def _loo_neighbor_mean(y: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Return a leave-one-out local temporal mean of ``y`` floored at ``b``.
+
+    Averages the four adjacent frames ``t-2, t-1, t+1, t+2`` (excluding ``t``)
+    so the resulting intensity expectation tracks slow donor transients without
+    correlating with frame ``t``'s own measurement noise.
+
+    Parameters
+    ----------
+    y : np.ndarray
+        Raw channel array of shape ``(pixels, frames)``.
+    b : np.ndarray
+        Smooth baseline array of shape ``(pixels, frames)``.
+
+    Returns
+    -------
+    np.ndarray
+        Non-negative expected intensity of shape ``(pixels, frames)``.
+    """
+    n_f = y.shape[1]
+    if n_f < 3:
+        return np.maximum(b, 0.0)
+    acc = np.zeros_like(y, dtype=np.float64)
+    cnt = np.zeros_like(y, dtype=np.float64)
+    for shift in (-2, -1, 1, 2):
+        if shift < 0:
+            src = y[:, :shift]
+            ok = np.isfinite(src)
+            acc[:, -shift:] += np.where(ok, src, 0.0)
+            cnt[:, -shift:] += ok
+        else:
+            src = y[:, shift:]
+            ok = np.isfinite(src)
+            acc[:, :-shift] += np.where(ok, src, 0.0)
+            cnt[:, :-shift] += ok
+    loo = np.where(cnt > 0.0, acc / np.maximum(cnt, 1.0), b)
+    return np.maximum(np.maximum(loo, b), 0.0)
+
+
 _GAMMA_FACTORS: dict = {}
 """Tables of :func:`_gamma_factor`, one per ``lam_z``."""
 
@@ -1465,7 +1504,7 @@ def _fit_channel2(
             f1_i = np.asarray(subs[i].finv, dtype=np.float64)
             f2_i = f2_list[i]
             a2 = a2_list[i]
-            t2_exp = np.maximum(np.maximum(y2_raw[i], b2_np[i]), 0.0)
+            t2_exp = np.maximum(b2_np[i], 0.0)
             if p.variance_model == "law":
                 s0_2_raw = np.maximum(a2 * t2_exp + 1e-3 * a2 * a2, 1e-8 * a2 * a2)
             else:
@@ -1474,7 +1513,7 @@ def _fit_channel2(
             if couple_1_to_2 and b1_np is not None:
                 ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
                 t1_exp = (
-                    np.maximum(np.maximum(y1_raw[i], b1_np[i]), 0.0)
+                    _loo_neighbor_mean(y1_raw[i], b1_np[i])
                     if y1_raw is not None
                     else np.maximum(b1_np[i], 0.0)
                 )
@@ -1832,20 +1871,24 @@ def _solve_batch(
             f1_i = finv[i]
             f2_i = np.asarray(sb.finv if sb.finv_ch2 is None else sb.finv_ch2, np.float64)
             finv1_eff[i] = _joint_finv(f1_i, f2_i, couple_2_to_1)
-            if not legacy_pre and p.ch2_baseline_mode == "bspline":
-                drift_pre = shared_relative_drift(b1_i) if p.ch2_shared_drift else None
-                b2_pre = fit_ch2_bspline_baseline(y2_i, f2_i, p, shared_drift=drift_pre)
-            else:
-                b2_pre = initial_baseline(y2_i, p)
-            u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
-            y1.append(u1_i)
-            t1_exp = np.maximum(np.maximum(y1_i, b1_i), 0.0)
-            t2_exp = np.maximum(np.maximum(y2_i, b2_pre), 0.0)
             a2_i = 1.0
             if p.variance_model == "law":
                 est2 = estimate_photon_scale(y2_i, f2_i, deattenuate=True)
                 if math.isfinite(est2) and est2 > 0:
                     a2_i = float(est2)
+            mb2_pre = _trial_min_baseline(p, a2_i)
+            if not legacy_pre and p.ch2_baseline_mode == "bspline":
+                drift_pre = shared_relative_drift(b1_i) if p.ch2_shared_drift else None
+                b2_pre = fit_ch2_bspline_baseline(
+                    y2_i, f2_i, p, min_baseline=mb2_pre, shared_drift=drift_pre
+                )
+            else:
+                b2_pre = initial_baseline(y2_i, p, min_baseline=mb2_pre)
+            u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
+            y1.append(u1_i)
+            t1_exp = np.maximum(b1_i, 0.0)
+            t2_exp = _loo_neighbor_mean(y2_i, b2_pre)
+            if p.variance_model == "law":
                 c2_i = 1e-3 * (a2_i * a2_i)
                 s0_1_raw = np.maximum(
                     bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
