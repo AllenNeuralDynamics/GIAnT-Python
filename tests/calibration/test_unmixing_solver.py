@@ -224,3 +224,31 @@ def test_results_roundtrip_ch2_snr_and_shaft_and_param_validation(tmp_path: obje
     np.testing.assert_allclose(r2.snr_ch2, r.snr_ch2)
     np.testing.assert_allclose(r2.shaft_events_ch2, r.shaft_events_ch2)
     np.testing.assert_allclose(r2.shaft_ls_ch2, r.shaft_ls_ch2)
+
+
+def test_silo_params_unmixing_and_spine_structural_prefer_f0() -> None:
+    """SiloParams forwards unmixing/Ch2 settings and spine QC supports prefer_f0."""
+    from giant_python.models.params import SiloParams
+    from giant_python.spine.qc import structural_image
+
+    p_med = SiloParams(baseline_source="median")
+    assert p_med.ch2_baseline_mode == "split_freq"
+    assert p_med.ch2_fit_shaft is False
+    assert p_med.solver_params().ch2_baseline_mode == "split_freq"
+
+    m = ((1.0, 0.05), (0.04, 1.0))
+    p_net = SiloParams(baseline_source="network", unmixing_matrix=m)
+    assert p_net.ch2_baseline_mode == "bspline"
+    assert p_net.ch2_fit_shaft is True
+    assert p_net.ch2_shared_drift is True
+    sp = p_net.solver_params()
+    assert sp.unmixing_matrix == m
+    assert sp.ch2_baseline_mode == "bspline"
+    assert sp.ch2_fit_shaft is True
+    mat = p_net.to_matlab(num_channels=2, align_hz=80.0)
+    np.testing.assert_allclose(mat["unmixingMatrix"], np.asarray(m, dtype=np.float64))
+    assert mat["unmixingMatrix"].dtype == np.float64
+
+    names = ["mean_ch1", "mean_ch2", "f0_silo_ch1", "f0_silo_ch2"]
+    assert structural_image(names, 1) == "mean_ch2"
+    assert structural_image(names, 1, prefer_f0=True) == "f0_silo_ch2"

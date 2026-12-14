@@ -62,24 +62,37 @@ def primary_image(names: Iterable[str], activity_channel: int) -> str | None:
     return None
 
 
-def structural_image(names: Iterable[str], activity_channel: int) -> str | None:
-    """Pick the first mean image of a channel other than the activity channel, or None.
+def structural_image(
+    names: Iterable[str],
+    activity_channel: int,
+    *,
+    prefer_f0: bool = False,
+) -> str | None:
+    """Pick the structural image of a channel other than the activity channel, or None.
 
-    The image is mean_ch<c>, lowest c.
+    By default returns ``mean_ch<c>`` (lowest ``c``), which covers the full
+    field of view. When ``prefer_f0=True``, prefers ``f0_silo_ch<c>``
+    (activity-free secondary F0 on selected pixels) if present, falling back
+    to ``mean_ch<c>``.
 
     Returns
     -------
     str | None
-        The name mean_ch<c> of the lowest-c mean image of a channel other than the
-        activity channel, or None when there is none.
+        The structural image name, or None when none is present.
     """
-    chans = []
-    for name in names:
-        if name.startswith("mean_ch") and name[7:].isdigit():
-            c = int(name[7:])
-            if c != int(activity_channel):
-                chans.append(c)
-    return f"mean_ch{min(chans)}" if chans else None
+    names_list = list(names)
+    prefixes = ("f0_silo_ch", "mean_ch") if prefer_f0 else ("mean_ch",)
+    for prefix in prefixes:
+        plen = len(prefix)
+        chans = []
+        for name in names_list:
+            if name.startswith(prefix) and name[plen:].isdigit():
+                c = int(name[plen:])
+                if c != int(activity_channel):
+                    chans.append(c)
+        if chans:
+            return f"{prefix}{min(chans)}"
+    return None
 
 
 def window_motion(

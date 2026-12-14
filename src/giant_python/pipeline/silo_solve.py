@@ -985,6 +985,9 @@ _JOB_LEGACY = {
     "consistent_init": False,
     "ls_mode": "ols",
     "debias_support": "floor",
+    "ch2_baseline_mode": "split_freq",
+    "ch2_fit_shaft": False,
+    "ch2_shared_drift": False,
 }
 """The settings a job file written before they existed was made with
 (:func:`job_params`); a job written since stores every field."""
@@ -1047,6 +1050,9 @@ _JOB_LEGACY = {
     "consistent_init": False,
     "ls_mode": "ols",
     "debias_support": "floor",
+    "ch2_baseline_mode": "split_freq",
+    "ch2_fit_shaft": False,
+    "ch2_shared_drift": False,
 }
 """The settings a job file written before they existed was made with
 (:func:`job_params`); a job written since stores every field."""
