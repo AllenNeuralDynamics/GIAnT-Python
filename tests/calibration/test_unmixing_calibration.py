@@ -792,3 +792,37 @@ def test_excitation_wavelength_variation_shares_calibration_key() -> None:
         reg.lookup_by_rig("SLAP2_1_VCO_1", "iGluSnFR4f", "RCaMP3", opt1.optical_signature)
         is not None
     )
+
+    # Colliding entries loaded from a legacy registry merge provenance instead of dropping one
+    e1 = MixingCalibration(
+        key=k1,
+        provenance=[SessionMeasurement("s1", "ch2_to_ch1", "soma_decay_tail", 0.24, 0.02, 10, 5)],
+    )
+    e1.recompute_from_provenance()
+    e2 = MixingCalibration(
+        key=k2,
+        provenance=[SessionMeasurement("s2", "ch2_to_ch1", "soma_decay_tail", 0.20, 0.02, 10, 5)],
+    )
+    e2.recompute_from_provenance()
+    merged_reg = UnmixingRegistry([e1, e2])
+    assert len(merged_reg.entries) == 1
+    assert len(merged_reg.entries[0].provenance) == 2
+    assert merged_reg.entries[0].alpha_2_to_1 == pytest.approx(0.22, abs=1e-3)
+
+    # Legacy laser-inclusive optical signature fallback finds pre-migration entries
+    k_leg = CalibrationKey(
+        "SLAP2_1_VCO_1", opt1.legacy_optical_signature, "iGluSnFR4f", "RCaMP3", (1035,)
+    )
+    leg_reg = UnmixingRegistry()
+    leg_reg.update(
+        k_leg, SessionMeasurement("s3", "ch2_to_ch1", "soma_decay_tail", 0.23, 0.02, 10, 5)
+    )
+    found = leg_reg.lookup_by_rig(
+        "SLAP2_1_VCO_1",
+        "iGluSnFR4f",
+        "RCaMP3",
+        opt1.optical_signature,
+        legacy_optical_signature=opt1.legacy_optical_signature,
+    )
+    assert found is not None
+    assert found.alpha_2_to_1 == pytest.approx(0.23, abs=1e-3)
