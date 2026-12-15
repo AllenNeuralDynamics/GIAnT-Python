@@ -986,15 +986,21 @@ def estimate_single_indicator_bleedthrough(
     with np.errstate(invalid="ignore"):
         mean_src = np.nanmean(src_movie[ok_frames], axis=0)
         mean_tgt = np.nanmean(tgt_movie[ok_frames], axis=0)
-    valid_px = np.isfinite(mean_src) & np.isfinite(mean_tgt) & (mean_src > 0)
+    occ = (np.isfinite(src_movie[ok_frames]) & np.isfinite(tgt_movie[ok_frames])).mean(axis=0)
+    valid_px = np.isfinite(mean_src) & np.isfinite(mean_tgt) & (mean_src > 0) & (occ >= 0.75)
     raw_score = np.full(mean_src.shape, -np.inf, dtype=np.float64)
+    raw_amp = np.full(mean_src.shape, -np.inf, dtype=np.float64)
     if valid_px.any():
         with np.errstate(invalid="ignore"):
             # Select imaged pixels first (avoid copying >85% unimaged NaN canvas)
             hp_v = src_movie[:, valid_px][ok_frames] - mean_src[valid_px][None, :]
             q995, q50, q25 = np.nanpercentile(hp_v, [99.5, 50.0, 25.0], axis=0)
-            spread = np.maximum(q50 - q25, 1e-6)
+            raw_sp = q50 - q25
+            pos_sp = raw_sp[np.isfinite(raw_sp) & (raw_sp > 0.0)]
+            sp_floor = float(np.median(pos_sp)) if pos_sp.size else 1e-6
+            spread = np.maximum(raw_sp, max(sp_floor, 1e-6))
             raw_score[valid_px] = (q995 - q50) / spread
+            raw_amp[valid_px] = q995 - q50
     active_px = valid_px & np.isfinite(raw_score) & (raw_score > 4.0)
     lipo = mask_lipofuscin_pixels(
         mean_src,
@@ -1008,12 +1014,16 @@ def estimate_single_indicator_bleedthrough(
     usable_px = valid_px & ~lipo
 
     if spot_centers is None:
-        score = np.where(usable_px, raw_score, -np.inf)
-        # Local maxima in a (2*r + 1) neighborhood
+        # Rank active local maxima by box-averaged event amplitude (q995 - q50)
+        # so bright active spine centers are chosen over dim zero-inflated pixels.
+        amp_clean = np.where(usable_px & (raw_score > 4.0) & (raw_amp > 0.0), raw_amp, 0.0)
+        box_w = 2 * p.spot_radius_px + 1
+        amp_sm = ndimage.uniform_filter(amp_clean, size=box_w, mode="constant", cval=0.0)
+        amp_map = np.where(usable_px & (raw_score > 4.0) & (raw_amp > 0.0), amp_sm, -np.inf)
         foot = np.ones((2 * p.spot_radius_px + 3, 2 * p.spot_radius_px + 3), dtype=bool)
-        is_max = (score == ndimage.maximum_filter(score, footprint=foot)) & np.isfinite(score)
-        rr, cc = np.nonzero(is_max & (score > 4.0))
-        order = np.argsort(score[rr, cc])[::-1][: p.max_spots]
+        is_max = (amp_map == ndimage.maximum_filter(amp_map, footprint=foot)) & np.isfinite(amp_map)
+        rr, cc = np.nonzero(is_max & (amp_map > 0.0))
+        order = np.argsort(amp_map[rr, cc])[::-1][: p.max_spots]
         centers = [(int(rr[i]), int(cc[i])) for i in order]
     else:
         centers = [(int(r), int(c)) for r, c in spot_centers]
@@ -1134,13 +1144,13 @@ def estimate_single_indicator_bleedthrough(
             spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
             spot_tm = float(np.nanmean(y_tgt)) if np.isfinite(y_tgt).any() else 0.0
             if sur_det_sm > 0.0 and det_sm > 0.0:
-                det_src = det_src - (det_sm / sur_det_sm) * sur_det_sd
+                det_src = det_src - min(det_sm / sur_det_sm, 3.0) * sur_det_sd
             if sur_reg_sm > 0.0 and spot_sm > 0.0:
-                sur_gain = spot_sm / sur_reg_sm
+                sur_gain = min(spot_sm / sur_reg_sm, 3.0)
                 y_src = y_src - sur_gain * sur_reg_sd
                 var_sur_reg = (sur_gain**2) * _quiet_noise_var(sur_reg_sd, lag=lag_noise)
             if sur_reg_tm > 0.0 and spot_tm > 0.0:
-                y_tgt = y_tgt - (spot_tm / sur_reg_tm) * sur_reg_td
+                y_tgt = y_tgt - min(spot_tm / sur_reg_tm, 3.0) * sur_reg_td
 
         d_det = det_src - slow_baseline_1d(det_src, win_frames, 0.5)
         b_src = slow_baseline_1d(y_src, win_frames, 0.5)
@@ -1249,15 +1259,19 @@ def estimate_single_indicator_bleedthrough(
                 tgt_res_v - m_res[None, :], [99.5, 50.0, 25.0], axis=0
             )
         tgt_score = np.full((n_rows, n_cols), -np.inf, dtype=np.float64)
-        tgt_score[valid_px] = (q995_t - q50_t) / np.maximum(q50_t - q25_t, 1e-6)
+        tgt_amp = np.full((n_rows, n_cols), -np.inf, dtype=np.float64)
+        raw_sp_t = q50_t - q25_t
+        pos_sp_t = raw_sp_t[np.isfinite(raw_sp_t) & (raw_sp_t > 0.0)]
+        sp_floor_t = float(np.median(pos_sp_t)) if pos_sp_t.size else 1e-6
+        tgt_score[valid_px] = (q995_t - q50_t) / np.maximum(raw_sp_t, max(sp_floor_t, 1e-6))
+        tgt_amp[valid_px] = q995_t - q50_t
         tgt_active_px = valid_px & np.isfinite(tgt_score) & (tgt_score > 4.0)
         tgt_search_px = usable_px | tgt_active_px
+        t_rank = np.where(tgt_active_px, tgt_amp, -np.inf)
         foot_t = np.ones((2 * r_box + 3, 2 * r_box + 3), dtype=bool)
-        is_tmax = (tgt_score == ndimage.maximum_filter(tgt_score, footprint=foot_t)) & np.isfinite(
-            tgt_score
-        )
-        trr, tcc = np.nonzero(is_tmax & (tgt_score > 4.0))
-        t_order = np.argsort(tgt_score[trr, tcc])[::-1]
+        is_tmax = (t_rank == ndimage.maximum_filter(t_rank, footprint=foot_t)) & np.isfinite(t_rank)
+        trr, tcc = np.nonzero(is_tmax & (t_rank > 0.0))
+        t_order = np.argsort(t_rank[trr, tcc])[::-1]
         t_quiet_cand = usable_px & ~active_px & ~tgt_active_px
         t_quiet_px = t_quiet_cand if int(t_quiet_cand.sum()) >= 16 else usable_px
         added_t = 0
@@ -1314,11 +1328,11 @@ def estimate_single_indicator_bleedthrough(
                     sp_sm = float(np.nanmean(ys_c)) if np.isfinite(ys_c).any() else 0.0
                     sp_tm = float(np.nanmean(yt_c)) if np.isfinite(yt_c).any() else 0.0
                     if sur_sm > 0.0 and sp_sm > 0.0:
-                        ys_c = ys_c - (sp_sm / sur_sm) * (
+                        ys_c = ys_c - min(sp_sm / sur_sm, 3.0) * (
                             sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
                         )
                     if sur_tm > 0.0 and sp_tm > 0.0:
-                        yt_c = yt_c - (sp_tm / sur_tm) * (
+                        yt_c = yt_c - min(sp_tm / sur_tm, 3.0) * (
                             sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
                         )
             ds_c = ys_c - slow_baseline_1d(ys_c, win_frames, 0.5)
@@ -1330,14 +1344,19 @@ def estimate_single_indicator_bleedthrough(
 
     trial_indep_pks: list[int] = []
     for d_tgt_res in res_traces:
+        # Unit-norm matched-filter noise SD floor from lag-separated quiet
+        # differences: immune to slow indicator spikes AND MAD collapse on
+        # zero-inflated empty dark channels.
+        q_sd_t = math.sqrt(max(0.0, _quiet_noise_var(d_tgt_res, lag=lag_noise)))
         for tau_t in (tau_frames, tau_slow_frames):
             mf_t = _matched_filter_1d(d_tgt_res, tau_t)
             mf_t[bad] = np.nan
             mt_med = float(np.nanmedian(mf_t)) if np.isfinite(mf_t).any() else 0.0
             mt_sd = _robust_sd(mf_t)
-            if not (math.isfinite(mt_sd) and mt_sd > 0.0):
+            scale_t = max(mt_sd if math.isfinite(mt_sd) else 0.0, q_sd_t)
+            if not (math.isfinite(scale_t) and scale_t > 0.0):
                 continue
-            zt = np.nan_to_num((mf_t - mt_med) / mt_sd, nan=-np.inf)
+            zt = np.nan_to_num((mf_t - mt_med) / scale_t, nan=-np.inf)
             tpks, _ = signal.find_peaks(
                 zt,
                 height=tgt_z_thresh,
