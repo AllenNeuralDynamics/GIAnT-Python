@@ -381,6 +381,21 @@ def test_single_indicator_surround_rejects_global_defocus() -> None:
     assert res.n_events == 0
     assert res.diagnostics["n_indep_tgt_events"] == 0
 
+    # High-contrast (10x brighter) static spot under shared multiplicative defocus
+    src_hc = src.copy()
+    tgt_hc = tgt.copy()
+    src_hc[:, 13:16, 13:16] = (
+        1000.0 * (1.0 + defocus)[:, None, None] + rng.normal(0.0, 10.0, (n_f, 3, 3))
+    ).astype(np.float32)
+    tgt_hc[:, 13:16, 13:16] = (
+        500.0 * (1.0 + defocus)[:, None, None] + rng.normal(0.0, 6.0, (n_f, 3, 3))
+    ).astype(np.float32)
+    res_hc = estimate_single_indicator_bleedthrough(
+        src_hc, tgt_hc, bad, align_hz=hz, params=p, spot_centers=[(14, 14)]
+    )
+    assert res_hc.n_events == 0
+    assert res_hc.diagnostics["n_indep_tgt_events"] == 0
+
 
 def test_dichroic_change_and_empty_pool_reset() -> None:
     """Changing dichroic notes changes optical_signature; failing replacement resets alpha/SE."""
@@ -877,3 +892,52 @@ def test_resolve_session_unmixing_from_bundled_registry(tmp_path: Path) -> None:
     sp = params_from_args(silo_args)
     assert sp.unmixing_matrix is not None
     assert sp.unmixing_matrix[0][1] == pytest.approx(0.22, abs=1e-6)
+
+
+def test_single_indicator_sparse_zero_inflated_channels() -> None:
+    """Zero-inflated background and dark empty red channel recover alpha without false QC flags."""
+    rng = np.random.default_rng(314)
+    hz = 80.0
+    n_f, h, w = 1600, 24, 24
+    t = np.arange(n_f, dtype=np.float64) / hz
+    # Mostly zero-count dark background in both channels (like sparse SiPM photons)
+    src = rng.poisson(0.3, size=(n_f, h, w)).astype(np.float32) * 5.0
+    tgt = rng.poisson(0.2, size=(n_f, h, w)).astype(np.float32) * 4.0
+
+    # Two bright active green spines with true 5.5% bleedthrough into dark red
+    true_alpha = 0.055
+    for r0, c0 in ((7, 7), (16, 16)):
+        sig = np.zeros(n_f, dtype=np.float64)
+        for t_ev in np.linspace(1.0, 18.0, 14):
+            dt = t - t_ev
+            pos = dt >= 0.0
+            sig[pos] += 260.0 * np.exp(-dt[pos] / 0.035)
+        src[:, r0 - 1 : r0 + 2, c0 - 1 : c0 + 2] += (
+            30.0 + sig[:, None, None] + rng.normal(0.0, 6.0, (n_f, 3, 3))
+        ).astype(np.float32)
+        tgt[:, r0 - 1 : r0 + 2, c0 - 1 : c0 + 2] += (
+            true_alpha * sig[:, None, None] + rng.normal(0.0, 2.0, (n_f, 3, 3))
+        ).astype(np.float32)
+
+    res = estimate_single_indicator_bleedthrough(
+        src,
+        tgt,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=True, decay_frames=(1, 2, 3)),
+    )
+    assert res.n_events >= 15
+    assert res.estimate == pytest.approx(true_alpha, abs=0.015)
+    assert res.diagnostics["n_indep_tgt_events"] <= 2
+
+    # Pure photon-only dark red channel (no added Gaussian noise -> MAD of diffs == 0)
+    tgt_photon = rng.poisson(0.15, size=(n_f, h, w)).astype(np.float32) * 4.0
+    res_ph = estimate_single_indicator_bleedthrough(
+        src,
+        tgt_photon,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=True, decay_frames=(1, 2, 3)),
+    )
+    assert res_ph.n_events >= 15
+    assert res_ph.diagnostics["n_indep_tgt_events"] <= 2
