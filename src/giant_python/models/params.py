@@ -1515,6 +1515,7 @@ class SiloParams:
             baseline_window_s=self.baseline_window_s,
             nan_thresh=self.nan_thresh,
             variance_mode=self.variance_mode,
+            unmixing_matrix=self.unmixing_matrix,
         )
 
     def solver_params(self) -> SolverParams:
@@ -2002,6 +2003,7 @@ _STAGE_FIELDS_ADDED = {
         "baseline_source": "median",
         "variance_mode": "freshness",
         "consistent_init": False,
+        "unmixing_matrix": None,
     },
     "solve": {
         "baseline_mode": "fit",

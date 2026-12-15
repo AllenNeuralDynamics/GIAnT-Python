@@ -653,8 +653,8 @@ def _unmix_roi_traces(
         quantile=0.2,
         bad=discard,
     )
-    out[:, 0, :] = u1
-    out[:, 1, :] = u2
+    out[:, 0, :] = np.where(np.isfinite(u1), u1, out[:, 0, :])
+    out[:, 1, :] = np.where(np.isfinite(u2), u2, out[:, 1, :])
     return out
 
 
@@ -811,9 +811,7 @@ def _write_path(
                     rec.roi_f, unmixing_matrix, rec.discard, analyze_hz
                 )
             if rec.roi_fsvd.size:
-                rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = _unmix_roi_traces(
-                    rec.roi_fsvd, unmixing_matrix, rec.discard, analyze_hz
-                )
+                rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
         act = out.activity
         if act is not None and act.f0_image is not None:
             f0_trials[t] = act.f0_image
@@ -1317,11 +1315,14 @@ def write_summaries(
         One-based activity channel.
     """
     unmix_raw = params.get("unmixingMatrix")
-    unmix_m = None if unmix_raw is None else np.asarray(unmix_raw, dtype=np.float64)
-    hz_raw = params.get("analyzeHz", 200.0)
-    analyze_hz = (
-        float(np.asarray(hz_raw, dtype=np.float64).ravel()[0]) if hz_raw is not None else 200.0
-    )
+    unmix_arr = None if unmix_raw is None else np.asarray(unmix_raw, dtype=np.float64)
+    unmix_m = unmix_arr if (unmix_arr is not None and unmix_arr.size > 0) else None
+    analyze_hz = 200.0
+    if unmix_m is not None:
+        hz_raw = params.get("analyzeHz", 200.0)
+        hz_arr = None if hz_raw is None else np.asarray(hz_raw, dtype=np.float64).ravel()
+        if hz_arr is not None and hz_arr.size > 0 and np.isfinite(hz_arr[0]) and hz_arr[0] > 0:
+            analyze_hz = float(hz_arr[0])
     targets = [Path(experiment_path), Path(per_trial_path)]
     tmps = [p.with_name(f"{p.name}.{os.getpid()}.partial") for p in targets]
     try:

@@ -248,11 +248,14 @@ def test_summary_writes_snr_ch2_and_per_trial_snr_ch2(tmp_path: Path) -> None:
 
 
 def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
-    """write_summaries dynamically unmixes user_rois/F and Fsvd when unmixingMatrix is set."""
+    """write_summaries unmixes user_rois/F; _Traces.roi_fsvd unmixes pixels before SVD."""
+    import pytest
+
     from giant_python.extraction.raster.alignment import TrialWarp
     from giant_python.extraction.raster.plan import ExtractionPlan, PlanParams
     from giant_python.extraction.raster.results import TrialOutcome
     from giant_python.extraction.raster.summary import PathResult, write_summaries
+    from giant_python.extraction.raster.trial_data import _Traces
     from giant_python.models.params import SiloParams
 
     h, w, n_t = 4, 4, 600
@@ -271,13 +274,20 @@ def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
     y1_dend = b1_dend + f_glu
     y2_dend = b2_dend + m[1][0] * f_glu
 
-    # Inject a huge outlier on discarded frames to verify bad-frame masking in baseline estimation
+    # Mark 100 initial frames (>20% of 400-frame baseline window) as discarded with huge outliers
     discard = np.zeros(n_t, dtype=bool)
-    discard[:20] = True
+    discard[:100] = True
     y1_soma_bad = y1_soma.copy()
     y2_soma_bad = y2_soma.copy()
     y1_soma_bad[discard] = -1e5
     y2_soma_bad[discard] = -1e5
+
+    # Single-channel missing sample on frame 250 (secondary is NaN, activity is finite)
+    y2_soma_bad[250] = np.nan
+
+    # Wrong bad-mask shape must raise ValueError
+    with pytest.raises(ValueError, match="bad mask"):
+        unmix_traces_1d(y1_soma_bad, y2_soma_bad, np.asarray(m), bad=np.zeros(n_t - 1, dtype=bool))
 
     # Verify unmix_traces_1d bad-frame masking & all-NaN safety directly
     u1_s, u2_s = unmix_traces_1d(
@@ -288,15 +298,37 @@ def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
         quantile=0.2,
         bad=discard,
     )
-    assert float(np.max(np.abs(u1_s[0, ~discard] - b1_soma))) < 2.0
-    assert float(np.max(np.abs(u2_s[0, ~discard] - y2_soma[~discard]))) < 2.0
+    ok_both = (~discard) & np.isfinite(y2_soma_bad)
+    assert float(np.max(np.abs(u1_s[0, ok_both] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(u2_s[0, ok_both] - y2_soma[ok_both]))) < 2.0
     assert np.all(np.isnan(u1_s[1])) and np.all(np.isnan(u2_s[1]))
+
+    # Verify _Traces.roi_fsvd unmixes paired ROI pixels BEFORE SVD denoising
+    tr_stub = object.__new__(_Traces)
+    n_roi_px = 6
+    px_soma = np.stack(
+        [np.tile(y1_soma_bad, (n_roi_px, 1)), np.tile(y2_soma_bad, (n_roi_px, 1))],
+        axis=0,
+    )
+    tr_stub.roi_px = [px_soma]
+    tr_stub.roi_f = np.zeros((1, 2, n_t), dtype=np.float64)
+    fsvd_unm = tr_stub.roi_fsvd(0.4, unmixing_matrix=m, discard=discard, analyze_hz=200.0)
+    assert float(np.max(np.abs(fsvd_unm[0, 0, ok_both] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(fsvd_unm[0, 1, ok_both] - y2_soma[ok_both]))) < 2.0
+    assert np.isfinite(fsvd_unm[0, 0, 250])
 
     roi_f = np.stack(
         [np.stack([y1_soma_bad, y2_soma_bad], axis=0), np.stack([y1_dend, y2_dend], axis=0)],
         axis=0,
     )
-    roi_fsvd = roi_f * 0.5  # physical mean-over-pixels scaling
+    # Pre-unmixed Fsvd passed through write_summaries must not be unmixed a second time
+    roi_fsvd = np.stack(
+        [
+            np.stack([np.full(n_t, b1_soma), y2_soma], axis=0),
+            np.stack([y1_dend, np.full(n_t, b2_dend)], axis=0),
+        ],
+        axis=0,
+    )
 
     sel = np.ones((h, w), dtype=bool)
     n_px = h * w
@@ -365,11 +397,14 @@ def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
     with h5py.File(exp_unm, "r") as f:
         # HDF5 row_major=False stores (frames, channels, rois)
         f_unm = np.asarray(f["Path1/user_rois/F"][()])
-        fsvd_unm = np.asarray(f["Path1/user_rois/Fsvd"][()])
+        fsvd_got = np.asarray(f["Path1/user_rois/Fsvd"][()])
     # Soma Ch1 (activity) bleedthrough eliminated; Ch2 (calcium) preserved
-    assert float(np.max(np.abs(f_unm[~discard, 0, 0] - b1_soma))) < 2.0
-    assert float(np.max(np.abs(f_unm[~discard, 1, 0] - y2_soma[~discard]))) < 2.0
-    assert float(np.max(np.abs(fsvd_unm[~discard, 0, 0] - 0.5 * b1_soma))) < 1.0
+    assert float(np.max(np.abs(f_unm[ok_both, 0, 0] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(f_unm[ok_both, 1, 0] - y2_soma[ok_both]))) < 2.0
+    # Frame 250 has NaN in Ch2 only: Ch1 must preserve its original finite sample
+    assert np.isfinite(f_unm[250, 0, 0]) and np.isclose(f_unm[250, 0, 0], y1_soma[250])
+    # Fsvd is exported as-is without a second unmixing pass (no negative Ch2 copy in Ch1)
+    np.testing.assert_allclose(fsvd_got[:, 0, 0], b1_soma)
     # Dendrite Ch2 (G->R) bleedthrough eliminated; Ch1 (glutamate) preserved
     assert float(np.max(np.abs(f_unm[~discard, 1, 1] - b2_dend))) < 2.0
     assert float(np.max(np.abs(f_unm[~discard, 0, 1] - y1_dend[~discard]))) < 2.0
@@ -389,21 +424,23 @@ def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
     )
     with h5py.File(exp_flip, "r") as f:
         f_flip = np.asarray(f["Path1/user_rois/F"][()])
-    # Physical channel index 1 is activity (soma bleedthrough removed -> b1_soma)
-    assert float(np.max(np.abs(f_flip[~discard, 1, 0] - b1_soma))) < 2.0
-    assert float(np.max(np.abs(f_flip[~discard, 0, 0] - y2_soma[~discard]))) < 2.0
+    assert float(np.max(np.abs(f_flip[ok_both, 1, 0] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(f_flip[ok_both, 0, 0] - y2_soma[ok_both]))) < 2.0
 
-    # 3) Unmixing disabled: user_rois/F retains raw bleedthrough unchanged
+    # 3) Empty analyzeHz / empty unmixingMatrix must not crash and leaves user_rois/F raw
     exp_raw = tmp_path / "exp_raw.h5"
+    pm_empty = SiloParams(baseline_source="network").to_matlab(num_channels=2, align_hz=80.0)
+    pm_empty["analyzeHz"] = np.array([], dtype=np.float64)
+    pm_empty["unmixingMatrix"] = np.array([], dtype=np.float64)
     write_summaries(
         exp_raw,
         tmp_path / "pt_raw.h5",
         [pr],
-        SiloParams(baseline_source="network").to_matlab(num_channels=2, align_hz=80.0),
+        pm_empty,
         n_trials=1,
         num_channels=2,
         activity_channel=1,
     )
     with h5py.File(exp_raw, "r") as f:
         f_raw = np.asarray(f["Path1/user_rois/F"][()])
-    np.testing.assert_allclose(f_raw[~discard, 0, 0], y1_soma[~discard])
+    np.testing.assert_allclose(f_raw[ok_both, 0, 0], y1_soma[ok_both])

@@ -90,6 +90,10 @@ class TrialLoadParams:
         weights 1 / sum(c * F1) ('freshness'), or the
         pooling-conserved exponential-kernel variance factor
         kappa_dt * sum(c * F2) / sum(c * F1)^2 ('kernel').
+    unmixing_matrix : tuple of ((float, float), (float, float)), optional
+        2x2 forward spectral mixing matrix in analysis order. When set,
+        paired user-ROI pixel traces are dynamically unmixed before SVD
+        denoising so ``roi_fsvd`` denoises the true unmixed channels.
     """
 
     analyze_hz: float = 200.0
@@ -99,6 +103,7 @@ class TrialLoadParams:
     nan_thresh: float = 0.33
     block_frames: int = 600
     variance_mode: str = "freshness"
+    unmixing_matrix: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
 
     def __post_init__(self) -> None:
         """Validate variance_mode and photon_scale.
@@ -1991,23 +1996,62 @@ class _Traces:
                 with np.errstate(invalid="ignore"):
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
 
-    def roi_fsvd(self, nan_thresh: float) -> np.ndarray:
+    def roi_fsvd(
+        self,
+        nan_thresh: float,
+        *,
+        unmixing_matrix: tuple[tuple[float, float], tuple[float, float]] | None = None,
+        discard: np.ndarray | None = None,
+        analyze_hz: float = 200.0,
+    ) -> np.ndarray:
         """Return the ROI traces denoised by the SVD of their pixels.
+
+        When ``unmixing_matrix`` is provided and the recording has at least
+        two channels, paired ROI pixel traces are dynamically unmixed before
+        per-channel SVD denoising so each channel's rank-1 component reflects
+        the unmixed signal.
 
         Parameters
         ----------
         nan_thresh : float
             nanThresh.
+        unmixing_matrix : tuple of ((float, float), (float, float)), optional
+            2x2 forward mixing matrix in analysis order.
+        discard : np.ndarray, optional
+            Boolean mask of discarded frames excluded from baseline estimation.
+        analyze_hz : float
+            Analysis frame rate in Hz (used to size the 5 s rolling baseline).
 
         Returns
         -------
         np.ndarray
             (rois, channels, frames) denoised ROI traces.
         """
+        m = None if unmixing_matrix is None else np.asarray(unmixing_matrix, dtype=np.float64)
+        do_unmix = m is not None and not np.allclose(m, np.eye(2), atol=1e-12)
+        if do_unmix:
+            from ...numerics.unmixing import unmix_traces_1d
+
+            hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
+            win = max(1, int(round(5.0 * hz)))
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
-            for k in range(px.shape[0]):
-                out[r, k] = roi_svd_trace(px[k], nan_thresh)
+            if do_unmix and px.shape[0] >= 2 and px.shape[1] > 0 and px.shape[2] > 0:
+                px_use = px.copy()
+                u1, u2 = unmix_traces_1d(
+                    px[0],
+                    px[1],
+                    m,
+                    baseline_window_frames=win,
+                    quantile=0.2,
+                    bad=discard,
+                )
+                px_use[0] = np.where(np.isfinite(u1), u1, px[0])
+                px_use[1] = np.where(np.isfinite(u2), u2, px[1])
+            else:
+                px_use = px
+            for k in range(px_use.shape[0]):
+                out[r, k] = roi_svd_trace(px_use[k], nan_thresh)
         return out
 
 
@@ -2774,12 +2818,17 @@ def load_trial(
             traces.add(fr, yq)
     timings["frames"] = time.perf_counter() - t0
 
+    discard = upsample_discard(discard_frames, n_f)
     t0 = time.perf_counter()
-    roi_fsvd = traces.roi_fsvd(p.nan_thresh)
+    roi_fsvd = traces.roi_fsvd(
+        p.nan_thresh,
+        unmixing_matrix=p.unmixing_matrix,
+        discard=discard,
+        analyze_hz=p.analyze_hz,
+    )
     timings["roi_svd"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    discard = upsample_discard(discard_frames, n_f)
     pixel_rc = np.stack([rows_s, cols_s], 1)
     r_t, c_t = warp(rows_s.astype(np.float64), cols_s.astype(np.float64))
     q_idx = qpos[rows_s, cols_s]

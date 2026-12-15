@@ -162,6 +162,11 @@ def unmix_traces_1d(
     -------
     u1, u2 : np.ndarray
         Unmixed traces of the same shape as ``f1`` and ``f2``.
+
+    Raises
+    ------
+    ValueError
+        If ``bad`` is provided and does not have shape ``(frames,)``.
     """
     a1 = np.asarray(f1, dtype=np.float64)
     a2 = np.asarray(f2, dtype=np.float64)
@@ -171,9 +176,11 @@ def unmix_traces_1d(
         a2 = a2[None, :]
     if a1.shape[0] == 0 or a1.shape[1] == 0:
         return (a1[0].copy(), a2[0].copy()) if squeeze else (a1.copy(), a2.copy())
-    bad_mask = None if bad is None else np.asarray(bad, dtype=bool).ravel()
-    if bad_mask is not None and bad_mask.shape[0] != a1.shape[1]:
-        bad_mask = None
+    bad_mask = None
+    if bad is not None:
+        bad_mask = np.asarray(bad, dtype=bool)
+        if bad_mask.shape != (a1.shape[1],):
+            raise ValueError(f"bad mask must have shape ({a1.shape[1]},), got {bad_mask.shape}")
     src1 = np.where(bad_mask[None, :], np.nan, a1) if bad_mask is not None else a1
     src2 = np.where(bad_mask[None, :], np.nan, a2) if bad_mask is not None else a2
     b1 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in src1], axis=0)
