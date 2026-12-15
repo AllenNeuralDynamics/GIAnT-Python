@@ -1649,7 +1649,7 @@ def resolve_session_unmixing(
         2x2 mixing matrix in analysis order, or ``None`` if no matching
         non-identity calibration exists in the registry.
     """
-    root = Path(session_dir)
+    root = Path(session_dir).resolve()
     search_dirs = [root] + (
         [root.parent] if root.name == "motion_correction" and root.parent != root else []
     )
