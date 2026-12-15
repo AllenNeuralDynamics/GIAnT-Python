@@ -861,3 +861,19 @@ def test_resolve_session_unmixing_from_bundled_registry(tmp_path: Path) -> None:
         )
         is None
     )
+
+    # giant silo --unmixing-registry wires the resolved matrix into SiloParams
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import params_from_args
+
+    silo_args = build_parser().parse_args([
+        "silo",
+        str(tmp_path / "trial_table.h5"),
+        "--baseline",
+        "network",
+        "--unmixing-registry",
+        str(reg_path),
+    ])
+    sp = params_from_args(silo_args)
+    assert sp.unmixing_matrix is not None
+    assert sp.unmixing_matrix[0][1] == pytest.approx(0.22, abs=1e-6)
