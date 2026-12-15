@@ -41,6 +41,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .calibration.unmixing import resolve_session_unmixing
 from .models.params import SiloExecution, SiloParams
 
 if TYPE_CHECKING:
@@ -227,6 +228,19 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Do not fit each trial's peaks (they feed only the per-trial "
         "summary's per_trial_act_im_peaks and per_trial_num_peaks).",
+    )
+    g.add_argument(
+        "--auto-unmix",
+        action="store_true",
+        help="Look up the rig's 2x2 spectral mixing matrix from the unmixing "
+        "registry using the session's instrument.json and acquisition.json "
+        "(ignored if unmixing_matrix is explicitly set via --params/--set).",
+    )
+    g.add_argument(
+        "--unmixing-registry",
+        default=None,
+        metavar="PATH",
+        help="Unmixing registry JSON path for --auto-unmix (implies --auto-unmix).",
     )
 
 
@@ -637,6 +651,24 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     if getattr(args, "baseline_dir", None) or getattr(args, "f0_ckpt", None):
         # the network's baselines given: they are the default
         values.setdefault("baseline_source", "network")
+    if (
+        getattr(args, "auto_unmix", False) or getattr(args, "unmixing_registry", None)
+    ) and "unmixing_matrix" not in values:
+        candidates: list[Path] = []
+        moco = getattr(args, "moco_dir", None)
+        if moco:
+            candidates.append(Path(moco))
+        tt = getattr(args, "trial_table", None)
+        if tt:
+            tt_path = Path(tt)
+            candidates.append(tt_path if tt_path.is_dir() else tt_path.parent)
+        act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
+        reg_arg = getattr(args, "unmixing_registry", None)
+        for cand in candidates:
+            mat = resolve_session_unmixing(cand, activity_channel=act_ch, registry_path=reg_arg)
+            if mat is not None:
+                values["unmixing_matrix"] = mat
+                break
     known = {f.name for f in fields(SiloParams)}
     unknown = set(values) - known
     if unknown:
