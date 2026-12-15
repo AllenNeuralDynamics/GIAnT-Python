@@ -826,3 +826,38 @@ def test_excitation_wavelength_variation_shares_calibration_key() -> None:
     )
     assert found is not None
     assert found.alpha_2_to_1 == pytest.approx(0.23, abs=1e-3)
+
+
+def test_resolve_session_unmixing_from_bundled_registry(tmp_path: Path) -> None:
+    """resolve_session_unmixing finds rig calibrations from session metadata and respects role."""
+    from giant_python.calibration import resolve_session_unmixing
+
+    moco = tmp_path / "motion_correction"
+    moco.mkdir()
+    (tmp_path / "instrument.json").write_text(
+        json.dumps(_sample_instrument_dict()), encoding="utf-8"
+    )
+    (tmp_path / "acquisition.json").write_text(
+        json.dumps(_sample_acquisition_dict("iGluSnFR4f", "RCaMP3")), encoding="utf-8"
+    )
+    optics = parse_instrument_json(tmp_path / "instrument.json")
+    reg_path = tmp_path / "reg.json"
+    reg = UnmixingRegistry()
+    reg.update(
+        CalibrationKey("SLAP2_1_VCO_1", optics.optical_signature, "iGluSnFR4f", "RCaMP3"),
+        SessionMeasurement("s1", "ch2_to_ch1", "soma_decay_tail", 0.22, 0.01, 20, 10),
+    )
+    reg.save(reg_path)
+
+    mat = resolve_session_unmixing(moco, activity_channel=1, registry_path=reg_path)
+    assert mat is not None
+    assert mat[0][1] == pytest.approx(0.22, abs=1e-6)
+    assert mat[1][0] == pytest.approx(0.0, abs=1e-6)
+
+    # Structural secondary role zeroes out dynamic R->G bleedthrough -> identity -> None
+    assert (
+        resolve_session_unmixing(
+            moco, activity_channel=1, secondary_role="structural", registry_path=reg_path
+        )
+        is None
+    )

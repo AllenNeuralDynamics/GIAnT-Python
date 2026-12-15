@@ -1600,3 +1600,113 @@ class UnmixingRegistry:
             )
         entries = [MixingCalibration.from_dict(e) for e in (data.get("entries") or [])]
         return cls(entries)
+
+
+def resolve_session_unmixing(
+    session_dir: str | Path,
+    *,
+    activity_channel: int = 1,
+    secondary_role: str | None = None,
+    registry_path: str | Path | None = None,
+    instrument_json: str | Path | None = None,
+    acquisition_json: str | Path | None = None,
+    instrument_id: str | None = None,
+    ch1_indicator: str | None = None,
+    ch2_indicator: str | None = None,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Resolve an analysis-order 2x2 ``unmixing_matrix`` for a SLAP2 session.
+
+    Discovers ``instrument.json`` and ``acquisition.json`` under
+    ``session_dir`` (or its parent when ``session_dir`` is a
+    ``motion_correction`` subdirectory), queries the unmixing registry (falling
+    back to the bundled registry), and returns the effective mixing matrix in
+    analysis order ``[activity, secondary]`` ready for
+    :class:`~giant_python.models.params.SiloParams`.
+
+    Parameters
+    ----------
+    session_dir : str or Path
+        Session root or ``motion_correction`` directory.
+    activity_channel : int
+        1-based physical channel holding the primary activity indicator
+        (default 1; pass 2 for channel-flipped rigs).
+    secondary_role : str, optional
+        Override for the secondary channel role (``'none'``, ``'structural'``,
+        ``'calcium'``, ``'voltage'``); inferred from the secondary indicator
+        when omitted.
+    registry_path : str or Path, optional
+        Explicit registry JSON path; defaults to :func:`load_default_registry`.
+    instrument_json, acquisition_json : str or Path, optional
+        Explicit AIND metadata JSON paths.
+    instrument_id : str, optional
+        Explicit rig identifier override.
+    ch1_indicator, ch2_indicator : str, optional
+        Explicit physical channel 1 and 2 indicator overrides.
+
+    Returns
+    -------
+    tuple of ((float, float), (float, float)) or None
+        2x2 mixing matrix in analysis order, or ``None`` if no matching
+        non-identity calibration exists in the registry.
+    """
+    root = Path(session_dir)
+    search_dirs = [root] + ([root.parent] if root.parent != root else [])
+
+    def _locate(explicit: str | Path | None, name: str) -> Path | None:
+        """Locate ``explicit`` or the first ``name`` file in ``search_dirs``.
+
+        Returns
+        -------
+        Path or None
+            Located metadata file path, or ``None`` if absent.
+        """
+        if explicit is not None:
+            return Path(explicit)
+        for d in search_dirs:
+            cand = d / name
+            if cand.is_file():
+                return cand
+        return None
+
+    inst_p = _locate(instrument_json, "instrument.json")
+    acq_p = _locate(acquisition_json, "acquisition.json")
+    optics = parse_instrument_json(inst_p) if inst_p is not None else None
+    meta = parse_acquisition_json(acq_p, optics=optics) if acq_p is not None else None
+
+    iid = (
+        instrument_id
+        or (meta.instrument_id if meta else "")
+        or (optics.instrument_id if optics else "")
+    )
+    if not iid:
+        return None
+
+    c1 = normalize_indicator(ch1_indicator or (meta.green_indicator if meta else "none"))
+    c2 = normalize_indicator(ch2_indicator or (meta.red_indicator if meta else "none"))
+    if c1 == "none" and c2 == "none":
+        return None
+
+    reg = (
+        UnmixingRegistry.load(registry_path)
+        if registry_path is not None
+        else load_default_registry()
+    )
+    sig = optics.optical_signature if optics is not None else None
+    leg_sig = optics.legacy_optical_signature if optics is not None else None
+    entry = reg.lookup_by_rig(
+        iid,
+        c1,
+        c2,
+        optical_signature=sig,
+        legacy_optical_signature=leg_sig,
+    )
+    if entry is None:
+        return None
+
+    mat = entry.effective_matrix(activity_channel=activity_channel, secondary_role=secondary_role)
+    if abs(float(mat[0, 1])) == 0.0 and abs(float(mat[1, 0])) == 0.0:
+        return None
+    return (
+        (float(mat[0, 0]), float(mat[0, 1])),
+        (float(mat[1, 0]), float(mat[1, 1])),
+    )
