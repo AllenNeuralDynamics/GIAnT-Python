@@ -914,3 +914,15 @@ def test_single_indicator_sparse_zero_inflated_channels() -> None:
     assert res.n_events >= 15
     assert res.estimate == pytest.approx(true_alpha, abs=0.015)
     assert res.diagnostics["n_indep_tgt_events"] <= 2
+
+    # Pure photon-only dark red channel (no added Gaussian noise -> MAD of diffs == 0)
+    tgt_photon = rng.poisson(0.15, size=(n_f, h, w)).astype(np.float32) * 4.0
+    res_ph = estimate_single_indicator_bleedthrough(
+        src,
+        tgt_photon,
+        np.zeros(n_f, dtype=bool),
+        align_hz=hz,
+        params=SingleIndicatorParams(subtract_surround=True, decay_frames=(1, 2, 3)),
+    )
+    assert res_ph.n_events >= 15
+    assert res_ph.diagnostics["n_indep_tgt_events"] <= 2

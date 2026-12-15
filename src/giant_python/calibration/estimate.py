@@ -1023,8 +1023,16 @@ def estimate_single_indicator_bleedthrough(
         foot = np.ones((2 * p.spot_radius_px + 3, 2 * p.spot_radius_px + 3), dtype=bool)
         is_max = (amp_map == ndimage.maximum_filter(amp_map, footprint=foot)) & np.isfinite(amp_map)
         rr, cc = np.nonzero(is_max & (amp_map > 0.0))
-        order = np.argsort(amp_map[rr, cc])[::-1][: p.max_spots]
-        centers = [(int(rr[i]), int(cc[i])) for i in order]
+        order = np.argsort(amp_map[rr, cc])[::-1]
+        min_sep = 2 * p.spot_radius_px + 1
+        centers = []
+        for idx_c in order:
+            r_c, c_c = int(rr[idx_c]), int(cc[idx_c])
+            if any(abs(r_c - r0) <= min_sep and abs(c_c - c0) <= min_sep for r0, c0 in centers):
+                continue
+            centers.append((r_c, c_c))
+            if len(centers) >= p.max_spots:
+                break
     else:
         centers = [(int(r), int(c)) for r, c in spot_centers]
 
@@ -1346,8 +1354,16 @@ def estimate_single_indicator_bleedthrough(
     for d_tgt_res in res_traces:
         # Unit-norm matched-filter noise SD floor from lag-separated quiet
         # differences: immune to slow indicator spikes AND MAD collapse on
-        # zero-inflated empty dark channels.
+        # pure photon-only zero-inflated dark channels.
         q_sd_t = math.sqrt(max(0.0, _quiet_noise_var(d_tgt_res, lag=lag_noise)))
+        if d_tgt_res.size > lag_noise:
+            diffs_t = np.abs(d_tgt_res[lag_noise:] - d_tgt_res[:-lag_noise])
+            diffs_t = diffs_t[np.isfinite(diffs_t)]
+            if diffs_t.size >= 20:
+                hi_cut = float(np.percentile(diffs_t, 95.0))
+                trim = diffs_t[diffs_t <= hi_cut]
+                if trim.size >= 10:
+                    q_sd_t = max(q_sd_t, math.sqrt(float(np.mean(trim * trim)) / 2.0))
         for tau_t in (tau_frames, tau_slow_frames):
             mf_t = _matched_filter_1d(d_tgt_res, tau_t)
             mf_t[bad] = np.nan
