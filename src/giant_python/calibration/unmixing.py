@@ -1650,7 +1650,9 @@ def resolve_session_unmixing(
         non-identity calibration exists in the registry.
     """
     root = Path(session_dir)
-    search_dirs = [root] + ([root.parent] if root.parent != root else [])
+    search_dirs = [root] + (
+        [root.parent] if root.name == "motion_correction" and root.parent != root else []
+    )
 
     def _locate(explicit: str | Path | None, name: str) -> Path | None:
         """Locate ``explicit`` or the first ``name`` file in ``search_dirs``.
