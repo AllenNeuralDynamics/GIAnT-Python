@@ -654,12 +654,13 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     if (
         getattr(args, "auto_unmix", False) or getattr(args, "unmixing_registry", None)
     ) and "unmixing_matrix" not in values:
+        moco = getattr(args, "moco_dir", None)
         tt = getattr(args, "trial_table", None)
-        if tt:
+        if moco:
+            session_root = Path(moco)
+        elif tt:
             tt_path = Path(tt)
-            session_root = tt_path.parent if tt_path.suffix else tt_path
-        elif getattr(args, "moco_dir", None):
-            session_root = Path(args.moco_dir)
+            session_root = tt_path if tt_path.is_dir() else tt_path.parent
         else:
             session_root = None
         if session_root is not None:
