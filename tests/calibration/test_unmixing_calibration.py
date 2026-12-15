@@ -381,6 +381,21 @@ def test_single_indicator_surround_rejects_global_defocus() -> None:
     assert res.n_events == 0
     assert res.diagnostics["n_indep_tgt_events"] == 0
 
+    # High-contrast (10x brighter) static spot under shared multiplicative defocus
+    src_hc = src.copy()
+    tgt_hc = tgt.copy()
+    src_hc[:, 13:16, 13:16] = (
+        1000.0 * (1.0 + defocus)[:, None, None] + rng.normal(0.0, 10.0, (n_f, 3, 3))
+    ).astype(np.float32)
+    tgt_hc[:, 13:16, 13:16] = (
+        500.0 * (1.0 + defocus)[:, None, None] + rng.normal(0.0, 6.0, (n_f, 3, 3))
+    ).astype(np.float32)
+    res_hc = estimate_single_indicator_bleedthrough(
+        src_hc, tgt_hc, bad, align_hz=hz, params=p, spot_centers=[(14, 14)]
+    )
+    assert res_hc.n_events == 0
+    assert res_hc.diagnostics["n_indep_tgt_events"] == 0
+
 
 def test_dichroic_change_and_empty_pool_reset() -> None:
     """Changing dichroic notes changes optical_signature; failing replacement resets alpha/SE."""

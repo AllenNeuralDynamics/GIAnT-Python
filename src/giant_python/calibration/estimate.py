@@ -934,6 +934,48 @@ def estimate_soma_bleedthrough(
     )
 
 
+def _safe_surround_gain(
+    spot_mean: float,
+    sur_mean: float,
+    spot_trace: np.ndarray,
+    sur_trace: np.ndarray,
+    lag: int,
+    max_var_ratio: float = 2.0,
+) -> float:
+    """Return a noise-aware multiplicative surround gain ``spot_mean / sur_mean``.
+
+    Uses the full brightness ratio when the surround trace is low-noise (so
+    high-contrast shared defocus is rejected completely), while capping the
+    gain so subtracted surround noise variance never exceeds
+    ``max_var_ratio * var(spot_trace)`` on dim dark-background surrounds.
+
+    Parameters
+    ----------
+    spot_mean, sur_mean : float
+        Mean static intensities of the spot and surround traces.
+    spot_trace, sur_trace : np.ndarray
+        Detrended 1-D spot and surround traces.
+    lag : int
+        Lag in frames for :func:`_quiet_noise_var`.
+    max_var_ratio : float
+        Maximum allowed ratio ``g**2 * var_sur / var_spot`` (default 2.0).
+
+    Returns
+    -------
+    float
+        Non-negative surround subtraction gain.
+    """
+    if not (spot_mean > 0.0 and sur_mean > 0.0):
+        return 0.0
+    g_raw = spot_mean / sur_mean
+    var_sur = _quiet_noise_var(sur_trace, lag=lag)
+    var_spot = _quiet_noise_var(spot_trace, lag=lag)
+    if var_sur > 0.0 and var_spot > 0.0:
+        g_cap = math.sqrt(max_var_ratio * var_spot / var_sur)
+        return min(g_raw, g_cap)
+    return g_raw
+
+
 def estimate_single_indicator_bleedthrough(
     src_movie: np.ndarray,
     tgt_movie: np.ndarray,
@@ -1152,13 +1194,33 @@ def estimate_single_indicator_bleedthrough(
             spot_sm = float(np.nanmean(y_src)) if np.isfinite(y_src).any() else 0.0
             spot_tm = float(np.nanmean(y_tgt)) if np.isfinite(y_tgt).any() else 0.0
             if sur_det_sm > 0.0 and det_sm > 0.0:
-                det_src = det_src - min(det_sm / sur_det_sm, 3.0) * sur_det_sd
+                g_det = _safe_surround_gain(
+                    det_sm,
+                    sur_det_sm,
+                    det_src - slow_baseline_1d(det_src, win_frames, 0.5),
+                    sur_det_sd,
+                    lag_noise,
+                )
+                det_src = det_src - g_det * sur_det_sd
             if sur_reg_sm > 0.0 and spot_sm > 0.0:
-                sur_gain = min(spot_sm / sur_reg_sm, 3.0)
+                sur_gain = _safe_surround_gain(
+                    spot_sm,
+                    sur_reg_sm,
+                    y_src - slow_baseline_1d(y_src, win_frames, 0.5),
+                    sur_reg_sd,
+                    lag_noise,
+                )
                 y_src = y_src - sur_gain * sur_reg_sd
                 var_sur_reg = (sur_gain**2) * _quiet_noise_var(sur_reg_sd, lag=lag_noise)
             if sur_reg_tm > 0.0 and spot_tm > 0.0:
-                y_tgt = y_tgt - min(spot_tm / sur_reg_tm, 3.0) * sur_reg_td
+                g_tgt = _safe_surround_gain(
+                    spot_tm,
+                    sur_reg_tm,
+                    y_tgt - slow_baseline_1d(y_tgt, win_frames, 0.5),
+                    sur_reg_td,
+                    lag_noise,
+                )
+                y_tgt = y_tgt - g_tgt * sur_reg_td
 
         d_det = det_src - slow_baseline_1d(det_src, win_frames, 0.5)
         b_src = slow_baseline_1d(y_src, win_frames, 0.5)
@@ -1336,13 +1398,25 @@ def estimate_single_indicator_bleedthrough(
                     sp_sm = float(np.nanmean(ys_c)) if np.isfinite(ys_c).any() else 0.0
                     sp_tm = float(np.nanmean(yt_c)) if np.isfinite(yt_c).any() else 0.0
                     if sur_sm > 0.0 and sp_sm > 0.0:
-                        ys_c = ys_c - min(sp_sm / sur_sm, 3.0) * (
-                            sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
+                        sur_s_d = sur_s - slow_baseline_1d(sur_s, win_frames, 0.5)
+                        g_cs = _safe_surround_gain(
+                            sp_sm,
+                            sur_sm,
+                            ys_c - slow_baseline_1d(ys_c, win_frames, 0.5),
+                            sur_s_d,
+                            lag_noise,
                         )
+                        ys_c = ys_c - g_cs * sur_s_d
                     if sur_tm > 0.0 and sp_tm > 0.0:
-                        yt_c = yt_c - min(sp_tm / sur_tm, 3.0) * (
-                            sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
+                        sur_t_d = sur_t - slow_baseline_1d(sur_t, win_frames, 0.5)
+                        g_ct = _safe_surround_gain(
+                            sp_tm,
+                            sur_tm,
+                            yt_c - slow_baseline_1d(yt_c, win_frames, 0.5),
+                            sur_t_d,
+                            lag_noise,
                         )
+                        yt_c = yt_c - g_ct * sur_t_d
             ds_c = ys_c - slow_baseline_1d(ys_c, win_frames, 0.5)
             dt_c = yt_c - slow_baseline_1d(yt_c, win_frames, 0.5)
             res_traces.append(dt_c - slope_pos * ds_c)
