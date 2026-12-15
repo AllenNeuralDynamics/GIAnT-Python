@@ -654,24 +654,21 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     if (
         getattr(args, "auto_unmix", False) or getattr(args, "unmixing_registry", None)
     ) and "unmixing_matrix" not in values:
+        candidates: list[Path] = []
         moco = getattr(args, "moco_dir", None)
-        tt = getattr(args, "trial_table", None)
         if moco:
-            session_root = Path(moco)
-        elif tt:
+            candidates.append(Path(moco))
+        tt = getattr(args, "trial_table", None)
+        if tt:
             tt_path = Path(tt)
-            session_root = tt_path if tt_path.is_dir() else tt_path.parent
-        else:
-            session_root = None
-        if session_root is not None:
-            act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
-            mat = resolve_session_unmixing(
-                session_root,
-                activity_channel=act_ch,
-                registry_path=getattr(args, "unmixing_registry", None),
-            )
+            candidates.append(tt_path if tt_path.is_dir() else tt_path.parent)
+        act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
+        reg_arg = getattr(args, "unmixing_registry", None)
+        for cand in candidates:
+            mat = resolve_session_unmixing(cand, activity_channel=act_ch, registry_path=reg_arg)
             if mat is not None:
                 values["unmixing_matrix"] = mat
+                break
     known = {f.name for f in fields(SiloParams)}
     unknown = set(values) - known
     if unknown:
