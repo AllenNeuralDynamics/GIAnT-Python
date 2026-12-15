@@ -140,6 +140,7 @@ def unmix_traces_1d(
     matrix: np.ndarray,
     baseline_window_frames: int = 1600,
     quantile: float = 0.5,
+    bad: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Apply baseline-preserving dynamic unmixing to 1-D or 2-D ROI/global traces.
 
@@ -153,6 +154,9 @@ def unmix_traces_1d(
         Slow rolling baseline window in frames.
     quantile : float
         Baseline quantile level in ``(0, 1)``.
+    bad : np.ndarray, optional
+        Boolean mask of shape ``(frames,)`` marking discarded frames to exclude
+        from slow baseline estimation.
 
     Returns
     -------
@@ -167,8 +171,13 @@ def unmix_traces_1d(
         a2 = a2[None, :]
     if a1.shape[0] == 0 or a1.shape[1] == 0:
         return (a1[0].copy(), a2[0].copy()) if squeeze else (a1.copy(), a2.copy())
-    b1 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in a1], axis=0)
-    b2 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in a2], axis=0)
+    bad_mask = None if bad is None else np.asarray(bad, dtype=bool).ravel()
+    if bad_mask is not None and bad_mask.shape[0] != a1.shape[1]:
+        bad_mask = None
+    src1 = np.where(bad_mask[None, :], np.nan, a1) if bad_mask is not None else a1
+    src2 = np.where(bad_mask[None, :], np.nan, a2) if bad_mask is not None else a2
+    b1 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in src1], axis=0)
+    b2 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in src2], axis=0)
     u1, u2 = unmix_dynamic_pair(a1, a2, b1, b2, matrix)
     return (u1[0], u2[0]) if squeeze else (u1, u2)
 

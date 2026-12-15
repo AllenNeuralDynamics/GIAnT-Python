@@ -604,6 +604,60 @@ def _footprint_images(
     return out
 
 
+def _unmix_roi_traces(
+    traces: np.ndarray,
+    unmixing_matrix: np.ndarray | None,
+    discard: np.ndarray | None,
+    analyze_hz: float,
+) -> np.ndarray:
+    """Apply baseline-preserving dynamic unmixing to per-trial user-ROI traces.
+
+    Operates on ``(rois, channels, frames)`` arrays in analysis order
+    ``[activity, secondary, ...]`` using a 5 s 20th-percentile rolling
+    baseline (excluding discarded frames) so static background/autofluorescence
+    is preserved while dynamic cross-channel bleedthrough is removed.
+
+    Parameters
+    ----------
+    traces : np.ndarray
+        Per-trial user-ROI traces of shape ``(rois, channels, frames)`` in
+        analysis channel order.
+    unmixing_matrix : np.ndarray or None
+        2x2 forward mixing matrix in analysis order, or None when unmixing is
+        disabled.
+    discard : np.ndarray or None
+        Boolean mask of discarded frames of shape ``(frames,)``.
+    analyze_hz : float
+        Analysis frame rate in Hz.
+
+    Returns
+    -------
+    np.ndarray
+        Unmixed copy of ``traces`` when active, or ``traces`` unchanged.
+    """
+    if unmixing_matrix is None or traces.ndim != 3 or traces.shape[1] < 2 or traces.size == 0:
+        return traces
+    m = np.asarray(unmixing_matrix, dtype=np.float64)
+    if np.allclose(m, np.eye(2), atol=1e-12):
+        return traces
+    from ...numerics.unmixing import unmix_traces_1d
+
+    hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
+    win = max(1, int(round(5.0 * hz)))
+    out = np.asarray(traces, dtype=np.float64).copy()
+    u1, u2 = unmix_traces_1d(
+        out[:, 0, :],
+        out[:, 1, :],
+        m,
+        baseline_window_frames=win,
+        quantile=0.2,
+        bad=discard,
+    )
+    out[:, 0, :] = u1
+    out[:, 1, :] = u2
+    return out
+
+
 def _write_path(
     ew: _Writer,
     pw: _Writer,
@@ -612,6 +666,8 @@ def _write_path(
     n_trials: int,
     num_channels: int,
     activity_channel: int,
+    unmixing_matrix: np.ndarray | None = None,
+    analyze_hz: float = 200.0,
 ) -> None:
     """Write one path's groups of both summaries.
 
@@ -751,9 +807,13 @@ def _write_path(
             gf[:, idx] = rec.global_f
         if n_rois:
             if rec.roi_f.size:
-                rf[:, ordered[: rec.roi_f.shape[1]], idx] = rec.roi_f
+                rf[:, ordered[: rec.roi_f.shape[1]], idx] = _unmix_roi_traces(
+                    rec.roi_f, unmixing_matrix, rec.discard, analyze_hz
+                )
             if rec.roi_fsvd.size:
-                rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
+                rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = _unmix_roi_traces(
+                    rec.roi_fsvd, unmixing_matrix, rec.discard, analyze_hz
+                )
         act = out.activity
         if act is not None and act.f0_image is not None:
             f0_trials[t] = act.f0_image
@@ -1256,6 +1316,12 @@ def write_summaries(
     activity_channel : int
         One-based activity channel.
     """
+    unmix_raw = params.get("unmixingMatrix")
+    unmix_m = None if unmix_raw is None else np.asarray(unmix_raw, dtype=np.float64)
+    hz_raw = params.get("analyzeHz", 200.0)
+    analyze_hz = (
+        float(np.asarray(hz_raw, dtype=np.float64).ravel()[0]) if hz_raw is not None else 200.0
+    )
     targets = [Path(experiment_path), Path(per_trial_path)]
     tmps = [p.with_name(f"{p.name}.{os.getpid()}.partial") for p in targets]
     try:
@@ -1272,6 +1338,8 @@ def write_summaries(
                     n_trials,
                     num_channels,
                     activity_channel,
+                    unmixing_matrix=unmix_m,
+                    analyze_hz=analyze_hz,
                 )
             for key, value in params.items():
                 ew.put(f"params/{key}", value)

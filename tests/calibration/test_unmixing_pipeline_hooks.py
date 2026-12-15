@@ -245,3 +245,165 @@ def test_summary_writes_snr_ch2_and_per_trial_snr_ch2(tmp_path: Path) -> None:
     with h5py.File(pt_h5, "r") as f:
         got_pt = np.asarray(f["Path1/sources/temporal/per_trial_SNR_ch2"][()]).ravel()
         np.testing.assert_allclose(got_pt, [2.5, 7.5])
+
+
+def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
+    """write_summaries dynamically unmixes user_rois/F and Fsvd when unmixingMatrix is set."""
+    from giant_python.extraction.raster.alignment import TrialWarp
+    from giant_python.extraction.raster.plan import ExtractionPlan, PlanParams
+    from giant_python.extraction.raster.results import TrialOutcome
+    from giant_python.extraction.raster.summary import PathResult, write_summaries
+    from giant_python.models.params import SiloParams
+
+    h, w, n_t = 4, 4, 600
+    t = np.arange(n_t) / 200.0
+    m = ((1.0, 0.22), (0.09, 1.0))
+
+    # Soma ROI: pure secondary calcium burst; Dendrite ROI: pure activity glutamate spike
+    f_ca = 400.0 * np.exp(-np.maximum(0.0, t - 1.5) / 0.25) * (t >= 1.5)
+    f_glu = 250.0 * np.exp(-np.maximum(0.0, t - 0.8) / 0.04) * (t >= 0.8)
+    b1_soma, b2_soma = 120.0, 300.0
+    b1_dend, b2_dend = 80.0, 150.0
+
+    # Measured traces in analysis order [activity, secondary]
+    y1_soma = b1_soma + m[0][1] * f_ca
+    y2_soma = b2_soma + f_ca
+    y1_dend = b1_dend + f_glu
+    y2_dend = b2_dend + m[1][0] * f_glu
+
+    # Inject a huge outlier on discarded frames to verify bad-frame masking in baseline estimation
+    discard = np.zeros(n_t, dtype=bool)
+    discard[:20] = True
+    y1_soma_bad = y1_soma.copy()
+    y2_soma_bad = y2_soma.copy()
+    y1_soma_bad[discard] = -1e5
+    y2_soma_bad[discard] = -1e5
+
+    # Verify unmix_traces_1d bad-frame masking & all-NaN safety directly
+    u1_s, u2_s = unmix_traces_1d(
+        np.vstack([y1_soma_bad, np.full(n_t, np.nan)]),
+        np.vstack([y2_soma_bad, np.full(n_t, np.nan)]),
+        np.asarray(m),
+        baseline_window_frames=400,
+        quantile=0.2,
+        bad=discard,
+    )
+    assert float(np.max(np.abs(u1_s[0, ~discard] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(u2_s[0, ~discard] - y2_soma[~discard]))) < 2.0
+    assert np.all(np.isnan(u1_s[1])) and np.all(np.isnan(u2_s[1]))
+
+    roi_f = np.stack(
+        [np.stack([y1_soma_bad, y2_soma_bad], axis=0), np.stack([y1_dend, y2_dend], axis=0)],
+        axis=0,
+    )
+    roi_fsvd = roi_f * 0.5  # physical mean-over-pixels scaling
+
+    sel = np.ones((h, w), dtype=bool)
+    n_px = h * w
+    shifts = np.zeros((2, 1), dtype=np.float64)
+    mean_aligned = np.ones((1, h, w, 2), dtype=np.float64)
+    act_aligned = np.ones((1, h, w), dtype=np.float64)
+    rows = np.array([1], dtype=np.int64)
+    cols = np.array([1], dtype=np.int64)
+    plan = ExtractionPlan(
+        params=PlanParams(),
+        keep_trials=np.ones(1, dtype=bool),
+        template=np.zeros((h + 4, w + 4)),
+        template_trials=np.array([0]),
+        shifts=shifts,
+        corr=np.array([0.95]),
+        corr_thresh=0.5,
+        act_valid_pix=np.ones(1),
+        valid_trials=np.array([0], dtype=np.int64),
+        warp=TrialWarp.from_shifts(shifts),
+        mean_ims=mean_aligned.copy(),
+        act_ims=act_aligned.copy(),
+        mean_aligned=mean_aligned,
+        act_aligned=act_aligned,
+        mean_im=mean_aligned[0],
+        act_im=act_aligned[0],
+        soma_mask=np.zeros((h, w), dtype=bool),
+        px_always_valid=np.ones((h, w), dtype=bool),
+        seeds=np.zeros((1, 4)),
+        source_rows=rows,
+        source_cols=cols,
+        source_values=np.ones(1),
+        sel=sel,
+        source_pixels=[np.arange(n_px)],
+        groups=[],
+        trial_peaks=[None],
+        trial_discard=[None],
+    )
+    rec = TrialRecord(
+        frame_lines=np.arange(1, n_t + 1, dtype=np.int64),
+        discard=discard,
+        global_f=np.ones((2, n_t)),
+        roi_f=roi_f,
+        roi_fsvd=roi_fsvd,
+    )
+    pr = PathResult(
+        plan=plan,
+        trials=[TrialOutcome(record=rec, activity=None)],
+        alignment=[None],
+        roi_labels=["soma", "dendrite"],
+        roi_masks=[np.ones((h, w), dtype=bool), np.ones((h, w), dtype=bool)],
+    )
+
+    # 1) Unmixing enabled (standard activity_channel=1)
+    exp_unm = tmp_path / "exp_unm.h5"
+    write_summaries(
+        exp_unm,
+        tmp_path / "pt_unm.h5",
+        [pr],
+        SiloParams(baseline_source="network", unmixing_matrix=m).to_matlab(
+            num_channels=2, align_hz=80.0
+        ),
+        n_trials=1,
+        num_channels=2,
+        activity_channel=1,
+    )
+    with h5py.File(exp_unm, "r") as f:
+        # HDF5 row_major=False stores (frames, channels, rois)
+        f_unm = np.asarray(f["Path1/user_rois/F"][()])
+        fsvd_unm = np.asarray(f["Path1/user_rois/Fsvd"][()])
+    # Soma Ch1 (activity) bleedthrough eliminated; Ch2 (calcium) preserved
+    assert float(np.max(np.abs(f_unm[~discard, 0, 0] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(f_unm[~discard, 1, 0] - y2_soma[~discard]))) < 2.0
+    assert float(np.max(np.abs(fsvd_unm[~discard, 0, 0] - 0.5 * b1_soma))) < 1.0
+    # Dendrite Ch2 (G->R) bleedthrough eliminated; Ch1 (glutamate) preserved
+    assert float(np.max(np.abs(f_unm[~discard, 1, 1] - b2_dend))) < 2.0
+    assert float(np.max(np.abs(f_unm[~discard, 0, 1] - y1_dend[~discard]))) < 2.0
+
+    # 2) Channel-flipped rig (activity_channel=2): physical Ch2 is activity, Ch1 is secondary
+    exp_flip = tmp_path / "exp_flip.h5"
+    write_summaries(
+        exp_flip,
+        tmp_path / "pt_flip.h5",
+        [pr],
+        SiloParams(baseline_source="network", activity_channel=2, unmixing_matrix=m).to_matlab(
+            num_channels=2, align_hz=80.0
+        ),
+        n_trials=1,
+        num_channels=2,
+        activity_channel=2,
+    )
+    with h5py.File(exp_flip, "r") as f:
+        f_flip = np.asarray(f["Path1/user_rois/F"][()])
+    # Physical channel index 1 is activity (soma bleedthrough removed -> b1_soma)
+    assert float(np.max(np.abs(f_flip[~discard, 1, 0] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(f_flip[~discard, 0, 0] - y2_soma[~discard]))) < 2.0
+
+    # 3) Unmixing disabled: user_rois/F retains raw bleedthrough unchanged
+    exp_raw = tmp_path / "exp_raw.h5"
+    write_summaries(
+        exp_raw,
+        tmp_path / "pt_raw.h5",
+        [pr],
+        SiloParams(baseline_source="network").to_matlab(num_channels=2, align_hz=80.0),
+        n_trials=1,
+        num_channels=2,
+        activity_channel=1,
+    )
+    with h5py.File(exp_raw, "r") as f:
+        f_raw = np.asarray(f["Path1/user_rois/F"][()])
+    np.testing.assert_allclose(f_raw[~discard, 0, 0], y1_soma[~discard])
