@@ -34,6 +34,7 @@ from .unmixing import (
     parse_acquisition_json,
     parse_instrument_json,
     pool_measurements,
+    resolve_session_unmixing,
     user_registry_path,
 )
 
@@ -67,6 +68,7 @@ __all__ = [
     "ordered_channels",
     "parse_acquisition_json",
     "parse_instrument_json",
+    "resolve_session_unmixing",
     "pool_measurements",
     "slow_baseline_1d",
     "user_registry_path",
