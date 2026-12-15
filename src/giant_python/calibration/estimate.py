@@ -969,11 +969,18 @@ def _safe_surround_gain(
         return 0.0
     g_raw = spot_mean / sur_mean
     var_sur = _quiet_noise_var(sur_trace, lag=lag)
+    if var_sur <= 0.0 and sur_trace.size > lag:
+        d_s = np.abs(sur_trace[lag:] - sur_trace[:-lag])
+        d_s = d_s[np.isfinite(d_s)]
+        if d_s.size >= 10:
+            trim_s = d_s[d_s <= float(np.percentile(d_s, 95.0))]
+            if trim_s.size >= 5:
+                var_sur = float(np.mean(trim_s * trim_s)) / 2.0
     var_spot = _quiet_noise_var(spot_trace, lag=lag)
     if var_sur > 0.0 and var_spot > 0.0:
         g_cap = math.sqrt(max_var_ratio * var_spot / var_sur)
         return min(g_raw, g_cap)
-    return g_raw
+    return min(g_raw, 3.0)
 
 
 def estimate_single_indicator_bleedthrough(
