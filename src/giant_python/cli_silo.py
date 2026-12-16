@@ -800,20 +800,23 @@ def _work_dir(args: argparse.Namespace) -> Path | None:
         return None
 
 
+AUTO_UNMIXING_WRITERS = ("silo", "silo-prepare")
+"""The commands that build the solve problems, and so decide their unmixing."""
+
+
 def _share_auto_unmixing(
     args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
 ) -> SiloParams:
     """Keep the stages' unmixing the same when only some of them find the session metadata.
 
-    Every stage that knows its unmixing (it found the session metadata, or
-    the command line decides: --no-auto-unmix or an explicit unmixing_matrix)
-    writes the matrix it applies, or that it applies none, with its activity
-    channel, to <work>/auto_unmixing.json (atomically). A stage that unmixes by
-    default but finds no session metadata at all (silo-collect on a machine
-    without the raw session) applies the recorded matrix when the channel
-    matches, so its solve settings match the solved results; a record of no
-    unmixing keeps it off. A rerun that finds no calibration therefore
-    replaces an earlier stage's matrix. With --auto-unmix or
+    The stages that build the solve problems (giant silo, silo-prepare)
+    record the unmixing they applied, or that they applied none, when they
+    finish (_publish_auto_unmixing). A stage that unmixes by default but finds
+    no session metadata at all (silo-collect on a machine without the raw
+    session) applies the recorded matrix when the channel matches, so its
+    solve settings match the solved results; a record of no unmixing keeps it
+    off. This function only reads the record. An explicit unmixing_matrix
+    (--params/--set) or --no-auto-unmix ignores it; with --auto-unmix or
     --unmixing-registry a recorded matrix that the settings cannot use is an
     error.
 
@@ -837,40 +840,23 @@ def _share_auto_unmixing(
         With --auto-unmix or --unmixing-registry, if the recorded matrix does not
         suit the solver settings.
     """
-    if not hasattr(args, "_auto_unmix_eligible"):
-        return params
-    found = getattr(args, "_auto_unmix_matrix", None)
-    knows = (
-        not args._auto_unmix_eligible
-        or found is not None
+    if (
+        not getattr(args, "_auto_unmix_eligible", False)
+        or getattr(args, "_auto_unmix_matrix", None) is not None
         or getattr(args, "_auto_unmix_metadata", False)
-    )
+        or params.unmixing_matrix is not None
+    ):
+        return params
     work = work_dir if work_dir is not None else _work_dir(args)
     if work is None:
         return params
     record = Path(work) / AUTO_UNMIXING_FILE
-    channel = int(getattr(args, "_auto_unmix_channel", params.activity_channel))
-    if knows:
-        applied = params.unmixing_matrix
-        record.parent.mkdir(parents=True, exist_ok=True)
-        tmp = record.with_name(f"{record.name}.tmp{os.getpid()}")
-        try:
-            tmp.write_text(
-                json.dumps({
-                    "activity_channel": channel,
-                    "unmixing_matrix": None if applied is None else [list(r) for r in applied],
-                }),
-                encoding="utf-8",
-            )
-            os.replace(tmp, record)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return params
-    if params.unmixing_matrix is not None or not record.is_file():
+    if not record.is_file():
         return params
     rec = json.loads(record.read_text(encoding="utf-8"))
     if rec.get("unmixing_matrix") is None:
         return params
+    channel = int(getattr(args, "_auto_unmix_channel", params.activity_channel))
     if int(rec.get("activity_channel", -1)) != channel:
         warnings.warn(
             f"{record}: recorded for activity channel {rec.get('activity_channel')}, "
@@ -892,6 +878,49 @@ def _share_auto_unmixing(
     if getattr(args, "verbose", False):
         print(f"unmixing with the matrix an earlier stage resolved ({record})")
     return out
+
+
+def _publish_auto_unmixing(
+    args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
+) -> None:
+    """Record the unmixing a finished giant silo or silo-prepare applied, for later stages.
+
+    Writes the matrix, or null for none, with the activity channel, to
+    <work>/auto_unmixing.json (atomically), so a later preparation that finds
+    no calibration, or runs with --no-auto-unmix, replaces an earlier matrix.
+    Other commands write nothing: they do not decide what was solved.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed command line, after params_from_args.
+    params : SiloParams
+        The parameters the stage ran with.
+    work_dir : Path, optional
+        The work folder (found from the command line if None).
+    """
+    if getattr(args, "command", None) not in AUTO_UNMIXING_WRITERS or not hasattr(
+        args, "_auto_unmix_eligible"
+    ):
+        return
+    work = work_dir if work_dir is not None else _work_dir(args)
+    if work is None:
+        return
+    record = Path(work) / AUTO_UNMIXING_FILE
+    applied = params.unmixing_matrix
+    record.parent.mkdir(parents=True, exist_ok=True)
+    tmp = record.with_name(f"{record.name}.tmp{os.getpid()}")
+    try:
+        tmp.write_text(
+            json.dumps({
+                "activity_channel": int(params.activity_channel),
+                "unmixing_matrix": None if applied is None else [list(r) for r in applied],
+            }),
+            encoding="utf-8",
+        )
+        os.replace(tmp, record)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _session(args: argparse.Namespace) -> SiloSession:
@@ -994,6 +1023,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 f0_out_frames=args.f0_out_frames,
             )
         )
+        _publish_auto_unmixing(args, params)
         return 0
     session = _session(args)
     if args.command == "silo-localize":
@@ -1041,6 +1071,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.baseline_dir,
             )
         )
+        _publish_auto_unmixing(args, params, session.work_dir)
     elif args.command == "silo-dispatch":
         files = silo_solve.dispatch(session, params, args.machines, ex)
         _print([str(f) for f in files])

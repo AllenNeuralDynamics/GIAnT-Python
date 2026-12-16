@@ -1107,7 +1107,12 @@ def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.Mo
     """Record the matrix where a stage resolves it; apply the record where one cannot."""
     import giant_python.calibration.unmixing as U
     from giant_python.cli import build_parser
-    from giant_python.cli_silo import AUTO_UNMIXING_FILE, _share_auto_unmixing, params_from_args
+    from giant_python.cli_silo import (
+        AUTO_UNMIXING_FILE,
+        _publish_auto_unmixing,
+        _share_auto_unmixing,
+        params_from_args,
+    )
 
     data, moco, reg = _session(tmp_path)
     monkeypatch.setattr(U, "load_default_registry", lambda: reg)
@@ -1115,7 +1120,7 @@ def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.Mo
     tt = str(tmp_path / "work" / "trial_table.h5")
 
     def stage(argv: list[str]) -> SiloParams:
-        """Run one stage's parameter set-up against the shared work folder.
+        """Set up one stage against the shared work folder, as run_silo_command does.
 
         Returns
         -------
@@ -1123,7 +1128,9 @@ def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.Mo
             The stage's parameters.
         """
         args = build_parser().parse_args(argv)
-        return _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+        params = _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+        _publish_auto_unmixing(args, params, work_dir=work)
+        return params
 
     prep = stage([
         "silo-prepare",
@@ -1146,10 +1153,15 @@ def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A rerun that finds no calibration replaces the record; check channel and settings."""
+    """Only finished preparations write the record; one finding no calibration replaces it."""
     import giant_python.calibration.unmixing as U
     from giant_python.cli import build_parser
-    from giant_python.cli_silo import AUTO_UNMIXING_FILE, _share_auto_unmixing, params_from_args
+    from giant_python.cli_silo import (
+        AUTO_UNMIXING_FILE,
+        _publish_auto_unmixing,
+        _share_auto_unmixing,
+        params_from_args,
+    )
 
     data, moco, reg = _session(tmp_path)
     monkeypatch.setattr(U, "load_default_registry", lambda: reg)
@@ -1157,7 +1169,7 @@ def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     tt = str(tmp_path / "work" / "trial_table.h5")
 
     def stage(argv: list[str]) -> SiloParams:
-        """Run one stage's parameter set-up against the shared work folder.
+        """Set up one stage against the shared work folder, as run_silo_command does.
 
         Returns
         -------
@@ -1165,7 +1177,9 @@ def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             The stage's parameters.
         """
         args = build_parser().parse_args(argv)
-        return _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+        params = _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+        _publish_auto_unmixing(args, params, work_dir=work)
+        return params
 
     with_meta = ["--baseline", "network", "--moco-dir", str(moco), "--data-dir", str(data)]
     assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
@@ -1187,6 +1201,22 @@ def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert stage(["silo-prepare", tt, *with_meta, "--no-auto-unmix"]).unmixing_matrix is None
     assert stage(collect).unmixing_matrix is None
     assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
+    # later stages only read it: a rawless collect that opts out, or silo-spots with the
+    # metadata and settings that cannot unmix, leave the record for the next collect
+    assert stage([*collect, "--no-auto-unmix"]).unmixing_matrix is None
+    with pytest.warns(UserWarning, match="running without unmixing"):
+        spots = stage([
+            "silo-spots",
+            tt,
+            "--baseline",
+            "median",
+            "--moco-dir",
+            str(moco),
+            "--data-dir",
+            str(data),
+        ])
+    assert spots.unmixing_matrix is None
+    assert stage(collect).unmixing_matrix is not None
     # no metadata, another activity channel: not used
     with pytest.warns(UserWarning, match="activity channel"):
         p = stage(["silo-collect", tt, "--baseline", "network", "--set", "activity_channel=2"])
