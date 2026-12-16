@@ -26,6 +26,7 @@ from giant_python.calibration import (
     parse_instrument_json,
 )
 from giant_python.cli import main
+from giant_python.models.params import SiloParams
 
 
 def _sample_instrument_dict(cut_on_red: float = 585.0) -> dict:
@@ -941,3 +942,108 @@ def test_single_indicator_sparse_zero_inflated_channels() -> None:
     )
     assert res_ph.n_events >= 15
     assert res_ph.diagnostics["n_indep_tgt_events"] <= 2
+
+
+# ---- giant silo unmixes by default when the registry has the rig's calibration
+
+
+def _session(tmp_path: Path) -> tuple[Path, Path, UnmixingRegistry]:
+    """Build a session whose metadata sits above its raw files, registered elsewhere.
+
+    Returns
+    -------
+    tuple of (Path, Path, UnmixingRegistry)
+        The raw-data folder, the registration folder and a registry holding the rig's calibration.
+    """
+    root = tmp_path / "885233_2026-10-02_14-34-25"
+    data = root / "slap2" / "dynamic_data"
+    data.mkdir(parents=True)
+    (root / "instrument.json").write_text(json.dumps(_sample_instrument_dict()), encoding="utf-8")
+    (root / "acquisition.json").write_text(
+        json.dumps(_sample_acquisition_dict("iGluSnFR4f", "RCaMP3")), encoding="utf-8"
+    )
+    moco = tmp_path / "work" / "registration"
+    moco.mkdir(parents=True)
+    optics = parse_instrument_json(root / "instrument.json")
+    reg = UnmixingRegistry()
+    reg.update(
+        CalibrationKey("SLAP2_1_VCO_1", optics.optical_signature, "iGluSnFR4f", "RCaMP3"),
+        SessionMeasurement("s1", "ch2_to_ch1", "soma_decay_tail", 0.22, 0.01, 20, 10),
+    )
+    return data, moco, reg
+
+
+def _params(argv: list[str]) -> SiloParams:
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import params_from_args
+
+    return params_from_args(build_parser().parse_args(argv))
+
+
+def test_auto_unmix_is_the_default_and_finds_metadata_above_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a flag the rig's matrix is applied; the metadata is found above --data-dir."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    base = [
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "network",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ]
+    p = _params(base)
+    assert p.unmixing_matrix is not None
+    assert p.unmixing_matrix[0][1] == pytest.approx(0.22, abs=1e-6)
+    assert _params(base + ["--no-auto-unmix"]).unmixing_matrix is None
+    # an explicit --auto-unmix still works (old command lines)
+    assert _params(base + ["--auto-unmix"]).unmixing_matrix is not None
+
+
+def test_no_calibration_means_no_unmixing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rig the registry does not know runs unmixed, without an error."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, _ = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: UnmixingRegistry())
+    p = _params([
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "network",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ])
+    assert p.unmixing_matrix is None
+
+
+def test_default_unmixing_is_skipped_where_the_solver_cannot_unmix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the median baseline (model variance) unmixed with a warning; --auto-unmix errs."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    base = [
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "median",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ]
+    with pytest.warns(UserWarning, match="running without unmixing"):
+        assert _params(base).unmixing_matrix is None
+    with pytest.raises(ValueError, match="fixed variance"):
+        _params(base + ["--auto-unmix"])

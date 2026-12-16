@@ -36,7 +36,9 @@ network too, and refuse to run on files made with another baseline.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import warnings
 from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -231,10 +233,25 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
     )
     g.add_argument(
         "--auto-unmix",
-        action="store_true",
+        dest="auto_unmix",
+        action="store_const",
+        const=True,
+        default=None,
         help="Look up the rig's 2x2 spectral mixing matrix from the unmixing "
-        "registry using the session's instrument.json and acquisition.json "
-        "(ignored if unmixing_matrix is explicitly set via --params/--set).",
+        "registry using the session's instrument.json and acquisition.json, "
+        "found in or above --moco-dir, the trial table's folder or --data-dir. "
+        "On by default: without this flag a calibration is applied when the "
+        "solver settings allow unmixing (fixed variance on all passes, as with "
+        "the network baseline) and skipped with a warning otherwise; with the "
+        "flag such settings are an error. Ignored if unmixing_matrix is set via "
+        "--params/--set; no matching calibration means no unmixing.",
+    )
+    g.add_argument(
+        "--no-auto-unmix",
+        dest="auto_unmix",
+        action="store_const",
+        const=False,
+        help="Do not unmix, even if the registry has a calibration for the rig.",
     )
     g.add_argument(
         "--unmixing-registry",
@@ -651,9 +668,10 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     if getattr(args, "baseline_dir", None) or getattr(args, "f0_ckpt", None):
         # the network's baselines given: they are the default
         values.setdefault("baseline_source", "network")
-    if (
-        getattr(args, "auto_unmix", False) or getattr(args, "unmixing_registry", None)
-    ) and "unmixing_matrix" not in values:
+    auto = getattr(args, "auto_unmix", None)
+    explicit_unmix = bool(auto) or bool(getattr(args, "unmixing_registry", None))
+    auto_mat = None
+    if (auto is not False or explicit_unmix) and "unmixing_matrix" not in values:
         candidates: list[Path] = []
         moco = getattr(args, "moco_dir", None)
         if moco:
@@ -662,18 +680,39 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         if tt:
             tt_path = Path(tt)
             candidates.append(tt_path if tt_path.is_dir() else tt_path.parent)
+        data = getattr(args, "data_dir", None)
+        if data:
+            # the raw files sit in <session>/slap2/dynamic_data: the metadata a few levels up
+            dp = Path(data)
+            candidates += [dp, *list(dp.parents)[:3]]
         act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
         reg_arg = getattr(args, "unmixing_registry", None)
         for cand in candidates:
             mat = resolve_session_unmixing(cand, activity_channel=act_ch, registry_path=reg_arg)
             if mat is not None:
-                values["unmixing_matrix"] = mat
+                auto_mat = mat
                 break
     known = {f.name for f in fields(SiloParams)}
     unknown = set(values) - known
     if unknown:
         raise ValueError(f"unknown SiloParams fields: {sorted(unknown)}")
-    return SiloParams(**values)
+    if auto_mat is None:
+        return SiloParams(**values)
+    if explicit_unmix:
+        return SiloParams(**values, unmixing_matrix=auto_mat)
+    # unmixing by default: only where the solver settings allow it
+    base = SiloParams(**values)
+    if base.activity_variance == base.footprint_variance == base.debias_variance == "fixed":
+        return dataclasses.replace(base, unmixing_matrix=auto_mat)
+    warnings.warn(
+        "the unmixing registry has this rig's calibration, but unmixing needs fixed "
+        "variance on all passes (activity_variance, footprint_variance and "
+        "debias_variance 'fixed', as with the network baseline); running without "
+        "unmixing (pass --auto-unmix to make this an error, --no-auto-unmix to "
+        "silence it)",
+        stacklevel=2,
+    )
+    return base
 
 
 def execution_from_args(args: argparse.Namespace) -> SiloExecution:
