@@ -1821,7 +1821,7 @@ def nansvd(
         return u, s, v, bg
     if excl is not None and np.any(excl):
         d_rows = d[rows].copy()
-        d_rows[:, excl] = np.nan
+        d_rows[:, ~cols] = np.nan
         bg_x = movmean(d_rows, d.shape[1] / 5)[:, cols]
     else:
         bg_x = movmean(x, d.shape[1] / 5)
@@ -2091,25 +2091,42 @@ class _Traces:
             kept_frames = None if discard is None else ~np.asarray(discard, dtype=bool)
             for k in (0, 1):
                 m_ref = self.m_roi[r][:, k]
+                m_ref_np = m_ref.cpu().numpy()
+                valid_ref = np.isfinite(m_ref_np)
                 m_unmix = np.full(n_px, np.nan, dtype=np.float64)
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", RuntimeWarning)
                     for i0 in range(0, n_px, batch_rows):
                         i1 = min(i0 + batch_rows, n_px)
                         blk = px[k, i0:i1] if kept_frames is None else px[k][i0:i1][:, kept_frames]
-                        m_unmix[i0:i1] = np.nanmean(blk, axis=1)
-                m_ref_np = m_ref.cpu().numpy()
-                m_unmix = np.where(np.isfinite(m_unmix), m_unmix, m_ref_np)
+                        if blk.shape[1] > 0:
+                            m_unmix[i0:i1] = np.nanpercentile(blk, 20, axis=1)
+                m_unmix = np.where(
+                    valid_ref, np.where(np.isfinite(m_unmix), m_unmix, m_ref_np), np.nan
+                )
                 sum_unmix = float(np.nansum(m_unmix))
+                if not np.isfinite(sum_unmix) or sum_unmix == 0.0:
+                    m_unmix = np.where(valid_ref, m_ref_np, np.nan)
+                    sum_unmix = float(np.nansum(m_unmix))
+                if not np.isfinite(sum_unmix) or sum_unmix == 0.0:
+                    m_unmix = np.where(valid_ref, 1.0, np.nan)
+                    sum_unmix = float(np.nansum(m_unmix))
                 m_k = torch.from_numpy(np.ascontiguousarray(m_unmix)).to(
                     device=m_ref.device, dtype=m_ref.dtype
                 )
+                n_valid_ref = int(valid_ref.sum())
                 for f0 in range(0, n_frames, step):
                     f1 = min(f0 + step, n_frames)
-                    t_k = torch.from_numpy(np.ascontiguousarray(px[k, :, f0:f1])).to(m_k.device)
+                    blk_k = px[k, :, f0:f1]
+                    t_k = torch.from_numpy(np.ascontiguousarray(blk_k)).to(m_k.device)
                     f = _ratio(t_k, m_k, True).cpu().numpy()
                     with np.errstate(invalid="ignore"):
-                        self.roi_f[r, k, f0:f1] = f * sum_unmix
+                        res = f * sum_unmix
+                    if n_valid_ref > 0:
+                        complete = np.all(np.isfinite(blk_k[valid_ref]), axis=0)
+                        if np.any(complete):
+                            res[complete] = np.sum(blk_k[valid_ref][:, complete], axis=0)
+                    self.roi_f[r, k, f0:f1] = res
         return unmixed_any
 
     def roi_fsvd(
