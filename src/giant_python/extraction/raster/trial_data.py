@@ -2026,6 +2026,11 @@ class _Traces:
         -------
         np.ndarray
             (rois, channels, frames) denoised ROI traces.
+
+        Raises
+        ------
+        ValueError
+            If ``discard`` is provided and does not match the frame count.
         """
         m = None if unmixing_matrix is None else np.asarray(unmixing_matrix, dtype=np.float64)
         do_unmix = m is not None and not np.allclose(m, np.eye(2), atol=1e-12)
@@ -2034,24 +2039,41 @@ class _Traces:
 
             hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
             win = max(1, int(round(5.0 * hz)))
+        kept = None
+        if do_unmix and discard is not None:
+            bad_arr = np.asarray(discard, dtype=bool)
+            if bad_arr.shape != (self.roi_f.shape[2],):
+                raise ValueError(
+                    f"discard mask must have shape ({self.roi_f.shape[2]},), got {bad_arr.shape}"
+                )
+            if np.any(bad_arr):
+                kept = ~bad_arr
+        batch_rows = 64
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
             if do_unmix and px.shape[0] >= 2 and px.shape[1] > 0 and px.shape[2] > 0:
                 px_use = px.copy()
-                u1, u2 = unmix_traces_1d(
-                    px[0],
-                    px[1],
-                    m,
-                    baseline_window_frames=win,
-                    quantile=0.2,
-                    bad=discard,
-                )
-                px_use[0] = np.where(np.isfinite(u1), u1, px[0])
-                px_use[1] = np.where(np.isfinite(u2), u2, px[1])
+                n_px = px.shape[1]
+                for i0 in range(0, n_px, batch_rows):
+                    i1 = min(i0 + batch_rows, n_px)
+                    u1, u2 = unmix_traces_1d(
+                        px[0, i0:i1],
+                        px[1, i0:i1],
+                        m,
+                        baseline_window_frames=win,
+                        quantile=0.2,
+                        bad=discard,
+                    )
+                    px_use[0, i0:i1] = np.where(np.isfinite(u1), u1, px[0, i0:i1])
+                    px_use[1, i0:i1] = np.where(np.isfinite(u2), u2, px[1, i0:i1])
             else:
                 px_use = px
             for k in range(px_use.shape[0]):
-                out[r, k] = roi_svd_trace(px_use[k], nan_thresh)
+                if kept is not None and k < 2:
+                    if np.any(kept):
+                        out[r, k, kept] = roi_svd_trace(px_use[k][:, kept], nan_thresh)
+                else:
+                    out[r, k] = roi_svd_trace(px_use[k], nan_thresh)
         return out
 
 

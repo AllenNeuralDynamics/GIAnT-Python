@@ -304,18 +304,48 @@ def test_summary_unmixes_user_rois_f_and_fsvd(tmp_path: Path) -> None:
     assert np.all(np.isnan(u1_s[1])) and np.all(np.isnan(u2_s[1]))
 
     # Verify _Traces.roi_fsvd unmixes paired ROI pixels BEFORE SVD denoising
+    # and excludes discarded frames so a secondary-channel motion spike cannot leak
     tr_stub = object.__new__(_Traces)
-    n_roi_px = 6
+    n_roi_px = 70  # > 64 to exercise multi-batch pixel-row unmixing
+    y2_motion = y2_soma_bad.copy()
+    y2_motion[discard] = 1e6
     px_soma = np.stack(
-        [np.tile(y1_soma_bad, (n_roi_px, 1)), np.tile(y2_soma_bad, (n_roi_px, 1))],
+        [np.tile(y1_soma_bad, (n_roi_px, 1)), np.tile(y2_motion, (n_roi_px, 1))],
         axis=0,
     )
     tr_stub.roi_px = [px_soma]
     tr_stub.roi_f = np.zeros((1, 2, n_t), dtype=np.float64)
     fsvd_unm = tr_stub.roi_fsvd(0.4, unmixing_matrix=m, discard=discard, analyze_hz=200.0)
+    assert np.all(np.isnan(fsvd_unm[0, 0, discard]))
     assert float(np.max(np.abs(fsvd_unm[0, 0, ok_both] - b1_soma))) < 2.0
     assert float(np.max(np.abs(fsvd_unm[0, 1, ok_both] - y2_soma[ok_both]))) < 2.0
     assert np.isfinite(fsvd_unm[0, 0, 250])
+
+    # Verify results_attrs rejects containers prepared with mismatched unmixing_matrix
+    from types import SimpleNamespace
+
+    from giant_python.extraction.raster.solver import SolverOptions
+    from giant_python.pipeline.silo_solve import results_attrs
+
+    stale_cont = SimpleNamespace(
+        source={"path": 1, "trial": 1},
+        params={"prepare": {"unmixing_matrix": None}, "plan": "p"},
+        pixel_rc=np.zeros((4, 2)),
+        sources_rc=np.zeros((1, 2)),
+        photon_scale=25.0,
+    )
+    with pytest.raises(ValueError, match="silo-prepare"):
+        results_attrs(
+            stale_cont,
+            "path1_trial0001.h5",
+            "h",
+            (0, 1),
+            1,
+            True,
+            "sh",
+            SiloParams(baseline_source="network", unmixing_matrix=m),
+            SolverOptions(),
+        )
 
     roi_f = np.stack(
         [np.stack([y1_soma_bad, y2_soma_bad], axis=0), np.stack([y1_dend, y2_dend], axis=0)],
