@@ -1996,31 +1996,99 @@ class _Traces:
                 with np.errstate(invalid="ignore"):
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
 
-    def roi_fsvd(
+    def unmix_roi_pixels(
         self,
-        nan_thresh: float,
+        unmixing_matrix: tuple[tuple[float, float], tuple[float, float]],
         *,
-        unmixing_matrix: tuple[tuple[float, float], tuple[float, float]] | None = None,
         discard: np.ndarray | None = None,
         analyze_hz: float = 200.0,
-    ) -> np.ndarray:
-        """Return the ROI traces denoised by the SVD of their pixels.
+    ) -> bool:
+        """Dynamically unmix paired user-ROI pixel traces in place and recompute ``roi_f``.
 
-        When ``unmixing_matrix`` is provided and the recording has at least
-        two channels, paired ROI pixel traces are dynamically unmixed before
-        per-channel SVD denoising so each channel's rank-1 component reflects
-        the unmixed signal.
+        Unmixing paired pixels before missing-pixel rescaling (``_ratio``) and
+        SVD denoising avoids channel-dependent scale distortion when pixels are
+        missing and avoids introducing negative bleedthrough copies in
+        ``roi_fsvd``. Processes 64 pixel rows at a time to bound peak memory.
 
         Parameters
         ----------
-        nan_thresh : float
-            nanThresh.
-        unmixing_matrix : tuple of ((float, float), (float, float)), optional
+        unmixing_matrix : tuple of ((float, float), (float, float))
             2x2 forward mixing matrix in analysis order.
         discard : np.ndarray, optional
             Boolean mask of discarded frames excluded from baseline estimation.
         analyze_hz : float
             Analysis frame rate in Hz (used to size the 5 s rolling baseline).
+
+        Returns
+        -------
+        bool
+            True if at least one 2-channel ROI was unmixed, False otherwise.
+
+        Raises
+        ------
+        ValueError
+            If ``discard`` is provided and does not match the frame count.
+        """
+        m = np.asarray(unmixing_matrix, dtype=np.float64)
+        if np.allclose(m, np.eye(2), atol=1e-12):
+            return False
+        n_frames = self.roi_f.shape[2]
+        if discard is not None:
+            bad_arr = np.asarray(discard, dtype=bool)
+            if bad_arr.shape != (n_frames,):
+                raise ValueError(f"discard mask must have shape ({n_frames},), got {bad_arr.shape}")
+        from ...numerics.unmixing import unmix_traces_1d
+
+        hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
+        win = max(1, int(round(5.0 * hz)))
+        batch_rows = 64
+        unmixed_any = False
+        for r, px in enumerate(self.roi_px):
+            if px.shape[0] < 2 or px.shape[1] == 0 or px.shape[2] == 0:
+                continue
+            unmixed_any = True
+            n_px = px.shape[1]
+            for i0 in range(0, n_px, batch_rows):
+                i1 = min(i0 + batch_rows, n_px)
+                p0 = px[0, i0:i1]
+                p1 = px[1, i0:i1]
+                u0, u1 = unmix_traces_1d(
+                    p0,
+                    p1,
+                    m,
+                    baseline_window_frames=win,
+                    quantile=0.2,
+                    bad=discard,
+                )
+                px[0, i0:i1] = np.where(np.isfinite(u0), u0, p0)
+                px[1, i0:i1] = np.where(np.isfinite(u1), u1, p1)
+            for k in (0, 1):
+                m_k = self.m_roi[r][:, k]
+                t_k = torch.from_numpy(np.ascontiguousarray(px[k])).to(m_k.device)
+                f = _ratio(t_k, m_k, True).cpu().numpy()
+                with np.errstate(invalid="ignore"):
+                    self.roi_f[r, k, :] = f * self.sum_roi[r][k]
+        return unmixed_any
+
+    def roi_fsvd(
+        self,
+        nan_thresh: float,
+        *,
+        discard: np.ndarray | None = None,
+        exclude_discard_ch01: bool = False,
+    ) -> np.ndarray:
+        """Return the ROI traces denoised by the SVD of their pixels.
+
+        Parameters
+        ----------
+        nan_thresh : float
+            nanThresh.
+        discard : np.ndarray, optional
+            Boolean mask of discarded frames.
+        exclude_discard_ch01 : bool
+            When True and an ROI has at least two channels, fit SVD only on
+            kept (non-discarded) frames for channels 0 and 1 so unmixed
+            discarded-frame motion spikes cannot distort kept frames.
 
         Returns
         -------
@@ -2032,15 +2100,8 @@ class _Traces:
         ValueError
             If ``discard`` is provided and does not match the frame count.
         """
-        m = None if unmixing_matrix is None else np.asarray(unmixing_matrix, dtype=np.float64)
-        do_unmix = m is not None and not np.allclose(m, np.eye(2), atol=1e-12)
-        if do_unmix:
-            from ...numerics.unmixing import unmix_traces_1d
-
-            hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
-            win = max(1, int(round(5.0 * hz)))
         kept = None
-        if do_unmix and discard is not None:
+        if exclude_discard_ch01 and discard is not None:
             bad_arr = np.asarray(discard, dtype=bool)
             if bad_arr.shape != (self.roi_f.shape[2],):
                 raise ValueError(
@@ -2048,32 +2109,15 @@ class _Traces:
                 )
             if np.any(bad_arr):
                 kept = ~bad_arr
-        batch_rows = 64
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
-            if do_unmix and px.shape[0] >= 2 and px.shape[1] > 0 and px.shape[2] > 0:
-                px_use = px.copy()
-                n_px = px.shape[1]
-                for i0 in range(0, n_px, batch_rows):
-                    i1 = min(i0 + batch_rows, n_px)
-                    u1, u2 = unmix_traces_1d(
-                        px[0, i0:i1],
-                        px[1, i0:i1],
-                        m,
-                        baseline_window_frames=win,
-                        quantile=0.2,
-                        bad=discard,
-                    )
-                    px_use[0, i0:i1] = np.where(np.isfinite(u1), u1, px[0, i0:i1])
-                    px_use[1, i0:i1] = np.where(np.isfinite(u2), u2, px[1, i0:i1])
-            else:
-                px_use = px
-            for k in range(px_use.shape[0]):
-                if kept is not None and k < 2:
+            use_kept = kept is not None and px.shape[0] >= 2
+            for k in range(px.shape[0]):
+                if use_kept and k < 2:
                     if np.any(kept):
-                        out[r, k, kept] = roi_svd_trace(px_use[k][:, kept], nan_thresh)
+                        out[r, k, kept] = roi_svd_trace(px[k][:, kept], nan_thresh)
                 else:
-                    out[r, k] = roi_svd_trace(px_use[k], nan_thresh)
+                    out[r, k] = roi_svd_trace(px[k], nan_thresh)
         return out
 
 
@@ -2842,11 +2886,15 @@ def load_trial(
 
     discard = upsample_discard(discard_frames, n_f)
     t0 = time.perf_counter()
+    unmixed_rois = False
+    if p.unmixing_matrix is not None:
+        unmixed_rois = traces.unmix_roi_pixels(
+            p.unmixing_matrix, discard=discard, analyze_hz=p.analyze_hz
+        )
     roi_fsvd = traces.roi_fsvd(
         p.nan_thresh,
-        unmixing_matrix=p.unmixing_matrix,
         discard=discard,
-        analyze_hz=p.analyze_hz,
+        exclude_discard_ch01=unmixed_rois,
     )
     timings["roi_svd"] = time.perf_counter() - t0
 

@@ -431,28 +431,11 @@ def results_attrs(
     -------
     dict
         The attributes to write.
-
-    Raises
-    ------
-    ValueError
-        If ``params.unmixing_matrix`` is set and the container was prepared
-        with a different ``unmixing_matrix``.
     """
     from ..extraction.raster.solver_setup import usable_noise_slope
 
     src = getattr(container, "source", {}) or {}
     cparams = getattr(container, "params", {}) or {}
-    prep_cfg = cparams.get("prepare")
-    if isinstance(prep_cfg, dict) and params.unmixing_matrix is not None:
-        prep_m = prep_cfg.get("unmixing_matrix")
-        expected_m = np.asarray(params.unmixing_matrix, dtype=np.float64)
-        if prep_m is None or not np.allclose(
-            np.asarray(prep_m, dtype=np.float64), expected_m, atol=1e-12
-        ):
-            raise ValueError(
-                f"container {name} was prepared with unmixing_matrix={prep_m!r}, "
-                f"expected {params.unmixing_matrix!r}; re-run silo-prepare"
-            )
     plan_hash = cparams.get("plan", "")
     extra = {}
     if cparams.get("baseline") and params.baseline_mode != "fit":
@@ -536,6 +519,25 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
             f"{name} was prepared with the network's baseline for a mode "
             "that uses it; these settings have baseline_mode 'fit': give "
             "every stage the same settings (or prepare it again)"
+        )
+    cparams = container.params or {}
+    prep_cfg = cparams.get("prepare")
+    prep_m = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
+    if params.unmixing_matrix is not None:
+        expected_m = np.asarray(params.unmixing_matrix, dtype=np.float64)
+        if prep_m is None or not np.allclose(
+            np.asarray(prep_m, dtype=np.float64), expected_m, atol=1e-12
+        ):
+            raise ValueError(
+                f"{name} was prepared with unmixing_matrix={prep_m!r}, "
+                f"these settings have {params.unmixing_matrix!r}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
+    elif prep_m is not None:
+        raise ValueError(
+            f"{name} was prepared with unmixing_matrix={prep_m!r}, "
+            "these settings have unmixing disabled: give every stage the "
+            "same settings (or re-run silo-prepare)"
         )
 
 
