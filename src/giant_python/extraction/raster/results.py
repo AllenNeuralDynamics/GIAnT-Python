@@ -94,6 +94,7 @@ class TrialRecord:
     global_f: np.ndarray
     roi_f: np.ndarray
     roi_fsvd: np.ndarray
+    roi_extracted: object | None = None
 
     @property
     def n_frames(self) -> int:
@@ -118,6 +119,7 @@ class TrialRecord:
             global_f=np.asarray(trial.global_f),
             roi_f=np.asarray(trial.roi_f),
             roi_fsvd=np.asarray(trial.roi_fsvd),
+            roi_extracted=getattr(trial, "roi_extracted", None),
         )
 
 
@@ -222,6 +224,9 @@ def write_results(
             t["global_f"] = np.asarray(record.global_f, np.float64)
             t["roi_f"] = np.asarray(record.roi_f, np.float64)
             t["roi_fsvd"] = np.asarray(record.roi_fsvd, np.float64)
+            from .roi_extract import write_roi_extracted
+
+            write_roi_extracted(t, getattr(record, "roi_extracted", None))
             s = f.create_group("subproblems")
             index = np.array(sorted(results), dtype=np.int64)
             s["index"] = index
@@ -314,12 +319,15 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
         _check_format(path, f)
         attrs = {k: _attr(v) for k, v in f.attrs.items()}
         t = f["trial"]
+        from .roi_extract import read_roi_extracted
+
         record = TrialRecord(
             frame_lines=t["frame_lines"][()],
             discard=t["discard"][()].astype(bool),
             global_f=t["global_f"][()],
             roi_f=t["roi_f"][()],
             roi_fsvd=t["roi_fsvd"][()],
+            roi_extracted=read_roi_extracted(t),
         )
         results = {}
         for k in f["subproblems/index"][()]:

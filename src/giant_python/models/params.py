@@ -1075,6 +1075,9 @@ class SiloParams:
     baseline_window_ch2_s: float = 15.0
     ch2_fit_shaft: Optional[bool] = None
     ch2_shared_drift: Optional[bool] = None
+    roi_extract: bool = False
+    roi_baseline_window_s: float = 15.0
+    roi_lam_z: float = 2.0
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported.
@@ -1285,6 +1288,10 @@ class SiloParams:
             raise ValueError(f"ch2_fit_shaft must be a bool, not {self.ch2_fit_shaft!r}")
         if not isinstance(self.ch2_shared_drift, bool):
             raise ValueError(f"ch2_shared_drift must be a bool, not {self.ch2_shared_drift!r}")
+        if not isinstance(self.roi_extract, bool):
+            raise ValueError(f"roi_extract must be a bool, not {self.roi_extract!r}")
+        _positive("roi_baseline_window_s", self.roi_baseline_window_s)
+        _nonnegative("roi_lam_z", self.roi_lam_z)
         if self.unmixing_matrix is not None:
             from ..numerics.unmixing import invert_mixing_matrix
 
@@ -1538,6 +1545,11 @@ class SiloParams:
             nan_thresh=self.nan_thresh,
             variance_mode=self.variance_mode,
             unmixing_matrix=_effective_roi_unmixing(self.unmixing_matrix),
+            roi_extract=bool(self.roi_extract),
+            roi_baseline_window_s=float(self.roi_baseline_window_s),
+            roi_tau_s=float(self.tau_s),
+            roi_tau2_s=float(self.tau2_s),
+            roi_lam_z=float(self.roi_lam_z),
         )
 
     def solver_params(self) -> SolverParams:
@@ -2027,6 +2039,9 @@ _STAGE_FIELDS_ADDED = {
         "baseline_source": "median",
         "variance_mode": "freshness",
         "consistent_init": False,
+        "roi_extract": False,
+        "roi_baseline_window_s": 15.0,
+        "roi_lam_z": 2.0,
     },
     "solve": {
         "baseline_mode": "fit",
