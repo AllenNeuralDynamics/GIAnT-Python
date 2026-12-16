@@ -707,18 +707,16 @@ def _write_path(
         ("events", "events"),
         ("sigma", "sigma"),
     )
-    has_roi_ext = n_rois > 0 and any(
-        getattr(result.outcome(t).record, "roi_extracted", None) is not None
-        for t in range(n_trials)
-        if int(counts[t]) > 0
+    roi_ext_buf: dict[str, np.ndarray] = {}
+    roi_ext_snr: np.ndarray | None = None
+    roi_ext_f0_trial: np.ndarray | None = None
+    roi_mask_counts = (
+        np.array(
+            [max(int(np.asarray(m, dtype=bool).sum()), 1) for m in result.roi_masks], np.float64
+        )
+        if n_rois
+        else np.zeros(0, np.float64)
     )
-    roi_ext_buf = (
-        {h5k: np.full((n_rois, num_channels, total), np.nan) for h5k, _ in roi_ext_fields}
-        if has_roi_ext
-        else {}
-    )
-    roi_ext_snr = np.full((n_rois, num_channels, n_trials), np.nan) if has_roi_ext else None
-    roi_ext_f0_trial = np.full((n_rois, num_channels, n_trials), np.nan) if has_roi_ext else None
     temporal = {}
     if write_sources and total and n_analyzed:
         # F0_core (not in MATLAB's schema): when the trials' results have
@@ -776,7 +774,14 @@ def _write_path(
             if rec.roi_fsvd.size:
                 rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
             rext = getattr(rec, "roi_extracted", None)
-            if has_roi_ext and rext is not None and rext.f_wls.size:
+            if rext is not None and rext.f_wls.size:
+                if not roi_ext_buf:
+                    roi_ext_buf = {
+                        h5k: np.full((n_rois, num_channels, total), np.nan)
+                        for h5k, _ in roi_ext_fields
+                    }
+                    roi_ext_snr = np.full((n_rois, num_channels, n_trials), np.nan)
+                    roi_ext_f0_trial = np.full((n_rois, num_channels, n_trials), np.nan)
                 ch_ord = ordered[: rext.f_wls.shape[1]]
                 for h5k, attr_name in roi_ext_fields:
                     roi_ext_buf[h5k][:, ch_ord, idx] = getattr(rext, attr_name)
@@ -785,7 +790,10 @@ def _write_path(
                 if roi_ext_f0_trial is not None and rext.f0.size:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore", RuntimeWarning)
-                        roi_ext_f0_trial[:, ch_ord, t] = np.nanmean(rext.f0, axis=2)
+                        # Normalize ROI-summed F0 to per-pixel mean to match _user_roi_f0 units
+                        roi_ext_f0_trial[:, ch_ord, t] = (
+                            np.nanmean(rext.f0, axis=2) / roi_mask_counts[:, None]
+                        )
         act = out.activity
         if act is not None and act.f0_image is not None:
             f0_trials[t] = act.f0_image
@@ -903,7 +911,7 @@ def _write_path(
         if total:
             ew.put(f"{name}/user_rois/F", rf)
             ew.put(f"{name}/user_rois/Fsvd", rfs)
-            if has_roi_ext:
+            if roi_ext_buf:
                 for h5k, _ in roi_ext_fields:
                     ew.put(f"{name}/user_rois/{h5k}", roi_ext_buf[h5k])
                 if roi_ext_snr is not None:

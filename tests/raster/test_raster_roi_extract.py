@@ -247,3 +247,14 @@ def test_roi_extract_roundtrip_results_and_summaries(tmp_path: Path) -> None:
     with h5py.File(pt_h5, "r") as f:
         f0_pt = np.asarray(f["Path1/user_rois/per_trial_F0"][()]).ravel()
         assert np.all(np.isfinite(f0_pt))
+        # Per-pixel units: ch1 ~ 20, ch2 ~ 40 (not ROI-summed 320 / 640)
+        assert 15.0 < float(f0_pt[0]) < 25.0
+        assert 30.0 < float(f0_pt[1]) < 55.0
+
+    # Verify prepare stage_settings and to_matlab serialization for roi_extract
+    p_on = SiloParams(baseline_source="network", roi_extract=True, tau2_s=0.35)
+    p_off = SiloParams(baseline_source="network", roi_extract=False)
+    assert p_on.stage_settings("prepare")["tau2_s"] == 0.35
+    assert "tau2_s" not in p_off.stage_settings("prepare")
+    assert bool(p_on.to_matlab(num_channels=2, align_hz=80.0).get("roiExtract")) is True
+    assert "roiExtract" not in p_off.to_matlab(num_channels=2, align_hz=80.0)

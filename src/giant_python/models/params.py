@@ -1689,6 +1689,9 @@ class SiloParams:
                 out[n] = getattr(self, n)
         if stage == "prepare" and _effective_roi_unmixing(self.unmixing_matrix) is not None:
             out["unmixing_matrix"] = self.unmixing_matrix
+        if stage == "prepare" and self.roi_extract:
+            out["tau_s"] = self.tau_s
+            out["tau2_s"] = self.tau2_s
         if stage == "plan" and self.peak_method == "precision_map":
             out["seed_threshold"] = self.seed_threshold
         if stage == "plan" and self.peak_method == "wmf":
@@ -2193,6 +2196,9 @@ _PYTHON_ONLY = {
     "baseline_window_ch2_s": ("baselineWindowCh2_s", 15.0),
     "ch2_fit_shaft": ("ch2FitShaft", False),
     "ch2_shared_drift": ("ch2SharedDrift", False),
+    "roi_extract": ("roiExtract", False),
+    "roi_baseline_window_s": ("roiBaselineWindow_s", 15.0),
+    "roi_lam_z": ("roiLamZ", 2.0),
     # recorded only where they change the penalty or gain fit (_in_effect)
     "lam_level": ("lamLevel", "measured"),
     "law_correlation": ("lawCorrelation", 2.15),

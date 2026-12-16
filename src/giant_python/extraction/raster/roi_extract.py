@@ -423,8 +423,10 @@ def deconvolve_roi_ar1(
         sig_emp,
         1e-9,
     )
-    # Normalized weights w_t in [0, 1] (0 on missing/discarded frames)
-    s_t = np.where(valid_sig, np.maximum(sig, 0.5 * sig_scale), sig_scale)
+    # Normalized weights w_t in [0, 1] (0 on missing/discarded frames); floor s_t at
+    # least at sig_emp so underestimated analytical noise cannot weaken L1 calibration.
+    sig_floor = max(sig_emp, 0.5 * sig_scale)
+    s_t = np.where(valid_sig, np.maximum(sig, sig_floor), sig_scale)
     w = np.where(ok, (sig_scale / s_t) ** 2, 0.0)
     y_clean = np.where(ok, y, 0.0)
 

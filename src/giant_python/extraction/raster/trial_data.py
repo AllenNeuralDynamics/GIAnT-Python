@@ -372,7 +372,9 @@ def read_alignment(path: str | Path) -> TrialAlignment:
         row_major = "row_major" in f and bool(np.asarray(f["row_major"]).any())
         s2 = f["slap2"]
         mz = None
-        if "motionDSz" in f:
+        if "onlineMotionZshift" in s2:
+            mz = np.asarray(s2["onlineMotionZshift"], np.float64).ravel()
+        elif "motionDSz" in f:
             mz = np.asarray(f["motionDSz"], np.float64).ravel()
         elif "onlineZshift" in f:
             mz = np.asarray(f["onlineZshift"], np.float64).ravel()
@@ -2027,6 +2029,7 @@ class _Traces:
         n_frames: int,
         qpos: np.ndarray,
         dev: torch.device,
+        keep_finv: bool = False,
     ) -> None:
         """Index the labeled and ROI pixels among the sampled points.
 
@@ -2061,7 +2064,9 @@ class _Traces:
         self.global_f = np.full((n_ch, n_frames), np.nan)
         self.roi_f = np.full((len(masks), n_ch, n_frames), np.nan)
         self.roi_px = [np.full((n_ch, q.numel(), n_frames), np.nan) for q in self.q_roi]
-        self.roi_finv = [np.full((q.numel(), n_frames), np.nan) for q in self.q_roi]
+        self.roi_finv = (
+            [np.full((q.numel(), n_frames), np.nan) for q in self.q_roi] if keep_finv else None
+        )
 
     def add(self, frames: slice, y: torch.Tensor, finv: torch.Tensor | None = None) -> None:
         """Add the frames of one part: y is (channels, points, frames)."""
@@ -2074,7 +2079,7 @@ class _Traces:
                 self.roi_px[r][k][:, frames] = t.cpu().numpy()
                 with np.errstate(invalid="ignore"):
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
-        if finv is not None:
+        if finv is not None and self.roi_finv is not None:
             for r, q in enumerate(self.q_roi):
                 self.roi_finv[r][:, frames] = finv.index_select(0, q).cpu().numpy()
 
@@ -2987,6 +2992,7 @@ def load_trial(
         n_f,
         qpos[: shape[0], : shape[1]],
         dev,
+        keep_finv=bool(p.roi_extract),
     )
     q_sel = torch.from_numpy(qpos[rows_s, cols_s]).to(dev)
     as_stored = torch.from_numpy(np.empty(0, dtype)).dtype
@@ -3015,7 +3021,7 @@ def load_trial(
             fr = slice(fb[part][0], fb[part][-1] + 1)
             y[:, :, fr] = yq.index_select(1, q_sel).to(as_stored).cpu().numpy()
             finv[:, fr] = fq.index_select(0, q_sel).to(as_stored).cpu().numpy()
-            traces.add(fr, yq, fq)
+            traces.add(fr, yq, fq if p.roi_extract else None)
     timings["frames"] = time.perf_counter() - t0
 
     discard = upsample_discard(discard_frames, n_f)
