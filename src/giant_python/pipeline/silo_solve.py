@@ -146,7 +146,7 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     dict
         The solve stage's settings and the solver's options.
     """
-    return {
+    record: dict = {
         "stage": "solve",
         "settings": params.stage_settings("solve"),
         "solver": {
@@ -159,6 +159,10 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
             "cg_iter": options.cg_iter,
         },
     }
+    if params.unmixing_matrix is not None:
+        record["roi_fsvd_unmixed"] = True
+        record["activity_channel"] = int(params.activity_channel)
+    return record
 
 
 def solve_settings(params: SiloParams, options: SolverOptions) -> str:

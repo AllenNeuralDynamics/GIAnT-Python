@@ -340,8 +340,9 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
     # Soma roi_f: Ch1 bleedthrough removed (including 50%-missing-pixel frame 320), Ch2 preserved
     sum_b1_soma = float(m_soma[:, 0].sum())
     assert float(np.max(np.abs(tr.roi_f[0, 0, ok_both] - sum_b1_soma))) < 2.0 * n_px
-    assert np.isfinite(tr.roi_f[0, 0, 250])
-    # Soma roi_fsvd: discarded frames and raw-fallback frame 250 are NaN; kept frames are clean
+    # Frame 250 has NaN in Ch2 across all pixels: unmixing marks Ch1 missing (NaN in roi_f & fsvd)
+    assert np.isnan(tr.roi_f[0, 0, 250])
+    # Soma roi_fsvd: discarded frames and missing-pair frame 250 are NaN; kept frames are clean
     assert np.all(np.isnan(fsvd[0, 0, discard]))
     assert np.isnan(fsvd[0, 0, 250])
     ok_fsvd = ok_both & (np.arange(n_t) != 320)

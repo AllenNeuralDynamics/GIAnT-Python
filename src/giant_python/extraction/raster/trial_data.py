@@ -1983,7 +1983,6 @@ class _Traces:
         self.global_f = np.full((n_ch, n_frames), np.nan)
         self.roi_f = np.full((len(masks), n_ch, n_frames), np.nan)
         self.roi_px = [np.full((n_ch, q.numel(), n_frames), np.nan) for q in self.q_roi]
-        self._roi_raw_fallback: list[np.ndarray | None] = [None] * len(masks)
 
     def add(self, frames: slice, y: torch.Tensor) -> None:
         """Add the frames of one part: y is (channels, points, frames)."""
@@ -2048,36 +2047,24 @@ class _Traces:
         win = max(1, int(round(5.0 * hz)))
         step = max(1, int(block_frames))
         batch_rows = 64
-        self._roi_raw_fallback = [None] * len(self.roi_px)
         unmixed_any = False
         for r, px in enumerate(self.roi_px):
             if px.shape[0] < 2 or px.shape[1] == 0 or px.shape[2] == 0:
                 continue
             unmixed_any = True
             n_px = px.shape[1]
-            fallback: np.ndarray | None = None
             for i0 in range(0, n_px, batch_rows):
                 i1 = min(i0 + batch_rows, n_px)
-                p0 = px[0, i0:i1]
-                p1 = px[1, i0:i1]
                 u0, u1 = unmix_traces_1d(
-                    p0,
-                    p1,
+                    px[0, i0:i1],
+                    px[1, i0:i1],
                     m,
                     baseline_window_frames=win,
                     quantile=0.2,
                     bad=discard,
                 )
-                fb0 = (~np.isfinite(u0)) & np.isfinite(p0)
-                fb1 = (~np.isfinite(u1)) & np.isfinite(p1)
-                if np.any(fb0) or np.any(fb1):
-                    if fallback is None:
-                        fallback = np.zeros((2, n_px, n_frames), dtype=bool)
-                    fallback[0, i0:i1] = fb0
-                    fallback[1, i0:i1] = fb1
-                px[0, i0:i1] = np.where(np.isfinite(u0), u0, p0)
-                px[1, i0:i1] = np.where(np.isfinite(u1), u1, p1)
-            self._roi_raw_fallback[r] = fallback
+                px[0, i0:i1] = u0
+                px[1, i0:i1] = u1
             for k in (0, 1):
                 m_k = self.m_roi[r][:, k]
                 for f0 in range(0, n_frames, step):
@@ -2127,20 +2114,13 @@ class _Traces:
                 )
             if np.any(bad_arr):
                 kept = ~bad_arr
-        fallbacks = getattr(self, "_roi_raw_fallback", None)
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
             use_kept = kept is not None and px.shape[0] >= 2
-            fb = fallbacks[r] if (fallbacks is not None and r < len(fallbacks)) else None
             for k in range(px.shape[0]):
                 if use_kept and k < 2:
                     if np.any(kept):
-                        sub = px[k][:, kept]
-                        if fb is not None and np.any(fb[k][:, kept]):
-                            sub = np.where(fb[k][:, kept], np.nan, sub)
-                        out[r, k, kept] = roi_svd_trace(sub, nan_thresh)
-                elif k < 2 and fb is not None and np.any(fb[k]):
-                    out[r, k] = roi_svd_trace(np.where(fb[k], np.nan, px[k]), nan_thresh)
+                        out[r, k, kept] = roi_svd_trace(px[k][:, kept], nan_thresh)
                 else:
                     out[r, k] = roi_svd_trace(px[k], nan_thresh)
         return out
