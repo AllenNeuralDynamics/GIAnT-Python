@@ -1054,3 +1054,50 @@ def test_default_unmixing_is_skipped_where_the_solver_cannot_unmix(
         assert _params(base).unmixing_matrix is None
     with pytest.raises(ValueError, match="fixed variance"):
         _params(base + ["--auto-unmix"])
+
+
+def test_no_auto_unmix_wins_and_relative_data_dir_is_searched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let --no-auto-unmix beat --unmixing-registry; search above a relative --data-dir."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    reg_path = tmp_path / "reg.json"
+    reg.save(reg_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    tt = str(tmp_path / "work" / "trial_table.h5")
+    off = ["silo", tt, "--baseline", "network", "--moco-dir", str(moco), "--data-dir", str(data)]
+    assert (
+        _params(off + ["--no-auto-unmix", "--unmixing-registry", str(reg_path)]).unmixing_matrix
+        is None
+    )
+    monkeypatch.chdir(data)
+    rel = ["silo", tt, "--baseline", "network", "--moco-dir", str(moco), "--data-dir", "."]
+    assert _params(rel).unmixing_matrix is not None
+
+
+def test_default_unmixing_skips_legacy_ols(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixed variances but OLS with the legacy variance model: no unmixing, a warning, no error."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    argv = [
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "median",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+        "--set",
+        "activity_variance=fixed",
+        "--set",
+        "ls_mode=ols",
+        "--set",
+        "variance_model=legacy",
+    ]
+    with pytest.warns(UserWarning, match="running without unmixing"):
+        assert _params(argv).unmixing_matrix is None

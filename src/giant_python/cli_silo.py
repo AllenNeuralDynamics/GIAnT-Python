@@ -669,9 +669,12 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         # the network's baselines given: they are the default
         values.setdefault("baseline_source", "network")
     auto = getattr(args, "auto_unmix", None)
-    explicit_unmix = bool(auto) or bool(getattr(args, "unmixing_registry", None))
+    # --no-auto-unmix wins over everything; --auto-unmix or --unmixing-registry ask for it
+    explicit_unmix = auto is not False and (
+        bool(auto) or bool(getattr(args, "unmixing_registry", None))
+    )
     auto_mat = None
-    if (auto is not False or explicit_unmix) and "unmixing_matrix" not in values:
+    if auto is not False and "unmixing_matrix" not in values:
         candidates: list[Path] = []
         moco = getattr(args, "moco_dir", None)
         if moco:
@@ -683,7 +686,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         data = getattr(args, "data_dir", None)
         if data:
             # the raw files sit in <session>/slap2/dynamic_data: the metadata a few levels up
-            dp = Path(data)
+            dp = Path(data).resolve()
             candidates += [dp, *list(dp.parents)[:3]]
         act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
         reg_arg = getattr(args, "unmixing_registry", None)
@@ -700,19 +703,19 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         return SiloParams(**values)
     if explicit_unmix:
         return SiloParams(**values, unmixing_matrix=auto_mat)
-    # unmixing by default: only where the solver settings allow it
+    # unmixing by default: only where the solver accepts it (the solver's own checks decide:
+    # fixed variance on all passes, not OLS with the legacy variance model, ...)
     base = SiloParams(**values)
-    if base.activity_variance == base.footprint_variance == base.debias_variance == "fixed":
+    try:
         return dataclasses.replace(base, unmixing_matrix=auto_mat)
-    warnings.warn(
-        "the unmixing registry has this rig's calibration, but unmixing needs fixed "
-        "variance on all passes (activity_variance, footprint_variance and "
-        "debias_variance 'fixed', as with the network baseline); running without "
-        "unmixing (pass --auto-unmix to make this an error, --no-auto-unmix to "
-        "silence it)",
-        stacklevel=2,
-    )
-    return base
+    except ValueError as err:
+        warnings.warn(
+            f"the unmixing registry has this rig's calibration, but these settings cannot "
+            f"unmix ({err}); running without unmixing (pass --auto-unmix to make this an "
+            f"error, --no-auto-unmix to silence it)",
+            stacklevel=2,
+        )
+        return base
 
 
 def execution_from_args(args: argparse.Namespace) -> SiloExecution:
