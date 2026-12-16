@@ -1101,3 +1101,45 @@ def test_default_unmixing_skips_legacy_ols(tmp_path: Path, monkeypatch: pytest.M
     ]
     with pytest.warns(UserWarning, match="running without unmixing"):
         assert _params(argv).unmixing_matrix is None
+
+
+def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Record the matrix where a stage resolves it; apply the record where one cannot."""
+    import giant_python.calibration.unmixing as U
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import AUTO_UNMIXING_FILE, _share_auto_unmixing, params_from_args
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    work = tmp_path / "work" / "silo"
+    tt = str(tmp_path / "work" / "trial_table.h5")
+
+    def stage(argv: list[str]) -> SiloParams:
+        """Run one stage's parameter set-up against the shared work folder.
+
+        Returns
+        -------
+        SiloParams
+            The stage's parameters.
+        """
+        args = build_parser().parse_args(argv)
+        return _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+
+    prep = stage([
+        "silo-prepare",
+        tt,
+        "--baseline",
+        "network",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ])
+    assert prep.unmixing_matrix is not None
+    assert (work / AUTO_UNMIXING_FILE).is_file()
+    collect = stage(["silo-collect", tt, "--baseline", "network"])
+    assert collect.unmixing_matrix == prep.unmixing_matrix
+    assert (
+        stage(["silo-collect", tt, "--baseline", "network", "--no-auto-unmix"]).unmixing_matrix
+        is None
+    )

@@ -699,6 +699,9 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     unknown = set(values) - known
     if unknown:
         raise ValueError(f"unknown SiloParams fields: {sorted(unknown)}")
+    # what the registry gave, for the stages' shared record (_share_auto_unmixing)
+    args._auto_unmix_matrix = auto_mat
+    args._auto_unmix_eligible = auto is not False and "unmixing_matrix" not in values
     if auto_mat is None:
         return SiloParams(**values)
     if explicit_unmix:
@@ -752,6 +755,89 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
         if hasattr(args, name):
             values[name] = getattr(args, name)
     return SiloExecution(**values)
+
+
+AUTO_UNMIXING_FILE = "auto_unmixing.json"
+"""The registry's matrix as a stage resolved it, in the work folder (_share_auto_unmixing)."""
+
+
+def _work_dir(args: argparse.Namespace) -> Path | None:
+    """Return the command's work folder (None if the session cannot be opened).
+
+    Returns
+    -------
+    Path or None
+        The folder the stages share.
+    """
+    from .pipeline.silo_session import SiloSession
+
+    try:
+        return SiloSession.open(
+            args.trial_table,
+            getattr(args, "moco_dir", None),
+            getattr(args, "data_dir", None),
+            getattr(args, "out_dir", None),
+            getattr(args, "work_dir", None),
+            getattr(args, "annotations", None),
+            inputs="collect",
+        ).work_dir
+    except Exception:  # noqa: BLE001 - no shared record without a session; the run itself reports
+        return None
+
+
+def _share_auto_unmixing(
+    args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
+) -> SiloParams:
+    """Keep the stages' unmixing the same when only some of them find the session metadata.
+
+    A stage whose registry lookup gave the matrix that it applies writes it to
+    <work>/auto_unmixing.json; a later stage that unmixes by default but finds
+    no metadata (silo-collect on a machine without the raw session) applies
+    the recorded matrix, so its solve settings match the solved results. An
+    explicit unmixing_matrix (--params/--set) or --no-auto-unmix ignores the
+    record.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed command line, after params_from_args.
+    params : SiloParams
+        Its parameters.
+    work_dir : Path, optional
+        The work folder (found from the command line if None).
+
+    Returns
+    -------
+    SiloParams
+        params, with the recorded matrix where it applies.
+    """
+    if not getattr(args, "_auto_unmix_eligible", False):
+        return params
+    work = work_dir if work_dir is not None else _work_dir(args)
+    if work is None:
+        return params
+    record = Path(work) / AUTO_UNMIXING_FILE
+    found = getattr(args, "_auto_unmix_matrix", None)
+    if found is not None and params.unmixing_matrix is not None:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(
+            json.dumps({"unmixing_matrix": [list(r) for r in found]}), encoding="utf-8"
+        )
+        return params
+    if found is None and params.unmixing_matrix is None and record.is_file():
+        mat = json.loads(record.read_text(encoding="utf-8"))["unmixing_matrix"]
+        mat = tuple(tuple(float(v) for v in r) for r in mat)
+        try:
+            out = dataclasses.replace(params, unmixing_matrix=mat)
+        except ValueError as err:
+            warnings.warn(
+                f"{record}: its unmixing matrix does not suit these settings ({err})", stacklevel=2
+            )
+            return params
+        if getattr(args, "verbose", False):
+            print(f"unmixing with the matrix an earlier stage resolved ({record})")
+        return out
+    return params
 
 
 def _session(args: argparse.Namespace) -> SiloSession:
@@ -831,7 +917,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
     if args.command == "silo-solve":
         _print(silo_solve.solve_job(args.job, args.containers, args.results, ex))
         return 0
-    params = params_from_args(args)
+    params = _share_auto_unmixing(args, params_from_args(args))
     if args.command == "silo":
         _print(
             silo.run_silo(
