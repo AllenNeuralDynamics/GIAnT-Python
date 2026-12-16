@@ -164,6 +164,7 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
         record["activity_channel"] = int(params.activity_channel)
     if params.roi_extract:
         record["roi_extract"] = {
+            "activity_channel": int(params.activity_channel),
             "baseline_window_s": float(params.roi_baseline_window_s),
             "lam_z": float(params.roi_lam_z),
             "tau_s": float(params.tau_s),
@@ -344,6 +345,7 @@ def solve_science(params: SiloParams) -> str:
         record["activity_channel"] = int(params.activity_channel)
     if params.roi_extract:
         record["roi_extract"] = {
+            "activity_channel": int(params.activity_channel),
             "baseline_window_s": float(params.roi_baseline_window_s),
             "lam_z": float(params.roi_lam_z),
             "tau_s": float(params.tau_s),
@@ -542,7 +544,7 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
     cparams = container.params or {}
     prep_cfg = cparams.get("prepare")
     eff_m = _effective_roi_unmixing(params.unmixing_matrix)
-    if eff_m is not None:
+    if eff_m is not None or params.roi_extract:
         prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
         if prep_act is None or int(prep_act) != int(params.activity_channel):
             raise ValueError(
