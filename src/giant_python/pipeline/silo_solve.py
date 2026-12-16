@@ -525,6 +525,10 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
             "that uses it; these settings have baseline_mode 'fit': give "
             "every stage the same settings (or prepare it again)"
         )
+    roi_f = getattr(container, "roi_f", None)
+    has_rois = roi_f is None or (np.asarray(roi_f).ndim == 3 and np.asarray(roi_f).shape[0] > 0)
+    if not has_rois:
+        return
     cparams = container.params or {}
     prep_cfg = cparams.get("prepare")
     prep_m_raw = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
@@ -533,9 +537,7 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
         if isinstance(prep_m_raw, (list, tuple)) and len(prep_m_raw) == 2
         else None
     )
-    if prep_m is not None and np.allclose(
-        np.asarray(prep_m, dtype=np.float64), np.eye(2), atol=1e-12
-    ):
+    if prep_m is not None and np.array_equal(np.asarray(prep_m, dtype=np.float64), np.eye(2)):
         prep_m = None
     eff_m = _effective_roi_unmixing(params.unmixing_matrix)
     if eff_m is not None:

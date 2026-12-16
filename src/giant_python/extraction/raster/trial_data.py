@@ -2034,7 +2034,7 @@ class _Traces:
             If ``discard`` is provided and does not match the frame count.
         """
         m = np.asarray(unmixing_matrix, dtype=np.float64)
-        if np.allclose(m, np.eye(2), atol=1e-12):
+        if np.array_equal(m, np.eye(2)):
             return False
         n_frames = self.roi_f.shape[2]
         if discard is not None:

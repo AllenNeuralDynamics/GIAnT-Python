@@ -368,13 +368,18 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
     p_unm = SiloParams(baseline_source="network", unmixing_matrix=m)
     p_unm_ch2 = SiloParams(baseline_source="network", activity_channel=2, unmixing_matrix=m)
     p_eye = SiloParams(baseline_source="network", unmixing_matrix=((1.0, 0.0), (0.0, 1.0)))
+    p_near_eye = SiloParams(
+        baseline_source="network", unmixing_matrix=((1.000005, 0.0), (0.0, 1.0))
+    )
     p_raw = SiloParams(baseline_source="network")
     assert solve_science(p_unm) != solve_science(p_raw)
     assert solve_science(p_unm) != solve_science(p_unm_ch2)
     assert "unmixing_matrix" not in p_eye.stage_settings("prepare")
     assert p_eye.load_params().unmixing_matrix is None
+    assert "unmixing_matrix" in p_near_eye.stage_settings("prepare")
+    assert p_near_eye.load_params().unmixing_matrix is not None
 
-    def _cont(prep_m: object, act_ch: int | None = 1) -> SimpleNamespace:
+    def _cont(prep_m: object, act_ch: int | None = 1, n_rois: int = 1) -> SimpleNamespace:
         """Build a minimal container stub with prepare metadata.
 
         Returns
@@ -392,11 +397,14 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
                 "prepare": prep,
             },
             baseline_filled=True,
+            roi_f=np.zeros((n_rois, 2, 10)),
         )
 
     check_container(_cont([list(r) for r in m]), p_unm, "c.h5")
     check_container(_cont(None), p_raw, "c.h5")
     check_container(_cont(None), p_eye, "c.h5")
+    # Container with 0 user ROIs is accepted without re-preparing when unmixing is toggled
+    check_container(_cont(None, n_rois=0), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):
         check_container(_cont(None), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):

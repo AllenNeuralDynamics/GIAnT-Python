@@ -581,7 +581,7 @@ def _effective_roi_unmixing(
     """
     if matrix is None:
         return None
-    if np.allclose(np.asarray(matrix, dtype=np.float64), np.eye(2), atol=1e-12):
+    if np.array_equal(np.asarray(matrix, dtype=np.float64), np.eye(2)):
         return None
     return matrix
 
