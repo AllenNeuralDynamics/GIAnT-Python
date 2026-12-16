@@ -330,6 +330,7 @@ def solve_science(params: SiloParams) -> str:
     record: dict = {"solve": params.stage_settings("solve")}
     if params.unmixing_matrix is not None:
         record["roi_fsvd_unmixed"] = True
+        record["activity_channel"] = int(params.activity_channel)
     return stage_hash(record)
 
 
@@ -524,13 +525,23 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
     prep_cfg = cparams.get("prepare")
     prep_m = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
     if params.unmixing_matrix is not None:
-        expected_m = np.asarray(params.unmixing_matrix, dtype=np.float64)
-        if prep_m is None or not np.allclose(
-            np.asarray(prep_m, dtype=np.float64), expected_m, atol=1e-12
-        ):
+        expected_m = [[float(x) for x in row] for row in params.unmixing_matrix]
+        got_m = (
+            [[float(x) for x in row] for row in prep_m]
+            if isinstance(prep_m, (list, tuple)) and len(prep_m) == 2
+            else None
+        )
+        if got_m != expected_m:
             raise ValueError(
                 f"{name} was prepared with unmixing_matrix={prep_m!r}, "
                 f"these settings have {params.unmixing_matrix!r}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
+        prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
+        if prep_act is not None and int(prep_act) != int(params.activity_channel):
+            raise ValueError(
+                f"{name} was prepared with activity_channel={prep_act}, "
+                f"these settings have {params.activity_channel}: give every "
                 "stage the same settings (or re-run silo-prepare)"
             )
     elif prep_m is not None:

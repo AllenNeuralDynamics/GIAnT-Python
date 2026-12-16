@@ -341,11 +341,11 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
     sum_b1_soma = float(m_soma[:, 0].sum())
     assert float(np.max(np.abs(tr.roi_f[0, 0, ok_both] - sum_b1_soma))) < 2.0 * n_px
     assert np.isfinite(tr.roi_f[0, 0, 250])
-    # Soma roi_fsvd: discarded frames are NaN; kept frames (excluding 50%-missing frame 320) clean
+    # Soma roi_fsvd: discarded frames and raw-fallback frame 250 are NaN; kept frames are clean
     assert np.all(np.isnan(fsvd[0, 0, discard]))
+    assert np.isnan(fsvd[0, 0, 250])
     ok_fsvd = ok_both & (np.arange(n_t) != 320)
     assert float(np.max(np.abs(fsvd[0, 0, ok_fsvd] - b1_soma))) < 3.0
-    assert np.isfinite(fsvd[0, 0, 250])
     # Dendrite roi_f & roi_fsvd: G->R bleedthrough removed from Ch2, Ch1 glutamate preserved
     assert float(np.max(np.abs(tr.roi_f[1, 1, ~discard] - n_px * b2_dend))) < 2.0 * n_px
     assert float(np.max(np.abs(fsvd[1, 1, ~discard] - b2_dend))) < 2.0
@@ -365,15 +365,24 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
 
     # Bidirectional check_container validation & solve_science distinction
     p_unm = SiloParams(baseline_source="network", unmixing_matrix=m)
+    p_unm_ch2 = SiloParams(baseline_source="network", activity_channel=2, unmixing_matrix=m)
     p_raw = SiloParams(baseline_source="network")
     assert solve_science(p_unm) != solve_science(p_raw)
+    assert solve_science(p_unm) != solve_science(p_unm_ch2)
 
-    def _cont(prep_m: object) -> SimpleNamespace:
+    def _cont(prep_m: object, act_ch: int = 1) -> SimpleNamespace:
+        """Build a minimal container stub with prepare metadata.
+
+        Returns
+        -------
+        SimpleNamespace
+            Container stub for ``check_container``.
+        """
         return SimpleNamespace(
             params={
                 "baseline_source": "network",
                 "valid_kernel": 5,
-                "prepare": {"unmixing_matrix": prep_m},
+                "prepare": {"unmixing_matrix": prep_m, "activity_channel": act_ch},
             },
             baseline_filled=True,
         )
@@ -383,6 +392,8 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
     with pytest.raises(ValueError, match="unmixing_matrix"):
         check_container(_cont(None), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):
-        check_container(_cont([[1.0, 0.1], [0.0, 1.0]]), p_unm, "c.h5")
+        check_container(_cont([[1.0, 0.22 + 1e-13], [0.09, 1.0]]), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="activity_channel"):
+        check_container(_cont([list(r) for r in m], act_ch=2), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing disabled"):
         check_container(_cont([list(r) for r in m]), p_raw, "c.h5")
