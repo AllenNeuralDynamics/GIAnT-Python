@@ -2064,8 +2064,11 @@ class _Traces:
             bad_arr = np.asarray(discard, dtype=bool)
             if bad_arr.shape != (n_frames,):
                 raise ValueError(f"discard mask must have shape ({n_frames},), got {bad_arr.shape}")
-        from ...numerics.unmixing import unmix_traces_1d
+        from ...numerics.unmixing import invert_mixing_matrix, unmix_traces_1d
 
+        w_inv = invert_mixing_matrix(m)
+        eye2 = np.eye(2)
+        changed_ch = tuple(k for k in (0, 1) if not np.array_equal(w_inv[k], eye2[k]))
         hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
         win = max(1, int(round(5.0 * hz)))
         step = max(1, int(block_frames))
@@ -2086,10 +2089,12 @@ class _Traces:
                     quantile=0.2,
                     bad=discard,
                 )
-                px[0, i0:i1] = u0
-                px[1, i0:i1] = u1
+                if 0 in changed_ch:
+                    px[0, i0:i1] = u0
+                if 1 in changed_ch:
+                    px[1, i0:i1] = u1
             kept_frames = None if discard is None else ~np.asarray(discard, dtype=bool)
-            for k in (0, 1):
+            for k in changed_ch:
                 m_ref = self.m_roi[r][:, k]
                 m_ref_np = m_ref.cpu().numpy()
                 valid_ref = np.isfinite(m_ref_np)
