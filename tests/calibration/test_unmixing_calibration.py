@@ -1146,7 +1146,7 @@ def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Skip the record on a registry miss or another activity channel; keep explicit errors."""
+    """A rerun that finds no calibration replaces the record; check channel and settings."""
     import giant_python.calibration.unmixing as U
     from giant_python.cli import build_parser
     from giant_python.cli_silo import AUTO_UNMIXING_FILE, _share_auto_unmixing, params_from_args
@@ -1171,9 +1171,22 @@ def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
     rec = json.loads((work / AUTO_UNMIXING_FILE).read_text(encoding="utf-8"))
     assert rec["activity_channel"] == 1
-    # the metadata is there but the registry has nothing: an answer, the record is not used
+    collect = ["silo-collect", tt, "--baseline", "network"]
+    # the metadata is there but the registry has nothing: an answer that replaces the record,
+    # so a rawless collect on the same channel does not bring back the old matrix
     monkeypatch.setattr(U, "load_default_registry", lambda: UnmixingRegistry())
     assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is None
+    assert json.loads((work / AUTO_UNMIXING_FILE).read_text(encoding="utf-8")) == {
+        "activity_channel": 1,
+        "unmixing_matrix": None,
+    }
+    assert stage(collect).unmixing_matrix is None
+    # so does --no-auto-unmix
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
+    assert stage(["silo-prepare", tt, *with_meta, "--no-auto-unmix"]).unmixing_matrix is None
+    assert stage(collect).unmixing_matrix is None
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
     # no metadata, another activity channel: not used
     with pytest.warns(UserWarning, match="activity channel"):
         p = stage(["silo-collect", tt, "--baseline", "network", "--set", "activity_channel=2"])

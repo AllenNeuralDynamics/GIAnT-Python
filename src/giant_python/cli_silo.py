@@ -711,7 +711,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     unknown = set(values) - known
     if unknown:
         raise ValueError(f"unknown SiloParams fields: {sorted(unknown)}")
-    # what the registry gave, for the stages' shared record (_share_auto_unmixing)
+    # what the registry gave and what decided it, for the stages' record (_share_auto_unmixing)
     args._auto_unmix_matrix = auto_mat
     args._auto_unmix_eligible = auto is not False and "unmixing_matrix" not in values
     args._auto_unmix_metadata = metadata_found
@@ -805,15 +805,17 @@ def _share_auto_unmixing(
 ) -> SiloParams:
     """Keep the stages' unmixing the same when only some of them find the session metadata.
 
-    A stage whose registry lookup gave the matrix that it applies writes it,
-    with its activity channel, to <work>/auto_unmixing.json (atomically); a
-    later stage that unmixes by default but finds no session metadata at all
-    (silo-collect on a machine without the raw session) applies the recorded
-    matrix when the channel matches, so its solve settings match the solved
-    results. A registry miss with the metadata present is an answer: the record
-    is not used. An explicit unmixing_matrix (--params/--set) or
-    --no-auto-unmix ignores the record; with --auto-unmix or
-    --unmixing-registry a record that the settings cannot use is an error.
+    Every stage that knows its unmixing (it found the session metadata, or
+    the command line decides: --no-auto-unmix or an explicit unmixing_matrix)
+    writes the matrix it applies, or that it applies none, with its activity
+    channel, to <work>/auto_unmixing.json (atomically). A stage that unmixes by
+    default but finds no session metadata at all (silo-collect on a machine
+    without the raw session) applies the recorded matrix when the channel
+    matches, so its solve settings match the solved results; a record of no
+    unmixing keeps it off. A rerun that finds no calibration therefore
+    replaces an earlier stage's matrix. With --auto-unmix or
+    --unmixing-registry a recorded matrix that the settings cannot use is an
+    error.
 
     Parameters
     ----------
@@ -835,22 +837,28 @@ def _share_auto_unmixing(
         With --auto-unmix or --unmixing-registry, if the recorded matrix does not
         suit the solver settings.
     """
-    if not getattr(args, "_auto_unmix_eligible", False):
+    if not hasattr(args, "_auto_unmix_eligible"):
         return params
+    found = getattr(args, "_auto_unmix_matrix", None)
+    knows = (
+        not args._auto_unmix_eligible
+        or found is not None
+        or getattr(args, "_auto_unmix_metadata", False)
+    )
     work = work_dir if work_dir is not None else _work_dir(args)
     if work is None:
         return params
     record = Path(work) / AUTO_UNMIXING_FILE
-    found = getattr(args, "_auto_unmix_matrix", None)
     channel = int(getattr(args, "_auto_unmix_channel", params.activity_channel))
-    if found is not None and params.unmixing_matrix is not None:
+    if knows:
+        applied = params.unmixing_matrix
         record.parent.mkdir(parents=True, exist_ok=True)
         tmp = record.with_name(f"{record.name}.tmp{os.getpid()}")
         try:
             tmp.write_text(
                 json.dumps({
                     "activity_channel": channel,
-                    "unmixing_matrix": [list(r) for r in found],
+                    "unmixing_matrix": None if applied is None else [list(r) for r in applied],
                 }),
                 encoding="utf-8",
             )
@@ -858,35 +866,32 @@ def _share_auto_unmixing(
         finally:
             tmp.unlink(missing_ok=True)
         return params
-    if (
-        found is None
-        and params.unmixing_matrix is None
-        and not getattr(args, "_auto_unmix_metadata", False)
-        and record.is_file()
-    ):
-        rec = json.loads(record.read_text(encoding="utf-8"))
-        if int(rec.get("activity_channel", -1)) != channel:
-            warnings.warn(
-                f"{record}: recorded for activity channel {rec.get('activity_channel')}, "
-                f"not {channel}; running without unmixing",
-                stacklevel=2,
-            )
-            return params
-        mat = tuple(tuple(float(v) for v in r) for r in rec["unmixing_matrix"])
-        try:
-            out = dataclasses.replace(params, unmixing_matrix=mat)
-        except ValueError as err:
-            if getattr(args, "_auto_unmix_explicit", False):
-                raise
-            warnings.warn(
-                f"{record}: its unmixing matrix does not suit these settings ({err})",
-                stacklevel=2,
-            )
-            return params
-        if getattr(args, "verbose", False):
-            print(f"unmixing with the matrix an earlier stage resolved ({record})")
-        return out
-    return params
+    if params.unmixing_matrix is not None or not record.is_file():
+        return params
+    rec = json.loads(record.read_text(encoding="utf-8"))
+    if rec.get("unmixing_matrix") is None:
+        return params
+    if int(rec.get("activity_channel", -1)) != channel:
+        warnings.warn(
+            f"{record}: recorded for activity channel {rec.get('activity_channel')}, "
+            f"not {channel}; running without unmixing",
+            stacklevel=2,
+        )
+        return params
+    mat = tuple(tuple(float(v) for v in r) for r in rec["unmixing_matrix"])
+    try:
+        out = dataclasses.replace(params, unmixing_matrix=mat)
+    except ValueError as err:
+        if getattr(args, "_auto_unmix_explicit", False):
+            raise
+        warnings.warn(
+            f"{record}: its unmixing matrix does not suit these settings ({err})",
+            stacklevel=2,
+        )
+        return params
+    if getattr(args, "verbose", False):
+        print(f"unmixing with the matrix an earlier stage resolved ({record})")
+    return out
 
 
 def _session(args: argparse.Namespace) -> SiloSession:
