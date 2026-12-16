@@ -1250,6 +1250,28 @@ def load_trial_for(
     )
 
 
+def _plan_has_user_rois(path: Path) -> bool:
+    """Return whether a plan file stores at least one user-ROI mask without loading masks.
+
+    Parameters
+    ----------
+    path : Path
+        Plan HDF5 file.
+
+    Returns
+    -------
+    bool
+        True if ``/user_rois/masks`` exists with a non-zero leading dimension.
+    """
+    if not path.exists():
+        return False
+    with h5py.File(path, "r") as f:
+        if "user_rois" not in f or "masks" not in f["user_rois"]:
+            return False
+        shape = f["user_rois/masks"].shape
+        return len(shape) > 0 and int(shape[0]) > 0
+
+
 def _prepare_hash(
     session: SiloSession,
     params: SiloParams,
@@ -1274,10 +1296,8 @@ def _prepare_hash(
 
     adata = session.alignment(d, t)
     prep_settings = dict(params.stage_settings("prepare"))
-    if "unmixing_matrix" in prep_settings:
-        pf = session.plan_file(d)
-        if not (pf.exists() and read_user_rois(pf)[1]):
-            prep_settings.pop("unmixing_matrix", None)
+    if "unmixing_matrix" in prep_settings and not _plan_has_user_rois(session.plan_file(d)):
+        prep_settings.pop("unmixing_matrix", None)
     record = {
         "stage": "prepare",
         "settings": prep_settings,

@@ -403,8 +403,11 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
     check_container(_cont([list(r) for r in m]), p_unm, "c.h5")
     check_container(_cont(None), p_raw, "c.h5")
     check_container(_cont(None), p_eye, "c.h5")
-    # Container with 0 user ROIs is accepted without re-preparing when unmixing is toggled
+    # Container with 0 user ROIs is accepted without re-preparing when unmixing is toggled,
+    # while channel order is still validated
     check_container(_cont(None, n_rois=0), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="activity_channel"):
+        check_container(_cont(None, act_ch=2, n_rois=0), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):
         check_container(_cont(None), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):

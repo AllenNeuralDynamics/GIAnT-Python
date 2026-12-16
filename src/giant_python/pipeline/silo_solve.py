@@ -525,12 +525,21 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
             "that uses it; these settings have baseline_mode 'fit': give "
             "every stage the same settings (or prepare it again)"
         )
+    cparams = container.params or {}
+    prep_cfg = cparams.get("prepare")
+    eff_m = _effective_roi_unmixing(params.unmixing_matrix)
+    if eff_m is not None:
+        prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
+        if prep_act is None or int(prep_act) != int(params.activity_channel):
+            raise ValueError(
+                f"{name} was prepared with activity_channel={prep_act!r}, "
+                f"these settings have {params.activity_channel}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
     roi_f = getattr(container, "roi_f", None)
     has_rois = roi_f is None or (np.asarray(roi_f).ndim == 3 and np.asarray(roi_f).shape[0] > 0)
     if not has_rois:
         return
-    cparams = container.params or {}
-    prep_cfg = cparams.get("prepare")
     prep_m_raw = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
     prep_m = (
         [[float(x) for x in row] for row in prep_m_raw]
@@ -539,20 +548,12 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
     )
     if prep_m is not None and np.array_equal(np.asarray(prep_m, dtype=np.float64), np.eye(2)):
         prep_m = None
-    eff_m = _effective_roi_unmixing(params.unmixing_matrix)
     if eff_m is not None:
         expected_m = [[float(x) for x in row] for row in eff_m]
         if prep_m != expected_m:
             raise ValueError(
                 f"{name} was prepared with unmixing_matrix={prep_m_raw!r}, "
                 f"these settings have {params.unmixing_matrix!r}: give every "
-                "stage the same settings (or re-run silo-prepare)"
-            )
-        prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
-        if prep_act is None or int(prep_act) != int(params.activity_channel):
-            raise ValueError(
-                f"{name} was prepared with activity_channel={prep_act!r}, "
-                f"these settings have {params.activity_channel}: give every "
                 "stage the same settings (or re-run silo-prepare)"
             )
     elif prep_m is not None:
