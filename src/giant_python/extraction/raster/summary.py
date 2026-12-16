@@ -707,7 +707,7 @@ def _write_path(
         ("events", "events"),
         ("sigma", "sigma"),
     )
-    roi_ext_buf: dict[str, np.ndarray] = {}
+    roi_ext_ds: dict[str, h5py.Dataset] = {}
     roi_ext_snr: np.ndarray | None = None
     roi_ext_f0_trial: np.ndarray | None = None
     roi_mask_counts = (
@@ -774,17 +774,24 @@ def _write_path(
             if rec.roi_fsvd.size:
                 rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
             rext = getattr(rec, "roi_extracted", None)
-            if rext is not None and rext.f_wls.size:
-                if not roi_ext_buf:
-                    roi_ext_buf = {
-                        h5k: np.full((n_rois, num_channels, total), np.nan)
-                        for h5k, _ in roi_ext_fields
-                    }
+            if rext is not None and rext.f_wls.size and total:
+                if not roi_ext_ds:
+                    for h5k, _ in roi_ext_fields:
+                        ds_k = ew.create(
+                            f"{name}/user_rois/{h5k}",
+                            (n_rois, num_channels, total),
+                            np.float64,
+                        )
+                        if off > 0:
+                            ds_k[:off] = np.nan
+                        roi_ext_ds[h5k] = ds_k
                     roi_ext_snr = np.full((n_rois, num_channels, n_trials), np.nan)
                     roi_ext_f0_trial = np.full((n_rois, num_channels, n_trials), np.nan)
                 ch_ord = ordered[: rext.f_wls.shape[1]]
                 for h5k, attr_name in roi_ext_fields:
-                    roi_ext_buf[h5k][:, ch_ord, idx] = getattr(rext, attr_name)
+                    slab = np.full((n_rois, num_channels, n), np.nan, dtype=np.float64)
+                    slab[:, ch_ord, :] = getattr(rext, attr_name)
+                    roi_ext_ds[h5k][idx] = slab.transpose(2, 1, 0)
                 if roi_ext_snr is not None and rext.snr.size:
                     roi_ext_snr[:, ch_ord, t] = rext.snr
                 if roi_ext_f0_trial is not None and rext.f0.size:
@@ -798,6 +805,10 @@ def _write_path(
                             else roi_mask_counts[:, None]
                         )
                         roi_ext_f0_trial[:, ch_ord, t] = np.nanmean(rext.f0, axis=2) / denom
+            elif roi_ext_ds:
+                nan_slab = np.full((n, num_channels, n_rois), np.nan, dtype=np.float64)
+                for ds_k in roi_ext_ds.values():
+                    ds_k[idx] = nan_slab
         act = out.activity
         if act is not None and act.f0_image is not None:
             f0_trials[t] = act.f0_image
@@ -915,14 +926,11 @@ def _write_path(
         if total:
             ew.put(f"{name}/user_rois/F", rf)
             ew.put(f"{name}/user_rois/Fsvd", rfs)
-            if roi_ext_buf:
-                for h5k, _ in roi_ext_fields:
-                    ew.put(f"{name}/user_rois/{h5k}", roi_ext_buf[h5k])
-                if roi_ext_snr is not None:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore", RuntimeWarning)
-                        snr_mean = np.nanmean(roi_ext_snr, axis=2)
-                    ew.put(f"{name}/user_rois/SNR", np.nan_to_num(snr_mean, nan=0.0))
+            if roi_ext_snr is not None:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    snr_mean = np.nanmean(roi_ext_snr, axis=2)
+                ew.put(f"{name}/user_rois/SNR", np.nan_to_num(snr_mean, nan=0.0))
 
     if write_sources:
         mean_fp = (profile_sum / n_profile).astype(np.float32)
