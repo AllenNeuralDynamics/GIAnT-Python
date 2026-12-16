@@ -3078,9 +3078,14 @@ def load_trial(
             if alignment.motion_z is not None and alignment.motion_z.size == ds.size
             else None
         )
+        roi_finv_phys = (
+            [f / float(k_scale) for f in traces.roi_finv]
+            if (traces.roi_finv is not None and k_scale > 0.0)
+            else traces.roi_finv
+        )
         roi_extracted = extract_user_rois(
             traces.roi_px,
-            traces.roi_finv,
+            roi_finv_phys,
             discard=discard,
             analyze_hz=p.analyze_hz,
             tau_s=p.roi_tau_s,

@@ -46,6 +46,10 @@ class RoiExtractionResult:
         Analytical per-frame noise standard deviation of ``f_wls``.
     snr : np.ndarray
         Per-ROI, per-channel signal-to-noise ratio of shape ``(rois, channels)``.
+    n_pixels : np.ndarray
+        Number of observed ROI pixels per ROI and channel, shape
+        ``(rois, channels)``, used to normalize ROI-summed ``f0`` to per-pixel
+        ``per_trial_F0``.
     """
 
     f_wls: np.ndarray
@@ -56,6 +60,7 @@ class RoiExtractionResult:
     events: np.ndarray
     sigma: np.ndarray
     snr: np.ndarray
+    n_pixels: np.ndarray
 
 
 def _learn_nonnegative_footprint(
@@ -210,15 +215,28 @@ def extract_roi_wls(
     )
     g = max(float(photon_scale), 1e-6)
 
-    # Per-pixel resting baseline (20th percentile on kept frames) for variance law
+    # Unbiased quiet-frame resting baseline per pixel (avoids the +0.84 SD
+    # positive residual bias of a per-pixel 20th percentile on inactive pixels)
     b_all = np.zeros((n_ch, n_px), dtype=np.float64)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         for k in range(n_ch):
-            if np.any(kept):
-                b_k = np.nanpercentile(arr[k][:, kept], 20, axis=1)
+            k_cols = kept & np.any(np.isfinite(arr[k]), axis=0)
+            if int(k_cols.sum()) >= 8:
+                roi_mean = np.nanmean(arr[k][:, k_cols], axis=0)
+                med = float(np.nanmedian(roi_mean))
+                mad = float(np.nanmedian(np.abs(roi_mean - med))) * 1.4826
+                quiet = roi_mean <= (med + 0.5 * mad)
+                if int(quiet.sum()) < 4:
+                    quiet = roi_mean <= float(np.nanpercentile(roi_mean, 50))
+                b_k = np.nanmean(arr[k][:, k_cols][:, quiet], axis=1)
+                miss = ~np.isfinite(b_k)
+                if np.any(miss):
+                    b_k[miss] = np.nanmedian(arr[k][miss][:, k_cols], axis=1)
+            elif np.any(k_cols):
+                b_k = np.nanmean(arr[k][:, k_cols], axis=1)
             else:
-                b_k = np.nanpercentile(arr[k], 20, axis=1)
+                b_k = np.nanmedian(arr[k], axis=1)
             b_all[k] = np.maximum(np.nan_to_num(b_k, nan=0.0), 0.0)
 
     # Propagate per-pixel baseline variance through M^{-1} when unmixing is active
@@ -235,6 +253,26 @@ def extract_roi_wls(
             )
         else:
             v_px_k = g * np.maximum(b_all[k], g)
+        # Floor per-pixel variance by empirical lag-diff variance (normalized by median finv)
+        # so dark pixels with background/readout noise do not receive inflated WLS precision.
+        if n_t >= 4:
+            dy = np.diff(arr[k], axis=1)
+            ok_d = (kept[:-1] & kept[1:])[None, :] & np.isfinite(dy)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                med_dy = np.nanmedian(np.where(ok_d, dy, np.nan), axis=1, keepdims=True)
+                mad_dy = np.nanmedian(np.where(ok_d, np.abs(dy - med_dy), np.nan), axis=1) * 1.4826
+                emp_var = 0.5 * (mad_dy**2)
+                med_f = np.nanmedian(
+                    np.where(kept[None, :] & np.isfinite(f_arr) & (f_arr > 0.0), f_arr, np.nan),
+                    axis=1,
+                )
+            emp_v0 = np.where(
+                np.isfinite(emp_var) & np.isfinite(med_f) & (med_f > 0.0),
+                emp_var / med_f,
+                0.0,
+            )
+            v_px_k = np.maximum(v_px_k, emp_v0)
 
         a = _learn_nonnegative_footprint(arr[k], f_arr, b_all[k], g, kept)
         footprints[k] = a
@@ -538,6 +576,7 @@ def extract_user_rois(
             events=empty3.copy(),
             sigma=empty3.copy(),
             snr=empty2,
+            n_pixels=empty2.copy(),
         )
 
     n_ch = int(roi_px[0].shape[0])
@@ -550,7 +589,9 @@ def extract_user_rois(
     events = np.full((n_rois, n_ch, n_t), np.nan, dtype=np.float64)
     sigma = np.full((n_rois, n_ch, n_t), np.nan, dtype=np.float64)
     snr = np.zeros((n_rois, n_ch), dtype=np.float64)
+    n_pixels = np.zeros((n_rois, n_ch), dtype=np.float64)
 
+    kept_mask = np.ones(n_t, dtype=bool) if discard is None else ~np.asarray(discard, dtype=bool)
     for r, px in enumerate(roi_px):
         finv_r = None if roi_finv is None else roi_finv[r]
         fw, sig, _ = extract_roi_wls(
@@ -563,6 +604,8 @@ def extract_user_rois(
         f_wls[r] = fw
         sigma[r] = sig
         for k in range(n_ch):
+            obs_px = np.any(np.isfinite(px[k][:, kept_mask]), axis=1)
+            n_pixels[r, k] = float(np.sum(obs_px))
             b_k, df_k, dff_k = fit_roi_baseline(
                 fw[k],
                 sig[k],
@@ -596,6 +639,7 @@ def extract_user_rois(
         events=events,
         sigma=sigma,
         snr=snr,
+        n_pixels=n_pixels,
     )
 
 
@@ -608,6 +652,7 @@ _ROI_EXTRACT_FIELDS = (
     "events",
     "sigma",
     "snr",
+    "n_pixels",
 )
 
 

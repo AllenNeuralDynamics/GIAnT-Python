@@ -790,10 +790,14 @@ def _write_path(
                 if roi_ext_f0_trial is not None and rext.f0.size:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore", RuntimeWarning)
-                        # Normalize ROI-summed F0 to per-pixel mean to match _user_roi_f0 units
-                        roi_ext_f0_trial[:, ch_ord, t] = (
-                            np.nanmean(rext.f0, axis=2) / roi_mask_counts[:, None]
+                        # Normalize ROI-summed F0 by observed pixel support to match _user_roi_f0
+                        npx = getattr(rext, "n_pixels", None)
+                        denom = (
+                            np.where(npx > 0.0, npx, roi_mask_counts[:, None])
+                            if (npx is not None and npx.shape == rext.f0.shape[:2])
+                            else roi_mask_counts[:, None]
                         )
+                        roi_ext_f0_trial[:, ch_ord, t] = np.nanmean(rext.f0, axis=2) / denom
         act = out.activity
         if act is not None and act.f0_image is not None:
             f0_trials[t] = act.f0_image
