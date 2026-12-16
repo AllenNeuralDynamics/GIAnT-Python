@@ -2120,6 +2120,14 @@ def _held_bytes(subs: Iterable[Subproblem], record: TrialRecord) -> int:
                 total += int(np.asarray(a).nbytes)
     for a in (record.global_f, record.roi_f, record.roi_fsvd):
         total += int(np.asarray(a).nbytes)
+    rext = getattr(record, "roi_extracted", None)
+    if rext is not None:
+        from ..extraction.raster.roi_extract import _ROI_EXTRACT_FIELDS
+
+        for fname in _ROI_EXTRACT_FIELDS:
+            arr = getattr(rext, fname, None)
+            if arr is not None:
+                total += int(np.asarray(arr).nbytes)
     return total
 
 

@@ -74,6 +74,7 @@ from numpy.typing import ArrayLike
 
 from ... import __version__
 from .baseline_map import TrialBaseline, subproblem_baseline
+from .roi_extract import read_roi_extracted
 from .solver_setup import SolverParams, Subproblem
 from .trial_data import TrialData
 
@@ -229,6 +230,7 @@ class Container:
     baseline_lines: np.ndarray | None = None
     baseline_identity: dict = field(default_factory=dict)
     noise_slope: Optional[float] = None
+    roi_extracted: Optional[object] = None
     noise_intercept: Optional[float] = None
     sources_rc_sub: Optional[np.ndarray] = None
     ch2_filled: Optional[np.ndarray] = None
@@ -757,6 +759,9 @@ def write_container(
             f["traces/global_f"] = trial.global_f
             f["traces/roi_f"] = trial.roi_f
             f["traces/roi_fsvd"] = trial.roi_fsvd
+            from .roi_extract import write_roi_extracted
+
+            write_roi_extracted(f["traces"], getattr(trial, "roi_extracted", None))
             _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts)
             if baseline is not None:
                 _write_baseline(f["baseline"], baseline)
@@ -935,6 +940,7 @@ def read_container(path: str | Path, data: bool = True) -> Container:
             global_f=f["traces/global_f"][()],
             roi_f=f["traces/roi_f"][()],
             roi_fsvd=f["traces/roi_fsvd"][()],
+            roi_extracted=read_roi_extracted(f["traces"]),
             photon_scale=float(f.attrs["photon_scale"]),
             params=json.loads(f.attrs["params"]),
             source=json.loads(f.attrs["source"]),

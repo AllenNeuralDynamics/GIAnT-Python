@@ -94,6 +94,22 @@ class TrialLoadParams:
         2x2 forward spectral mixing matrix in analysis order. When set,
         paired user-ROI pixel traces are dynamically unmixed before SVD
         denoising so ``roi_fsvd`` denoises the true unmixed channels.
+    roi_extract : bool
+        When True, run principled user-ROI extraction (non-negative spatial
+        footprint + ``finv`` WLS, asymmetric B-spline baseline with Z-motion
+        regression, fixed-time ``Fsvd`` baseline, and OASIS AR(1)
+        deconvolution).
+    roi_baseline_window_s : float
+        Physical baseline window in seconds for user-ROI B-spline and ``Fsvd``
+        detrending when ``roi_extract`` is True (default 15.0).
+    roi_tau_s : float
+        Activity-channel decay constant in seconds for user-ROI AR(1)
+        deconvolution (default 0.03).
+    roi_tau2_s : float
+        Secondary-channel decay constant in seconds for user-ROI AR(1)
+        deconvolution (default 0.35).
+    roi_lam_z : float
+        OASIS L1 event penalty multiplier in noise-SD units (default 2.0).
     """
 
     analyze_hz: float = 200.0
@@ -104,6 +120,11 @@ class TrialLoadParams:
     block_frames: int = 600
     variance_mode: str = "freshness"
     unmixing_matrix: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
+    roi_extract: bool = False
+    roi_baseline_window_s: float = 15.0
+    roi_tau_s: float = 0.024
+    roi_tau2_s: float = 0.15
+    roi_lam_z: float = 2.0
 
     def __post_init__(self) -> None:
         """Validate variance_mode and photon_scale.
@@ -276,6 +297,7 @@ class TrialAlignment:
     trim_rows: np.ndarray
     trim_cols: np.ndarray
     compensation: dict | None = None
+    motion_z: np.ndarray | None = None
 
     @property
     def view_shape(self) -> tuple:
@@ -349,6 +371,13 @@ def read_alignment(path: str | Path) -> TrialAlignment:
     with h5py.File(path, "r") as f:
         row_major = "row_major" in f and bool(np.asarray(f["row_major"]).any())
         s2 = f["slap2"]
+        mz = None
+        if "onlineMotionZshift" in s2:
+            mz = np.asarray(s2["onlineMotionZshift"], np.float64).ravel()
+        elif "motionDSz" in f:
+            mz = np.asarray(f["motionDSz"], np.float64).ravel()
+        elif "onlineZshift" in f:
+            mz = np.asarray(f["onlineZshift"], np.float64).ravel()
         return TrialAlignment(
             ds_frames=np.asarray(f["DSframes"], np.float64).ravel(),
             motion_r=np.asarray(f["motionDSr"], np.float64).ravel(),
@@ -359,6 +388,7 @@ def read_alignment(path: str | Path) -> TrialAlignment:
             trim_rows=np.asarray(s2["trimRows"]).ravel().astype(np.int64),
             trim_cols=np.asarray(s2["trimCols"]).ravel().astype(np.int64),
             compensation=_compensation_record(s2, row_major),
+            motion_z=mz,
         )
 
 
@@ -1760,6 +1790,7 @@ def nansvd(
     nan_frac: float = 0.3,
     *,
     exclude_cols: np.ndarray | None = None,
+    baseline_window_frames: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute the truncated SVD of data with gaps (nansvd.m).
 
@@ -1783,6 +1814,10 @@ def nansvd(
     exclude_cols : ndarray of bool, optional
         Columns (frames) excluded from both missing-data counts, the moving
         mean, and the SVD fit while preserving the original frame grid.
+    baseline_window_frames : int, optional
+        When set, subtract a fixed-time rolling 20th-percentile baseline of
+        this width in frames (instead of the trial-length-dependent ``T / 5``
+        moving mean) so slow calcium bursts are not absorbed into ``bg``.
 
     Returns
     -------
@@ -1819,7 +1854,18 @@ def nansvd(
     x = d[np.ix_(rows, cols)]
     if x.size == 0:
         return u, s, v, bg
-    if excl is not None and np.any(excl):
+    if baseline_window_frames is not None and int(baseline_window_frames) > 0:
+        from ...calibration.estimate import slow_baseline_1d
+
+        win = int(baseline_window_frames)
+        d_rows = d[rows].copy()
+        d_rows[:, ~cols] = np.nan
+        bg_full = np.stack(
+            [slow_baseline_1d(row, win, 0.2) for row in d_rows],
+            axis=0,
+        )
+        bg_x = bg_full[:, cols]
+    elif excl is not None and np.any(excl):
         d_rows = d[rows].copy()
         d_rows[:, ~cols] = np.nan
         bg_x = movmean(d_rows, d.shape[1] / 5)[:, cols]
@@ -1853,6 +1899,7 @@ def roi_svd_trace(
     nan_thresh: float,
     *,
     exclude_cols: np.ndarray | None = None,
+    baseline_window_frames: int | None = None,
 ) -> np.ndarray:
     """Return a user ROI's trace denoised with the SVD, as loadTrial does.
 
@@ -1868,6 +1915,8 @@ def roi_svd_trace(
         nanThresh.
     exclude_cols : ndarray of bool, optional
         Frames excluded from the moving mean, missing-data counts, and SVD.
+    baseline_window_frames : int, optional
+        Fixed-time rolling 20th-percentile baseline window in frames.
 
     Returns
     -------
@@ -1877,7 +1926,14 @@ def roi_svd_trace(
     out = np.full(d.shape[1], np.nan)
     if d.size == 0 or np.isnan(d).all():
         return out
-    u, s, v, bg = nansvd(d, SVD_COMPONENTS, SVD_ITERATIONS, nan_thresh, exclude_cols=exclude_cols)
+    u, s, v, bg = nansvd(
+        d,
+        SVD_COMPONENTS,
+        SVD_ITERATIONS,
+        nan_thresh,
+        exclude_cols=exclude_cols,
+        baseline_window_frames=baseline_window_frames,
+    )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # padded components
         likeness = np.abs(np.nanmean(u, 0)) / np.sqrt(np.nanmean(u**2, 0)) * s
@@ -1957,6 +2013,7 @@ class TrialData:
     dt_lines: Optional[float] = None
     lines_per_cycle: Optional[int] = None
     ch2_filled: Optional[np.ndarray] = None
+    roi_extracted: Optional[object] = None
     _fill_finv: Optional[float] = field(default=None, repr=False)
 
 
@@ -1972,6 +2029,7 @@ class _Traces:
         n_frames: int,
         qpos: np.ndarray,
         dev: torch.device,
+        keep_finv: bool = False,
     ) -> None:
         """Index the labeled and ROI pixels among the sampled points.
 
@@ -2006,8 +2064,11 @@ class _Traces:
         self.global_f = np.full((n_ch, n_frames), np.nan)
         self.roi_f = np.full((len(masks), n_ch, n_frames), np.nan)
         self.roi_px = [np.full((n_ch, q.numel(), n_frames), np.nan) for q in self.q_roi]
+        self.roi_finv = (
+            [np.full((q.numel(), n_frames), np.nan) for q in self.q_roi] if keep_finv else None
+        )
 
-    def add(self, frames: slice, y: torch.Tensor) -> None:
+    def add(self, frames: slice, y: torch.Tensor, finv: torch.Tensor | None = None) -> None:
         """Add the frames of one part: y is (channels, points, frames)."""
         for k in range(y.shape[0]):
             g = _ratio(y[k].index_select(0, self.q_lab), self.m_lab[:, k], False)
@@ -2018,6 +2079,9 @@ class _Traces:
                 self.roi_px[r][k][:, frames] = t.cpu().numpy()
                 with np.errstate(invalid="ignore"):
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
+        if finv is not None and self.roi_finv is not None:
+            for r, q in enumerate(self.q_roi):
+                self.roi_finv[r][:, frames] = finv.index_select(0, q).cpu().numpy()
 
     def unmix_roi_pixels(
         self,
@@ -2140,6 +2204,7 @@ class _Traces:
         *,
         discard: np.ndarray | None = None,
         exclude_discard_ch01: bool = False,
+        baseline_window_frames: int | None = None,
     ) -> np.ndarray:
         """Return the ROI traces denoised by the SVD of their pixels.
 
@@ -2153,6 +2218,8 @@ class _Traces:
             When True and an ROI has at least two channels, fit SVD only on
             kept (non-discarded) frames for channels 0 and 1 so unmixed
             discarded-frame motion spikes cannot distort kept frames.
+        baseline_window_frames : int, optional
+            Fixed-time rolling 20th-percentile baseline window in frames.
 
         Returns
         -------
@@ -2178,9 +2245,18 @@ class _Traces:
             use_excl = excl is not None and px.shape[0] >= 2
             for k in range(px.shape[0]):
                 if use_excl and k < 2:
-                    out[r, k] = roi_svd_trace(px[k], nan_thresh, exclude_cols=excl)
+                    out[r, k] = roi_svd_trace(
+                        px[k],
+                        nan_thresh,
+                        exclude_cols=excl,
+                        baseline_window_frames=baseline_window_frames,
+                    )
                 else:
-                    out[r, k] = roi_svd_trace(px[k], nan_thresh)
+                    out[r, k] = roi_svd_trace(
+                        px[k],
+                        nan_thresh,
+                        baseline_window_frames=baseline_window_frames,
+                    )
         return out
 
 
@@ -2916,6 +2992,7 @@ def load_trial(
         n_f,
         qpos[: shape[0], : shape[1]],
         dev,
+        keep_finv=bool(p.roi_extract),
     )
     q_sel = torch.from_numpy(qpos[rows_s, cols_s]).to(dev)
     as_stored = torch.from_numpy(np.empty(0, dtype)).dtype
@@ -2944,7 +3021,7 @@ def load_trial(
             fr = slice(fb[part][0], fb[part][-1] + 1)
             y[:, :, fr] = yq.index_select(1, q_sel).to(as_stored).cpu().numpy()
             finv[:, fr] = fq.index_select(0, q_sel).to(as_stored).cpu().numpy()
-            traces.add(fr, yq)
+            traces.add(fr, yq, fq if p.roi_extract else None)
     timings["frames"] = time.perf_counter() - t0
 
     discard = upsample_discard(discard_frames, n_f)
@@ -2957,10 +3034,12 @@ def load_trial(
             analyze_hz=p.analyze_hz,
             block_frames=p.block_frames,
         )
+    fsvd_win = max(1, int(round(p.roi_baseline_window_s * p.analyze_hz))) if p.roi_extract else None
     roi_fsvd = traces.roi_fsvd(
         p.nan_thresh,
         discard=discard,
         exclude_discard_ch01=unmixed_rois,
+        baseline_window_frames=fsvd_win,
     )
     timings["roi_svd"] = time.perf_counter() - t0
 
@@ -2990,6 +3069,33 @@ def load_trial(
         k_scale,
     )
     y /= scale
+    roi_extracted = None
+    if p.roi_extract and len(traces.roi_px) > 0:
+        from .roi_extract import extract_user_rois
+
+        mot_z = (
+            upsample_motion(ds, alignment.motion_z, lines)
+            if alignment.motion_z is not None and alignment.motion_z.size == ds.size
+            else None
+        )
+        roi_finv_phys = (
+            [f / float(k_scale) for f in traces.roi_finv]
+            if (traces.roi_finv is not None and k_scale > 0.0)
+            else traces.roi_finv
+        )
+        roi_extracted = extract_user_rois(
+            traces.roi_px,
+            roi_finv_phys,
+            discard=discard,
+            analyze_hz=p.analyze_hz,
+            tau_s=p.roi_tau_s,
+            tau2_s=p.roi_tau2_s,
+            baseline_window_s=p.roi_baseline_window_s,
+            unmixing_matrix=p.unmixing_matrix,
+            photon_scale=float(scale),
+            motion_z=mot_z,
+            lam_z=p.roi_lam_z,
+        )
     for a in (traces.global_f, traces.roi_f, roi_fsvd):
         a[..., discard] = np.nan
     timings["finish"] = time.perf_counter() - t0
@@ -3014,5 +3120,6 @@ def load_trial(
         dt_lines=float(dt),
         lines_per_cycle=int(layout.lines_per_cycle),
         ch2_filled=extra_filled[0] if extra_filled is not None else None,
+        roi_extracted=roi_extracted,
         _fill_finv=fill_finv,
     )

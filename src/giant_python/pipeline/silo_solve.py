@@ -162,6 +162,14 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     if _effective_roi_unmixing(params.unmixing_matrix) is not None:
         record["roi_fsvd_unmixed"] = True
         record["activity_channel"] = int(params.activity_channel)
+    if params.roi_extract:
+        record["roi_extract"] = {
+            "activity_channel": int(params.activity_channel),
+            "baseline_window_s": float(params.roi_baseline_window_s),
+            "lam_z": float(params.roi_lam_z),
+            "tau_s": float(params.tau_s),
+            "tau2_s": float(params.tau2_s),
+        }
     return record
 
 
@@ -335,6 +343,14 @@ def solve_science(params: SiloParams) -> str:
     if _effective_roi_unmixing(params.unmixing_matrix) is not None:
         record["roi_fsvd_unmixed"] = True
         record["activity_channel"] = int(params.activity_channel)
+    if params.roi_extract:
+        record["roi_extract"] = {
+            "activity_channel": int(params.activity_channel),
+            "baseline_window_s": float(params.roi_baseline_window_s),
+            "lam_z": float(params.roi_lam_z),
+            "tau_s": float(params.tau_s),
+            "tau2_s": float(params.tau2_s),
+        }
     return stage_hash(record)
 
 
@@ -528,7 +544,7 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
     cparams = container.params or {}
     prep_cfg = cparams.get("prepare")
     eff_m = _effective_roi_unmixing(params.unmixing_matrix)
-    if eff_m is not None:
+    if eff_m is not None or params.roi_extract:
         prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
         if prep_act is None or int(prep_act) != int(params.activity_channel):
             raise ValueError(
@@ -540,6 +556,27 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
     has_rois = roi_f is None or (np.asarray(roi_f).ndim == 3 and np.asarray(roi_f).shape[0] > 0)
     if not has_rois:
         return
+    prep_roi_ext = bool(prep_cfg.get("roi_extract", False)) if isinstance(prep_cfg, dict) else False
+    if prep_roi_ext != bool(params.roi_extract):
+        raise ValueError(
+            f"{name} was prepared with roi_extract={prep_roi_ext}, "
+            f"these settings have roi_extract={params.roi_extract}: give every "
+            "stage the same settings (or re-run silo-prepare)"
+        )
+    if params.roi_extract and isinstance(prep_cfg, dict):
+        for k_name, expected, default in (
+            ("roi_baseline_window_s", float(params.roi_baseline_window_s), 15.0),
+            ("roi_lam_z", float(params.roi_lam_z), 2.0),
+            ("tau_s", float(params.tau_s), None),
+            ("tau2_s", float(params.tau2_s), None),
+        ):
+            got = prep_cfg.get(k_name, default)
+            if got is None or float(got) != expected:
+                raise ValueError(
+                    f"{name} was prepared with {k_name}={got!r}, "
+                    f"these settings have {expected!r}: give every stage the "
+                    "same settings (or re-run silo-prepare)"
+                )
     prep_m_raw = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
     prep_m = (
         [[float(x) for x in row] for row in prep_m_raw]
