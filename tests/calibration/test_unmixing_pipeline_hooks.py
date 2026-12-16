@@ -367,11 +367,14 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
     # Bidirectional check_container validation & solve_science distinction
     p_unm = SiloParams(baseline_source="network", unmixing_matrix=m)
     p_unm_ch2 = SiloParams(baseline_source="network", activity_channel=2, unmixing_matrix=m)
+    p_eye = SiloParams(baseline_source="network", unmixing_matrix=((1.0, 0.0), (0.0, 1.0)))
     p_raw = SiloParams(baseline_source="network")
     assert solve_science(p_unm) != solve_science(p_raw)
     assert solve_science(p_unm) != solve_science(p_unm_ch2)
+    assert "unmixing_matrix" not in p_eye.stage_settings("prepare")
+    assert p_eye.load_params().unmixing_matrix is None
 
-    def _cont(prep_m: object, act_ch: int = 1) -> SimpleNamespace:
+    def _cont(prep_m: object, act_ch: int | None = 1) -> SimpleNamespace:
         """Build a minimal container stub with prepare metadata.
 
         Returns
@@ -379,22 +382,28 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
         SimpleNamespace
             Container stub for ``check_container``.
         """
+        prep: dict[str, object] = {"unmixing_matrix": prep_m}
+        if act_ch is not None:
+            prep["activity_channel"] = act_ch
         return SimpleNamespace(
             params={
                 "baseline_source": "network",
                 "valid_kernel": 5,
-                "prepare": {"unmixing_matrix": prep_m, "activity_channel": act_ch},
+                "prepare": prep,
             },
             baseline_filled=True,
         )
 
     check_container(_cont([list(r) for r in m]), p_unm, "c.h5")
     check_container(_cont(None), p_raw, "c.h5")
+    check_container(_cont(None), p_eye, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):
         check_container(_cont(None), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing_matrix"):
         check_container(_cont([[1.0, 0.22 + 1e-13], [0.09, 1.0]]), p_unm, "c.h5")
     with pytest.raises(ValueError, match="activity_channel"):
         check_container(_cont([list(r) for r in m], act_ch=2), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="activity_channel"):
+        check_container(_cont([list(r) for r in m], act_ch=None), p_unm, "c.h5")
     with pytest.raises(ValueError, match="unmixing disabled"):
         check_container(_cont([list(r) for r in m]), p_raw, "c.h5")
