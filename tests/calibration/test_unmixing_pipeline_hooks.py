@@ -327,18 +327,20 @@ def test_user_roi_pixel_unmixing_and_check_container() -> None:
         ],
         axis=0,
     )
-    m_soma = np.column_stack([w1_px * b1_soma, w2_px * b2_soma])
+    # Deliberately add uneven bleedthrough bias to the registered reference mean m_soma[:, 0]
+    # to verify pixel dropout on frame 320 does NOT jump user_rois/F when unmixed weights are used.
+    m_soma_biased = np.column_stack([w1_px * b1_soma + 0.5 * w2_px * b2_soma, w2_px * b2_soma])
     m_dend = np.column_stack([np.full(n_px, b1_dend), np.full(n_px, b2_dend)])
     tr.roi_px = [px_soma, px_dend]
-    tr.m_roi = [torch.from_numpy(m_soma), torch.from_numpy(m_dend)]
-    tr.sum_roi = [m_soma.sum(axis=0), m_dend.sum(axis=0)]
+    tr.m_roi = [torch.from_numpy(m_soma_biased), torch.from_numpy(m_dend)]
+    tr.sum_roi = [m_soma_biased.sum(axis=0), m_dend.sum(axis=0)]
     tr.roi_f = np.full((2, 2, n_t), np.nan, dtype=np.float64)
 
     assert tr.unmix_roi_pixels(m, discard=discard, analyze_hz=200.0) is True
     fsvd = tr.roi_fsvd(0.4, discard=discard, exclude_discard_ch01=True)
 
-    # Soma roi_f: Ch1 bleedthrough removed (including 50%-missing-pixel frame 320), Ch2 preserved
-    sum_b1_soma = float(m_soma[:, 0].sum())
+    # Soma roi_f: Ch1 bleedthrough removed (including 50%-missing-pixel frame 320 without jump)
+    sum_b1_soma = float((w1_px * b1_soma).sum())
     assert float(np.max(np.abs(tr.roi_f[0, 0, ok_both] - sum_b1_soma))) < 2.0 * n_px
     # Frame 250 has NaN in Ch2 across all pixels: unmixing marks Ch1 missing (NaN in roi_f & fsvd)
     assert np.isnan(tr.roi_f[0, 0, 250])

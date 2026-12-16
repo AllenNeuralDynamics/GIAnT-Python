@@ -1754,7 +1754,12 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
 
 
 def nansvd(
-    d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac: float = 0.3
+    d: np.ndarray,
+    num_comps: int = 3,
+    max_iter: int = 20,
+    nan_frac: float = 0.3,
+    *,
+    exclude_cols: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute the truncated SVD of data with gaps (nansvd.m).
 
@@ -1775,6 +1780,9 @@ def nansvd(
         Most gap-filling iterations.
     nan_frac : float
         Share of missing values at which a row or column is left out.
+    exclude_cols : ndarray of bool, optional
+        Columns (frames) excluded from both missing-data counts, the moving
+        mean, and the SVD fit while preserving the original frame grid.
 
     Returns
     -------
@@ -1791,14 +1799,17 @@ def nansvd(
     """
     d = np.asarray(d, dtype=np.float64)
     missing = np.isnan(d)
+    excl = None if exclude_cols is None else np.asarray(exclude_cols, dtype=bool)
     rows = np.ones(d.shape[0], dtype=bool)
-    cols = np.ones(d.shape[1], dtype=bool)
+    cols = np.ones(d.shape[1], dtype=bool) if excl is None else ~excl
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # empty means
         for _ in range(sum(d.shape) + 2):  # ends, even if the choice cycles
             kept = (rows, cols)
             rows = missing[:, cols].mean(1) < nan_frac
             cols = missing[rows, :].mean(0) < nan_frac
+            if excl is not None:
+                cols = cols & (~excl)
             if np.array_equal(rows, kept[0]) and np.array_equal(cols, kept[1]):
                 break
     u = np.full((d.shape[0], num_comps), np.nan)
@@ -1808,7 +1819,12 @@ def nansvd(
     x = d[np.ix_(rows, cols)]
     if x.size == 0:
         return u, s, v, bg
-    bg_x = movmean(x, d.shape[1] / 5)
+    if excl is not None and np.any(excl):
+        d_rows = d[rows].copy()
+        d_rows[:, excl] = np.nan
+        bg_x = movmean(d_rows, d.shape[1] / 5)[:, cols]
+    else:
+        bg_x = movmean(x, d.shape[1] / 5)
     x = x - bg_x
     gaps = np.isnan(x)
     with warnings.catch_warnings():
@@ -1832,7 +1848,12 @@ def nansvd(
     return u, s, v, bg
 
 
-def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
+def roi_svd_trace(
+    d: np.ndarray,
+    nan_thresh: float,
+    *,
+    exclude_cols: np.ndarray | None = None,
+) -> np.ndarray:
     """Return a user ROI's trace denoised with the SVD, as loadTrial does.
 
     Of the three leading components of the ROI's pixels, the one that
@@ -1845,6 +1866,8 @@ def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
         (pixels, frames) data of the ROI's pixels, NaN where missing.
     nan_thresh : float
         nanThresh.
+    exclude_cols : ndarray of bool, optional
+        Frames excluded from the moving mean, missing-data counts, and SVD.
 
     Returns
     -------
@@ -1854,7 +1877,7 @@ def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
     out = np.full(d.shape[1], np.nan)
     if d.size == 0 or np.isnan(d).all():
         return out
-    u, s, v, bg = nansvd(d, SVD_COMPONENTS, SVD_ITERATIONS, nan_thresh)
+    u, s, v, bg = nansvd(d, SVD_COMPONENTS, SVD_ITERATIONS, nan_thresh, exclude_cols=exclude_cols)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # padded components
         likeness = np.abs(np.nanmean(u, 0)) / np.sqrt(np.nanmean(u**2, 0)) * s
@@ -2065,14 +2088,28 @@ class _Traces:
                 )
                 px[0, i0:i1] = u0
                 px[1, i0:i1] = u1
+            kept_frames = None if discard is None else ~np.asarray(discard, dtype=bool)
             for k in (0, 1):
-                m_k = self.m_roi[r][:, k]
+                m_ref = self.m_roi[r][:, k]
+                m_unmix = np.full(n_px, np.nan, dtype=np.float64)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    for i0 in range(0, n_px, batch_rows):
+                        i1 = min(i0 + batch_rows, n_px)
+                        blk = px[k, i0:i1] if kept_frames is None else px[k][i0:i1][:, kept_frames]
+                        m_unmix[i0:i1] = np.nanmean(blk, axis=1)
+                m_ref_np = m_ref.cpu().numpy()
+                m_unmix = np.where(np.isfinite(m_unmix), m_unmix, m_ref_np)
+                sum_unmix = float(np.nansum(m_unmix))
+                m_k = torch.from_numpy(np.ascontiguousarray(m_unmix)).to(
+                    device=m_ref.device, dtype=m_ref.dtype
+                )
                 for f0 in range(0, n_frames, step):
                     f1 = min(f0 + step, n_frames)
                     t_k = torch.from_numpy(np.ascontiguousarray(px[k, :, f0:f1])).to(m_k.device)
                     f = _ratio(t_k, m_k, True).cpu().numpy()
                     with np.errstate(invalid="ignore"):
-                        self.roi_f[r, k, f0:f1] = f * self.sum_roi[r][k]
+                        self.roi_f[r, k, f0:f1] = f * sum_unmix
         return unmixed_any
 
     def roi_fsvd(
@@ -2105,7 +2142,7 @@ class _Traces:
         ValueError
             If ``discard`` is provided and does not match the frame count.
         """
-        kept = None
+        excl = None
         if exclude_discard_ch01 and discard is not None:
             bad_arr = np.asarray(discard, dtype=bool)
             if bad_arr.shape != (self.roi_f.shape[2],):
@@ -2113,14 +2150,13 @@ class _Traces:
                     f"discard mask must have shape ({self.roi_f.shape[2]},), got {bad_arr.shape}"
                 )
             if np.any(bad_arr):
-                kept = ~bad_arr
+                excl = bad_arr
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
-            use_kept = kept is not None and px.shape[0] >= 2
+            use_excl = excl is not None and px.shape[0] >= 2
             for k in range(px.shape[0]):
-                if use_kept and k < 2:
-                    if np.any(kept):
-                        out[r, k, kept] = roi_svd_trace(px[k][:, kept], nan_thresh)
+                if use_excl and k < 2:
+                    out[r, k] = roi_svd_trace(px[k], nan_thresh, exclude_cols=excl)
                 else:
                     out[r, k] = roi_svd_trace(px[k], nan_thresh)
         return out
