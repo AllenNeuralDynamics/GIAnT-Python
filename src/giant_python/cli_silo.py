@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import warnings
 from dataclasses import fields
 from pathlib import Path
@@ -674,6 +675,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         bool(auto) or bool(getattr(args, "unmixing_registry", None))
     )
     auto_mat = None
+    metadata_found = False
     if auto is not False and "unmixing_matrix" not in values:
         candidates: list[Path] = []
         moco = getattr(args, "moco_dir", None)
@@ -695,6 +697,16 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
             if mat is not None:
                 auto_mat = mat
                 break
+        # whether the session's metadata is here at all (a registry miss is an answer;
+        # metadata that is not on this machine is not): resolve_session_unmixing's search
+        for cand in candidates:
+            root = Path(cand).resolve()
+            dirs = [root] + ([root.parent] if root.name == "motion_correction" else [])
+            if any(
+                (d / n).is_file() for d in dirs for n in ("acquisition.json", "instrument.json")
+            ):
+                metadata_found = True
+                break
     known = {f.name for f in fields(SiloParams)}
     unknown = set(values) - known
     if unknown:
@@ -702,6 +714,9 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     # what the registry gave, for the stages' shared record (_share_auto_unmixing)
     args._auto_unmix_matrix = auto_mat
     args._auto_unmix_eligible = auto is not False and "unmixing_matrix" not in values
+    args._auto_unmix_metadata = metadata_found
+    args._auto_unmix_explicit = explicit_unmix
+    args._auto_unmix_channel = int(values.get("activity_channel", SiloParams.activity_channel))
     if auto_mat is None:
         return SiloParams(**values)
     if explicit_unmix:
@@ -790,12 +805,15 @@ def _share_auto_unmixing(
 ) -> SiloParams:
     """Keep the stages' unmixing the same when only some of them find the session metadata.
 
-    A stage whose registry lookup gave the matrix that it applies writes it to
-    <work>/auto_unmixing.json; a later stage that unmixes by default but finds
-    no metadata (silo-collect on a machine without the raw session) applies
-    the recorded matrix, so its solve settings match the solved results. An
-    explicit unmixing_matrix (--params/--set) or --no-auto-unmix ignores the
-    record.
+    A stage whose registry lookup gave the matrix that it applies writes it,
+    with its activity channel, to <work>/auto_unmixing.json (atomically); a
+    later stage that unmixes by default but finds no session metadata at all
+    (silo-collect on a machine without the raw session) applies the recorded
+    matrix when the channel matches, so its solve settings match the solved
+    results. A registry miss with the metadata present is an answer: the record
+    is not used. An explicit unmixing_matrix (--params/--set) or
+    --no-auto-unmix ignores the record; with --auto-unmix or
+    --unmixing-registry a record that the settings cannot use is an error.
 
     Parameters
     ----------
@@ -810,6 +828,12 @@ def _share_auto_unmixing(
     -------
     SiloParams
         params, with the recorded matrix where it applies.
+
+    Raises
+    ------
+    ValueError
+        With --auto-unmix or --unmixing-registry, if the recorded matrix does not
+        suit the solver settings.
     """
     if not getattr(args, "_auto_unmix_eligible", False):
         return params
@@ -818,20 +842,45 @@ def _share_auto_unmixing(
         return params
     record = Path(work) / AUTO_UNMIXING_FILE
     found = getattr(args, "_auto_unmix_matrix", None)
+    channel = int(getattr(args, "_auto_unmix_channel", params.activity_channel))
     if found is not None and params.unmixing_matrix is not None:
         record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(
-            json.dumps({"unmixing_matrix": [list(r) for r in found]}), encoding="utf-8"
-        )
+        tmp = record.with_name(f"{record.name}.tmp{os.getpid()}")
+        try:
+            tmp.write_text(
+                json.dumps({
+                    "activity_channel": channel,
+                    "unmixing_matrix": [list(r) for r in found],
+                }),
+                encoding="utf-8",
+            )
+            os.replace(tmp, record)
+        finally:
+            tmp.unlink(missing_ok=True)
         return params
-    if found is None and params.unmixing_matrix is None and record.is_file():
-        mat = json.loads(record.read_text(encoding="utf-8"))["unmixing_matrix"]
-        mat = tuple(tuple(float(v) for v in r) for r in mat)
+    if (
+        found is None
+        and params.unmixing_matrix is None
+        and not getattr(args, "_auto_unmix_metadata", False)
+        and record.is_file()
+    ):
+        rec = json.loads(record.read_text(encoding="utf-8"))
+        if int(rec.get("activity_channel", -1)) != channel:
+            warnings.warn(
+                f"{record}: recorded for activity channel {rec.get('activity_channel')}, "
+                f"not {channel}; running without unmixing",
+                stacklevel=2,
+            )
+            return params
+        mat = tuple(tuple(float(v) for v in r) for r in rec["unmixing_matrix"])
         try:
             out = dataclasses.replace(params, unmixing_matrix=mat)
         except ValueError as err:
+            if getattr(args, "_auto_unmix_explicit", False):
+                raise
             warnings.warn(
-                f"{record}: its unmixing matrix does not suit these settings ({err})", stacklevel=2
+                f"{record}: its unmixing matrix does not suit these settings ({err})",
+                stacklevel=2,
             )
             return params
         if getattr(args, "verbose", False):

@@ -1143,3 +1143,51 @@ def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.Mo
         stage(["silo-collect", tt, "--baseline", "network", "--no-auto-unmix"]).unmixing_matrix
         is None
     )
+
+
+def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip the record on a registry miss or another activity channel; keep explicit errors."""
+    import giant_python.calibration.unmixing as U
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import AUTO_UNMIXING_FILE, _share_auto_unmixing, params_from_args
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    work = tmp_path / "work" / "silo"
+    tt = str(tmp_path / "work" / "trial_table.h5")
+
+    def stage(argv: list[str]) -> SiloParams:
+        """Run one stage's parameter set-up against the shared work folder.
+
+        Returns
+        -------
+        SiloParams
+            The stage's parameters.
+        """
+        args = build_parser().parse_args(argv)
+        return _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+
+    with_meta = ["--baseline", "network", "--moco-dir", str(moco), "--data-dir", str(data)]
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
+    rec = json.loads((work / AUTO_UNMIXING_FILE).read_text(encoding="utf-8"))
+    assert rec["activity_channel"] == 1
+    # the metadata is there but the registry has nothing: an answer, the record is not used
+    monkeypatch.setattr(U, "load_default_registry", lambda: UnmixingRegistry())
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is None
+    # no metadata, another activity channel: not used
+    with pytest.warns(UserWarning, match="activity channel"):
+        p = stage(["silo-collect", tt, "--baseline", "network", "--set", "activity_channel=2"])
+    assert p.unmixing_matrix is None
+    # no metadata, settings that cannot unmix: an explicit request is an error, the default warns
+    legacy = [
+        "--set",
+        "activity_variance=fixed",
+        "--set",
+        "ls_mode=ols",
+        "--set",
+        "variance_model=legacy",
+    ]
+    with pytest.raises(ValueError):
+        stage(["silo-collect", tt, "--baseline", "median", *legacy, "--auto-unmix"])
+    with pytest.warns(UserWarning, match="does not suit"):
+        assert stage(["silo-collect", tt, "--baseline", "median", *legacy]).unmixing_matrix is None
