@@ -974,6 +974,13 @@ def _session(tmp_path: Path) -> tuple[Path, Path, UnmixingRegistry]:
 
 
 def _params(argv: list[str]) -> SiloParams:
+    """Parse a giant silo command line into its SiloParams.
+
+    Returns
+    -------
+    SiloParams
+        The parameters the command would run with.
+    """
     from giant_python.cli import build_parser
     from giant_python.cli_silo import params_from_args
 
