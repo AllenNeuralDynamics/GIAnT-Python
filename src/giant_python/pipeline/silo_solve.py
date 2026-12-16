@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
-from ..models.params import SiloExecution, SiloParams
+from ..models.params import SiloExecution, SiloParams, _effective_roi_unmixing
 from .silo_session import (
     SiloSession,
     attr,
@@ -146,7 +146,7 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     dict
         The solve stage's settings and the solver's options.
     """
-    return {
+    record: dict = {
         "stage": "solve",
         "settings": params.stage_settings("solve"),
         "solver": {
@@ -159,6 +159,10 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
             "cg_iter": options.cg_iter,
         },
     }
+    if _effective_roi_unmixing(params.unmixing_matrix) is not None:
+        record["roi_fsvd_unmixed"] = True
+        record["activity_channel"] = int(params.activity_channel)
+    return record
 
 
 def solve_settings(params: SiloParams, options: SolverOptions) -> str:
@@ -327,7 +331,11 @@ def solve_science(params: SiloParams) -> str:
     str
         The settings hash.
     """
-    return stage_hash({"solve": params.stage_settings("solve")})
+    record: dict = {"solve": params.stage_settings("solve")}
+    if _effective_roi_unmixing(params.unmixing_matrix) is not None:
+        record["roi_fsvd_unmixed"] = True
+        record["activity_channel"] = int(params.activity_channel)
+    return stage_hash(record)
 
 
 def penalty_level(params: SiloParams, slope: float | None, extracted: bool = True) -> str:
@@ -516,6 +524,43 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
             f"{name} was prepared with the network's baseline for a mode "
             "that uses it; these settings have baseline_mode 'fit': give "
             "every stage the same settings (or prepare it again)"
+        )
+    cparams = container.params or {}
+    prep_cfg = cparams.get("prepare")
+    eff_m = _effective_roi_unmixing(params.unmixing_matrix)
+    if eff_m is not None:
+        prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
+        if prep_act is None or int(prep_act) != int(params.activity_channel):
+            raise ValueError(
+                f"{name} was prepared with activity_channel={prep_act!r}, "
+                f"these settings have {params.activity_channel}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
+    roi_f = getattr(container, "roi_f", None)
+    has_rois = roi_f is None or (np.asarray(roi_f).ndim == 3 and np.asarray(roi_f).shape[0] > 0)
+    if not has_rois:
+        return
+    prep_m_raw = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
+    prep_m = (
+        [[float(x) for x in row] for row in prep_m_raw]
+        if isinstance(prep_m_raw, (list, tuple)) and len(prep_m_raw) == 2
+        else None
+    )
+    if prep_m is not None and np.array_equal(np.asarray(prep_m, dtype=np.float64), np.eye(2)):
+        prep_m = None
+    if eff_m is not None:
+        expected_m = [[float(x) for x in row] for row in eff_m]
+        if prep_m != expected_m:
+            raise ValueError(
+                f"{name} was prepared with unmixing_matrix={prep_m_raw!r}, "
+                f"these settings have {params.unmixing_matrix!r}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
+    elif prep_m is not None:
+        raise ValueError(
+            f"{name} was prepared with unmixing_matrix={prep_m_raw!r}, "
+            "these settings have unmixing disabled: give every stage the "
+            "same settings (or re-run silo-prepare)"
         )
 
 

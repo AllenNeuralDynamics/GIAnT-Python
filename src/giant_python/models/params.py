@@ -564,6 +564,28 @@ def _odd(name: str, value: int) -> None:
         raise ValueError(f"{name} must be odd, not {value}")
 
 
+def _effective_roi_unmixing(
+    matrix: Optional[tuple[tuple[float, float], tuple[float, float]]],
+) -> Optional[tuple[tuple[float, float], tuple[float, float]]]:
+    """Return ``matrix`` when it is a non-identity 2x2 mixing matrix, else ``None``.
+
+    Parameters
+    ----------
+    matrix : tuple of ((float, float), (float, float)) or None
+        Candidate 2x2 mixing matrix.
+
+    Returns
+    -------
+    tuple of ((float, float), (float, float)) or None
+        ``matrix`` if non-identity, otherwise ``None``.
+    """
+    if matrix is None:
+        return None
+    if np.array_equal(np.asarray(matrix, dtype=np.float64), np.eye(2)):
+        return None
+    return matrix
+
+
 def _choice(name: str, value: object, allowed: tuple) -> None:
     """Reject a value that is not one of allowed.
 
@@ -1515,6 +1537,7 @@ class SiloParams:
             baseline_window_s=self.baseline_window_s,
             nan_thresh=self.nan_thresh,
             variance_mode=self.variance_mode,
+            unmixing_matrix=_effective_roi_unmixing(self.unmixing_matrix),
         )
 
     def solver_params(self) -> SolverParams:
@@ -1652,6 +1675,8 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "prepare" and _effective_roi_unmixing(self.unmixing_matrix) is not None:
+            out["unmixing_matrix"] = self.unmixing_matrix
         if stage == "plan" and self.peak_method == "precision_map":
             out["seed_threshold"] = self.seed_threshold
         if stage == "plan" and self.peak_method == "wmf":

@@ -546,10 +546,7 @@ def localize_jobs(
             and (not _needs_halves(params) or _has_halves(out))
             # a censored localization needs its record of maxima, made with
             # it (the same settings hash)
-            and (
-                params.localization_censor == "none"
-                or record_hash(maxima_record_path(out)) == h
-            )
+            and (params.localization_censor == "none" or record_hash(maxima_record_path(out)) == h)
         ):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -740,9 +737,7 @@ def check_plan_localizations(session: SiloSession, d: int) -> None:
     made = _json_attr(pf, "localization_hashes")
     if not made:
         return
-    by_path = {
-        int(k): v for k, v in _json_attr(pf, "censor_localizations").items()
-    }
+    by_path = {int(k): v for k, v in _json_attr(pf, "censor_localizations").items()}
     by_path[d] = made
     for d2, hashes in sorted(by_path.items()):
         for t, h in hashes.items():
@@ -952,9 +947,7 @@ def plan_one(
             np.array([r.mask for r in rois]).reshape((len(rois),) + plan.shape),
         )
         if censor is not None:
-            write_censor_table(
-                tmp, details.get("censor", {}), censor["pooled"]
-            )
+            write_censor_table(tmp, details.get("censor", {}), censor["pooled"])
         with h5py.File(tmp, "a") as f:
             f.attrs["settings_hash"] = h
             f.attrs["path"] = d + 1
@@ -1039,10 +1032,7 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int) -> dict:
         return read_records(
             [None if f is None else maxima_record_path(f) for f in files],
             scope="recording",
-            hashes=[
-                None if f is None else _attr(f, "settings_hash")
-                for f in files
-            ],
+            hashes=[None if f is None else _attr(f, "settings_hash") for f in files],
             cut=censor_cut(lp),
         )
 
@@ -1260,6 +1250,28 @@ def load_trial_for(
     )
 
 
+def _plan_has_user_rois(path: Path) -> bool:
+    """Return whether a plan file stores at least one user-ROI mask without loading masks.
+
+    Parameters
+    ----------
+    path : Path
+        Plan HDF5 file.
+
+    Returns
+    -------
+    bool
+        True if ``/user_rois/masks`` exists with a non-zero leading dimension.
+    """
+    if not path.exists():
+        return False
+    with h5py.File(path, "r") as f:
+        if "user_rois" not in f or "masks" not in f["user_rois"]:
+            return False
+        shape = f["user_rois/masks"].shape
+        return len(shape) > 0 and int(shape[0]) > 0
+
+
 def _prepare_hash(
     session: SiloSession,
     params: SiloParams,
@@ -1283,9 +1295,12 @@ def _prepare_hash(
     from ..extraction.raster.trial_data import regstats_sidecar
 
     adata = session.alignment(d, t)
+    prep_settings = dict(params.stage_settings("prepare"))
+    if "unmixing_matrix" in prep_settings and not _plan_has_user_rois(session.plan_file(d)):
+        prep_settings.pop("unmixing_matrix", None)
     record = {
         "stage": "prepare",
-        "settings": params.stage_settings("prepare"),
+        "settings": prep_settings,
         "plan": plan_hash,
         "unit": [d, t],
         "raw": recording_ids(session.raw(d, t)),
@@ -1625,7 +1640,7 @@ def _prepare_unit(
         [g.pixels for g in p.groups],
         [g.sources for g in p.groups],
         p.shape,
-        params=_container_params(params, ph, d, t, tb),
+        params=_container_params(params, ph, d, t, tb, has_rois=bool(rois)),
         source={
             "raw": session.raw(d, t).name,
             "path": d + 1,
@@ -1846,6 +1861,7 @@ def _container_params(
     d: int,
     t: int,
     baseline: TrialBaseline | None = None,
+    has_rois: bool = True,
 ) -> dict:
     """Return what a container records of its settings.
 
@@ -1857,8 +1873,11 @@ def _container_params(
     dict
         The settings record.
     """
+    prep = dict(params.stage_settings("prepare"))
+    if not has_rois:
+        prep.pop("unmixing_matrix", None)
     out = {
-        "prepare": params.stage_settings("prepare"),
+        "prepare": prep,
         "plan": plan_hash,
         "path": d + 1,
         "trial": t + 1,
@@ -2074,7 +2093,7 @@ def _save_container(
         [g.pixels for g in plan.groups],
         [g.sources for g in plan.groups],
         plan.shape,
-        params=_container_params(params, ph, d, t, baseline),
+        params=_container_params(params, ph, d, t, baseline, has_rois=trial.roi_f.shape[0] > 0),
         source={"raw": session.raw(d, t).name, "path": d + 1, "trial": t + 1},
         baseline=baseline,
         sources_rc_sub=getattr(plan, "sources_rc_sub", None),

@@ -187,6 +187,7 @@ def test_settings_hash_ignores_key_order_only() -> None:
             "activity_channel": np.int64(1),
             "analyze_hz": 200.0,
             "variance_mode": "freshness",
+            "unmixing_matrix": None,
         },
         "lambda": 0.9,
     }

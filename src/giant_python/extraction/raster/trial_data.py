@@ -90,6 +90,10 @@ class TrialLoadParams:
         weights 1 / sum(c * F1) ('freshness'), or the
         pooling-conserved exponential-kernel variance factor
         kappa_dt * sum(c * F2) / sum(c * F1)^2 ('kernel').
+    unmixing_matrix : tuple of ((float, float), (float, float)), optional
+        2x2 forward spectral mixing matrix in analysis order. When set,
+        paired user-ROI pixel traces are dynamically unmixed before SVD
+        denoising so ``roi_fsvd`` denoises the true unmixed channels.
     """
 
     analyze_hz: float = 200.0
@@ -99,6 +103,7 @@ class TrialLoadParams:
     nan_thresh: float = 0.33
     block_frames: int = 600
     variance_mode: str = "freshness"
+    unmixing_matrix: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
 
     def __post_init__(self) -> None:
         """Validate variance_mode and photon_scale.
@@ -1749,7 +1754,12 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
 
 
 def nansvd(
-    d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac: float = 0.3
+    d: np.ndarray,
+    num_comps: int = 3,
+    max_iter: int = 20,
+    nan_frac: float = 0.3,
+    *,
+    exclude_cols: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute the truncated SVD of data with gaps (nansvd.m).
 
@@ -1770,6 +1780,9 @@ def nansvd(
         Most gap-filling iterations.
     nan_frac : float
         Share of missing values at which a row or column is left out.
+    exclude_cols : ndarray of bool, optional
+        Columns (frames) excluded from both missing-data counts, the moving
+        mean, and the SVD fit while preserving the original frame grid.
 
     Returns
     -------
@@ -1786,14 +1799,17 @@ def nansvd(
     """
     d = np.asarray(d, dtype=np.float64)
     missing = np.isnan(d)
+    excl = None if exclude_cols is None else np.asarray(exclude_cols, dtype=bool)
     rows = np.ones(d.shape[0], dtype=bool)
-    cols = np.ones(d.shape[1], dtype=bool)
+    cols = np.ones(d.shape[1], dtype=bool) if excl is None else ~excl
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # empty means
         for _ in range(sum(d.shape) + 2):  # ends, even if the choice cycles
             kept = (rows, cols)
             rows = missing[:, cols].mean(1) < nan_frac
             cols = missing[rows, :].mean(0) < nan_frac
+            if excl is not None:
+                cols = cols & (~excl)
             if np.array_equal(rows, kept[0]) and np.array_equal(cols, kept[1]):
                 break
     u = np.full((d.shape[0], num_comps), np.nan)
@@ -1803,7 +1819,12 @@ def nansvd(
     x = d[np.ix_(rows, cols)]
     if x.size == 0:
         return u, s, v, bg
-    bg_x = movmean(x, d.shape[1] / 5)
+    if excl is not None and np.any(excl):
+        d_rows = d[rows].copy()
+        d_rows[:, ~cols] = np.nan
+        bg_x = movmean(d_rows, d.shape[1] / 5)[:, cols]
+    else:
+        bg_x = movmean(x, d.shape[1] / 5)
     x = x - bg_x
     gaps = np.isnan(x)
     with warnings.catch_warnings():
@@ -1827,7 +1848,12 @@ def nansvd(
     return u, s, v, bg
 
 
-def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
+def roi_svd_trace(
+    d: np.ndarray,
+    nan_thresh: float,
+    *,
+    exclude_cols: np.ndarray | None = None,
+) -> np.ndarray:
     """Return a user ROI's trace denoised with the SVD, as loadTrial does.
 
     Of the three leading components of the ROI's pixels, the one that
@@ -1840,6 +1866,8 @@ def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
         (pixels, frames) data of the ROI's pixels, NaN where missing.
     nan_thresh : float
         nanThresh.
+    exclude_cols : ndarray of bool, optional
+        Frames excluded from the moving mean, missing-data counts, and SVD.
 
     Returns
     -------
@@ -1849,7 +1877,7 @@ def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
     out = np.full(d.shape[1], np.nan)
     if d.size == 0 or np.isnan(d).all():
         return out
-    u, s, v, bg = nansvd(d, SVD_COMPONENTS, SVD_ITERATIONS, nan_thresh)
+    u, s, v, bg = nansvd(d, SVD_COMPONENTS, SVD_ITERATIONS, nan_thresh, exclude_cols=exclude_cols)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # padded components
         likeness = np.abs(np.nanmean(u, 0)) / np.sqrt(np.nanmean(u**2, 0)) * s
@@ -1991,23 +2019,168 @@ class _Traces:
                 with np.errstate(invalid="ignore"):
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
 
-    def roi_fsvd(self, nan_thresh: float) -> np.ndarray:
+    def unmix_roi_pixels(
+        self,
+        unmixing_matrix: tuple[tuple[float, float], tuple[float, float]],
+        *,
+        discard: np.ndarray | None = None,
+        analyze_hz: float = 200.0,
+        block_frames: int = 600,
+    ) -> bool:
+        """Dynamically unmix paired user-ROI pixel traces in place and recompute ``roi_f``.
+
+        Unmixing paired pixels before missing-pixel rescaling (``_ratio``) and
+        SVD denoising avoids channel-dependent scale distortion when pixels are
+        missing and avoids introducing negative bleedthrough copies in
+        ``roi_fsvd``. Processes 64 pixel rows at a time and recomputes ``roi_f``
+        in ``block_frames`` slices to bound CPU and GPU memory.
+
+        Parameters
+        ----------
+        unmixing_matrix : tuple of ((float, float), (float, float))
+            2x2 forward mixing matrix in analysis order.
+        discard : np.ndarray, optional
+            Boolean mask of discarded frames excluded from baseline estimation.
+        analyze_hz : float
+            Analysis frame rate in Hz (used to size the 5 s rolling baseline).
+        block_frames : int
+            Frame block size used when recomputing ``roi_f`` on the loader device.
+
+        Returns
+        -------
+        bool
+            True if at least one 2-channel ROI was unmixed, False otherwise.
+
+        Raises
+        ------
+        ValueError
+            If ``discard`` is provided and does not match the frame count.
+        """
+        m = np.asarray(unmixing_matrix, dtype=np.float64)
+        if np.array_equal(m, np.eye(2)):
+            return False
+        n_frames = self.roi_f.shape[2]
+        if discard is not None:
+            bad_arr = np.asarray(discard, dtype=bool)
+            if bad_arr.shape != (n_frames,):
+                raise ValueError(f"discard mask must have shape ({n_frames},), got {bad_arr.shape}")
+        from ...numerics.unmixing import invert_mixing_matrix, unmix_traces_1d
+
+        w_inv = invert_mixing_matrix(m)
+        eye2 = np.eye(2)
+        changed_ch = tuple(k for k in (0, 1) if not np.array_equal(w_inv[k], eye2[k]))
+        hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
+        win = max(1, int(round(5.0 * hz)))
+        step = max(1, int(block_frames))
+        batch_rows = 64
+        unmixed_any = False
+        for r, px in enumerate(self.roi_px):
+            if px.shape[0] < 2 or px.shape[1] == 0 or px.shape[2] == 0:
+                continue
+            unmixed_any = True
+            n_px = px.shape[1]
+            for i0 in range(0, n_px, batch_rows):
+                i1 = min(i0 + batch_rows, n_px)
+                u0, u1 = unmix_traces_1d(
+                    px[0, i0:i1],
+                    px[1, i0:i1],
+                    m,
+                    baseline_window_frames=win,
+                    quantile=0.2,
+                    bad=discard,
+                )
+                if 0 in changed_ch:
+                    px[0, i0:i1] = u0
+                if 1 in changed_ch:
+                    px[1, i0:i1] = u1
+            kept_frames = None if discard is None else ~np.asarray(discard, dtype=bool)
+            for k in changed_ch:
+                m_ref = self.m_roi[r][:, k]
+                m_ref_np = m_ref.cpu().numpy()
+                valid_ref = np.isfinite(m_ref_np)
+                m_unmix = np.full(n_px, np.nan, dtype=np.float64)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    for i0 in range(0, n_px, batch_rows):
+                        i1 = min(i0 + batch_rows, n_px)
+                        blk = px[k, i0:i1] if kept_frames is None else px[k][i0:i1][:, kept_frames]
+                        if blk.shape[1] > 0:
+                            m_unmix[i0:i1] = np.nanpercentile(blk, 20, axis=1)
+                m_unmix = np.where(
+                    valid_ref, np.where(np.isfinite(m_unmix), m_unmix, m_ref_np), np.nan
+                )
+                sum_unmix = float(np.nansum(m_unmix))
+                if not np.isfinite(sum_unmix) or sum_unmix == 0.0:
+                    m_unmix = np.where(valid_ref, m_ref_np, np.nan)
+                    sum_unmix = float(np.nansum(m_unmix))
+                if not np.isfinite(sum_unmix) or sum_unmix == 0.0:
+                    m_unmix = np.where(valid_ref, 1.0, np.nan)
+                    sum_unmix = float(np.nansum(m_unmix))
+                m_k = torch.from_numpy(np.ascontiguousarray(m_unmix)).to(
+                    device=m_ref.device, dtype=m_ref.dtype
+                )
+                n_valid_ref = int(valid_ref.sum())
+                for f0 in range(0, n_frames, step):
+                    f1 = min(f0 + step, n_frames)
+                    blk_k = px[k, :, f0:f1]
+                    t_k = torch.from_numpy(np.ascontiguousarray(blk_k)).to(m_k.device)
+                    f = _ratio(t_k, m_k, True).cpu().numpy()
+                    with np.errstate(invalid="ignore"):
+                        res = f * sum_unmix
+                    if n_valid_ref > 0:
+                        complete = np.all(np.isfinite(blk_k[valid_ref]), axis=0)
+                        if np.any(complete):
+                            res[complete] = np.sum(blk_k[valid_ref][:, complete], axis=0)
+                    self.roi_f[r, k, f0:f1] = res
+        return unmixed_any
+
+    def roi_fsvd(
+        self,
+        nan_thresh: float,
+        *,
+        discard: np.ndarray | None = None,
+        exclude_discard_ch01: bool = False,
+    ) -> np.ndarray:
         """Return the ROI traces denoised by the SVD of their pixels.
 
         Parameters
         ----------
         nan_thresh : float
             nanThresh.
+        discard : np.ndarray, optional
+            Boolean mask of discarded frames.
+        exclude_discard_ch01 : bool
+            When True and an ROI has at least two channels, fit SVD only on
+            kept (non-discarded) frames for channels 0 and 1 so unmixed
+            discarded-frame motion spikes cannot distort kept frames.
 
         Returns
         -------
         np.ndarray
             (rois, channels, frames) denoised ROI traces.
+
+        Raises
+        ------
+        ValueError
+            If ``discard`` is provided and does not match the frame count.
         """
+        excl = None
+        if exclude_discard_ch01 and discard is not None:
+            bad_arr = np.asarray(discard, dtype=bool)
+            if bad_arr.shape != (self.roi_f.shape[2],):
+                raise ValueError(
+                    f"discard mask must have shape ({self.roi_f.shape[2]},), got {bad_arr.shape}"
+                )
+            if np.any(bad_arr):
+                excl = bad_arr
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
+            use_excl = excl is not None and px.shape[0] >= 2
             for k in range(px.shape[0]):
-                out[r, k] = roi_svd_trace(px[k], nan_thresh)
+                if use_excl and k < 2:
+                    out[r, k] = roi_svd_trace(px[k], nan_thresh, exclude_cols=excl)
+                else:
+                    out[r, k] = roi_svd_trace(px[k], nan_thresh)
         return out
 
 
@@ -2774,12 +2947,24 @@ def load_trial(
             traces.add(fr, yq)
     timings["frames"] = time.perf_counter() - t0
 
+    discard = upsample_discard(discard_frames, n_f)
     t0 = time.perf_counter()
-    roi_fsvd = traces.roi_fsvd(p.nan_thresh)
+    unmixed_rois = False
+    if p.unmixing_matrix is not None:
+        unmixed_rois = traces.unmix_roi_pixels(
+            p.unmixing_matrix,
+            discard=discard,
+            analyze_hz=p.analyze_hz,
+            block_frames=p.block_frames,
+        )
+    roi_fsvd = traces.roi_fsvd(
+        p.nan_thresh,
+        discard=discard,
+        exclude_discard_ch01=unmixed_rois,
+    )
     timings["roi_svd"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    discard = upsample_discard(discard_frames, n_f)
     pixel_rc = np.stack([rows_s, cols_s], 1)
     r_t, c_t = warp(rows_s.astype(np.float64), cols_s.astype(np.float64))
     q_idx = qpos[rows_s, cols_s]

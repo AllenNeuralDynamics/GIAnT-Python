@@ -245,3 +245,178 @@ def test_summary_writes_snr_ch2_and_per_trial_snr_ch2(tmp_path: Path) -> None:
     with h5py.File(pt_h5, "r") as f:
         got_pt = np.asarray(f["Path1/sources/temporal/per_trial_SNR_ch2"][()]).ravel()
         np.testing.assert_allclose(got_pt, [2.5, 7.5])
+
+
+def test_user_roi_pixel_unmixing_and_check_container() -> None:
+    """_Traces unmixes paired ROI pixels in place; check_container validates matrix."""
+    from types import SimpleNamespace
+
+    import pytest
+    import torch
+
+    from giant_python.extraction.raster.trial_data import _Traces
+    from giant_python.models.params import SiloParams
+    from giant_python.pipeline.silo_solve import check_container, solve_science
+
+    n_t = 600
+    t = np.arange(n_t) / 200.0
+    m = ((1.0, 0.22), (0.09, 1.0))
+
+    # Soma ROI: pure secondary calcium burst; Dendrite ROI: pure activity glutamate spike
+    f_ca = 400.0 * np.exp(-np.maximum(0.0, t - 1.5) / 0.25) * (t >= 1.5)
+    f_glu = 250.0 * np.exp(-np.maximum(0.0, t - 0.8) / 0.04) * (t >= 0.8)
+    b1_soma, b2_soma = 120.0, 300.0
+    b1_dend, b2_dend = 80.0, 150.0
+
+    y1_soma = b1_soma + m[0][1] * f_ca
+    y2_soma = b2_soma + f_ca
+    y1_dend = b1_dend + f_glu
+    y2_dend = b2_dend + m[1][0] * f_glu
+
+    # Mark 100 initial frames (>20% of 400-frame baseline window) as discarded with huge outliers
+    discard = np.zeros(n_t, dtype=bool)
+    discard[:100] = True
+    y1_soma_bad = y1_soma.copy()
+    y2_soma_bad = y2_soma.copy()
+    y1_soma_bad[discard] = -1e5
+    y2_soma_bad[discard] = 1e6
+    y2_soma_bad[250] = np.nan
+
+    # Wrong bad-mask shape must raise ValueError
+    with pytest.raises(ValueError, match="bad mask"):
+        unmix_traces_1d(y1_soma_bad, y2_soma_bad, np.asarray(m), bad=np.zeros(n_t - 1, dtype=bool))
+
+    # Verify unmix_traces_1d bad-frame masking & all-NaN safety directly
+    u1_s, u2_s = unmix_traces_1d(
+        np.vstack([y1_soma_bad, np.full(n_t, np.nan)]),
+        np.vstack([y2_soma_bad, np.full(n_t, np.nan)]),
+        np.asarray(m),
+        baseline_window_frames=400,
+        quantile=0.2,
+        bad=discard,
+    )
+    ok_both = (~discard) & np.isfinite(y2_soma_bad)
+    assert float(np.max(np.abs(u1_s[0, ok_both] - b1_soma))) < 2.0
+    assert float(np.max(np.abs(u2_s[0, ok_both] - y2_soma[ok_both]))) < 2.0
+    assert np.all(np.isnan(u1_s[1])) and np.all(np.isnan(u2_s[1]))
+
+    # Build _Traces stub with 2 ROIs (>64 pixels to exercise multi-batch unmixing)
+    # Give pixels spatially varying mean weights and drop half the pixels on frame 320
+    # so pixel-level unmixing before _ratio rescaling is exercised.
+    n_px = 70
+    tr = object.__new__(_Traces)
+    w1_px = np.linspace(0.5, 1.5, n_px)
+    w2_px = 2.0 - w1_px
+    f_ca_bad = f_ca.copy()
+    f_ca_bad[discard] = 1e6
+    f_ca_bad[250] = np.nan
+    px_soma = np.stack(
+        [
+            w1_px[:, None] * b1_soma + m[0][1] * w2_px[:, None] * f_ca_bad[None, :],
+            w2_px[:, None] * (b2_soma + f_ca_bad[None, :]),
+        ],
+        axis=0,
+    )
+    px_soma[0, :, discard] = -1e5
+    px_soma[0, :, 250] = w1_px * b1_soma  # finite Ch1 while Ch2 is NaN on frame 250
+    px_soma[:, :35, 320] = np.nan
+    px_dend = np.stack(
+        [
+            np.tile(y1_dend, (n_px, 1)),
+            np.tile(y2_dend, (n_px, 1)),
+        ],
+        axis=0,
+    )
+    # Deliberately add uneven bleedthrough bias to the registered reference mean m_soma[:, 0]
+    # to verify pixel dropout on frame 320 does NOT jump user_rois/F when unmixed weights are used.
+    m_soma_biased = np.column_stack([w1_px * b1_soma + 0.5 * w2_px * b2_soma, w2_px * b2_soma])
+    m_dend = np.column_stack([np.full(n_px, b1_dend), np.full(n_px, b2_dend)])
+    tr.roi_px = [px_soma, px_dend]
+    tr.m_roi = [torch.from_numpy(m_soma_biased), torch.from_numpy(m_dend)]
+    tr.sum_roi = [m_soma_biased.sum(axis=0), m_dend.sum(axis=0)]
+    tr.roi_f = np.full((2, 2, n_t), np.nan, dtype=np.float64)
+
+    assert tr.unmix_roi_pixels(m, discard=discard, analyze_hz=200.0) is True
+    fsvd = tr.roi_fsvd(0.4, discard=discard, exclude_discard_ch01=True)
+
+    # Soma roi_f: Ch1 bleedthrough removed (including 50%-missing-pixel frame 320 without jump)
+    sum_b1_soma = float((w1_px * b1_soma).sum())
+    assert float(np.max(np.abs(tr.roi_f[0, 0, ok_both] - sum_b1_soma))) < 2.0 * n_px
+    # Frame 250 has NaN in Ch2 across all pixels: unmixing marks Ch1 missing (NaN in roi_f & fsvd)
+    assert np.isnan(tr.roi_f[0, 0, 250])
+    # Soma roi_fsvd: discarded frames and missing-pair frame 250 are NaN; kept frames are clean
+    assert np.all(np.isnan(fsvd[0, 0, discard]))
+    assert np.isnan(fsvd[0, 0, 250])
+    ok_fsvd = ok_both & (np.arange(n_t) != 320)
+    assert float(np.max(np.abs(fsvd[0, 0, ok_fsvd] - b1_soma))) < 3.0
+    # Dendrite roi_f & roi_fsvd: G->R bleedthrough removed from Ch2, Ch1 glutamate preserved
+    assert float(np.max(np.abs(tr.roi_f[1, 1, ~discard] - n_px * b2_dend))) < 2.0 * n_px
+    assert float(np.max(np.abs(fsvd[1, 1, ~discard] - b2_dend))) < 2.0
+    assert float(np.max(np.abs(fsvd[1, 0, ~discard] - y1_dend[~discard]))) < 2.0
+
+    # Single-channel ROI with configured matrix must remain completely untouched
+    tr_1ch = object.__new__(_Traces)
+    px_1ch = np.tile(y1_dend, (1, 8, 1))
+    tr_1ch.roi_px = [px_1ch.copy()]
+    tr_1ch.m_roi = [torch.ones((8, 1), dtype=torch.float64)]
+    tr_1ch.sum_roi = [np.array([8.0])]
+    tr_1ch.roi_f = np.full((1, 1, n_t), np.nan, dtype=np.float64)
+    assert tr_1ch.unmix_roi_pixels(m, discard=discard, analyze_hz=200.0) is False
+    fsvd_1ch_a = tr_1ch.roi_fsvd(0.4, discard=discard, exclude_discard_ch01=False)
+    fsvd_1ch_b = tr_1ch.roi_fsvd(0.4, discard=discard, exclude_discard_ch01=True)
+    np.testing.assert_allclose(fsvd_1ch_a, fsvd_1ch_b, equal_nan=True)
+
+    # Bidirectional check_container validation & solve_science distinction
+    p_unm = SiloParams(baseline_source="network", unmixing_matrix=m)
+    p_unm_ch2 = SiloParams(baseline_source="network", activity_channel=2, unmixing_matrix=m)
+    p_eye = SiloParams(baseline_source="network", unmixing_matrix=((1.0, 0.0), (0.0, 1.0)))
+    p_near_eye = SiloParams(
+        baseline_source="network", unmixing_matrix=((1.000005, 0.0), (0.0, 1.0))
+    )
+    p_raw = SiloParams(baseline_source="network")
+    assert solve_science(p_unm) != solve_science(p_raw)
+    assert solve_science(p_unm) != solve_science(p_unm_ch2)
+    assert "unmixing_matrix" not in p_eye.stage_settings("prepare")
+    assert p_eye.load_params().unmixing_matrix is None
+    assert "unmixing_matrix" in p_near_eye.stage_settings("prepare")
+    assert p_near_eye.load_params().unmixing_matrix is not None
+
+    def _cont(prep_m: object, act_ch: int | None = 1, n_rois: int = 1) -> SimpleNamespace:
+        """Build a minimal container stub with prepare metadata.
+
+        Returns
+        -------
+        SimpleNamespace
+            Container stub for ``check_container``.
+        """
+        prep: dict[str, object] = {"unmixing_matrix": prep_m}
+        if act_ch is not None:
+            prep["activity_channel"] = act_ch
+        return SimpleNamespace(
+            params={
+                "baseline_source": "network",
+                "valid_kernel": 5,
+                "prepare": prep,
+            },
+            baseline_filled=True,
+            roi_f=np.zeros((n_rois, 2, 10)),
+        )
+
+    check_container(_cont([list(r) for r in m]), p_unm, "c.h5")
+    check_container(_cont(None), p_raw, "c.h5")
+    check_container(_cont(None), p_eye, "c.h5")
+    # Container with 0 user ROIs is accepted without re-preparing when unmixing is toggled,
+    # while channel order is still validated
+    check_container(_cont(None, n_rois=0), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="activity_channel"):
+        check_container(_cont(None, act_ch=2, n_rois=0), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="unmixing_matrix"):
+        check_container(_cont(None), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="unmixing_matrix"):
+        check_container(_cont([[1.0, 0.22 + 1e-13], [0.09, 1.0]]), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="activity_channel"):
+        check_container(_cont([list(r) for r in m], act_ch=2), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="activity_channel"):
+        check_container(_cont([list(r) for r in m], act_ch=None), p_unm, "c.h5")
+    with pytest.raises(ValueError, match="unmixing disabled"):
+        check_container(_cont([list(r) for r in m]), p_raw, "c.h5")
