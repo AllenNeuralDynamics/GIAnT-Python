@@ -67,17 +67,17 @@ def _learn_nonnegative_footprint(
     px: np.ndarray,
     finv: np.ndarray,
     b_px: np.ndarray,
-    var_floor: float,
+    v_px: np.ndarray,
     kept: np.ndarray,
     n_iter: int = 8,
 ) -> np.ndarray:
     """Learn a non-negative unit-sum spatial footprint inside one ROI channel.
 
-    Runs precision-weighted rank-1 non-negative power iteration on the positive
-    dynamic residual ``max(px - b_px, 0)`` so responsive somatic/dendritic
-    pixels dominate while dark nuclei, unimaged margins, and static lipofuscin
-    granules are automatically down-weighted. Falls back smoothly to
-    SNR-weighted positive baseline weights when dynamic activity is absent.
+    Runs precision-weighted rank-1 non-negative power iteration on the dynamic
+    residual ``px - b_px`` so responsive somatic/dendritic pixels dominate
+    while dark nuclei, unimaged margins, and static lipofuscin granules are
+    automatically down-weighted. Falls back smoothly to SNR-weighted positive
+    baseline weights when dynamic activity is absent.
 
     Parameters
     ----------
@@ -87,8 +87,9 @@ def _learn_nonnegative_footprint(
         Per-sample variance multiplier of shape ``(pixels, frames)``.
     b_px : np.ndarray
         Per-pixel baseline of shape ``(pixels,)``.
-    var_floor : float
-        Positive variance floor (in count^2 units).
+    v_px : np.ndarray
+        Calibrated per-pixel base variance of shape ``(pixels,)`` (including
+        empirical noise floor and unmixing variance propagation).
     kept : np.ndarray
         Boolean mask of kept frames of shape ``(frames,)``.
     n_iter : int
@@ -115,7 +116,8 @@ def _learn_nonnegative_footprint(
     f = finv[:, ok_k]
     valid = np.isfinite(y) & np.isfinite(f) & (f > 0.0)
     b_safe = np.maximum(np.nan_to_num(b_px, nan=0.0), 0.0)
-    var = np.where(valid, f * np.maximum(b_safe[:, None], var_floor), np.inf)
+    v_safe = np.maximum(np.nan_to_num(v_px, nan=1.0), 1e-12)
+    var = np.where(valid, f * v_safe[:, None], np.inf)
     w = np.where(valid, 1.0 / np.maximum(var, 1e-12), 0.0)
 
     # Unrectified dynamic residual so zero-mean shot noise cancels instead of biasing noisy pixels
@@ -274,7 +276,7 @@ def extract_roi_wls(
             )
             v_px_k = np.maximum(v_px_k, emp_v0)
 
-        a = _learn_nonnegative_footprint(arr[k], f_arr, b_all[k], g, kept)
+        a = _learn_nonnegative_footprint(arr[k], f_arr, b_all[k], v_px_k, kept)
         footprints[k] = a
 
         valid = np.isfinite(arr[k]) & np.isfinite(f_arr) & (f_arr > 0.0)
