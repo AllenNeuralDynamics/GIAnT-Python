@@ -263,3 +263,128 @@ def test_silo_saves_missing_statistics_once(
     with pytest.warns(UserWarning, match="could not be saved"):
         got = ensure_focus_statistics(_Session(), SiloParams())
     assert set(got["failed"]) == {"E1T1DMD1", "E1T2DMD1"}
+
+
+def test_a_series_without_noise_is_still_judged() -> None:
+    """A loss series whose differences are mostly 0 keeps its focal shifts.
+
+    Its noise estimate is 0, which counts as the floor rather than as no
+    estimate.
+    """
+    loss = np.zeros((1000, 2))
+    loss[400:404] = 0.2
+    assert discards.robust_diff_sd(loss[:, 0]) == 0
+    d = focus_discards([loss], HZ)[0]
+    assert d[400:404].all() and d.sum() <= 8
+
+
+class _Session:
+    """Two paths of one trial in a motion-correction folder."""
+
+    def __init__(self, moco: Path) -> None:
+        """Hold the folder."""
+        self.moco_dir = moco
+        self.align_hz = HZ
+        self.keep = np.ones((2, 1), bool)
+        self.n_paths, self.n_trials = 2, 1
+
+    def movie(self, d: int, t: int) -> Path:
+        """Return the trial-path's movie.
+
+        Returns
+        -------
+        Path
+            The registered movie.
+        """
+        return self.moco_dir / f"E1T{t + 1}DMD{d + 1}_REGISTERED_DOWNSAMPLED-80Hz.h5"
+
+    def alignment(self, d: int, t: int) -> Path:
+        """Return the trial-path's alignment file.
+
+        Returns
+        -------
+        Path
+            The alignment file.
+        """
+        return self.moco_dir / f"E1T{t + 1}DMD{d + 1}_ALIGNMENTDATA.h5"
+
+    def localize_file(self, d: int, t: int) -> Path:
+        """Return the trial-path's localization file.
+
+        Returns
+        -------
+        Path
+            The localization file.
+        """
+        return self.moco_dir / f"loc_{d}_{t}.h5"
+
+
+def test_a_localization_follows_the_other_paths_it_pools(tmp_path: Path) -> None:
+    """With the focal-shift rule, the other path's files enter the localization's hash.
+
+    Registering DMD2 again redoes DMD1's localization; with recNegErr's rule
+    it does not (and that hash is the one made before).
+    """
+    import os
+
+    from giant_python.pipeline.silo import _localize_hash
+
+    session = _Session(tmp_path)
+    for d in (0, 1):
+        session.movie(d, 0).write_bytes(b"movie")
+        _alignment(session.alignment(d, 0), 10, None, np.zeros(10))
+    focus_p, old_p = SiloParams(), SiloParams(motion_discards="recnegerr")
+    before = (
+        _localize_hash(session, focus_p, 0, 0, None),
+        _localize_hash(session, old_p, 0, 0, None),
+    )
+    other = session.alignment(1, 0)
+    _alignment(other, 12, None, np.zeros(12))  # registered again
+    os.utime(other, (1e9, 1e9))
+    after = (
+        _localize_hash(session, focus_p, 0, 0, None),
+        _localize_hash(session, old_p, 0, 0, None),
+    )
+    assert before[0] != after[0]
+    assert before[1] == after[1]
+
+
+def test_stages_refuse_localizations_of_another_rule(tmp_path: Path) -> None:
+    """Planning or collecting from localizations of another discard rule is refused.
+
+    A file that recorded no rule was made with recNegErr's.
+    """
+    from giant_python.pipeline.silo import _check_localizations, _discard_record
+
+    session = _Session(tmp_path)
+    session.keep[1] = False
+    f = session.localize_file(0, 0)
+    with h5py.File(f, "w") as h:
+        h.attrs["localization_baseline"] = "median"
+        h.attrs["half_ims"] = 1  # as the patchwise alignment needs
+    old = SiloParams(motion_discards="recnegerr")
+    _check_localizations(session, old, 0)
+    with pytest.raises(ValueError, match="motion_discards=recnegerr"):
+        _check_localizations(session, SiloParams(), 0)
+    with h5py.File(f, "a") as h:
+        for k, v in _discard_record(SiloParams()).items():
+            h.attrs[k] = v
+    _check_localizations(session, SiloParams(), 0)
+    with pytest.raises(ValueError, match="discarded frames by"):
+        _check_localizations(session, SiloParams(focus_loss_thresh=0.05), 0)
+
+
+def test_localize_passes_every_unit_to_each_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Units given as an iterator reach the statistics' pass and the localization alike."""
+    from giant_python.pipeline import silo
+
+    seen = {}
+    monkeypatch.setattr(
+        silo, "ensure_focus_statistics", lambda s, p, w, u: seen.setdefault("focus", list(u))
+    )
+    monkeypatch.setattr(
+        silo, "localize_jobs", lambda s, p, u, *a: seen.setdefault("localize", list(u)) and []
+    )
+    monkeypatch.setattr(silo, "peaks_jobs", lambda *a: [])
+    silo.localize(object(), SiloParams(), units=iter([(0, 0), (1, 0)]))
+    assert seen["focus"] == seen["localize"] == [(0, 0), (1, 0)]

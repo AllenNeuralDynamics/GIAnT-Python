@@ -336,20 +336,26 @@ def read_focus(alignment_path: str | Path) -> tuple[np.ndarray, np.ndarray] | No
         return _read_pair(f, nc)
 
 
-def registered_movie(moco_dir: str | Path, stem: str) -> Path | None:
-    """Return the registered movie of a trial-path (HDF5 preferred), or None.
+def registered_movie(moco_dir: str | Path, stem: str, align_hz: float | None = None) -> Path | None:
+    """Return the registered movie of a trial-path, or None.
+
+    The movie at the alignment's rate (<stem>_REGISTERED_DOWNSAMPLED-80Hz
+    for 80 Hz) is preferred to one at another rate, and a TIFF to an HDF5
+    file, as SILo and the viewer read them.
 
     Returns
     -------
     Path or None
-        <stem>_REGISTERED_DOWNSAMPLED-<rate>.h5 or .tif in moco_dir.
+        <stem>_REGISTERED_DOWNSAMPLED-<rate>.tif or .h5 in moco_dir.
     """
-    found = sorted(Path(moco_dir).glob(f"{stem}_REGISTERED_DOWNSAMPLED-*"))
-    for suffix in (".h5", ".tif"):
-        for p in found:
-            if p.suffix == suffix:
-                return p
-    return None
+    found = [
+        p
+        for p in sorted(Path(moco_dir).glob(f"{stem}_REGISTERED_DOWNSAMPLED-*"))
+        if p.suffix in (".tif", ".h5")
+    ]
+    rate = None if align_hz is None else f"-{align_hz:g}Hz"
+    found.sort(key=lambda p: (rate is not None and not p.stem.endswith(rate), p.suffix != ".tif"))
+    return found[0] if found else None
 
 
 def sidecar_path(movie_path: str | Path) -> Path:
@@ -397,14 +403,15 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
     """
     moco_dir = Path(moco_dir)
     adata = moco_dir / f"{stem}_ALIGNMENTDATA.h5"
-    movie = registered_movie(moco_dir, stem)
+    with h5py.File(adata, "r") as f:
+        hz = float(np.asarray(f["alignHz"]).ravel()[0])
+    movie = registered_movie(moco_dir, stem, hz)
     if movie is None or read_focus(adata) is not None:
         return None
     out = sidecar_path(movie)
     if not overwrite and _read_sidecar(out, adata) is not None:
         return out
     with h5py.File(adata, "r") as f:
-        hz = float(np.asarray(f["alignHz"]).ravel()[0])
         nc = int(np.asarray(f["numChannels"]).ravel()[0])
         digest = _digest(f)
     gain, loss = focus_statistics(movie, nc, hz)
@@ -466,7 +473,7 @@ def trial_path_focus(moco_dir: str | Path, stem: str) -> tuple[np.ndarray, float
         saved = _read_pair(f, nc)
     if saved is not None:
         return saved[1], hz
-    movie = registered_movie(moco_dir, stem)
+    movie = registered_movie(moco_dir, stem, hz)
     if movie is None:
         return None
     side = _read_sidecar(sidecar_path(movie), adata)

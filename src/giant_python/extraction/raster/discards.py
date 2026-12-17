@@ -33,6 +33,10 @@ import numpy as np
 from ...registration.focus import trial_path_focus
 from .trial import _dilate, _erode, discard_frames
 
+SD_FLOOR = 1e-6
+"""Least noise SD of a loss series: a series without noise (MAD of its
+differences 0) is judged against this instead of being left out."""
+
 
 @dataclass(frozen=True)
 class FocusRule:
@@ -100,6 +104,9 @@ def nan_medfilt_truncate(x: np.ndarray, n: int) -> np.ndarray:
 def _pool(series: Sequence[np.ndarray]) -> tuple[np.ndarray, float]:
     """Inverse-variance average of series of equal length (NaN left out).
 
+    A series without a noise estimate (fewer than three finite samples) is
+    left out; one whose estimate is 0 counts with :data:`SD_FLOOR`.
+
     Returns
     -------
     pooled : np.ndarray
@@ -111,8 +118,9 @@ def _pool(series: Sequence[np.ndarray]) -> tuple[np.ndarray, float]:
     den = np.zeros(series[0].size)
     for s in series:
         sd = robust_diff_sd(s)
-        if not (np.isfinite(sd) and sd > 0):
+        if not np.isfinite(sd):
             continue
+        sd = max(sd, SD_FLOOR)
         ok = np.isfinite(s)
         num[ok] += s[ok] / sd**2
         den[ok] += 1.0 / sd**2
@@ -177,7 +185,7 @@ def focus_discards(
             out.append(None)
             continue
         series = np.concatenate([both, s[n:]])
-        z = series / robust_diff_sd(series)
+        z = series / max(robust_diff_sd(series), SD_FLOOR)
         with np.errstate(invalid="ignore"):
             seeds = (series > rule.loss_thresh) & (z > rule.z_thresh)
             over = _dilate(seeds, window) & (series > rule.loss_thresh / 2)

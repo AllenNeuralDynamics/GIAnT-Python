@@ -248,3 +248,15 @@ def test_backfill_writes_every_sidecar(tmp_path: Path) -> None:
         "E1T1DMD1_FOCUS-80Hz.h5",
         "E1T1DMD2_FOCUS-80Hz.h5",
     ]
+
+
+def test_the_movie_is_the_one_silo_reads(tmp_path: Path) -> None:
+    """The movie at the alignment's rate is preferred, and a TIFF to an HDF5 file."""
+    for name in ("-40Hz.tif", "-80Hz.h5", "-80Hz.tif", "-80Hz.tif.partial"):
+        (tmp_path / f"E1T1DMD1_REGISTERED_DOWNSAMPLED{name}").write_bytes(b"")
+    pick = focus.registered_movie
+    assert pick(tmp_path, "E1T1DMD1", 80.0).name.endswith("-80Hz.tif")
+    (tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif").unlink()
+    assert pick(tmp_path, "E1T1DMD1", 80.0).name.endswith("-80Hz.h5")
+    assert pick(tmp_path, "E1T1DMD1", 40.0).name.endswith("-40Hz.tif")
+    assert pick(tmp_path, "E1T2DMD1", 80.0) is None
