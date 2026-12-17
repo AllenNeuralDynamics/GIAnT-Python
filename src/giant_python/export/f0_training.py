@@ -79,8 +79,9 @@ from scipy import sparse
 from scipy.ndimage import median_filter
 
 from .. import __version__
+from ..extraction.raster.discards import motion_discards, recorded_settings, settings_rule
 from ..extraction.raster.localization import matlab_prctile
-from ..extraction.raster.trial import _read_tiff_pages, discard_frames
+from ..extraction.raster.trial import _read_tiff_pages
 from ..viewer.render import (
     TrialMap,
     frame_dt200,
@@ -203,6 +204,7 @@ def _settings(run: SiloRun) -> dict:
         "activity_channel": int(run.param("activityChannel", 1)),
         "motion_thresh": float(run.param("motionThresh", 2.0)),
         "discard_initial_s": float(run.param("discardInitial_s", 0.0)),
+        **recorded_settings(run.param),
         "nan_thresh": float(run.param("nanThresh", 0.33)),
         "ratio": float(run.param("analyzeHz", 200.0)) / float(run.param("alignHz", 80.0)),
         "align_hz": float(run.param("alignHz", 80.0)),
@@ -616,11 +618,16 @@ def _load(job: TrialJob) -> tuple[np.ndarray, dict, np.ndarray, np.ndarray]:
     stack = read_stack(job.movie_file, st["num_channels"])
     T = stack.shape[0]
     al = read_alignment(job.alignment_file, T)
-    disc = discard_frames(
-        al["rec_neg_err"][:T],
+    adata = Path(job.alignment_file)
+    disc = motion_discards(
+        adata.parent,
+        adata.name.removesuffix("_ALIGNMENTDATA.h5"),
+        T,
         al["align_hz"],
+        al["rec_neg_err"],
         st["motion_thresh"],
         st["discard_initial_s"],
+        settings_rule(st),
     )
     act = stack[:, st["activity_channel"] - 1]
     miss = np.isnan(act) | disc[:, None, None]

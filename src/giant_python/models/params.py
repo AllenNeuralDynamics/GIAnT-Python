@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Optional, Union
 import numpy as np
 
 if TYPE_CHECKING:
+    from ..extraction.raster.discards import FocusRule
     from ..extraction.raster.localization import RasterLocalizationParams
     from ..extraction.raster.plan import PlanParams
     from ..extraction.raster.solver import SolverOptions
@@ -720,6 +721,18 @@ class SiloParams:
         (motionThresh).
     discard_initial_s : float
         Seconds discarded at the start of each trial (discardInitial_s).
+    motion_discards : {'focus', 'recnegerr'}
+        The rule that discards frames for motion. 'focus' (default since
+        December 2026): frames that have lost at least
+        focus_loss_thresh of their in-focus structure, focus_z_thresh
+        robust SDs above the trial's noise, both channels and the trial's
+        paths pooled (:mod:`giant_python.extraction.raster.discards`);
+        frame-wide changes of brightness are kept. 'recnegerr':
+        recNegErr above motion_thresh, MATLAB's rule (the setting to
+        compare with MATLAB).
+    focus_loss_thresh, focus_z_thresh : float
+        The focal-shift rule's thresholds: the least share of the in-focus
+        structure lost (0.1) and the least significance (4 robust SDs).
     nan_thresh : float
         Largest share of missing samples of an included pixel
         (nanThresh).
@@ -988,6 +1001,9 @@ class SiloParams:
     vif: float = 1.67
     motion_thresh: float = 2.0
     discard_initial_s: float = 0.0
+    motion_discards: str = "focus"
+    focus_loss_thresh: float = 0.1
+    focus_z_thresh: float = 4.0
     nan_thresh: float = 0.33
     peak_th: float | None = None
     min_peak_distance: int = 1
@@ -1100,6 +1116,8 @@ class SiloParams:
             "denoise_window_s",
             "vif",
             "motion_thresh",
+            "focus_loss_thresh",
+            "focus_z_thresh",
             "nan_thresh",
             "peak_th",
             "min_baseline",
@@ -1153,6 +1171,7 @@ class SiloParams:
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
+        _choice("motion_discards", self.motion_discards, ("focus", "recnegerr"))
         _choice("variance_mode", self.variance_mode, ("freshness", "kernel"))
         _choice("snr_mode", self.snr_mode, ("diagonal", "projected"))
         _choice("lam_shape", self.lam_shape, ("gamma", "normal"))
@@ -1614,6 +1633,37 @@ class SiloParams:
         """
         return self.localization_baseline == "network" or self.baseline_mode != "fit"
 
+    def focus_rule(self) -> FocusRule | None:
+        """Return the focal-shift discards' thresholds, or None for recNegErr's rule.
+
+        Returns
+        -------
+        FocusRule or None
+            With motion_discards 'focus', its thresholds.
+        """
+        if self.motion_discards != "focus":
+            return None
+        from ..extraction.raster.discards import FocusRule
+
+        return FocusRule(float(self.focus_loss_thresh), float(self.focus_z_thresh))
+
+    def _discard_settings(self) -> dict:
+        """Return the discard rule's settings that differ from MATLAB's rule.
+
+        Returns
+        -------
+        dict
+            motion_discards and the focal-shift thresholds, or nothing for
+            recNegErr's rule.
+        """
+        if self.motion_discards != "focus":
+            return {}
+        return {
+            "motion_discards": self.motion_discards,
+            "focus_loss_thresh": self.focus_loss_thresh,
+            "focus_z_thresh": self.focus_z_thresh,
+        }
+
     def localization_params(self, align_hz: float) -> RasterLocalizationParams:
         """Return the per-trial localization's parameters.
 
@@ -1687,6 +1737,9 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "localize":
+            # recNegErr's rule keeps the hashes of outputs made before
+            out.update(self._discard_settings())
         if stage == "prepare" and _effective_roi_unmixing(self.unmixing_matrix) is not None:
             out["unmixing_matrix"] = self.unmixing_matrix
         if stage == "prepare" and self.roi_extract:
@@ -1752,6 +1805,7 @@ class SiloParams:
             # trial keeps
             out["motion_thresh"] = self.motion_thresh
             out["discard_initial_s"] = self.discard_initial_s
+            out.update(self._discard_settings())
         if self.solver_sd:
             out["solver_sd"] = True
         if self.variance_model == "law":
@@ -1897,6 +1951,8 @@ class SiloParams:
             return self.baseline_mode in ("gain", "gain_shared")
         if name == "seed_threshold":
             return self.peak_method == "precision_map"
+        if name in ("focus_loss_thresh", "focus_z_thresh"):
+            return self.motion_discards == "focus"
         return True
 
 
@@ -2140,6 +2196,9 @@ BASELINE_SOURCE_DEFAULTS = {
 
 _PYTHON_ONLY = {
     "footprint_variance": ("footprintVariance", "model"),
+    "motion_discards": ("motionDiscards", "recnegerr"),
+    "focus_loss_thresh": ("focusLossThresh", None),
+    "focus_z_thresh": ("focusZThresh", None),
     "localization_baseline": ("localizationBaseline", "median"),
     "localization_surround": ("localizationSurround", True),
     "localization_null": ("localizationNull", "none"),

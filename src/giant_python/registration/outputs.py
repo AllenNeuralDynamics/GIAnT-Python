@@ -33,6 +33,7 @@ from numpy.typing import ArrayLike
 
 from ..io.hdf5 import write_matlab_value
 from ..models.params import MultiRoiRegistrationParams
+from .focus import LOSS_FIELD, mark_version
 
 log = logging.getLogger(__name__)
 
@@ -363,6 +364,8 @@ class AlignmentFile:
         grp = self._f["slap2"]
         for key, value in slap2.items():
             write_matlab_value(grp, key, value)
+        if LOSS_FIELD in self._f:
+            mark_version(self._f)
         self._f.create_dataset("row_major", data=np.zeros((1, 1), np.uint8))
         if settings is not None:
             self._f.attrs[SETTINGS_ATTR] = json.dumps(settings, sort_keys=True)

@@ -154,7 +154,7 @@ def test_localize_trial_retries_numerical_failures(monkeypatch: pytest.MonkeyPat
 
     movie = np.ones((20, 6, 7), np.float32)
     fake = trial_mod.RegisteredTrial(movie, None, np.ones((6, 7, 1)), np.zeros(20, bool), 80.0)
-    monkeypatch.setattr(trial_mod, "load_registered_trial", lambda *a: fake)
+    monkeypatch.setattr(trial_mod, "load_registered_trial", lambda *a, **k: fake)
     seen = []
 
     def flaky(mov: np.ndarray, *args: object, **kwargs: object) -> str:

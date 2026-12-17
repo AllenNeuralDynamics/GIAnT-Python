@@ -71,6 +71,7 @@ from .solver_baseline import initial_baseline
 from .solver_setup import SolverParams
 
 if TYPE_CHECKING:
+    from .discards import FocusRule
     from .trial_data import TrialData
 
 BASELINE_SUFFIX = "_BASELINE-80Hz.h5"
@@ -710,6 +711,7 @@ def _alignment_pooling_stats(
     n_t: int,
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
+    focus: FocusRule | None = None,
 ) -> tuple[np.ndarray, float, float, np.ndarray | None]:
     """Read the pooling statistics of an alignment file.
 
@@ -729,7 +731,7 @@ def _alignment_pooling_stats(
         Mean varFacDS over the retained frames, cropped to the box;
         None if the alignment file has no three-dimensional varFacDS.
     """
-    from .trial import discard_frames
+    from .discards import motion_discards
 
     q80 = 4.0 / 9.0
     vf_box = None
@@ -739,7 +741,17 @@ def _alignment_pooling_stats(
         if "recNegErr" in af and "alignHz" in af:
             rne = np.asarray(af["recNegErr"], np.float64).ravel()[:n_t]
             hz = float(np.asarray(af["alignHz"]).ravel()[0])
-            disc = discard_frames(rne, hz, motion_thresh, discard_initial_s)
+            stem = alignment_path.name.removesuffix("_ALIGNMENTDATA.h5")
+            disc = motion_discards(
+                alignment_path.parent,
+                stem,
+                n_t,
+                hz,
+                rne,
+                motion_thresh,
+                discard_initial_s,
+                focus,
+            )
             if (~disc).any():
                 keep80 = ~disc
         if "motionDSr" in af and "motionDSc" in af:
@@ -806,6 +818,7 @@ def trial_sd_scale(
     spatial_interp: str = "linear",
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
+    focus: FocusRule | None = None,
 ) -> TrialSdScale | None:
     """Return the network's variance per pixel over the solver's variance model.
 
@@ -835,6 +848,9 @@ def trial_sd_scale(
         Sampling of ``/sd`` at the pixels (:func:`sample_spatial`).
     motion_thresh, discard_initial_s : float
         The frames the trial discards (they are left out of the means).
+    focus : FocusRule, optional
+        The run's focal-shift discards (SiloParams.focus_rule); by
+        default recNegErr's.
 
     Returns
     -------
@@ -865,6 +881,7 @@ def trial_sd_scale(
         n_t,
         motion_thresh,
         discard_initial_s,
+        focus,
     )
     tot_sd2 = np.zeros(n_px, dtype=np.float64)
     cnt_sd2 = np.zeros(n_px, dtype=np.int64)
@@ -910,6 +927,7 @@ def apply_trial_sd_finv(
     spatial_interp: str = "linear",
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
+    focus: FocusRule | None = None,
 ) -> bool:
     """Scale ``trial.finv`` in place by the pooling-deattenuated network ``/sd``.
 
@@ -932,6 +950,7 @@ def apply_trial_sd_finv(
         spatial_interp=spatial_interp,
         motion_thresh=motion_thresh,
         discard_initial_s=discard_initial_s,
+        focus=focus,
     )
     if out is None:
         return False
@@ -1043,6 +1062,7 @@ def trial_noise_slope(
     spatial_interp: str = "linear",
     motion_thresh: float = 2.0,
     discard_initial_s: float = 0.0,
+    focus: FocusRule | None = None,
 ) -> float | None:
     """Return the slope of the network's noise law in a loaded trial.
 
@@ -1069,7 +1089,7 @@ def trial_noise_slope(
     Parameters
     ----------
     trial, base_path, alignment_path, tb, min_weight, spatial_interp,
-    motion_thresh, discard_initial_s
+    motion_thresh, discard_initial_s, focus
         As for :func:`trial_sd_scale`.
 
     Returns
@@ -1088,6 +1108,7 @@ def trial_noise_slope(
         spatial_interp=spatial_interp,
         motion_thresh=motion_thresh,
         discard_initial_s=discard_initial_s,
+        focus=focus,
     )
     record = {
         "slope": None,

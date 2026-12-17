@@ -408,6 +408,7 @@ def _localize_job(job: dict) -> dict:
         discard_initial_s=p.discard_initial_s,
         half_ims=_needs_halves(p),
         find_peaks=False,
+        focus=p.focus_rule(),
     )
     t1 = time.perf_counter()
     peaks = None
@@ -615,6 +616,50 @@ def peaks_jobs(
     return jobs
 
 
+def ensure_focus_statistics(
+    session: SiloSession,
+    params: SiloParams,
+    workers: int = 1,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> dict:
+    """Save the loss of in-focus structure beside trial-paths registered without it.
+
+    With the focal-shift discards (motion_discards 'focus'), once per run:
+    trial-paths whose alignment files lack the statistics (registered before
+    December 2026, or by GIAnT-MATLAB) get a sidecar (:func:`~giant_python.
+    registration.focus.write_sidecar`), which every later load reads instead
+    of computing them from the movie again. Where the folder cannot be
+    written, the loads compute them (with a warning).
+
+    Returns
+    -------
+    dict
+        seconds, written (sidecars made or up to date) and failed (stem:
+        error); empty for recNegErr's rule.
+    """
+    if params.focus_rule() is None:
+        return {}
+    from ..registration.focus import write_sidecars
+
+    t0 = time.perf_counter()
+    stems = sorted({
+        session.movie(d, t).name.split("_REGISTERED")[0] for d, t in _units(session, units)
+    })
+    done = write_sidecars(session.moco_dir, False, workers, stems)
+    failed = {stem: err for stem, _, err in done if err is not None}
+    if failed:
+        warnings.warn(
+            f"the loss of in-focus structure of {len(failed)} trial-paths could not be "
+            f"saved beside their movies (first: {next(iter(failed.items()))}); each load "
+            "computes it from the movie"
+        )
+    return {
+        "seconds": time.perf_counter() - t0,
+        "written": sum(out is not None for _, out, _ in done),
+        "failed": failed,
+    }
+
+
 def localize(
     session: SiloSession,
     params: SiloParams,
@@ -633,6 +678,7 @@ def localize(
         Per localized unit (and per peak fit): unit and seconds.
     """
     ex = execution or SiloExecution()
+    ensure_focus_statistics(session, params, ex.workers, units)
     jobs = localize_jobs(session, params, units, baseline_dir, True, ex.overwrite)
     threads = max(1, (os.cpu_count() or 1) // max(1, ex.workers))
     done = run_jobs(_localize_job, jobs, ex.workers, threads)
@@ -1447,6 +1493,7 @@ def load_trial_baseline(
             spatial_interp=params.warp_interp,
             motion_thresh=params.motion_thresh,
             discard_initial_s=params.discard_initial_s,
+            focus=params.focus_rule(),
         )
     if params.solver_sd and params.baseline_mode != "fit":
         apply_trial_sd_finv(
@@ -1457,6 +1504,7 @@ def load_trial_baseline(
             spatial_interp=params.warp_interp,
             motion_thresh=params.motion_thresh,
             discard_initial_s=params.discard_initial_s,
+            focus=params.focus_rule(),
         )
     rec = check_baseline_record(base, None, adata, params)
     if rec is not None:
@@ -3017,6 +3065,9 @@ def run_silo(
         )
         timer["predict"] = timer["predict_detail"]["seconds"]
 
+    focus_stats = ensure_focus_statistics(session, params, ex.workers)
+    if focus_stats:
+        timer["focus_stats"] = focus_stats["seconds"]
     peak_futures: list = []
     peak_pool = None
     pools: list = []

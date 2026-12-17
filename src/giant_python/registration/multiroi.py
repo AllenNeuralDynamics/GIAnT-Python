@@ -31,6 +31,7 @@ from ..io.slap2_raster import (
 )
 from ..models.params import MultiRoiRegistrationParams
 from .compensation import compensation_record
+from .focus import chunk_bounds, focus_fields, focus_statistics
 from .frames import FrameFormer
 from .growth import FrameCache, Grower, GrowthQC, seeds_from_consensus
 from .interpolation import interp_frame
@@ -287,6 +288,10 @@ class OutputSink:
         The trial's statistics file. Written with the movie when stats
         is given; otherwise an existing one is removed on publishing (it
         would describe an earlier registration).
+    align_hz : float, optional
+        Frame rate. When given, the templates of the loss of in-focus
+        structure (:mod:`.focus`, per 10 s chunk) are summed as the frames
+        are written, so that the movie is read back once for it.
     """
 
     def __init__(
@@ -302,9 +307,18 @@ class OutputSink:
         var_deflate: int = 1,
         stats: StatsWorker | None = None,
         stats_path: str | Path | None = None,
+        align_hz: float | None = None,
     ) -> None:
         """Open the movie and the alignment file."""
         ho, wo = out_shape
+        self._focus = None
+        if align_hz is not None:
+            bounds = chunk_bounds(int(n_frames), float(align_hz))
+            self._focus_chunk = np.zeros(int(n_frames), int)
+            for i, (a, b) in enumerate(bounds):
+                self._focus_chunk[a:b] = i
+            shape = (len(bounds), n_channels, ho, wo)
+            self._focus = (np.zeros(shape), np.zeros(shape))
         self.stats = stats
         self.stats_path = None if stats_path is None else Path(stats_path)
         self.n_frames = int(n_frames)
@@ -364,6 +378,11 @@ class OutputSink:
         self.adata.write_var_factor(k, var_page)
         for page in reg_pages:
             self.movie.write(page)
+        if self._focus is not None:
+            ok = np.isfinite(reg_pages)
+            ci = self._focus_chunk[k]
+            self._focus[0][ci] += np.where(ok, reg_pages, 0.0)
+            self._focus[1][ci] += ok
         good = ~torch.isnan(regs)
         self.sum += torch.where(good, regs, 0.0)
         self.count += good
@@ -405,6 +424,16 @@ class OutputSink:
         """Wait until the statistics worker has finished reading raw samples."""
         if self.stats is not None:
             self.stats.wait_setup()
+
+    def focus_templates(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """Per 10 s chunk, channel and pixel, the sum of the finite samples and their count.
+
+        Returns
+        -------
+        (np.ndarray, np.ndarray) or None
+            (chunks, channels, rows, cols) each; None without align_hz.
+        """
+        return self._focus
 
     def mean_image(self) -> np.ndarray:
         """Per-channel mean of the registered frames (meanIM).
@@ -673,6 +702,29 @@ def motion_failed(motion_r: np.ndarray, motion_c: np.ndarray) -> bool:
     return bool(np.std(motion_c[ok], ddof=1) > 1.5 or np.std(motion_r[ok], ddof=1) > 1.5)
 
 
+def _focus_fields(sink: OutputSink, num_channels: int, align_hz: float) -> dict:
+    """Return the loss of in-focus structure of the written movie (:mod:`.focus`) as fields.
+
+    Read back from the closed movie; a failure is logged and the trial is
+    saved without them (SILo then computes them from the movie).
+
+    Returns
+    -------
+    dict
+        focusGain and focusLoss, or nothing.
+    """
+    templates = sink.focus_templates()
+    if templates is not None:
+        # the movie stores each page as MATLAB does, (cols, rows)
+        templates = tuple(np.swapaxes(t, -1, -2) for t in templates)
+    try:
+        gain, loss = focus_statistics(sink.movie.tmp, num_channels, align_hz, templates)
+    except Exception:
+        log.exception("loss of in-focus structure failed; saving without it")
+        return {}
+    return focus_fields(gain, loss)
+
+
 def alignment_fields(
     layout: RasterLayout,
     source: PlainFrames | CompensatedFrames,
@@ -708,6 +760,7 @@ def alignment_fields(
         "motionDSc": motion_c,
         "motionDSr": motion_r,
         "recNegErr": rec_neg_err(sink.movie_ds, params.align_hz),
+        **_focus_fields(sink, layout.num_channels, params.align_hz),
         "registrationFailed": failed,
         "slap2": {
             "Z_depths": layout.fast_zs.astype(np.float32),
@@ -855,6 +908,7 @@ def _template_and_sink(
             params.var_factor_deflate,
             stats=acc,
             stats_path=stats_path(paths[0]),
+            align_hz=params.align_hz,
         )
     except BaseException:
         if acc is not None:
