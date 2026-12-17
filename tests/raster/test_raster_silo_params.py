@@ -40,6 +40,7 @@ from giant_python.models.params import (
     SiloParams,
     resolve_silo_options,
 )
+from giant_python.pipeline import silo_session
 from giant_python.pipeline.silo import _plan_hash, check_plan_seeding
 
 # GIAnT-MATLAB's /params of a SLAP2 SILo run (main 5a0673b): name, MATLAB
@@ -312,8 +313,13 @@ def test_wmf_thresholds_and_evidence() -> None:
     assert replace(p, peak_method="getactimpeaks").evidence_judge_below == 5
 
 
-def test_wmf_hash_only_depends_on_active_seed_settings() -> None:
-    """The original plan hash survives and every WMF threshold affects WMF."""
+def test_wmf_hash_only_depends_on_active_seed_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The original plan hash survives and every WMF threshold affects WMF.
+
+    The hash was measured at stage version 3; the stage version enters
+    every stage's hash, so the test hashes with that version.
+    """
+    monkeypatch.setattr(silo_session, "STAGE_VERSION", 3)
     session = SimpleNamespace(n_trials=0)
     default = SiloParams()
     wmf = replace(default, peak_method="wmf")

@@ -35,12 +35,14 @@ import numpy.typing as npt
 
 from ..parallel import BLAS_IDLE, THREAD_VARS, _mapped_paths, spawn_pool
 
-STAGE_VERSION = 3
+STAGE_VERSION = 4
 """Changes when a stage's outputs change for the same settings.
 
 2: pool workers are spawned on every platform, so on Linux their BLAS
 thread counts are the ones asked for (forked workers used all cores).
 3: raw frames give no weight to samples taken behind the DMD curtain.
+4: the motion discards' running median is truncated at the trial ends
+instead of zero padded, so fewer frames near the ends are discarded.
 """
 
 NO_DATA = "none of the selected pixels has a sample"
