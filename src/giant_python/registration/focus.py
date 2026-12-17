@@ -195,6 +195,13 @@ class _Movie:
 
 
 def _blocks(a: int, b: int) -> Iterator[tuple[int, int]]:
+    """Split frames a to b - 1 into blocks read at a time.
+
+    Yields
+    ------
+    (int, int)
+        [start, stop) of each block.
+    """
     for s in range(a, b, _BLOCK_FRAMES):
         yield s, min(s + _BLOCK_FRAMES, b)
 
