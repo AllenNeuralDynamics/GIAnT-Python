@@ -34,10 +34,13 @@ from .localization import (
 )
 
 
-def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
-    """Apply MATLAB medfilt1(x, n): zero padding.
+def _medfilt1_truncate(x: np.ndarray, n: int) -> np.ndarray:
+    """Apply MATLAB medfilt1(x, n, 'truncate').
 
-    For even n the median of x(k - n/2 : k + n/2 - 1).
+    For even n the median of x(k - n/2 : k + n/2 - 1). Near the ends the
+    window is cut to the samples that exist, so the ends are not pulled
+    toward zero as with medfilt1's default zero padding. A window holding
+    a NaN gives NaN, as medfilt1 does by default.
 
     Parameters
     ----------
@@ -51,10 +54,20 @@ def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
     np.ndarray
         The median filtered signal, as long as x.
     """
+    x = np.asarray(x, dtype=np.float64)
+    size = x.size
     lo = n // 2 if n % 2 == 0 else (n - 1) // 2
     hi = n - 1 - lo
-    xp = np.concatenate([np.zeros(lo), x, np.zeros(hi)])
-    return np.median(np.lib.stride_tricks.sliding_window_view(xp, n), axis=1)
+    out = np.empty(size)
+    if size >= n:
+        windows = np.lib.stride_tricks.sliding_window_view(x, n)
+        out[lo : size - hi] = np.median(windows, axis=1)
+        edges = np.r_[0:lo, size - hi : size]
+    else:
+        edges = np.arange(size)
+    for k in edges:
+        out[k] = np.median(x[max(0, k - lo) : min(size, k + hi + 1)])
+    return out
 
 
 def _dilate(b: np.ndarray, w: int) -> np.ndarray:
@@ -105,10 +118,13 @@ def discard_frames(
 ) -> np.ndarray:
     """Return SiLo's motion discards from the alignment's recNegErr.
 
-    recNegErr minus its 4 s median, normalized by the larger of its 5th
-    percentile's magnitude and 0.005, above motion_thresh (dilated by
+    recNegErr minus its 4 s running median, normalized by the larger of its
+    5th percentile's magnitude and 0.005, above motion_thresh (dilated by
     about 50 ms, kept where above half the threshold, then closed); plus the
-    first discard_initial_s.
+    first discard_initial_s. The running median's window is truncated at the
+    ends of the trial (MATLAB's medfilt1 with 'truncate'). With medfilt1's
+    default zero padding, used until December 2026, the median fell toward
+    zero within 2 s of either end, and most discards were frames there.
 
     Parameters
     ----------
@@ -127,7 +143,7 @@ def discard_frames(
         Boolean array with a value per frame, True at the discarded frames.
     """
     rne = np.asarray(rec_neg_err, dtype=np.float64).ravel()
-    tmp = rne - _medfilt1_zeropad(rne, math.floor(4 * align_hz + 0.5))
+    tmp = rne - _medfilt1_truncate(rne, math.floor(4 * align_hz + 0.5))
     tmp = -tmp / min(-0.005, matlab_prctile(tmp, 5))
     window = 2 * math.ceil(0.025 * align_hz) + 1
     over = _dilate(tmp > motion_thresh, window) & (tmp > motion_thresh / 2)
