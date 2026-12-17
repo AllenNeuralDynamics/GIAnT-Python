@@ -409,7 +409,7 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
     if movie is None or read_focus(adata) is not None:
         return None
     out = sidecar_path(movie)
-    if not overwrite and _read_sidecar(out, adata) is not None:
+    if not overwrite and _read_sidecar(out, adata, movie) is not None:
         return out
     with h5py.File(adata, "r") as f:
         nc = int(np.asarray(f["numChannels"]).ravel()[0])
@@ -424,14 +424,30 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
         mark_version(f)
         f.attrs["alignment"] = adata.name
         f.attrs["alignment_digest"] = digest
-        f.attrs["movie"] = movie.name
+        f.attrs["movie_identity"] = _movie_identity(movie)
         f.attrs["numChannels"] = nc
     tmp.replace(out)
     return out
 
 
-def _read_sidecar(path: Path, adata: Path) -> tuple[np.ndarray, np.ndarray] | None:
-    """Read a sidecar made from this registration, or None.
+def _movie_identity(movie: Path) -> str:
+    """Identify the movie a sidecar was computed from: its name, size and modification time.
+
+    Returns
+    -------
+    str
+        name:size:mtime_ns.
+    """
+    st = movie.stat()
+    return f"{movie.name}:{st.st_size}:{st.st_mtime_ns}"
+
+
+def _read_sidecar(path: Path, adata: Path, movie: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """Read a sidecar made from this registration and this movie, or None.
+
+    A sidecar of another registration (frame times and motion), or of
+    another movie file (another format at the same rate, or the movie
+    written again), is stale.
 
     Returns
     -------
@@ -442,6 +458,8 @@ def _read_sidecar(path: Path, adata: Path) -> tuple[np.ndarray, np.ndarray] | No
         return None
     with h5py.File(adata, "r") as a, h5py.File(path, "r") as f:
         if f.attrs.get("alignment_digest") != _digest(a):
+            return None
+        if f.attrs.get("movie_identity") != _movie_identity(movie):
             return None
         return _read_pair(f, int(f.attrs.get("numChannels", 0)) or None)
 
@@ -476,7 +494,7 @@ def trial_path_focus(moco_dir: str | Path, stem: str) -> tuple[np.ndarray, float
     movie = registered_movie(moco_dir, stem, hz)
     if movie is None:
         return None
-    side = _read_sidecar(sidecar_path(movie), adata)
+    side = _read_sidecar(sidecar_path(movie), adata, movie)
     if side is not None:
         return side[1], hz
     key = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in (adata, movie))

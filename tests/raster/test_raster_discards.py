@@ -207,23 +207,24 @@ def test_spots_read_the_runs_rule(tmp_path: Path) -> None:
 def test_silo_saves_missing_statistics_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A run with the focal-shift rule saves sidecars for its trial-paths only.
+    """A run with the focal-shift rule saves sidecars for its trial-paths and their trials' paths.
 
-    A folder that cannot be written is reported, not fatal; recNegErr's rule
-    writes nothing.
+    Path 2 of trial 1, which path 1's discards pool, gets one too; the trial
+    that is not kept does not. A folder that cannot be written is reported,
+    not fatal; recNegErr's rule writes nothing.
     """
     from giant_python.pipeline.silo import ensure_focus_statistics
 
     rng = np.random.default_rng(6)
     movie = rng.poisson(5.0, (120, 2, 16, 12)).astype(np.float32)
     pages = movie.reshape(-1, 16, 12).transpose(0, 2, 1)
-    for stem in ("E1T1DMD1", "E1T2DMD1", "E1T3DMD1"):
+    for stem in ("E1T1DMD1", "E1T1DMD2", "E1T2DMD1", "E1T3DMD1"):
         with h5py.File(tmp_path / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5", "w") as f:
             f["data"] = pages
         _alignment(tmp_path / f"{stem}_ALIGNMENTDATA.h5", 120, None, np.zeros(120))
 
     class _Session:
-        """Three trials of one path; the third is not kept."""
+        """Three trials of path 1 (the third not kept); trial 1 also has a path 2."""
 
         moco_dir = tmp_path
         n_paths, n_trials = 1, 3
@@ -243,9 +244,10 @@ def test_silo_saves_missing_statistics_once(
     assert ensure_focus_statistics(_Session(), SiloParams(motion_discards="recnegerr")) == {}
     assert not list(tmp_path.glob("*_FOCUS-*"))
     got = ensure_focus_statistics(_Session(), SiloParams())
-    assert got["written"] == 2 and not got["failed"]
+    assert got["written"] == 3 and not got["failed"]
     assert sorted(p.name for p in tmp_path.glob("*_FOCUS-*")) == [
         "E1T1DMD1_FOCUS-80Hz.h5",
+        "E1T1DMD2_FOCUS-80Hz.h5",
         "E1T2DMD1_FOCUS-80Hz.h5",
     ]
 
@@ -262,7 +264,7 @@ def test_silo_saves_missing_statistics_once(
     monkeypatch.setattr(focus, "write_sidecar", read_only)
     with pytest.warns(UserWarning, match="could not be saved"):
         got = ensure_focus_statistics(_Session(), SiloParams())
-    assert set(got["failed"]) == {"E1T1DMD1", "E1T2DMD1"}
+    assert set(got["failed"]) == {"E1T1DMD1", "E1T1DMD2", "E1T2DMD1"}
 
 
 def test_a_series_without_noise_is_still_judged() -> None:
@@ -388,3 +390,15 @@ def test_localize_passes_every_unit_to_each_pass(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(silo, "peaks_jobs", lambda *a: [])
     silo.localize(object(), SiloParams(), units=iter([(0, 0), (1, 0)]))
     assert seen["focus"] == seen["localize"] == [(0, 0), (1, 0)]
+
+
+def test_shared_frames_are_judged_by_the_shared_noise() -> None:
+    """A shared loss is discarded on both paths though the longer path's own frames are noisy."""
+    rng = np.random.default_rng(7)
+    short, long = _noise(rng, n=1000), _noise(rng, n=3000)
+    long[1000:] += rng.normal(0, 0.2, (2000, 2))  # a noisy tail of its own
+    short[500:504] += 0.2
+    long[500:504] += 0.2
+    ds, dl = focus_discards([short, long], HZ)
+    assert ds[500:504].all() and dl[500:504].all()
+    np.testing.assert_array_equal(ds, dl[:1000])

@@ -168,8 +168,9 @@ def focus_discards(
     -------
     list of np.ndarray or None
         Per path, True at its discarded frames (None where losses is).
-        The paths' series are pooled over the frames they share; a path's
-        frames beyond the shortest are judged on its own series.
+        The paths' series are pooled over the frames they share, and judged
+        against the pooled series' noise; a path's frames beyond the
+        shortest are judged on its own series and its noise.
     """
     rule = rule or FocusRule()
     own = [None if x is None else path_series(x, align_hz) for x in losses]
@@ -178,14 +179,17 @@ def focus_discards(
     if not present:
         return [None] * len(losses)
     n = min(s.size for s in present)
-    both, _ = _pool([s[:n] for s in present]) if len(present) > 1 else (present[0][:n], 0)
+    both = _pool([s[:n] for s in present])[0] if len(present) > 1 else present[0][:n]
+    z_both = both / max(robust_diff_sd(both), SD_FLOOR)
     window = 2 * math.ceil(0.025 * align_hz) + 1
     for s in own:
         if s is None:
             out.append(None)
             continue
+        # shared frames by the shared series' noise, a longer path's own
+        # frames by its own
         series = np.concatenate([both, s[n:]])
-        z = series / max(robust_diff_sd(series), SD_FLOOR)
+        z = np.concatenate([z_both, s[n:] / max(robust_diff_sd(s), SD_FLOOR)])
         with np.errstate(invalid="ignore"):
             seeds = (series > rule.loss_thresh) & (z > rule.z_thresh)
             over = _dilate(seeds, window) & (series > rule.loss_thresh / 2)

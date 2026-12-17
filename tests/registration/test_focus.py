@@ -1,5 +1,6 @@
 """Loss of in-focus structure of registered frames (registration.focus)."""
 
+import os
 from pathlib import Path
 
 import h5py
@@ -196,6 +197,19 @@ def test_sidecar_serves_its_registration_only(
     # an up-to-date sidecar is kept
     assert focus.write_sidecar(tmp_path, "E1T1DMD1") == side
     monkeypatch.undo()
+    # the movie written again: the sidecar describes another file
+    movie_path = tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
+    os.utime(movie_path, ns=(10**18, 10**18))
+    assert focus._read_sidecar(side, adata, movie_path) is None
+    assert focus.write_sidecar(tmp_path, "E1T1DMD1") == side
+    assert focus._read_sidecar(side, adata, movie_path) is not None
+    # a TIFF at the same rate is read before the HDF5 movie the sidecar is of
+    import tifffile
+
+    tif = tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif"
+    tifffile.imwrite(tif, movie.reshape(-1, *movie.shape[2:]))
+    assert focus._read_sidecar(side, adata, tif) is None
+    tif.unlink()
     _write_alignment(adata, 400, motion=0.5)  # registered again
     calls = []
     real = focus.focus_statistics

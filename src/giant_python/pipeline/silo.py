@@ -691,8 +691,9 @@ def ensure_focus_statistics(
     """Save the loss of in-focus structure beside trial-paths registered without it.
 
     With the focal-shift discards (motion_discards 'focus'), once per run:
-    trial-paths whose alignment files lack the statistics (registered before
-    December 2026, or by GIAnT-MATLAB) get a sidecar (:func:`~giant_python.
+    the units' trial-paths and their trials' other paths whose alignment
+    files lack the statistics (registered before December 2026, or by
+    GIAnT-MATLAB) get a sidecar (:func:`~giant_python.
     registration.focus.write_sidecar`), which every later load reads instead
     of computing them from the movie again. Where the folder cannot be
     written, the loads compute them (with a warning).
@@ -705,13 +706,17 @@ def ensure_focus_statistics(
     """
     if params.focus_rule() is None:
         return {}
+    from ..extraction.raster.discards import trial_paths
     from ..registration.focus import write_sidecars
 
     t0 = time.perf_counter()
-    stems = sorted({
-        session.movie(d, t).name.split("_REGISTERED")[0] for d, t in _units(session, units)
-    })
-    done = write_sidecars(session.moco_dir, False, workers, stems)
+    stems = set()
+    for d, t in _units(session, units):
+        # with the trial's other paths, whose statistics its discards pool
+        stems.update(
+            trial_paths(session.moco_dir, session.movie(d, t).name.split("_REGISTERED")[0])[0]
+        )
+    done = write_sidecars(session.moco_dir, False, workers, sorted(stems))
     failed = {stem: err for stem, _, err in done if err is not None}
     if failed:
         warnings.warn(
