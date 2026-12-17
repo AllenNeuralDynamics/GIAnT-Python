@@ -176,6 +176,14 @@ divide the tails of other trials' events by a small imaging time and seed
 there (with it, the seeds grow 1.2-1.5 times from 5 to 40 trials on two
 recordings, without it 1.5-2.1 times, mostly at the edge).
 
+Three of the map's constants can be set for testing how they trade false
+sources against rare real ones (``--set``, plan stage onward):
+``seed_trial_exponent`` (0.3; 0 is a fixed rate), ``seed_shoulder_gain``
+(40; ``Infinity`` seeds no shoulders) and ``seed_map_merge_px`` (1.25 px,
+also the closest a tested shoulder may be to a seed). Their defaults are
+the values described above, and plans made before they were settings were
+seeded with them.
+
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since this seeding: the map's threshold is the evidence,
 and the test would remove the rare sources it finds. ``getactimpeaks``

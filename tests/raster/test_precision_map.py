@@ -103,6 +103,129 @@ def test_threshold_falls_with_the_number_of_trials() -> None:
         pm.threshold_at(1.1, 0)
 
 
+def test_threshold_exponent_sets_how_it_falls_with_the_trials() -> None:
+    """Exponent 0 keeps the five-trial rate at any session length; the default is 0.3."""
+    assert pm.threshold_at(1.1, 40, 0.0) == pytest.approx(1.1)
+    assert pm.threshold_at(1.1, 40, 0.15) == pytest.approx(1.1 * (5 / 40) ** 0.15)
+    assert pm.threshold_at(1.1, 40, pm.TRIAL_EXPONENT) == pm.threshold_at(1.1, 40)
+
+
+def _shoulder_case() -> tuple:
+    """Return a source with a shoulder of its own 30 strong events 2.2 px away.
+
+    The precision map's positional arguments: the table first, the seeding's after.
+
+    Returns
+    -------
+    tuple
+        The table and the rest of :func:`precision_map_seeds`' positional arguments.
+    """
+    trials = 5
+    shape = (20, 24)
+    rng = np.random.default_rng(7)
+    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
+    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
+    pos = np.vstack([main, shoulder])
+    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
+    return (
+        _table(pos, u, np.arange(pos.shape[0]) % trials),
+        6.0,
+        np.zeros((trials,) + shape),
+        np.arange(trials),
+        [np.zeros(4800, bool) for _ in range(trials)],  # one minute at 80 Hz
+        80.0,
+        np.zeros(shape),
+        None,
+        1.1,
+    )
+
+
+def test_shoulder_gain_and_merge_radius_are_settings() -> None:
+    """The shoulder test's gain and the merge radius come from the call; defaults unchanged."""
+    case = _shoulder_case()
+    default = pm.precision_map_seeds(*case)
+    explicit = pm.precision_map_seeds(
+        *case,
+        trial_exponent=pm.TRIAL_EXPONENT,
+        shoulder_gain=pm.SHOULDER_GAIN,
+        merge_px=pm.MERGE_PX,
+    )
+    np.testing.assert_array_equal(default, explicit)
+    assert default.shape == (2, 4)  # the source and its shoulder
+    # an infinite gain tests no shoulder; so does a merge radius beyond the shoulder's 2.2 px
+    info: dict = {}
+    off = pm.precision_map_seeds(*case, info, shoulder_gain=np.inf)
+    assert off.shape == (1, 4) and info["shoulder_seeds"] == 0
+    assert off[0, 1:3] == pytest.approx(default[0, 1:3])
+    assert pm.precision_map_seeds(*case, merge_px=3.0).shape == (1, 4)
+    assert pm.precision_map_seeds(*case, shoulder_gain=1e9).shape == (1, 4)
+
+
+def test_merge_radius_decides_between_two_close_sources() -> None:
+    """Two sources 1.6 px apart are both seeded at 1.25 px; at 2 px only the higher one."""
+    trials = 5
+    shape = (20, 24)
+    rng = np.random.default_rng(11)
+    a = rng.normal([10.0, 10.0], 0.2, (80, 2))
+    b = rng.normal([10.0, 11.6], 0.2, (60, 2))
+    pos = np.vstack([a, b])
+    args = (
+        _table(pos, 20.0, np.arange(pos.shape[0]) % trials),
+        6.0,
+        np.zeros((trials,) + shape),
+        np.arange(trials),
+        [np.zeros(4800, bool) for _ in range(trials)],
+        80.0,
+        np.zeros(shape),
+        None,
+        1.1,
+    )
+    both = pm.precision_map_seeds(*args)
+    assert both.shape == (2, 4)
+    one = pm.precision_map_seeds(*args, merge_px=2.0)
+    assert one.shape == (1, 4)
+    assert one[0, 1:3] == pytest.approx([10.0, 10.0], abs=0.3)  # the higher of the two
+
+
+def test_plan_params_check_the_map_settings() -> None:
+    """Negative or NaN values are refused; only the shoulder gain may be infinite."""
+    from giant_python.extraction.raster.plan import PlanParams
+
+    p = PlanParams(peak_method="precision_map")
+    assert (p.seed_trial_exponent, p.seed_shoulder_gain, p.seed_map_merge_px) == (
+        pm.TRIAL_EXPONENT,
+        pm.SHOULDER_GAIN,
+        pm.MERGE_PX,
+    )
+    assert PlanParams(seed_shoulder_gain=np.inf).seed_shoulder_gain == np.inf
+    assert PlanParams(seed_trial_exponent=0).seed_trial_exponent == 0.0
+    for name, bad in (
+        ("seed_trial_exponent", -0.1),
+        ("seed_trial_exponent", np.inf),
+        ("seed_shoulder_gain", -1.0),
+        ("seed_shoulder_gain", np.nan),
+        ("seed_map_merge_px", np.inf),
+        ("seed_map_merge_px", True),
+    ):
+        with pytest.raises(ValueError, match=name):
+            PlanParams(**{name: bad})
+
+
+def test_plans_saved_before_the_map_settings_read_with_the_old_constants() -> None:
+    """A saved plan without the three settings was seeded with today's defaults' constants."""
+    import json
+
+    from giant_python.extraction.raster.plan import PlanParams, _saved_params
+
+    saved = _saved_params(json.dumps({"peak_method": "precision_map", "seed_threshold": 1.1}))
+    p = PlanParams(**saved)
+    assert (p.seed_trial_exponent, p.seed_shoulder_gain, p.seed_map_merge_px) == (
+        0.3,
+        40.0,
+        1.25,
+    )
+
+
 def test_render_matches_the_direct_sum() -> None:
     """The chunked render equals each event's Gaussian summed at the cell centres."""
     rng = np.random.default_rng(1)

@@ -296,7 +296,12 @@ def check_plan_seeding(what: str, plan: ExtractionPlan, params: SiloParams) -> N
         )
     fields = ("peak_method",)
     if plan.params.peak_method == "precision_map":
-        fields += ("seed_threshold",)
+        fields += (
+            "seed_threshold",
+            "seed_trial_exponent",
+            "seed_shoulder_gain",
+            "seed_map_merge_px",
+        )
     if plan.params.peak_method == "wmf":
         fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")
     for name in fields:

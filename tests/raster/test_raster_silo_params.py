@@ -1,5 +1,6 @@
 """Tests of SILo's one parameter set and the types shared by its stages."""
 
+import math
 from argparse import Namespace
 from dataclasses import replace
 from pathlib import Path
@@ -365,6 +366,77 @@ def test_collect_checks_the_precision_maps_threshold_against_the_saved_plan() ->
     gauss = replace(p, peak_method="getactimpeaks")
     check_plan_seeding(
         "plan", SimpleNamespace(params=gauss.plan_params()), replace(gauss, seed_threshold=2.0)
+    )
+
+
+def test_precision_map_settings_reach_the_plan_and_its_hash() -> None:
+    """The three map settings go to PlanParams; the plan hash counts them only when changed."""
+    n = SiloParams(baseline_source="network")
+    names = ("seed_trial_exponent", "seed_shoulder_gain", "seed_map_merge_px")
+    assert (n.seed_trial_exponent, n.seed_shoulder_gain, n.seed_map_merge_px) == (0.3, 40.0, 1.25)
+    plan = n.stage_settings("plan")
+    assert not set(names) & set(plan)  # plans made before the settings existed stay current
+    changed = replace(n, seed_trial_exponent=0.0, seed_shoulder_gain=math.inf, seed_map_merge_px=2)
+    pp = changed.plan_params()
+    assert (pp.seed_trial_exponent, pp.seed_shoulder_gain, pp.seed_map_merge_px) == (
+        0.0,
+        math.inf,
+        2.0,
+    )
+    hashed = changed.stage_settings("plan")
+    assert {k: hashed[k] for k in names} == {
+        "seed_trial_exponent": 0.0,
+        "seed_shoulder_gain": math.inf,
+        "seed_map_merge_px": 2.0,
+    }
+    for name in ("localize", "prepare", "solve", "collect"):
+        assert changed.stage_settings(name) == n.stage_settings(name)
+    # the saved params record them where the map seeds; another seeding ignores them
+    saved = changed.to_matlab(2, 80.0)
+    assert saved["seedTrialExponent"] == 0.0 and saved["seedMapMergePx"] == 2.0
+    assert saved["seedShoulderGain"] == math.inf
+    assert n.to_matlab(2, 80.0)["seedShoulderGain"] == 40.0
+    gauss = replace(changed, peak_method="getactimpeaks")
+    assert not set(names) & set(gauss.stage_settings("plan"))
+    assert "seedTrialExponent" not in gauss.to_matlab(2, 80.0)
+
+
+def test_precision_map_settings_are_checked() -> None:
+    """Negative or NaN values are refused; the shoulder gain may be Infinity (--set parses it)."""
+    from giant_python.cli_silo import _value
+
+    assert SiloParams(seed_shoulder_gain=_value("Infinity")).seed_shoulder_gain == math.inf
+    for name, bad in (
+        ("seed_trial_exponent", -0.1),
+        ("seed_trial_exponent", math.inf),
+        ("seed_shoulder_gain", -1.0),
+        ("seed_shoulder_gain", math.nan),
+        ("seed_map_merge_px", -1.0),
+        ("seed_map_merge_px", "2"),
+    ):
+        with pytest.raises(ValueError, match=name):
+            SiloParams(**{name: bad})
+
+
+def test_collect_checks_the_precision_maps_settings_against_the_saved_plan() -> None:
+    """A collection with another trial exponent, shoulder gain or merge radius is refused."""
+    p = SiloParams(baseline_source="network")
+    plan = SimpleNamespace(params=p.plan_params())
+    for name, value in (
+        ("seed_trial_exponent", 0.0),
+        ("seed_shoulder_gain", math.inf),
+        ("seed_map_merge_px", 2.0),
+    ):
+        with pytest.raises(ValueError, match=name):
+            check_plan_seeding("plan", plan, replace(p, **{name: value}))
+    off = replace(p, seed_shoulder_gain=math.inf)
+    with pytest.raises(ValueError, match="--set seed_shoulder_gain=40"):
+        check_plan_seeding("plan", plan, off)
+    with pytest.raises(ValueError, match="--set seed_shoulder_gain=Infinity"):
+        check_plan_seeding("plan", SimpleNamespace(params=off.plan_params()), p)
+    gauss = replace(p, peak_method="getactimpeaks")
+    check_plan_seeding(
+        "plan", SimpleNamespace(params=gauss.plan_params()), replace(gauss, seed_map_merge_px=3.0)
     )
 
 
