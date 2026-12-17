@@ -117,6 +117,16 @@ def test_cli_and_selection(copy: Path, tmp_path: Path) -> None:
     assert rc == 0
     assert (out / "Path1" / "trial_002.h5").exists()
     assert not (out / "Path1" / "trial_001.h5").exists()
+    with h5py.File(out / "Path1" / "trial_002.h5", "r") as f:  # SILo's default discards
+        assert f.attrs["motionDiscards"] == "focus" and f.attrs["focusLossThresh"] == 0.1
+    again = ["export-f0-injected", str(copy), str(out), "--trials", "2"]
+    rc = main([*again, "--motion-discards", "recnegerr"])
+    assert rc == 0
+    with h5py.File(out / "Path1" / "trial_002.h5", "r") as f:
+        assert f.attrs["motionDiscards"] == "recnegerr" and f.attrs["motionThresh"] == 2.0
+        assert "focusLossThresh" not in f.attrs
+    with pytest.raises(SystemExit, match="positive"):
+        main(["export-f0-injected", str(copy), str(out), "--focus-loss-thresh", "0"])
     with pytest.raises(SystemExit) as e:
         main(["export-f0-injected", str(copy), str(out), "--trials", "3"])
     assert e.value.code == 2

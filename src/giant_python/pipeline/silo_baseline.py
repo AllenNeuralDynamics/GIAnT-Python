@@ -7,9 +7,10 @@ it is installed, for the trial-paths whose baseline file is missing
 (giant silo --f0-ckpt PATH). Elsewhere (Code Ocean) the prediction is
 its own step and the files are given with --baseline-dir.
 
-slap2-f0's files do not record how the trial was prepared for the network
-(channel, thresholds). :func:`predict_baselines` therefore writes a record
-beside each file it makes (<trial>_BASELINE-80Hz.json: those settings,
+slap2-f0's files record only how frames were discarded (their attributes
+motion_discards and its thresholds, since December 2026), not the rest of
+the trial's preparation (channel, NaN threshold). :func:`predict_baselines`
+therefore writes a record beside each file it makes (<trial>_BASELINE-80Hz.json: those settings,
 the movie, alignment and baseline files' identities, and the checkpoint's
 SHA-256 at prediction time), and :func:`check_baseline_record` refuses a
 baseline whose record does not fit the run. A file without a record (made
@@ -50,6 +51,9 @@ _PREDICTION_SETTINGS = (
     "motion_thresh",
     "discard_initial_s",
 )
+
+# and, with the focal-shift discards, how they discard frames
+_FOCUS_SETTINGS = ("motion_discards", "focus_loss_thresh", "focus_z_thresh")
 
 _SHA_CACHE: dict = {}
 
@@ -194,12 +198,86 @@ def same_file(recorded: dict | None, path: Path) -> bool:
 def prediction_settings(params: SiloParams) -> dict:
     """Return the run's settings that a baseline's prediction depends on.
 
+    With the focal-shift discards (motion_discards 'focus') they include
+    motion_discards and its thresholds; recNegErr's rule adds nothing, so
+    that records written before December 2026 (recNegErr's discards) still
+    fit runs with it.
+
     Returns
     -------
     dict
         The value of each prediction setting of params, by name.
     """
-    return {n: getattr(params, n) for n in _PREDICTION_SETTINGS}
+    out = {n: getattr(params, n) for n in _PREDICTION_SETTINGS}
+    if params.focus_rule() is not None:
+        out.update({n: getattr(params, n) for n in _FOCUS_SETTINGS})
+    return out
+
+
+def _file_discards(baseline: Path) -> dict | None:
+    """Return how slap2-f0 says a baseline file's frames were discarded.
+
+    Returns
+    -------
+    dict or None
+        motion_discards and its thresholds as prediction_settings has them
+        (focus_loss_thresh and focus_z_thresh, or motion_thresh); None for
+        a file that records no rule (slap2-f0 before December 2026, which
+        discarded by recNegErr).
+    """
+    import h5py
+
+    with h5py.File(baseline, "r") as f:
+        a = dict(f.attrs)
+    rule = a.get("motion_discards")
+    if rule is None:
+        return None
+    rule = rule.decode() if isinstance(rule, bytes) else str(rule)
+    if rule == "focus":
+        return {
+            "motion_discards": "focus",
+            "focus_loss_thresh": float(a.get("focus_loss_thresh", float("nan"))),
+            "focus_z_thresh": float(a.get("focus_z_thresh", float("nan"))),
+        }
+    return {"motion_discards": rule, "motion_thresh": float(a.get("motion_thresh", float("nan")))}
+
+
+def _check_file_discards(baseline: Path, params: SiloParams) -> None:
+    """Refuse a baseline file without a record whose frames were discarded otherwise.
+
+    A file that records no rule (made before December 2026, by recNegErr)
+    is used with a warning when the run discards by the loss of in-focus
+    structure.
+
+    Raises
+    ------
+    ValueError
+        If the file records another rule or other thresholds than the run's.
+    """
+    made = _file_discards(baseline)
+    rule = params.focus_rule()
+    if rule is None:
+        given = {"motion_discards": "recnegerr", "motion_thresh": float(params.motion_thresh)}
+    else:
+        given = {
+            "motion_discards": "focus",
+            "focus_loss_thresh": float(rule.loss_thresh),
+            "focus_z_thresh": float(rule.z_thresh),
+        }
+    if made is None:
+        if rule is not None:
+            warnings.warn(
+                "baseline files that record no discard rule (slap2-f0 before December "
+                "2026, which discarded frames by recNegErr) are used with this run's "
+                "focal-shift discards; predict them again for the same frames"
+            )
+        return
+    if made != given:
+        raise ValueError(
+            f"{Path(baseline).name} was predicted with frames discarded by {made}, "
+            f"this run discards by {given}: predict it again (remove it), or give "
+            "the run the same rule (--set motion_discards=...)"
+        )
 
 
 def write_baseline_record(
@@ -256,12 +334,15 @@ def check_baseline_record(
     ValueError
         If the record is not of this file (replaced since), or the file was
         predicted with other settings, or from another movie or alignment
-        than the run's. Files are compared by :func:`same_file`: a file
-        moved or copied since (another modification time) passes only if
-        the record has its SHA-256 and the content still has it.
+        than the run's; for a file without a record, if it says its frames
+        were discarded otherwise than the run discards them. Files are
+        compared by :func:`same_file`: a file moved or copied since
+        (another modification time) passes only if the record has its
+        SHA-256 and the content still has it.
     """
     path = record_path(baseline)
     if not path.exists():
+        _check_file_discards(baseline, params)
         return None
     rec = json.loads(path.read_text())
     again = f"predict {Path(baseline).name} again (remove it and its record)"
@@ -481,6 +562,18 @@ def _predict_args(
         repr(float(params.motion_thresh)),
         "--discard_initial_s",
         repr(float(params.discard_initial_s)),
+        "--motion_discards",
+        str(params.motion_discards),
+    ]
+    rule = params.focus_rule()
+    if rule is not None:
+        args += [
+            "--focus_loss_thresh",
+            repr(float(rule.loss_thresh)),
+            "--focus_z_thresh",
+            repr(float(rule.z_thresh)),
+        ]
+    args += [
         "--device",
         device,
         "--sd",
@@ -504,13 +597,18 @@ def predict_baselines(
     out_frames: int | None = None,
     digests: bool = False,
     fast: bool = True,
+    workers: int = 1,
 ) -> dict:
     """Predict the missing baselines with slap2-f0 predict-registered.
 
     One process predicts every missing trial-path (the model is loaded
     once). The prediction prepares each trial as SILo does, with the run's
-    activity_channel, nan_thresh, motion_thresh and
-    discard_initial_s.
+    activity_channel, nan_thresh, discard_initial_s and motion discards
+    (motion_discards with its thresholds). With the focal-shift discards,
+    the loss of in-focus structure of trial-paths registered without it
+    is first saved beside their movies
+    (:func:`~giant_python.pipeline.silo.ensure_focus_statistics`), so that
+    slap2-f0 reads it instead of computing it.
 
     Parameters
     ----------
@@ -547,6 +645,8 @@ def predict_baselines(
         prefetch and chunked HDF5 reads; about three times faster, with
         the same baselines to float16 rounding) when out_frames is not
         given.
+    workers : int
+        Parallel trial-paths when saving the loss of in-focus structure.
 
     Returns
     -------
@@ -576,6 +676,11 @@ def predict_baselines(
         return record
     _check_movies(session, todo)
     exe = f0_command(command)
+    from .silo import ensure_focus_statistics
+
+    focus = ensure_focus_statistics(session, params, workers, [(d, t) for d, t, _ in todo])
+    if focus:
+        record["focus_stats_seconds"] = focus["seconds"]
     baseline_dir.mkdir(parents=True, exist_ok=True)
     for d, t, movie in todo:  # the settings, before any file is written
         write_baseline_record(
