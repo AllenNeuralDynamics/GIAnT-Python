@@ -280,6 +280,77 @@ def _check_file_discards(baseline: Path, params: SiloParams) -> None:
         )
 
 
+def _pooled_paths(alignment: Path, params: SiloParams, digest: bool) -> list | None:
+    """Return the trial's other paths whose loss the focal-shift discards pool.
+
+    The discards of a trial-path pool the loss of in-focus structure of
+    every path of its trial, so its baseline depends on their registrations
+    too.
+
+    Returns
+    -------
+    list of dict or None
+        Per other path (:func:`~giant_python.extraction.raster.discards.trial_paths`):
+        its stem and its alignment file's and registered movie's identities
+        (:func:`_identity`; movie None without one); None for recNegErr's
+        rule, which uses the trial-path alone.
+    """
+    if params.focus_rule() is None:
+        return None
+    import h5py
+
+    from ..extraction.raster.discards import trial_paths
+    from ..registration.focus import registered_movie
+
+    alignment = Path(alignment)
+    moco = alignment.parent
+    stems, me = trial_paths(moco, alignment.name.removesuffix("_ALIGNMENTDATA.h5"))
+    out = []
+    for i, other in enumerate(stems):
+        if i == me:
+            continue
+        adata = moco / f"{other}_ALIGNMENTDATA.h5"
+        with h5py.File(adata, "r") as f:
+            hz = float(f["alignHz"][()].ravel()[0]) if "alignHz" in f else None
+        movie = registered_movie(moco, other, hz)
+        out.append({
+            "stem": other,
+            "alignment": _identity(adata, digest),
+            "movie": None if movie is None else _identity(movie, digest),
+        })
+    return out
+
+
+def _check_pooled_paths(recorded: list | None, alignment: Path, params: SiloParams) -> str | None:
+    """Return why the trial's other paths differ from those a baseline was predicted with.
+
+    Returns
+    -------
+    str or None
+        None when they are the same paths with the same files (by
+        :func:`same_file`), or the rule is recNegErr's.
+    """
+    now = _pooled_paths(alignment, params, False)
+    if now is None:
+        return None
+    if recorded is None:
+        return "the record does not list the trial's other paths"
+    if [r.get("stem") for r in recorded] != [n["stem"] for n in now]:
+        return (
+            f"the trial's paths were {[r.get('stem') for r in recorded]}, "
+            f"now {[n['stem'] for n in now]}"
+        )
+    moco = Path(alignment).parent
+    for rec, cur in zip(recorded, now):
+        if not same_file(rec.get("alignment"), moco / cur["alignment"]["name"]):
+            return f"{cur['stem']}'s alignment file changed (registered again?)"
+        if (rec.get("movie") is None) != (cur["movie"] is None) or (
+            cur["movie"] is not None and not same_file(rec["movie"], moco / cur["movie"]["name"])
+        ):
+            return f"{cur['stem']}'s registered movie changed"
+    return None
+
+
 def write_baseline_record(
     baseline: Path,
     movie: Path,
@@ -300,6 +371,9 @@ def write_baseline_record(
     also hold their SHA-256, so that the record still identifies them after
     they are copied or moved to another place (:func:`same_file`), for
     example when the baselines and the registration become data assets.
+    With the focal-shift discards the record also lists the trial's other
+    paths, whose loss of in-focus structure the discards pool, with their
+    alignment files' and movies' identities (:func:`_pooled_paths`).
 
     Returns
     -------
@@ -315,6 +389,9 @@ def write_baseline_record(
         "settings": prediction_settings(params),
         "checkpoint": checkpoint,
     }
+    pooled = _pooled_paths(alignment, params, digests)
+    if pooled is not None:
+        rec["pooled_paths"] = pooled
     path.write_text(json.dumps(rec, indent=1, sort_keys=True))
     return path
 
@@ -334,8 +411,9 @@ def check_baseline_record(
     ValueError
         If the record is not of this file (replaced since), or the file was
         predicted with other settings, or from another movie or alignment
-        than the run's; for a file without a record, if it says its frames
-        were discarded otherwise than the run discards them. Files are
+        than the run's, or (focal-shift discards) the trial's other paths or
+        their files changed since; for a file without a record, if it says
+        its frames were discarded otherwise than the run discards them. Files are
         compared by :func:`same_file`: a file moved or copied since
         (another modification time) passes only if the record has its
         SHA-256 and the content still has it.
@@ -365,6 +443,11 @@ def check_baseline_record(
                 f"{Path(baseline).name} was predicted from another {name} "
                 f"file than {Path(f).name} is now: {again}"
             )
+    why = _check_pooled_paths(rec.get("pooled_paths"), alignment, params)
+    if why is not None:
+        raise ValueError(
+            f"{Path(baseline).name}'s discards pool the trial's other paths, and {why}: {again}"
+        )
     return rec
 
 

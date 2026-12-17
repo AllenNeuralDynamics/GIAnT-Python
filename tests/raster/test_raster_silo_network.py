@@ -897,6 +897,22 @@ def test_prediction_follows_the_discard_rule(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="discarded by"):
         silo_baseline.check_baseline_record(*found, matlab)
 
+    # a record of the focal-shift discards lists the trial's other paths: one
+    # registered again makes the baseline stale; recNegErr's rule ignores them
+    ident = {"name": "c.pt", "size": 1, "sha256": "x"}
+    silo_baseline.write_baseline_record(*found, focus, ident)
+    rec = json.loads(silo_baseline.record_path(base).read_text())
+    assert [p["stem"] for p in rec["pooled_paths"]] == ["E1T1DMD2"]
+    assert silo_baseline.check_baseline_record(*found, focus) is not None
+    other = root / "motion_correction" / "E1T1DMD2_ALIGNMENTDATA.h5"
+    st = other.stat()
+    os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    with pytest.raises(ValueError, match="E1T1DMD2's alignment file changed"):
+        silo_baseline.check_baseline_record(*found, focus)
+    silo_baseline.write_baseline_record(*found, matlab, ident)
+    assert "pooled_paths" not in json.loads(silo_baseline.record_path(base).read_text())
+    assert silo_baseline.check_baseline_record(*found, matlab) is not None
+
 
 def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> None:
     """baseline_source enters the plan and prepare hashes (when it is not MATLAB's).
