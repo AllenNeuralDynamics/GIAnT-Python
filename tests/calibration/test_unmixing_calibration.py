@@ -26,6 +26,7 @@ from giant_python.calibration import (
     parse_instrument_json,
 )
 from giant_python.cli import main
+from giant_python.models.params import SiloParams
 
 
 def _sample_instrument_dict(cut_on_red: float = 585.0) -> dict:
@@ -941,3 +942,295 @@ def test_single_indicator_sparse_zero_inflated_channels() -> None:
     )
     assert res_ph.n_events >= 15
     assert res_ph.diagnostics["n_indep_tgt_events"] <= 2
+
+
+# ---- giant silo unmixes by default when the registry has the rig's calibration
+
+
+def _session(tmp_path: Path) -> tuple[Path, Path, UnmixingRegistry]:
+    """Build a session whose metadata sits above its raw files, registered elsewhere.
+
+    Returns
+    -------
+    tuple of (Path, Path, UnmixingRegistry)
+        The raw-data folder, the registration folder and a registry holding the rig's calibration.
+    """
+    root = tmp_path / "885233_2026-10-02_14-34-25"
+    data = root / "slap2" / "dynamic_data"
+    data.mkdir(parents=True)
+    (root / "instrument.json").write_text(json.dumps(_sample_instrument_dict()), encoding="utf-8")
+    (root / "acquisition.json").write_text(
+        json.dumps(_sample_acquisition_dict("iGluSnFR4f", "RCaMP3")), encoding="utf-8"
+    )
+    moco = tmp_path / "work" / "registration"
+    moco.mkdir(parents=True)
+    optics = parse_instrument_json(root / "instrument.json")
+    reg = UnmixingRegistry()
+    reg.update(
+        CalibrationKey("SLAP2_1_VCO_1", optics.optical_signature, "iGluSnFR4f", "RCaMP3"),
+        SessionMeasurement("s1", "ch2_to_ch1", "soma_decay_tail", 0.22, 0.01, 20, 10),
+    )
+    return data, moco, reg
+
+
+def _params(argv: list[str]) -> SiloParams:
+    """Parse a giant silo command line into its SiloParams.
+
+    Returns
+    -------
+    SiloParams
+        The parameters the command would run with.
+    """
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import params_from_args
+
+    return params_from_args(build_parser().parse_args(argv))
+
+
+def test_auto_unmix_is_the_default_and_finds_metadata_above_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a flag the rig's matrix is applied; the metadata is found above --data-dir."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    base = [
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "network",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ]
+    p = _params(base)
+    assert p.unmixing_matrix is not None
+    assert p.unmixing_matrix[0][1] == pytest.approx(0.22, abs=1e-6)
+    assert _params(base + ["--no-auto-unmix"]).unmixing_matrix is None
+    # an explicit --auto-unmix still works (old command lines)
+    assert _params(base + ["--auto-unmix"]).unmixing_matrix is not None
+
+
+def test_no_calibration_means_no_unmixing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rig the registry does not know runs unmixed, without an error."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, _ = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: UnmixingRegistry())
+    p = _params([
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "network",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ])
+    assert p.unmixing_matrix is None
+
+
+def test_default_unmixing_is_skipped_where_the_solver_cannot_unmix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the median baseline (model variance) unmixed with a warning; --auto-unmix errs."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    base = [
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "median",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ]
+    with pytest.warns(UserWarning, match="running without unmixing"):
+        assert _params(base).unmixing_matrix is None
+    with pytest.raises(ValueError, match="fixed variance"):
+        _params(base + ["--auto-unmix"])
+
+
+def test_no_auto_unmix_wins_and_relative_data_dir_is_searched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let --no-auto-unmix beat --unmixing-registry; search above a relative --data-dir."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    reg_path = tmp_path / "reg.json"
+    reg.save(reg_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    tt = str(tmp_path / "work" / "trial_table.h5")
+    off = ["silo", tt, "--baseline", "network", "--moco-dir", str(moco), "--data-dir", str(data)]
+    assert (
+        _params(off + ["--no-auto-unmix", "--unmixing-registry", str(reg_path)]).unmixing_matrix
+        is None
+    )
+    monkeypatch.chdir(data)
+    rel = ["silo", tt, "--baseline", "network", "--moco-dir", str(moco), "--data-dir", "."]
+    assert _params(rel).unmixing_matrix is not None
+
+
+def test_default_unmixing_skips_legacy_ols(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixed variances but OLS with the legacy variance model: no unmixing, a warning, no error."""
+    import giant_python.calibration.unmixing as U
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    argv = [
+        "silo",
+        str(tmp_path / "work" / "trial_table.h5"),
+        "--baseline",
+        "median",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+        "--set",
+        "activity_variance=fixed",
+        "--set",
+        "ls_mode=ols",
+        "--set",
+        "variance_model=legacy",
+    ]
+    with pytest.warns(UserWarning, match="running without unmixing"):
+        assert _params(argv).unmixing_matrix is None
+
+
+def test_stages_share_the_resolved_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Record the matrix where a stage resolves it; apply the record where one cannot."""
+    import giant_python.calibration.unmixing as U
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import (
+        AUTO_UNMIXING_FILE,
+        _publish_auto_unmixing,
+        _share_auto_unmixing,
+        params_from_args,
+    )
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    work = tmp_path / "work" / "silo"
+    tt = str(tmp_path / "work" / "trial_table.h5")
+
+    def stage(argv: list[str]) -> SiloParams:
+        """Set up one stage against the shared work folder, as run_silo_command does.
+
+        Returns
+        -------
+        SiloParams
+            The stage's parameters.
+        """
+        args = build_parser().parse_args(argv)
+        params = _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+        _publish_auto_unmixing(args, params, work_dir=work)
+        return params
+
+    prep = stage([
+        "silo-prepare",
+        tt,
+        "--baseline",
+        "network",
+        "--moco-dir",
+        str(moco),
+        "--data-dir",
+        str(data),
+    ])
+    assert prep.unmixing_matrix is not None
+    assert (work / AUTO_UNMIXING_FILE).is_file()
+    collect = stage(["silo-collect", tt, "--baseline", "network"])
+    assert collect.unmixing_matrix == prep.unmixing_matrix
+    assert (
+        stage(["silo-collect", tt, "--baseline", "network", "--no-auto-unmix"]).unmixing_matrix
+        is None
+    )
+
+
+def test_shared_record_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only finished preparations write the record; one finding no calibration replaces it."""
+    import giant_python.calibration.unmixing as U
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import (
+        AUTO_UNMIXING_FILE,
+        _publish_auto_unmixing,
+        _share_auto_unmixing,
+        params_from_args,
+    )
+
+    data, moco, reg = _session(tmp_path)
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    work = tmp_path / "work" / "silo"
+    tt = str(tmp_path / "work" / "trial_table.h5")
+
+    def stage(argv: list[str]) -> SiloParams:
+        """Set up one stage against the shared work folder, as run_silo_command does.
+
+        Returns
+        -------
+        SiloParams
+            The stage's parameters.
+        """
+        args = build_parser().parse_args(argv)
+        params = _share_auto_unmixing(args, params_from_args(args), work_dir=work)
+        _publish_auto_unmixing(args, params, work_dir=work)
+        return params
+
+    with_meta = ["--baseline", "network", "--moco-dir", str(moco), "--data-dir", str(data)]
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
+    rec = json.loads((work / AUTO_UNMIXING_FILE).read_text(encoding="utf-8"))
+    assert rec["activity_channel"] == 1
+    collect = ["silo-collect", tt, "--baseline", "network"]
+    # the metadata is there but the registry has nothing: an answer that replaces the record,
+    # so a rawless collect on the same channel does not bring back the old matrix
+    monkeypatch.setattr(U, "load_default_registry", lambda: UnmixingRegistry())
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is None
+    assert json.loads((work / AUTO_UNMIXING_FILE).read_text(encoding="utf-8")) == {
+        "activity_channel": 1,
+        "unmixing_matrix": None,
+    }
+    assert stage(collect).unmixing_matrix is None
+    # so does --no-auto-unmix
+    monkeypatch.setattr(U, "load_default_registry", lambda: reg)
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
+    assert stage(["silo-prepare", tt, *with_meta, "--no-auto-unmix"]).unmixing_matrix is None
+    assert stage(collect).unmixing_matrix is None
+    assert stage(["silo-prepare", tt, *with_meta]).unmixing_matrix is not None
+    # later stages only read it: a rawless collect that opts out, or silo-spots with the
+    # metadata and settings that cannot unmix, leave the record for the next collect
+    assert stage([*collect, "--no-auto-unmix"]).unmixing_matrix is None
+    with pytest.warns(UserWarning, match="running without unmixing"):
+        spots = stage([
+            "silo-spots",
+            tt,
+            "--baseline",
+            "median",
+            "--moco-dir",
+            str(moco),
+            "--data-dir",
+            str(data),
+        ])
+    assert spots.unmixing_matrix is None
+    assert stage(collect).unmixing_matrix is not None
+    # no metadata, another activity channel: not used
+    with pytest.warns(UserWarning, match="activity channel"):
+        p = stage(["silo-collect", tt, "--baseline", "network", "--set", "activity_channel=2"])
+    assert p.unmixing_matrix is None
+    # no metadata, settings that cannot unmix: an explicit request is an error, the default warns
+    legacy = [
+        "--set",
+        "activity_variance=fixed",
+        "--set",
+        "ls_mode=ols",
+        "--set",
+        "variance_model=legacy",
+    ]
+    with pytest.raises(ValueError):
+        stage(["silo-collect", tt, "--baseline", "median", *legacy, "--auto-unmix"])
+    with pytest.warns(UserWarning, match="does not suit"):
+        assert stage(["silo-collect", tt, "--baseline", "median", *legacy]).unmixing_matrix is None
