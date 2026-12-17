@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import uuid
 import warnings
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -400,6 +402,12 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
     Path or None
         The sidecar; None if the alignment file has the statistics already
         or there is no movie (nothing written).
+
+    Raises
+    ------
+    OSError
+        If the sidecar cannot be put in place and no up-to-date one is
+        there (a folder that cannot be written, for example).
     """
     moco_dir = Path(moco_dir)
     adata = moco_dir / f"{stem}_ALIGNMENTDATA.h5"
@@ -417,16 +425,27 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
     gain, loss = focus_statistics(movie, nc, hz)
     from ..io.hdf5 import write_matlab_value
 
-    tmp = out.with_name(out.name + ".partial")
-    with h5py.File(tmp, "w") as f:
-        for key, value in focus_fields(gain, loss).items():
-            write_matlab_value(f, key, value)
-        mark_version(f)
-        f.attrs["alignment"] = adata.name
-        f.attrs["alignment_digest"] = digest
-        f.attrs["movie_identity"] = _movie_identity(movie)
-        f.attrs["numChannels"] = nc
-    tmp.replace(out)
+    # a temporary file of this writer's own: concurrent SILo stages may write
+    # the same sidecar (each also covers its trial's other paths)
+    tmp = out.with_name(f"{out.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.partial")
+    try:
+        with h5py.File(tmp, "w") as f:
+            for key, value in focus_fields(gain, loss).items():
+                write_matlab_value(f, key, value)
+            mark_version(f)
+            f.attrs["alignment"] = adata.name
+            f.attrs["alignment_digest"] = digest
+            f.attrs["movie_identity"] = _movie_identity(movie)
+            f.attrs["numChannels"] = nc
+        try:
+            os.replace(tmp, out)
+        except OSError:
+            # another writer put the same statistics in place first (Windows
+            # refuses to replace a file that is open for reading)
+            if _read_sidecar(out, adata, movie) is None:
+                raise
+    finally:
+        tmp.unlink(missing_ok=True)
     return out
 
 

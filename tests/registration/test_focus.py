@@ -274,3 +274,43 @@ def test_the_movie_is_the_one_silo_reads(tmp_path: Path) -> None:
     assert pick(tmp_path, "E1T1DMD1", 80.0).name.endswith("-80Hz.h5")
     assert pick(tmp_path, "E1T1DMD1", 40.0).name.endswith("-40Hz.tif")
     assert pick(tmp_path, "E1T2DMD1", 80.0) is None
+
+
+def test_concurrent_writers_leave_one_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that finds the same sidecar put in place first keeps it.
+
+    Each writer has a temporary file of its own, which is removed in every
+    case.
+    """
+    movie, _ = _movie(n=200)
+    _write_h5_movie(tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5", movie)
+    adata = tmp_path / "E1T1DMD1_ALIGNMENTDATA.h5"
+    _write_alignment(adata, 200)
+    side = focus.write_sidecar(tmp_path, "E1T1DMD1")
+    real = os.replace
+    temps = []
+
+    def busy(src: str | Path, dst: str | Path) -> None:
+        """Refuse as Windows does while another process reads the sidecar.
+
+        Raises
+        ------
+        PermissionError
+            Always.
+        """
+        temps.append(Path(src))
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(focus.os, "replace", busy)
+    assert focus.write_sidecar(tmp_path, "E1T1DMD1", overwrite=True) == side
+    assert temps and temps[0] != side.with_name(side.name + ".partial")
+    assert not list(tmp_path.glob("*.partial"))
+    monkeypatch.setattr(focus.os, "replace", real)
+    side.unlink()
+    _write_alignment(tmp_path / "E1T1DMD1_ALIGNMENTDATA.h5", 200, motion=0.5)
+    monkeypatch.setattr(focus.os, "replace", busy)
+    with pytest.raises(PermissionError):  # nothing valid in place: an error
+        focus.write_sidecar(tmp_path, "E1T1DMD1")
+    assert not list(tmp_path.glob("*.partial"))
