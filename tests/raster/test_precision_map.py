@@ -187,16 +187,66 @@ def test_merge_radius_decides_between_two_close_sources() -> None:
     assert one[0, 1:3] == pytest.approx([10.0, 10.0], abs=0.3)  # the higher of the two
 
 
+def test_prominence_share_decides_which_maxima_are_prominent() -> None:
+    """Two bumps 6 px apart: both prominent at a share of 0.25, the lower a shoulder at 0.5."""
+    yy, xx = np.mgrid[0:40, 0:60].astype(float)
+
+    def bump(c: float, height: float) -> np.ndarray:
+        return height * np.exp(-((yy - 20.0) ** 2 + (xx - c) ** 2) / 8.0)
+
+    L = bump(25.0, 10.0) + bump(31.0, 8.0) + 0.06
+    for share, prominent in ((pm.PROMINENCE_SHARE, 2), (0.25, 2), (0.5, 1)):
+        rc, height, flag = pm.map_maxima(L, shoulders=True, share=share)
+        assert len(rc) == 2 and int(flag.sum()) == prominent
+    np.testing.assert_array_equal(pm.map_maxima(L)[0], pm.map_maxima(L, share=0.1)[0])
+
+
+def test_prominence_share_is_a_setting_of_the_seeding() -> None:
+    """A strip of events 8 px long is one prominent maximum at a share of 0.25.
+
+    At the default share its lumps are prominent; at 0.25 the others are shoulders for the
+    likelihood test.
+    """
+    trials = 5
+    shape = (24, 36)
+    rng = np.random.default_rng(3)
+    pos = np.column_stack([rng.normal(12.0, 0.5, 600), rng.uniform(12.0, 20.0, 600)])
+    args = (
+        _table(pos, 20.0, np.arange(pos.shape[0]) % trials),
+        6.0,
+        np.zeros((trials,) + shape),
+        np.arange(trials),
+        [np.zeros(4800, bool) for _ in range(trials)],
+        80.0,
+        np.zeros(shape),
+        None,
+        1.1,
+    )
+    lumpy: dict = {}
+    np.testing.assert_array_equal(
+        pm.precision_map_seeds(*args, lumpy), pm.precision_map_seeds(*args, prominence_share=0.1)
+    )
+    one: dict = {}
+    pm.precision_map_seeds(*args, one, prominence_share=0.25)
+    assert lumpy["maxima"] == 4 and lumpy["shoulders"] == 0
+    assert one["maxima"] == 1 and one["shoulders"] == 3
+    # without the shoulders' test the larger share leaves the strip one seed
+    assert pm.precision_map_seeds(*args, shoulder_gain=np.inf).shape == (4, 4)
+    tight = pm.precision_map_seeds(*args, shoulder_gain=np.inf, prominence_share=0.25)
+    assert tight.shape == (1, 4)
+
+
 def test_plan_params_check_the_map_settings() -> None:
     """Negative or NaN values are refused; only the shoulder gain may be infinite."""
     from giant_python.extraction.raster.plan import PlanParams
 
     p = PlanParams(peak_method="precision_map")
-    assert (p.seed_trial_exponent, p.seed_shoulder_gain, p.seed_map_merge_px) == (
-        pm.TRIAL_EXPONENT,
-        pm.SHOULDER_GAIN,
-        pm.MERGE_PX,
-    )
+    assert (
+        p.seed_trial_exponent,
+        p.seed_shoulder_gain,
+        p.seed_map_merge_px,
+        p.seed_prominence_share,
+    ) == (pm.TRIAL_EXPONENT, pm.SHOULDER_GAIN, pm.MERGE_PX, pm.PROMINENCE_SHARE)
     assert PlanParams(seed_shoulder_gain=np.inf).seed_shoulder_gain == np.inf
     assert PlanParams(seed_trial_exponent=0).seed_trial_exponent == 0.0
     for name, bad in (
@@ -206,24 +256,30 @@ def test_plan_params_check_the_map_settings() -> None:
         ("seed_shoulder_gain", np.nan),
         ("seed_map_merge_px", np.inf),
         ("seed_map_merge_px", True),
+        ("seed_prominence_share", 0.0),
+        ("seed_prominence_share", 1.0),
+        ("seed_prominence_share", np.nan),
+        ("seed_prominence_share", True),
     ):
         with pytest.raises(ValueError, match=name):
             PlanParams(**{name: bad})
+    assert PlanParams(seed_prominence_share=0.25).seed_prominence_share == 0.25
 
 
 def test_plans_saved_before_the_map_settings_read_with_the_old_constants() -> None:
-    """A saved plan without the three settings was seeded with today's defaults' constants."""
+    """A saved plan without the map settings was seeded with today's defaults' constants."""
     import json
 
     from giant_python.extraction.raster.plan import PlanParams, _saved_params
 
     saved = _saved_params(json.dumps({"peak_method": "precision_map", "seed_threshold": 1.1}))
     p = PlanParams(**saved)
-    assert (p.seed_trial_exponent, p.seed_shoulder_gain, p.seed_map_merge_px) == (
-        0.3,
-        40.0,
-        1.25,
-    )
+    assert (
+        p.seed_trial_exponent,
+        p.seed_shoulder_gain,
+        p.seed_map_merge_px,
+        p.seed_prominence_share,
+    ) == (0.3, 40.0, 1.25, 0.1)
 
 
 def test_render_matches_the_direct_sum() -> None:

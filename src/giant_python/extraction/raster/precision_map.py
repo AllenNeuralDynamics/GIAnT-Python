@@ -35,9 +35,10 @@ sessions grow. Counting each event only where its trial imaged keeps the map's r
 the edge of the imaged area, where pixels imaged by a few trials would otherwise divide the
 tails of other trials' events by a small imaging time.
 
-``TRIAL_EXPONENT``, ``SHOULDER_GAIN`` and ``MERGE_PX`` are the defaults of the plan's
-``seed_trial_exponent``, ``seed_shoulder_gain`` and ``seed_map_merge_px`` (SiloParams), which
-:func:`precision_map_seeds` takes, so that their effect on false sources can be tested.
+``TRIAL_EXPONENT``, ``SHOULDER_GAIN``, ``MERGE_PX`` and ``PROMINENCE_SHARE`` are the defaults of
+the plan's ``seed_trial_exponent``, ``seed_shoulder_gain``, ``seed_map_merge_px`` and
+``seed_prominence_share`` (SiloParams), which :func:`precision_map_seeds` takes, so that their
+effect on false and split sources can be tested.
 """
 
 from __future__ import annotations
@@ -61,8 +62,11 @@ MAP_FLOOR = 0.05
 """Map value (events / px² / min) at or below which the map is background: a maximum's
 prominence is measured down to it at most."""
 PROMINENCE_SHARE = 0.1
-"""Smallest prominence of a seed without a likelihood test, as a share of its height. Maxima
-with less (shoulders) are tested by their events (``SHOULDER_GAIN``)."""
+"""Smallest prominence of a seed without a likelihood test, as a share of its height (default of
+``seed_prominence_share``). Maxima with less (shoulders) are tested by their events
+(``SHOULDER_GAIN``). A source wider than the events' localization error (a larger release region)
+gives a lumpy map whose lumps clear a small share; a larger share sends them to the test, whose
+null model has a source up to ``SHOULDER_SPREAD_MAX_PX`` wide."""
 SHOULDER_GAIN = 40.0
 """Log-likelihood gain of the events at which a shoulder is a seed (default of
 ``seed_shoulder_gain``). The maximum of a source on
@@ -261,9 +265,9 @@ def precision_map(
 
 
 def map_maxima(
-    L: np.ndarray, shoulders: bool = False
+    L: np.ndarray, shoulders: bool = False, share: float = PROMINENCE_SHARE
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the map's maxima whose prominence is at least ``PROMINENCE_SHARE`` of their height.
+    """Return the map's maxima whose prominence is at least ``share`` of their height.
 
     A maximum's prominence is its height minus the highest level at which it joins higher
     ground (8-connected), measured down to ``MAP_FLOOR`` at most. Prominence at least the
@@ -276,6 +280,9 @@ def map_maxima(
         The map.
     shoulders : bool
         Also return the other maxima above ``MAP_FLOOR`` (shoulders), and which are prominent.
+    share : float
+        The smallest prominence of a returned (prominent) maximum, as a share of its height,
+        between 0 and 1 (``PROMINENCE_SHARE``).
 
     Returns
     -------
@@ -290,7 +297,7 @@ def map_maxima(
     if L.size == 0 or not (L > MAP_FLOOR).any():
         return empty
     log_l = np.log(np.maximum(L, MAP_FLOOR))
-    tops = h_maxima(log_l, -np.log(1.0 - PROMINENCE_SHARE))
+    tops = h_maxima(log_l, -np.log(1.0 - share))
     structure = np.ones((3, 3), bool)
     labels, n = ndimage.label(tops, structure=structure)
     cells = np.zeros((0, 2), np.int64)
@@ -965,6 +972,7 @@ def precision_map_seeds(
     trial_exponent: float = TRIAL_EXPONENT,
     shoulder_gain: float = SHOULDER_GAIN,
     merge_px: float = MERGE_PX,
+    prominence_share: float = PROMINENCE_SHARE,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
 
@@ -1000,6 +1008,9 @@ def precision_map_seeds(
     merge_px : float
         Smallest distance between seeds, px (:func:`merge_seeds`), and of a tested shoulder
         from a seed.
+    prominence_share : float
+        The smallest prominence of a seed without a likelihood test, as a share of its height
+        (:func:`map_maxima`); the other maxima are shoulders.
 
     Returns
     -------
@@ -1028,7 +1039,7 @@ def precision_map_seeds(
     L = precision_map(shape, ev["pos"], ev["u"], ev["trial"], coverage, minutes, valid)
     thr = threshold_at(threshold, valid.size, trial_exponent)
     var = event_variance(ev["u"])
-    rc, height, prominent = map_maxima(L, shoulders=True)
+    rc, height, prominent = map_maxima(L, shoulders=True, share=prominence_share)
     above = height >= thr
     rc, height, prominent = rc[above], height[above], prominent[above]
     n_maxima = int(prominent.sum())

@@ -62,6 +62,7 @@ from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .precision_map import (
     DEFAULT_THRESHOLD,
     MERGE_PX,
+    PROMINENCE_SHARE,
     SHOULDER_GAIN,
     TRIAL_EXPONENT,
     precision_map_seeds,
@@ -132,6 +133,10 @@ class PlanParams:
         peak_method="precision_map": a seed closer than this to a higher
         one is dropped, and a shoulder this close to a seed is not tested
         (1.25 px).
+    seed_prominence_share : float
+        peak_method="precision_map": the smallest prominence of a maximum
+        that is a seed without a likelihood test, as a share of its height
+        (0.1; between 0 and 1); maxima with less are shoulders.
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -178,6 +183,7 @@ class PlanParams:
     seed_trial_exponent: float = TRIAL_EXPONENT
     seed_shoulder_gain: float = SHOULDER_GAIN
     seed_map_merge_px: float = MERGE_PX
+    seed_prominence_share: float = PROMINENCE_SHARE
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
@@ -238,7 +244,7 @@ class PlanParams:
             raise ValueError("align_patch_px must be at least 1 pixel")
 
     def _check_map_settings(self) -> None:
-        """Validate the precision map's trial exponent, shoulder gain and merge radius.
+        """Validate the precision map's trial exponent, shoulder gain, merge radius and prominence.
 
         Raises
         ------
@@ -260,6 +266,10 @@ class PlanParams:
                 bound = "nonnegative" if infinite_ok else "finite and nonnegative"
                 raise ValueError(f"{name} must be {bound}")
             object.__setattr__(self, name, float(v))
+        share = self.seed_prominence_share
+        if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
+            raise ValueError("seed_prominence_share must be between 0 and 1")
+        object.__setattr__(self, "seed_prominence_share", float(share))
 
     def _check_acceptance(self) -> None:
         """Validate the seed threshold's settings.
@@ -982,6 +992,7 @@ _PLAN_FIELDS_ADDED = {
     "seed_trial_exponent": TRIAL_EXPONENT,
     "seed_shoulder_gain": SHOULDER_GAIN,
     "seed_map_merge_px": MERGE_PX,
+    "seed_prominence_share": PROMINENCE_SHARE,
     "seed_fit": "matlab",
     "seed_merge_px": 0.0,
     "align_patch_px": 1500.0,
@@ -996,6 +1007,7 @@ _PRECISION_MAP_FIELDS = (
     "seed_trial_exponent",
     "seed_shoulder_gain",
     "seed_map_merge_px",
+    "seed_prominence_share",
 )
 
 # fields that plans were once written with and PlanParams no longer has: the null seed
@@ -1458,6 +1470,7 @@ def plan_path(  # noqa: C901
             trial_exponent=p.seed_trial_exponent,
             shoulder_gain=p.seed_shoulder_gain,
             merge_px=p.seed_map_merge_px,
+            prominence_share=p.seed_prominence_share,
         )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
