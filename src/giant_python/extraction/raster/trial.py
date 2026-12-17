@@ -20,6 +20,7 @@ import math
 import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -32,6 +33,9 @@ from .localization import (
     localize_sources,
     matlab_prctile,
 )
+
+if TYPE_CHECKING:
+    from .discards import FocusRule
 
 
 def _medfilt1_truncate(x: np.ndarray, n: int) -> np.ndarray:
@@ -733,6 +737,7 @@ def load_registered_trial(
     half_ims: bool = False,
     lazy: bool = False,
     alpha_sec_to_act: float = 0.0,
+    focus: FocusRule | None = None,
 ) -> RegisteredTrial:
     """Read a registered trial as loadAndProcessTrialAsync does.
 
@@ -763,6 +768,10 @@ def load_registered_trial(
         Optional secondary-to-activity bleedthrough slope subtracted from the
         80 Hz activity channel (dynamic component only) before localization
         when ``num_channels == 2`` (default 0.0: no pre-cleaning).
+    focus : FocusRule, optional
+        Discard frames by their loss of in-focus structure, with these
+        thresholds (:mod:`.discards`; SiloParams.focus_rule); by default
+        by recNegErr and motion_thresh, as MATLAB.
 
     Returns
     -------
@@ -780,6 +789,8 @@ def load_registered_trial(
         If the page count is not a multiple of num_channels (the pages
         after the last full frame are left out).
     """  # noqa: DOC502
+    from .discards import motion_discards
+
     _check_channels(num_channels, activity_channel)
     moco_dir = Path(moco_dir)
     path = moco_dir / fn
@@ -789,6 +800,7 @@ def load_registered_trial(
         and math.isfinite(float(alpha_sec_to_act))
         and float(alpha_sec_to_act) != 0.0
     )
+    discard = None
     if lazy and not do_preclean and path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             n_frames = f[next(iter(f.keys()))].shape[0] // num_channels
@@ -802,7 +814,9 @@ def load_registered_trial(
             rne = np.asarray(f["recNegErr"]).ravel()
         # the discards come from the alignment alone: known before the movie
         # is read, so the valid pixels can be counted while reading
-        discard = discard_frames(rne[:n_frames], hz, motion_thresh, discard_initial_s)
+        discard = motion_discards(
+            moco_dir, stem, n_frames, hz, rne, motion_thresh, discard_initial_s, focus
+        )
         movie, mean_im, halves = _read_h5_trial(
             path, num_channels, activity_channel, nan_thresh, half, discard
         )
@@ -855,7 +869,10 @@ def load_registered_trial(
             else:
                 vf = np.asarray(f["slap2/varFacDS"][()], np.float32)
                 vf = np.ascontiguousarray(vf.transpose(0, 2, 1))
-    discard = discard_frames(rne[:n_frames], align_hz, motion_thresh, discard_initial_s)
+    if discard is None or discard.size != n_frames:
+        discard = motion_discards(
+            moco_dir, stem, n_frames, align_hz, rne, motion_thresh, discard_initial_s, focus
+        )
     if do_preclean and sec_movie is not None and not isinstance(movie, SparseMovie):
         from ...numerics.unmixing import preclean_activity_movie_80hz
 
@@ -882,6 +899,7 @@ def localize_trial(
     discard_initial_s: float = 0.0,
     half_ims: bool = False,
     find_peaks: bool = True,
+    focus: FocusRule | None = None,
 ) -> tuple[RasterLocalization, RegisteredTrial]:
     """Load one registered trial and localize it (SiLo's per-trial step).
 
@@ -901,7 +919,8 @@ def localize_trial(
     localization.peaks ([amplitude, row, col, sigma], zero-based),
     discardFrames is trial.discard and hIM is
     trial.half_ims. The alignment data (aData) is not returned;
-    extraction reads what it needs from the file.
+    extraction reads what it needs from the file. focus selects the
+    focal-shift discards (:func:`load_registered_trial`).
 
     Returns
     -------
@@ -924,6 +943,7 @@ def localize_trial(
         p.nan_thresh,
         half_ims,
         True,  # one channel and blocks of frames in memory, not the movie
+        focus=focus,
     )
     p = replace(p, align_hz=trial.align_hz)
     baseline = None

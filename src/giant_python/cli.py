@@ -3,7 +3,9 @@
 giant trial-table builds a SLAP2 session's trial table;
 giant register registers raster recordings (MultiRoiRegistration) and
 computes each trial's summary statistics; giant reg-stats computes them
-for trials registered earlier (GIAnT-MATLAB's included);
+for trials registered earlier (GIAnT-MATLAB's included); giant
+focus-stats saves the loss of in-focus structure (SILo's motion
+discards) beside trials registered before December 2026;
 giant silo extracts sources from them (raster SILo; its stages also run
 on their own as giant silo-localize, silo-plan, silo-prepare,
 silo-dispatch, silo-solve and silo-collect, see
@@ -282,13 +284,32 @@ def _add_reg_stats_command(subparsers: argparse._SubParsersAction[argparse.Argum
     stats.add_argument("--verbose", action="store_true", help="Print progress messages.")
 
 
+def _add_focus_stats_command(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """``giant focus-stats``: loss of in-focus structure of trials registered earlier."""
+    focus = subparsers.add_parser(
+        "focus-stats",
+        help="Save the loss of in-focus structure that SILo discards frames by, beside "
+        "trials registered before December 2026 (registration saves it in the alignment "
+        "file since; without it SILo computes it from the movie each time).",
+    )
+    focus.add_argument("moco_dir", help="Motion-correction folder (the registered movies).")
+    focus.add_argument(
+        "--overwrite", action="store_true", help="Compute sidecars that are up to date again."
+    )
+    focus.add_argument(
+        "--max-workers", type=int, default=1, help="Parallel trial-paths (default: 1)."
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the giant argument parser.
 
     Returns
     -------
     argparse.ArgumentParser
-        Parser with trial-table, register, reg-stats,
+        Parser with trial-table, register, reg-stats, focus-stats,
         annotate, extract, the SILo subcommands (silo,
         silo-localize, silo-plan, silo-prepare,
         silo-dispatch, silo-solve, silo-collect) and
@@ -316,6 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     register.add_argument("trial_table", help="Path to trial_table.h5.")
     _add_register_options(register)
     _add_reg_stats_command(subparsers)
+    _add_focus_stats_command(subparsers)
 
     annotate = subparsers.add_parser("annotate", help="Draw / save user ROIs (standalone step).")
     annotate.add_argument("trial_table", help="Path to trial_table.h5.")
@@ -616,6 +638,29 @@ def _cmd_reg_stats(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _cmd_focus_stats(args: argparse.Namespace) -> int:
+    """Handle giant focus-stats; nonzero if a trial-path failed.
+
+    Returns
+    -------
+    int
+        Exit code: 1 if any trial-path failed, else 0.
+    """
+    from .registration.focus import write_sidecars
+
+    results = write_sidecars(args.moco_dir, args.overwrite, args.max_workers)
+    failed = [r for r in results if r[2] is not None]
+    written = [r for r in results if r[1] is not None]
+    print(
+        f"giant focus-stats: {len(written)} sidecars up to date, "
+        f"{len(results) - len(written) - len(failed)} trial-paths with the statistics "
+        f"in their alignment files or without a movie, {len(failed)} failed."
+    )
+    for stem, _, err in failed:
+        print(f"  failed: {stem}: {err}")
+    return 1 if failed else 0
+
+
 def _report_registration(fields: dict, present: npt.ArrayLike) -> int:
     """Summarize register_multiroi's outcome; nonzero if a trial raised.
 
@@ -718,6 +763,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "trial-table": _cmd_trial_table,
         "register": _cmd_register,
         "reg-stats": _cmd_reg_stats,
+        "focus-stats": _cmd_focus_stats,
         "annotate": _cmd_annotate,
         "extract": _cmd_extract,
         "view": _cmd_view,

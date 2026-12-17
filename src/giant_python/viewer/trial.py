@@ -23,7 +23,7 @@ from pathlib import Path, PurePath
 import h5py
 import numpy as np
 
-from ..extraction.raster.trial import discard_frames
+from ..extraction.raster.discards import motion_discards, recorded_settings, settings_rule
 from ..pipeline.silo_session import _grid, _read
 from .render import (
     KERNELS,
@@ -517,7 +517,9 @@ def _settings(run: SiloRun) -> dict:
     Returns
     -------
     dict
-        num_channels, channel, motion_thresh, discard_initial_s,
+        num_channels, channel, motion_thresh, discard_initial_s, the
+        motion discards' rule (:func:`~giant_python.extraction.raster.
+        discards.recorded_settings`),
         nan_thresh and ratio (analysis to alignment frame rate).
     """
     return {
@@ -525,6 +527,7 @@ def _settings(run: SiloRun) -> dict:
         "channel": run.activity_channel,
         "motion_thresh": float(run.param("motionThresh", 2.0)),
         "discard_initial_s": float(run.param("discardInitial_s", 0.0)),
+        **recorded_settings(run.param),
         "nan_thresh": float(run.param("nanThresh", 0.33)),
         "ratio": float(run.param("analyzeHz", 200.0)) / float(run.param("alignHz", 80.0)),
     }
@@ -588,7 +591,7 @@ def load_trial(
 ) -> TrialMovie:
     """Load trial t (zero-based) of path d (one-based) with every run's activity.
 
-    The movie is NaN at SILo's motion discards (recNegErr, as
+    The movie is NaN at SILo's motion discards (by the run's rule, as
     loadAndProcessTrialAsync) and at the frames whose kernel weight
     falls mostly on SILo's discarded 200 Hz frames (the exporter's rule).
     Valid pixels are decided on the motion discards alone, as the
@@ -612,8 +615,18 @@ def load_trial(
     st = _settings(runs[0])
     movie = read_channel(session.movie_file(d - 1, t), st["num_channels"], st["channel"])
     T, R, C = movie.shape
-    hz, rne = _read_alignment(session.alignment_file(d - 1, t), T)
-    disc = discard_frames(rne, hz, st["motion_thresh"], st["discard_initial_s"])
+    adata = Path(session.alignment_file(d - 1, t))
+    hz, rne = _read_alignment(adata, T)
+    disc = motion_discards(
+        adata.parent,
+        adata.name.removesuffix("_ALIGNMENTDATA.h5"),
+        T,
+        hz,
+        rne,
+        st["motion_thresh"],
+        st["discard_initial_s"],
+        settings_rule(st),
+    )
     movie[disc] = np.nan
     with np.errstate(invalid="ignore"):
         valid = np.isnan(movie).mean(0) < st["nan_thresh"]

@@ -101,13 +101,77 @@ def _localize_hash(
     str
         The hash of the stage, its settings, the movie, the alignment and the baseline.
     """
-    return _hash({
+    record = {
         "stage": "localize",
         "settings": params.stage_settings("localize"),
         "movie": _file_id(session.movie(d, t)),
         "alignment": _file_id(session.alignment(d, t)),
         "baseline": baseline,
-    })
+    }
+    if params.focus_rule() is not None:
+        # the focal-shift discards pool the trial's other paths
+        record["focus_paths"] = _focus_paths(session, d, t)
+    return _hash(record)
+
+
+def _focus_paths(session: SiloSession, d: int, t: int) -> list:
+    """Return the identities of the other paths' files that a trial-path's discards pool.
+
+    Returns
+    -------
+    list of dict
+        Per other path of the trial (:func:`~giant_python.extraction.raster.
+        discards.trial_paths`): its stem and its alignment file's and
+        movie's identities.
+    """
+    from ..extraction.raster.discards import trial_paths
+    from ..registration.focus import registered_movie
+
+    stem = session.movie(d, t).name.split("_REGISTERED")[0]
+    stems, me = trial_paths(session.moco_dir, stem)
+    out = []
+    for i, other in enumerate(stems):
+        if i == me:
+            continue
+        adata = session.moco_dir / f"{other}_ALIGNMENTDATA.h5"
+        movie = registered_movie(session.moco_dir, other, session.align_hz)
+        out.append({
+            "stem": other,
+            "alignment": _file_id(adata),
+            "movie": None if movie is None else _file_id(movie),
+        })
+    return out
+
+
+def _discard_record(params: SiloParams) -> dict:
+    """Return the motion discards' rule as localization files record it.
+
+    Returns
+    -------
+    dict
+        motion_discards, and with the focal-shift rule its thresholds.
+    """
+    return params._discard_settings() or {"motion_discards": "recnegerr"}
+
+
+def _recorded_discards(path: Path) -> dict:
+    """Return the motion discards' rule a localization file was made with.
+
+    Files made before it was recorded used recNegErr's rule.
+
+    Returns
+    -------
+    dict
+        As :func:`_discard_record`.
+    """
+    rule = _recorded(path, "motion_discards", "recnegerr")
+    if rule != "focus":
+        return {"motion_discards": rule}
+    return {
+        "motion_discards": rule,
+        "focus_loss_thresh": float(_attr(path, "focus_loss_thresh")),
+        "focus_z_thresh": float(_attr(path, "focus_z_thresh")),
+    }
 
 
 def _baseline_file(baseline_dir: str | Path | None, movie: Path) -> Path | None:
@@ -408,6 +472,7 @@ def _localize_job(job: dict) -> dict:
         discard_initial_s=p.discard_initial_s,
         half_ims=_needs_halves(p),
         find_peaks=False,
+        focus=p.focus_rule(),
     )
     t1 = time.perf_counter()
     peaks = None
@@ -568,6 +633,8 @@ def localize_jobs(
                 "align_hz": session.align_hz,
                 "num_channels": session.num_channels,
                 "localization_baseline": params.localization_baseline,
+                # the frames it discarded, which the summary records
+                **_discard_record(params),
                 # the file localized with (extraction must use it too)
                 # and its network, for the summary
                 "network_baseline": (
@@ -615,6 +682,55 @@ def peaks_jobs(
     return jobs
 
 
+def ensure_focus_statistics(
+    session: SiloSession,
+    params: SiloParams,
+    workers: int = 1,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> dict:
+    """Save the loss of in-focus structure beside trial-paths registered without it.
+
+    With the focal-shift discards (motion_discards 'focus'), once per run:
+    the units' trial-paths and their trials' other paths whose alignment
+    files lack the statistics (registered before December 2026, or by
+    GIAnT-MATLAB) get a sidecar (:func:`~giant_python.
+    registration.focus.write_sidecar`), which every later load reads instead
+    of computing them from the movie again. Where the folder cannot be
+    written, the loads compute them (with a warning).
+
+    Returns
+    -------
+    dict
+        seconds, written (sidecars made or up to date) and failed (stem:
+        error); empty for recNegErr's rule.
+    """
+    if params.focus_rule() is None:
+        return {}
+    from ..extraction.raster.discards import trial_paths
+    from ..registration.focus import write_sidecars
+
+    t0 = time.perf_counter()
+    stems = set()
+    for d, t in _units(session, units):
+        # with the trial's other paths, whose statistics its discards pool
+        stems.update(
+            trial_paths(session.moco_dir, session.movie(d, t).name.split("_REGISTERED")[0])[0]
+        )
+    done = write_sidecars(session.moco_dir, False, workers, sorted(stems))
+    failed = {stem: err for stem, _, err in done if err is not None}
+    if failed:
+        warnings.warn(
+            f"the loss of in-focus structure of {len(failed)} trial-paths could not be "
+            f"saved beside their movies (first: {next(iter(failed.items()))}); each load "
+            "computes it from the movie"
+        )
+    return {
+        "seconds": time.perf_counter() - t0,
+        "written": sum(out is not None for _, out, _ in done),
+        "failed": failed,
+    }
+
+
 def localize(
     session: SiloSession,
     params: SiloParams,
@@ -633,6 +749,8 @@ def localize(
         Per localized unit (and per peak fit): unit and seconds.
     """
     ex = execution or SiloExecution()
+    units = None if units is None else list(units)  # read by each pass below
+    ensure_focus_statistics(session, params, ex.workers, units)
     jobs = localize_jobs(session, params, units, baseline_dir, True, ex.overwrite)
     threads = max(1, (os.cpu_count() or 1) // max(1, ex.workers))
     done = run_jobs(_localize_job, jobs, ex.workers, threads)
@@ -1067,8 +1185,8 @@ def _check_localizations(session: SiloSession, params: SiloParams, d: int) -> No
     """Refuse to plan path d from localizations that do not fit these settings.
 
     These are localizations made with another
-    baseline than these settings', or without the half images that a
-    patchwise alignment needs.
+    baseline or motion-discard rule than these settings', or without the
+    half images that a patchwise alignment needs.
 
     Raises
     ------
@@ -1084,6 +1202,14 @@ def _check_localizations(session: SiloSession, params: SiloParams, d: int) -> No
                 params.localization_baseline,
                 "localization_baseline",
             )
+            used, given = _recorded_discards(f), _discard_record(params)
+            if used != given:
+                raise ValueError(
+                    f"the localization {f.name} discarded frames by {used}, these "
+                    f"settings by {given}: give every stage the same settings (e.g. "
+                    f"--set motion_discards={used['motion_discards']}), or run the "
+                    "localize stage again (giant silo redoes it)"
+                )
             if _needs_halves(params) and not _has_halves(f):
                 raise ValueError(
                     f"the localization {f.name} has no half images, which "
@@ -1447,6 +1573,7 @@ def load_trial_baseline(
             spatial_interp=params.warp_interp,
             motion_thresh=params.motion_thresh,
             discard_initial_s=params.discard_initial_s,
+            focus=params.focus_rule(),
         )
     if params.solver_sd and params.baseline_mode != "fit":
         apply_trial_sd_finv(
@@ -1457,6 +1584,7 @@ def load_trial_baseline(
             spatial_interp=params.warp_interp,
             motion_thresh=params.motion_thresh,
             discard_initial_s=params.discard_initial_s,
+            focus=params.focus_rule(),
         )
     rec = check_baseline_record(base, None, adata, params)
     if rec is not None:
@@ -3017,6 +3145,9 @@ def run_silo(
         )
         timer["predict"] = timer["predict_detail"]["seconds"]
 
+    focus_stats = ensure_focus_statistics(session, params, ex.workers)
+    if focus_stats:
+        timer["focus_stats"] = focus_stats["seconds"]
     peak_futures: list = []
     peak_pool = None
     pools: list = []

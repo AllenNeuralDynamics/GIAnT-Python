@@ -1552,3 +1552,36 @@ def test_held_downsampled_frames_do_not_change_the_outputs(
     assert all(d == made[0] for d in made)
     rec = load_struct_h5(tmp_path / "a7.h5")["recNegErr"]
     assert np.isfinite(rec).all() and rec.size == 150
+
+
+@pytest.mark.parametrize("tif", [False, True])
+def test_registration_saves_the_loss_of_in_focus_structure(
+    recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tif: bool
+) -> None:
+    """The alignment file holds each frame's gain and loss of fine structure.
+
+    They equal those computed from the published movie, HDF5 or TIFF (the
+    templates are summed while the frames are written), and their version
+    is recorded.
+    """
+    from giant_python.registration import focus
+
+    layout, _ = recording
+    monkeypatch.setattr(multiroi, "raster_layout", lambda path: layout)
+    params = multiroi.MultiRoiRegistrationParams(maxshift=5, save_tif=tif)
+    movie = tmp_path / f"E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.{'tif' if tif else 'h5'}"
+    adata = tmp_path / "a.h5"
+    multiroi.register_trial(layout.files[0], 1, 3000, movie, adata, params)
+    saved = focus.read_focus(adata)
+    assert saved is not None
+    with h5py.File(adata) as f:
+        assert f[focus.LOSS_FIELD].attrs["focus_version"] == focus.FOCUS_VERSION
+        nc = int(np.asarray(f["numChannels"]).ravel()[0])
+        hz = float(np.asarray(f["alignHz"]).ravel()[0])
+    ref = focus.focus_statistics(movie, nc, hz)
+    assert saved[1].shape == ref[1].shape == (150, nc)
+    for got, want in zip(saved, ref):
+        np.testing.assert_allclose(
+            got, want.astype(np.float32), rtol=1e-5, atol=1e-6, equal_nan=True
+        )
+    assert np.isfinite(saved[1]).mean() > 0.9

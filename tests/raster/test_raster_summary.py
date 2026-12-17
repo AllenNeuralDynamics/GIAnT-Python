@@ -248,7 +248,9 @@ def test_experiment_summary_schema(written: tuple[Path, Path, PathResult]) -> No
         "row_major": ((1, 1), "u", 1),
     }
     params = {k for k in s if k.startswith("params/")}
-    assert len(params) == 51
+    # MATLAB's fields and the defaults' Python-only ones (the focal-shift
+    # discards add motionDiscards, focusLossThresh and focusZThresh)
+    assert len(params) == 54
     assert {k: v for k, v in s.items() if k not in params} == want
 
 

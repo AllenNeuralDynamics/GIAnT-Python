@@ -1054,7 +1054,7 @@ or small region below:
 * *Aligned movie*: the trial's registered 80 Hz movie
   (``*_REGISTERED_DOWNSAMPLED-80Hz``, activity channel) in the trial's own
   registered frame, not resampled. It is blank at SILo's motion discards
-  (``recNegErr``, as the trial loader) and at the frames whose time kernel
+  (by the run's rule, as the trial loader) and at the frames whose time kernel
   falls mostly on SILo's discarded 200 Hz frames; only the pixels missing
   in less than ``nanThresh`` of the frames, counting the motion discards as
   the trial loader and the exporter do, are shown (held in memory: the

@@ -56,6 +56,7 @@ MATLAB_ALGORITHM = {
     "variance_mode": "freshness",
     "snr_mode": "diagonal",
     "warp_interp": "linear",
+    "motion_discards": "recnegerr",
 }
 
 MATLAB_FIELDS = {
@@ -221,7 +222,7 @@ def test_python_only_settings_are_recorded_when_not_matlabs() -> None:
 
     Other settings add one
     each, the defaults (fixed-variance footprint fit, local seed fit with
-    merging, F0 images) too.
+    merging, F0 images, focal-shift discards) too.
     """
     assert set(SiloParams(**MATLAB_ALGORITHM).to_matlab(2, 80.0)) == set(MATLAB_FIELDS)
     assert set(SiloParams().to_matlab(2, 80.0)) - set(MATLAB_FIELDS) == {
@@ -232,6 +233,9 @@ def test_python_only_settings_are_recorded_when_not_matlabs() -> None:
         "varianceMode",
         "snrMode",
         "warpInterp",
+        "motionDiscards",
+        "focusLossThresh",
+        "focusZThresh",
     }
     m = SiloParams(
         localization_baseline="network",
@@ -243,6 +247,7 @@ def test_python_only_settings_are_recorded_when_not_matlabs() -> None:
         variance_mode="freshness",
         snr_mode="diagonal",
         warp_interp="linear",
+        motion_discards="recnegerr",
     ).to_matlab(2, 80.0)
     assert m["footprintVariance"] == "fixed"
     assert m["localizationBaseline"] == "network"

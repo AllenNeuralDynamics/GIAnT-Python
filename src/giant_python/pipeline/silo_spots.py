@@ -45,7 +45,7 @@ from scipy import ndimage
 
 from ..extraction.raster import spots as sp
 from ..extraction.raster.alignment import TrialWarp
-from ..extraction.raster.trial import discard_frames
+from ..extraction.raster.discards import motion_discards
 from ..models.params import SiloParams
 from .silo_session import SiloSession
 
@@ -463,11 +463,15 @@ def _delta_f(
     movie, bfile, align_hz, rne = inputs
     x = _read_pixels(movie, session.num_channels, params.activity_channel - 1, rows, cols)
     n_frames = x.shape[0]
-    disc = discard_frames(
-        rne[:n_frames],
+    disc = motion_discards(
+        movie.parent,
+        movie.name[: movie.name.index("_REGISTERED")],
+        n_frames,
         align_hz,
+        rne,
         params.motion_thresh,
         params.discard_initial_s,
+        params.focus_rule(),
     )
     x[disc[:n_frames]] = np.nan
     if bfile is not None:
@@ -765,8 +769,9 @@ _RECORDED = (
 def _recorded_run(summary: str | Path, params: SiloParams) -> tuple[SiloParams, bool]:
     """Return params with the signal settings the summary's run recorded.
 
-    The settings are :data:`_RECORDED`; also returned is whether that run used the network's
-    baselines (localizationBaseline, baselineMode); the spot settings stay.
+    The settings are :data:`_RECORDED` and the motion discards' rule (recNegErr's when the
+    summary names none); also returned is whether that run used the network's baselines
+    (localizationBaseline, baselineMode); the spot settings stay.
 
     Parameters
     ----------
@@ -812,6 +817,17 @@ def _recorded_run(summary: str | Path, params: SiloParams) -> tuple[SiloParams, 
             v = value(g, key)
             if v is not None:
                 changes[field] = cast(v)
+        if g is not None:
+            # recorded only when not recNegErr's rule (MATLAB's, and every
+            # run's before December 2026)
+            changes["motion_discards"] = str(value(g, "motionDiscards") or "recnegerr")
+            for field, key in (
+                ("focus_loss_thresh", "focusLossThresh"),
+                ("focus_z_thresh", "focusZThresh"),
+            ):
+                v = value(g, key)
+                if v is not None:
+                    changes[field] = float(v)
         loc, mode = value(g, "localizationBaseline"), value(g, "baselineMode")
     if loc is None and mode is None:
         network = params.needs_network_baseline
