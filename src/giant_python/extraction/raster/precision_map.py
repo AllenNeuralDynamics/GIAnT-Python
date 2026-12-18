@@ -34,6 +34,11 @@ fixed rate threshold keeps the seed count of short sessions but loses rare real 
 sessions grow. Counting each event only where its trial imaged keeps the map's rate right at
 the edge of the imaged area, where pixels imaged by a few trials would otherwise divide the
 tails of other trials' events by a small imaging time.
+
+``TRIAL_EXPONENT``, ``SHOULDER_GAIN``, ``MERGE_PX`` and ``PROMINENCE_SHARE`` are the defaults of
+the plan's ``seed_trial_exponent``, ``seed_shoulder_gain``, ``seed_map_merge_px`` and
+``seed_prominence_share`` (SiloParams), which :func:`precision_map_seeds` takes, so that their
+effect on false and split sources can be tested.
 """
 
 from __future__ import annotations
@@ -57,10 +62,14 @@ MAP_FLOOR = 0.05
 """Map value (events / px² / min) at or below which the map is background: a maximum's
 prominence is measured down to it at most."""
 PROMINENCE_SHARE = 0.1
-"""Smallest prominence of a seed without a likelihood test, as a share of its height. Maxima
-with less (shoulders) are tested by their events (``SHOULDER_GAIN``)."""
+"""Smallest prominence of a seed without a likelihood test, as a share of its height (default of
+``seed_prominence_share``). Maxima with less (shoulders) are tested by their events
+(``SHOULDER_GAIN``). A source wider than the events' localization error (a larger release region)
+gives a lumpy map whose lumps clear a small share; a larger share sends them to the test, whose
+null model has a source up to ``SHOULDER_SPREAD_MAX_PX`` wide."""
 SHOULDER_GAIN = 40.0
-"""Log-likelihood gain of the events at which a shoulder is a seed. The maximum of a source on
+"""Log-likelihood gain of the events at which a shoulder is a seed (default of
+``seed_shoulder_gain``). The maximum of a source on
 the flank of a brighter one 2-4 px away stands only a few percent of its height above the
 saddle between them; on 780125 (40 trials) three such clusters of 120-280 events gain 48-285."""
 SHOULDER_RADIUS_PX = 3.0
@@ -76,13 +85,13 @@ SHOULDER_SPREAD_MAX_PX = 3.0
 REFERENCE_TRIALS = 5
 """Number of trials at which the threshold is its stated value."""
 TRIAL_EXPONENT = 0.3
-"""How the threshold falls with the number of trials."""
+"""How the threshold falls with the number of trials (default of ``seed_trial_exponent``)."""
 MEAN_SHIFT_STEPS = 3
 MEAN_SHIFT_RADIUS_PX = 3.0
 MERGE_PX = 1.25
 """A seed closer than this to a higher one is dropped. 1.25 px separates sources 1.5 px apart
 (GFP pairs: 15 of 16 with both members, 1 of 16 at 1.5 px) and splits wide sources somewhat
-more often."""
+more often (default of ``seed_map_merge_px``)."""
 DEFAULT_THRESHOLD = 1.1
 """Default threshold, events / px² / min at ``REFERENCE_TRIALS`` trials."""
 _CHUNK = 4096  # events rendered at once
@@ -106,7 +115,7 @@ def event_variance(u: np.ndarray) -> np.ndarray:
     return np.maximum(floor**2 + (c / u) ** 2, VARIANCE_FLOOR)
 
 
-def threshold_at(threshold: float, n_trials: int) -> float:
+def threshold_at(threshold: float, n_trials: int, exponent: float = TRIAL_EXPONENT) -> float:
     """Return the seed threshold of a session of ``n_trials`` trials.
 
     Parameters
@@ -115,11 +124,13 @@ def threshold_at(threshold: float, n_trials: int) -> float:
         The threshold at ``REFERENCE_TRIALS`` trials, events / px² / min.
     n_trials : int
         Trials the plan combines.
+    exponent : float
+        How the threshold falls with the trials (0: the same rate at any length).
 
     Returns
     -------
     float
-        ``threshold * (REFERENCE_TRIALS / n_trials) ** TRIAL_EXPONENT``.
+        ``threshold * (REFERENCE_TRIALS / n_trials) ** exponent``.
 
     Raises
     ------
@@ -128,7 +139,7 @@ def threshold_at(threshold: float, n_trials: int) -> float:
     """
     if n_trials < 1:
         raise ValueError("n_trials must be positive")
-    return float(threshold) * (REFERENCE_TRIALS / n_trials) ** TRIAL_EXPONENT
+    return float(threshold) * (REFERENCE_TRIALS / n_trials) ** float(exponent)
 
 
 def _cell_centre(i: np.ndarray) -> np.ndarray:
@@ -254,9 +265,9 @@ def precision_map(
 
 
 def map_maxima(
-    L: np.ndarray, shoulders: bool = False
+    L: np.ndarray, shoulders: bool = False, share: float = PROMINENCE_SHARE
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the map's maxima whose prominence is at least ``PROMINENCE_SHARE`` of their height.
+    """Return the map's maxima whose prominence is at least ``share`` of their height.
 
     A maximum's prominence is its height minus the highest level at which it joins higher
     ground (8-connected), measured down to ``MAP_FLOOR`` at most. Prominence at least the
@@ -269,6 +280,9 @@ def map_maxima(
         The map.
     shoulders : bool
         Also return the other maxima above ``MAP_FLOOR`` (shoulders), and which are prominent.
+    share : float
+        The smallest prominence of a returned (prominent) maximum, as a share of its height,
+        between 0 and 1 (``PROMINENCE_SHARE``).
 
     Returns
     -------
@@ -283,7 +297,10 @@ def map_maxima(
     if L.size == 0 or not (L > MAP_FLOOR).any():
         return empty
     log_l = np.log(np.maximum(L, MAP_FLOOR))
-    tops = h_maxima(log_l, -np.log(1.0 - PROMINENCE_SHARE))
+    dynamic = -np.log(1.0 - share)
+    if dynamic <= 0:  # a share below the float spacing near 1: 1 - share rounds to 1
+        dynamic = -np.log1p(-share)
+    tops = h_maxima(log_l, dynamic)
     structure = np.ones((3, 3), bool)
     labels, n = ndimage.label(tops, structure=structure)
     cells = np.zeros((0, 2), np.int64)
@@ -868,10 +885,11 @@ def keep_shoulders(
     var: np.ndarray,
     imaged: np.ndarray,
     gain: float = SHOULDER_GAIN,
+    merge_px: float = MERGE_PX,
 ) -> np.ndarray:
     """Return the shoulders that become seeds, tested highest first.
 
-    A shoulder closer than ``MERGE_PX`` to a seed is skipped; a kept shoulder is a neighbour
+    A shoulder closer than ``merge_px`` to a seed is skipped; a kept shoulder is a neighbour
     of the later ones.
 
     Parameters
@@ -887,7 +905,9 @@ def keep_shoulders(
     imaged : ndarray of bool
         The pixels a test's window may cover.
     gain : float
-        The log-likelihood gain a shoulder needs.
+        The log-likelihood gain a shoulder needs (infinity: no shoulder is a seed).
+    merge_px : float
+        Smallest distance of a tested shoulder from a seed, px.
 
     Returns
     -------
@@ -895,14 +915,14 @@ def keep_shoulders(
         Indices into ``shoulders`` of the kept ones, in the order tested.
     """
     kept: list[int] = []
-    if len(shoulders) == 0 or len(pos) == 0:
+    if len(shoulders) == 0 or len(pos) == 0 or gain == np.inf:
         return np.zeros(0, np.int64)
     tree = cKDTree(pos)
     current = [np.asarray(c, dtype=np.float64) for c in np.asarray(seeds).reshape(-1, 2)]
     for i, c in enumerate(np.asarray(shoulders, dtype=np.float64).reshape(-1, 2)):
         near = np.asarray(current).reshape(-1, 2)
         dist = np.hypot(*(near - c).T) if len(near) else np.zeros(0)
-        if dist.size and dist.min() < MERGE_PX:
+        if dist.size and dist.min() < merge_px:
             continue
         g, taken = shoulder_gain(pos, var, near[dist <= SHOULDER_NEIGHBOUR_PX], c, imaged, tree)
         if g >= gain and taken >= SHOULDER_MIN_EVENTS:
@@ -951,6 +971,11 @@ def precision_map_seeds(
     soma: np.ndarray | None,
     threshold: float = DEFAULT_THRESHOLD,
     info: dict | None = None,
+    *,
+    trial_exponent: float = TRIAL_EXPONENT,
+    shoulder_gain: float = SHOULDER_GAIN,
+    merge_px: float = MERGE_PX,
+    prominence_share: float = PROMINENCE_SHARE,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
 
@@ -979,6 +1004,16 @@ def precision_map_seeds(
         number of trials), ``maxima`` (prominent maxima above it), ``shoulders`` (the other
         maxima above it on a seed's pixel), ``shoulder_seeds`` (shoulders kept by their
         likelihood test) and ``seeds``.
+    trial_exponent : float
+        How the threshold falls with the trials the plan combines (:func:`threshold_at`).
+    shoulder_gain : float
+        The log-likelihood gain a shoulder needs (:func:`keep_shoulders`; infinity: none).
+    merge_px : float
+        Smallest distance between seeds, px (:func:`merge_seeds`), and of a tested shoulder
+        from a seed.
+    prominence_share : float
+        The smallest prominence of a seed without a likelihood test, as a share of its height
+        (:func:`map_maxima`); the other maxima are shoulders.
 
     Returns
     -------
@@ -1005,9 +1040,9 @@ def precision_map_seeds(
     coverage = np.isfinite(act_aligned)
     ev = recorded_events(table, valid, cut)
     L = precision_map(shape, ev["pos"], ev["u"], ev["trial"], coverage, minutes, valid)
-    thr = threshold_at(threshold, valid.size)
+    thr = threshold_at(threshold, valid.size, trial_exponent)
     var = event_variance(ev["u"])
-    rc, height, prominent = map_maxima(L, shoulders=True)
+    rc, height, prominent = map_maxima(L, shoulders=True, share=prominence_share)
     above = height >= thr
     rc, height, prominent = rc[above], height[above], prominent[above]
     n_maxima = int(prominent.sum())
@@ -1015,11 +1050,13 @@ def precision_map_seeds(
     ok = place_ok(rc, act_im, soma)
     rc, height, prominent = rc[ok], height[ok], prominent[ok]
     p_rc, p_h = rc[prominent], height[prominent]
-    keep = merge_seeds(p_rc, p_h)
+    keep = merge_seeds(p_rc, p_h, merge_px)
     s_rc, s_h = rc[~prominent], height[~prominent]
     order = np.argsort(-s_h, kind="stable")
     s_rc, s_h = s_rc[order], s_h[order]
-    kept = keep_shoulders(p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im))
+    kept = keep_shoulders(
+        p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im), shoulder_gain, merge_px
+    )
     out_h = np.r_[p_h[keep], s_h[kept]]
     out_rc = np.vstack([p_rc[keep].reshape(-1, 2), s_rc[kept].reshape(-1, 2)])
     order = np.argsort(-out_h, kind="stable")

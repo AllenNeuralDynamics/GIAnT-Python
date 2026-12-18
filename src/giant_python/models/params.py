@@ -815,6 +815,27 @@ class SiloParams:
         per minute (1.1); it falls as (5 / trials) ** 0.3 with the trials
         the plan combines (0.59 at 40). Lower finds rarer sources and
         more false ones. Not a MATLAB option.
+    seed_trial_exponent : float
+        The precision map's threshold falls as (5 / trials) **
+        seed_trial_exponent (0.3; 0 keeps the same rate at any session
+        length, so that long sessions do not seed rarer sources). Not a
+        MATLAB option.
+    seed_shoulder_gain : float
+        The log-likelihood gain of its events at which a maximum of the
+        precision map on the flank of a brighter seed (a shoulder) becomes a
+        seed (40; ``Infinity`` seeds no shoulders). Not a MATLAB option.
+    seed_map_merge_px : float
+        A precision-map seed closer than this to a higher one is dropped,
+        and a shoulder this close to a seed is not tested (1.25 px; larger
+        splits extended sources less often and resolves close pairs less
+        often). Not a MATLAB option.
+    seed_prominence_share : float
+        A maximum of the precision map is a seed without a likelihood test
+        when its prominence is at least this share of its height (0.1;
+        between 0 and 1); the others are shoulders, which the test keeps
+        only when their events need a source of their own beside one up to
+        3 px wide. Larger splits extended release regions less often. Not a
+        MATLAB option.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence ('local', the default: seconds per path
@@ -1036,6 +1057,10 @@ class SiloParams:
     align_patch_px: int = 1500
     peak_method: str | None = None
     seed_threshold: float = 1.1
+    seed_trial_exponent: float = 0.3
+    seed_shoulder_gain: float = 40.0
+    seed_map_merge_px: float = 1.25
+    seed_prominence_share: float = 0.1
     seed_fit: str | None = None
     seed_merge_px: float | None = None
     seed_amplitude_rule: str = "matlab"
@@ -1247,6 +1272,17 @@ class SiloParams:
         _choice("peak_method", self.peak_method, SEEDING_METHODS)
         _positive("seed_threshold", self.seed_threshold)
         object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
+        for name in ("seed_trial_exponent", "seed_map_merge_px"):
+            _nonnegative(name, getattr(self, name))
+            object.__setattr__(self, name, float(getattr(self, name)))
+        gain = self.seed_shoulder_gain
+        if isinstance(gain, bool) or not isinstance(gain, Real) or not gain >= 0:
+            raise ValueError("seed_shoulder_gain must be nonnegative (Infinity: no shoulders)")
+        object.__setattr__(self, "seed_shoulder_gain", float(gain))
+        share = self.seed_prominence_share
+        if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
+            raise ValueError("seed_prominence_share must be between 0 and 1")
+        object.__setattr__(self, "seed_prominence_share", float(share))
         if self.peak_method == "precision_map" and not self.censor_in_plan:
             raise ValueError(
                 "peak_method='precision_map' maps the events that the recording-scope censor "
@@ -1524,6 +1560,10 @@ class SiloParams:
             align_patch_px=float(self.align_patch_px),
             peak_method=self.peak_method,
             seed_threshold=self.seed_threshold,
+            seed_trial_exponent=self.seed_trial_exponent,
+            seed_shoulder_gain=self.seed_shoulder_gain,
+            seed_map_merge_px=self.seed_map_merge_px,
+            seed_prominence_share=self.seed_prominence_share,
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
             wmf_deblend_th=self.wmf_deblend_th,
@@ -1747,6 +1787,11 @@ class SiloParams:
             out["tau2_s"] = self.tau2_s
         if stage == "plan" and self.peak_method == "precision_map":
             out["seed_threshold"] = self.seed_threshold
+            # settings exposed later count only when they differ from the constants
+            # that seeded plans made before them
+            for n, before in _PRECISION_MAP_ADDED.items():
+                if getattr(self, n) != before:
+                    out[n] = getattr(self, n)
         if stage == "plan" and self.peak_method == "wmf":
             out.update(
                 wmf_peak_th=self.wmf_peak_th,
@@ -1949,12 +1994,21 @@ class SiloParams:
             return self.uses_noise_law
         if name in ("gain_prior_sd", "gain_fit_mode"):
             return self.baseline_mode in ("gain", "gain_shared")
-        if name == "seed_threshold":
+        if name == "seed_threshold" or name in _PRECISION_MAP_ADDED:
             return self.peak_method == "precision_map"
         if name in ("focus_loss_thresh", "focus_z_thresh"):
             return self.motion_discards == "focus"
         return True
 
+
+# the precision map's settings exposed after its plans were first written, and the value of
+# the constant that seeded those plans (see SiloParams.stage_settings)
+_PRECISION_MAP_ADDED = {
+    "seed_trial_exponent": 0.3,
+    "seed_shoulder_gain": 40.0,
+    "seed_map_merge_px": 1.25,
+    "seed_prominence_share": 0.1,
+}
 
 # the censor's settings that only the plan uses in the recording scope
 _CENSOR_PLAN_ONLY = (
@@ -2235,6 +2289,10 @@ _PYTHON_ONLY = {
     "min_source_event_rate": ("minSourceEventRate", 0.0),
     "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
     "seed_threshold": ("seedThreshold", None),
+    "seed_trial_exponent": ("seedTrialExponent", None),
+    "seed_shoulder_gain": ("seedShoulderGain", None),
+    "seed_map_merge_px": ("seedMapMergePx", None),
+    "seed_prominence_share": ("seedProminenceShare", None),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),

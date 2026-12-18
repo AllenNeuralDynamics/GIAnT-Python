@@ -37,6 +37,7 @@ import math
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
+from numbers import Real
 from pathlib import Path
 from typing import Optional
 
@@ -58,7 +59,14 @@ from .alignment import (
 )
 from .localization import RasterLocalization, nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
-from .precision_map import DEFAULT_THRESHOLD, precision_map_seeds
+from .precision_map import (
+    DEFAULT_THRESHOLD,
+    MERGE_PX,
+    PROMINENCE_SHARE,
+    SHOULDER_GAIN,
+    TRIAL_EXPONENT,
+    precision_map_seeds,
+)
 from .seeding import (
     SEEDING_METHODS,
     disk_strel,
@@ -112,7 +120,23 @@ class PlanParams:
     seed_threshold : float
         peak_method="precision_map": the map's seed threshold at five
         trials, events / px² / min (1.1); it falls as
-        (5 / trials) ** 0.3 with the trials the plan combines.
+        (5 / trials) ** seed_trial_exponent with the trials the plan
+        combines.
+    seed_trial_exponent : float
+        peak_method="precision_map": how the threshold falls with the
+        trials (0.3; 0 keeps the same rate at any session length).
+    seed_shoulder_gain : float
+        peak_method="precision_map": the log-likelihood gain of its events
+        at which a maximum on the flank of a brighter seed (a shoulder)
+        becomes a seed (40; infinity seeds no shoulders).
+    seed_map_merge_px : float
+        peak_method="precision_map": a seed closer than this to a higher
+        one is dropped, and a shoulder this close to a seed is not tested
+        (1.25 px).
+    seed_prominence_share : float
+        peak_method="precision_map": the smallest prominence of a maximum
+        that is a seed without a likelihood test, as a share of its height
+        (0.1; between 0 and 1); maxima with less are shoulders.
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -156,6 +180,10 @@ class PlanParams:
     align_patch_px: float = 1500.0
     peak_method: str = "getactimpeaks"
     seed_threshold: float = DEFAULT_THRESHOLD
+    seed_trial_exponent: float = TRIAL_EXPONENT
+    seed_shoulder_gain: float = SHOULDER_GAIN
+    seed_map_merge_px: float = MERGE_PX
+    seed_prominence_share: float = PROMINENCE_SHARE
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
@@ -199,6 +227,7 @@ class PlanParams:
         if isinstance(self.seed_threshold, bool) or not 0 < self.seed_threshold < math.inf:
             raise ValueError("seed_threshold must be finite and positive")
         object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
+        self._check_map_settings()
         self._check_acceptance()
         for name in (
             "d_xy",
@@ -213,6 +242,34 @@ class PlanParams:
             raise ValueError("max_shift must not be negative")
         if not self.align_patch_px >= 1:
             raise ValueError("align_patch_px must be at least 1 pixel")
+
+    def _check_map_settings(self) -> None:
+        """Validate the precision map's trial exponent, shoulder gain, merge radius and prominence.
+
+        Raises
+        ------
+        ValueError
+            If a setting has a value that is not allowed.
+        """
+        for name, infinite_ok in (
+            ("seed_trial_exponent", False),
+            ("seed_shoulder_gain", True),
+            ("seed_map_merge_px", False),
+        ):
+            v = getattr(self, name)
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, Real)
+                or not v >= 0
+                or (v == math.inf and not infinite_ok)
+            ):
+                bound = "nonnegative" if infinite_ok else "finite and nonnegative"
+                raise ValueError(f"{name} must be {bound}")
+            object.__setattr__(self, name, float(v))
+        share = self.seed_prominence_share
+        if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
+            raise ValueError("seed_prominence_share must be between 0 and 1")
+        object.__setattr__(self, "seed_prominence_share", float(share))
 
     def _check_acceptance(self) -> None:
         """Validate the seed threshold's settings.
@@ -932,6 +989,10 @@ COMMON_FRACTION = 0.9
 # (MATLAB's seed fit, no merging, its patch size, its 3 x 3 support, the
 # image's own threshold)
 _PLAN_FIELDS_ADDED = {
+    "seed_trial_exponent": TRIAL_EXPONENT,
+    "seed_shoulder_gain": SHOULDER_GAIN,
+    "seed_map_merge_px": MERGE_PX,
+    "seed_prominence_share": PROMINENCE_SHARE,
     "seed_fit": "matlab",
     "seed_merge_px": 0.0,
     "align_patch_px": 1500.0,
@@ -939,6 +1000,15 @@ _PLAN_FIELDS_ADDED = {
     "seed_amplitude_rule": "matlab",
     "warp_interp": "linear",
 }
+
+# fields that only the precision map uses: a plan seeded otherwise is written without them
+_PRECISION_MAP_FIELDS = (
+    "seed_threshold",
+    "seed_trial_exponent",
+    "seed_shoulder_gain",
+    "seed_map_merge_px",
+    "seed_prominence_share",
+)
 
 # fields that plans were once written with and PlanParams no longer has: the null seed
 # thresholds (removed 2026-12-11); a plan seeded with them keeps its seeds
@@ -1202,12 +1272,8 @@ def _censor_aligned(
     from .censor_recording import censored_images, decide_path
 
     use = {int(t) for t in np.asarray(valid).ravel()}
-    records = [
-        r if t in use else None for t, r in enumerate(censor["records"])
-    ]
-    decision = decide_path(
-        records, warp, shifts, censor["pooled"], censor["params"]
-    )
+    records = [r if t in use else None for t, r in enumerate(censor["records"])]
+    decision = decide_path(records, warp, shifts, censor["pooled"], censor["params"])
     act_c = censored_images(act_ims, records, decision["codes"])
     shape = act_ims.shape[1:]
     for t in np.flatnonzero(warp.aligned):
@@ -1215,9 +1281,7 @@ def _censor_aligned(
         if code is None or not (code > 0).any():
             continue
         grid = warp.grid_coords(t, shape) if refined else None
-        act_aligned[t] = warp_trial_image(
-            act_c[t], warp, t, method=p.warp_interp, coords=grid
-        )
+        act_aligned[t] = warp_trial_image(act_c[t], warp, t, method=p.warp_interp, coords=grid)
     if details is not None:
         details["censor"] = decision["table"]
     return decision["table"]
@@ -1403,6 +1467,10 @@ def plan_path(  # noqa: C901
             soma,
             p.seed_threshold,
             seed_info,
+            trial_exponent=p.seed_trial_exponent,
+            shoulder_gain=p.seed_shoulder_gain,
+            merge_px=p.seed_map_merge_px,
+            prominence_share=p.seed_prominence_share,
         )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
@@ -1581,7 +1649,8 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
         g.attrs["version"] = PLAN_VERSION
         params = asdict(plan.params)
         if plan.params.peak_method != "precision_map":
-            del params["seed_threshold"]
+            for name in _PRECISION_MAP_FIELDS:
+                del params[name]
         if plan.params.peak_method != "wmf":
             del params["wmf_peak_th"]
             del params["wmf_dip"]
