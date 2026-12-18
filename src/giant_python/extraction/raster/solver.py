@@ -1988,34 +1988,35 @@ def _solve_batch(
             nsrc = bt.n_src[i]
             xi = bt.member(x, i, nsrc)
             hi = h_cur_np[i]
-            pvar_i = (
-                _pixel_prior_var(finv[i], b_np[i], bt.var_a_np[i], bt.var_c_np[i])
-                if p.variance_model == "law"
-                else None
-            )
-            _, noise, _ = activity_noise(
-                y1[i],
-                finv[i],
-                b_np[i],
-                hi,
-                xi,
-                p.tau_frames,
-                p.snr_mode,
-                pixel_var=pvar_i,
-            )
             # gain_full_activity: the gain step and the footprint step both
-            # fit the whole activity. Once the gain sits at the quiet level,
-            # y - b carries every event's whole mass, so footprints fitted
-            # against thresholded activity inflate the activity's rescale
-            # below (20-35% on a 2026 iGluSnFR4f recording) and the steps
-            # disagree on the events' scale
+            # fit the whole activity (no noise estimate needed). Once the gain
+            # sits at the quiet level, y - b carries every event's whole mass,
+            # so footprints fitted against thresholded activity inflate the
+            # activity's rescale below (20-35% on a 2026 iGluSnFR4f recording)
+            # and the steps disagree on the events' scale
             if p.gain_full_activity and p.baseline_mode in ("gain", "gain_shared"):
                 xt = np.fmax(0, xi)
-            elif p.skip_activity_floor:
-                xt = np.fmax(0, xi - noise[:, None])
             else:
-                floor = compute_floor(xi, p.denoise_window, p.baseline_window)
-                xt = np.fmax(0, xi - floor - noise[:, None])
+                pvar_i = (
+                    _pixel_prior_var(finv[i], b_np[i], bt.var_a_np[i], bt.var_c_np[i])
+                    if p.variance_model == "law"
+                    else None
+                )
+                _, noise, _ = activity_noise(
+                    y1[i],
+                    finv[i],
+                    b_np[i],
+                    hi,
+                    xi,
+                    p.tau_frames,
+                    p.snr_mode,
+                    pixel_var=pvar_i,
+                )
+                if p.skip_activity_floor:
+                    xt = np.fmax(0, xi - noise[:, None])
+                else:
+                    floor = compute_floor(xi, p.denoise_window, p.baseline_window)
+                    xt = np.fmax(0, xi - floor - noise[:, None])
             s0_var_i = (
                 finv[i]
                 * np.maximum(
