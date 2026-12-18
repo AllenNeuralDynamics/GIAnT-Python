@@ -898,6 +898,25 @@ def registration_stem(movie_file: str | Path) -> str:
     return name[:cut] if cut > 0 else Path(name).stem
 
 
+def discard_record(settings: dict) -> dict:
+    """Return how a trial's frames were discarded, for its record and attributes.
+
+    Returns
+    -------
+    dict
+        motionDiscards ('focus' or 'recnegerr') and its thresholds
+        (focusLossThresh and focusZThresh, or motionThresh).
+    """
+    rule = settings_rule(settings)
+    if rule is None:
+        return {"motionDiscards": "recnegerr", "motionThresh": float(settings["motion_thresh"])}
+    return {
+        "motionDiscards": "focus",
+        "focusLossThresh": float(rule.loss_thresh),
+        "focusZThresh": float(rule.z_thresh),
+    }
+
+
 def _record(
     job: TrialJob,
     T: int,
@@ -942,6 +961,7 @@ def _record(
         "activityGain": 1.0,
         **qc,
         "discardedFrames": int(disc.sum()),
+        **discard_record(st),
         "channels": list(o.channels or (ach,)),
         "activityChannel": ach,
         "alignHz": st["align_hz"],

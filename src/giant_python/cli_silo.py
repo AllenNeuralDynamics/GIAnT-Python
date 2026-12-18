@@ -1043,6 +1043,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.f0_command,
                 ex.verbose,
                 args.f0_out_frames,
+                workers=ex.workers,
             )
         done = silo.localize(session, params, ex, units, args.baseline_dir)
         _print({**report, "localize": done} if report else done)

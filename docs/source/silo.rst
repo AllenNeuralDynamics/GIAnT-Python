@@ -490,7 +490,11 @@ indicator the events outlast the window and leak into the baseline
 ``--f0-ckpt`` runs ``slap2-f0 predict-registered`` (found on the PATH, or
 ``--f0-command``) once for every trial-path without a baseline file,
 with ``--sd``, ``--fast`` and the run's ``activity_channel``,
-``nan_thresh``, ``motion_thresh`` and ``discard_initial_s``, on the GPU
+``nan_thresh``, ``motion_thresh``, ``discard_initial_s`` and motion
+discards (``--motion_discards`` with ``focus_loss_thresh`` and
+``focus_z_thresh``: slap2-f0 discards the frames SILo discards; with the
+focal-shift rule the loss of in-focus structure is first saved beside the
+movies, which slap2-f0 then reads), on the GPU
 (``--f0-device cpu`` works, many times slower), into ``--baseline-dir`` or
 ``<work-dir>/baselines``. ``--fast`` streams each trial in bounded chunks
 (about three times faster, with the same baselines to float16 rounding);
@@ -502,8 +506,11 @@ alignment and baseline files, the checkpoint's SHA-256 at prediction
 time); a baseline whose record does not fit the run, or that another
 checkpoint (by its SHA-256) made, is refused, and the
 summary takes the checkpoint's identity from the record. Files made
-elsewhere (without a record) are used as they are; slap2-f0 records only
-the checkpoint's path and step in them. The record identifies files by
+elsewhere (without a record) are used as they are, unless slap2-f0
+recorded in them another discard rule than the run's (attribute
+``motion_discards``; a file that records none, from before December 2026,
+discarded by ``recNegErr`` and is used with a warning); slap2-f0 records
+the checkpoint's path and step in them as well. The record identifies files by
 name, size and modification time, so a copied file does not match it.
 A prediction step that runs elsewhere (slap2-F0-network's Code Ocean
 ``predict_registered`` mode) writes the same record with each file's

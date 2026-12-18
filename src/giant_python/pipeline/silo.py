@@ -3142,6 +3142,7 @@ def run_silo(
             command=f0_command,
             out_frames=f0_out_frames,
             verbose=ex.verbose,
+            workers=ex.workers,
         )
         timer["predict"] = timer["predict_detail"]["seconds"]
 

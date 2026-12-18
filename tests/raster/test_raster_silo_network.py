@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import subprocess
+import warnings
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import NoReturn
@@ -832,6 +833,85 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         silo_baseline.predict_baselines(s, params, bdir, ckpt)
     with pytest.raises(FileNotFoundError, match="no checkpoint"):
         silo_baseline.predict_baselines(s, params, bdir, tmp_path / "x.pt")
+
+
+def test_prediction_follows_the_discard_rule(tmp_path: Path) -> None:
+    """The run's discard rule reaches slap2-f0 and its records.
+
+    With the focal-shift discards the command line and record carry the rule
+    and its thresholds; with recNegErr's rule the record holds what records
+    held before the focal-shift rule. A baseline file without a record is
+    refused when it says its frames were discarded otherwise than the run
+    discards them, and used with a warning when it says nothing.
+    """
+    root = tmp_path / "s"
+    s = SiloSession.open(make_session(root))
+    todo = [(0, 0, s.movie(0, 0))]
+    focus = SiloParams(baseline_source="network")
+    args = silo_baseline._predict_args("f0", s, focus, "c.pt", tmp_path, todo, "cpu", None)
+    assert args[args.index("--motion_discards") + 1] == "focus"
+    assert args[args.index("--focus_loss_thresh") + 1] == "0.1"
+    assert args[args.index("--focus_z_thresh") + 1] == "4.0"
+    assert silo_baseline.prediction_settings(focus) == {
+        "activity_channel": 1,
+        "nan_thresh": focus.nan_thresh,
+        "motion_thresh": focus.motion_thresh,
+        "discard_initial_s": focus.discard_initial_s,
+        "motion_discards": "focus",
+        "focus_loss_thresh": 0.1,
+        "focus_z_thresh": 4.0,
+    }
+    matlab = replace(focus, motion_discards="recnegerr")
+    args = silo_baseline._predict_args("f0", s, matlab, "c.pt", tmp_path, todo, "cpu", None)
+    assert args[args.index("--motion_discards") + 1] == "recnegerr"
+    assert "--focus_loss_thresh" not in args
+    assert sorted(silo_baseline.prediction_settings(matlab)) == sorted([
+        "activity_channel",
+        "nan_thresh",
+        "motion_thresh",
+        "discard_initial_s",
+    ])
+
+    bdir = tmp_path / "b"
+    write_baselines(root, bdir)
+    base = bdir / "E1T1DMD1_BASELINE-80Hz.h5"
+    found = (base, s.movie(0, 0), s.alignment(0, 0))
+    with pytest.warns(UserWarning, match="record no discard rule"):
+        assert silo_baseline.check_baseline_record(*found, focus) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert silo_baseline.check_baseline_record(*found, matlab) is None
+    with h5py.File(base, "a") as f:
+        f.attrs["motion_discards"] = "recnegerr"
+        f.attrs["motion_thresh"] = 2.0
+    with pytest.raises(ValueError, match="discarded by"):
+        silo_baseline.check_baseline_record(*found, focus)
+    assert silo_baseline.check_baseline_record(*found, matlab) is None
+    with h5py.File(base, "a") as f:
+        f.attrs["motion_discards"] = "focus"
+        f.attrs["focus_loss_thresh"] = 0.1
+        f.attrs["focus_z_thresh"] = 4.0
+    assert silo_baseline.check_baseline_record(*found, focus) is None
+    with pytest.raises(ValueError, match="discarded by"):
+        silo_baseline.check_baseline_record(*found, replace(focus, focus_z_thresh=5.0))
+    with pytest.raises(ValueError, match="discarded by"):
+        silo_baseline.check_baseline_record(*found, matlab)
+
+    # a record of the focal-shift discards lists the trial's other paths: one
+    # registered again makes the baseline stale; recNegErr's rule ignores them
+    ident = {"name": "c.pt", "size": 1, "sha256": "x"}
+    silo_baseline.write_baseline_record(*found, focus, ident)
+    rec = json.loads(silo_baseline.record_path(base).read_text())
+    assert [p["stem"] for p in rec["pooled_paths"]] == ["E1T1DMD2"]
+    assert silo_baseline.check_baseline_record(*found, focus) is not None
+    other = root / "motion_correction" / "E1T1DMD2_ALIGNMENTDATA.h5"
+    st = other.stat()
+    os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    with pytest.raises(ValueError, match="E1T1DMD2's alignment file changed"):
+        silo_baseline.check_baseline_record(*found, focus)
+    silo_baseline.write_baseline_record(*found, matlab, ident)
+    assert "pooled_paths" not in json.loads(silo_baseline.record_path(base).read_text())
+    assert silo_baseline.check_baseline_record(*found, matlab) is not None
 
 
 def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> None:
