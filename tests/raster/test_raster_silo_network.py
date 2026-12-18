@@ -866,6 +866,7 @@ def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> 
         gain_prior_sd=0.25,
         gain_fit_mode="qp",
         skip_activity_floor=True,
+        gain_full_activity=True,
         consistent_init=True,
         ls_mode="wls",
         debias_support="positive",
