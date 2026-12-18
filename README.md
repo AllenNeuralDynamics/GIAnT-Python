@@ -3,7 +3,7 @@
 ![Version](https://img.shields.io/badge/version-0.1.14-black)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 ![Interrogate](https://img.shields.io/badge/interrogate-100.0%25-brightgreen)
-![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)
+![Coverage](https://img.shields.io/badge/coverage-87%25-yellow)
 [![License](https://img.shields.io/badge/license-MIT-brightgreen)](LICENSE)
 ![Python](https://img.shields.io/badge/python->=3.10-blue?logo=python)
 ![support](https://img.shields.io/badge/support-supported-brightgreen) 
