@@ -206,6 +206,9 @@ def test_prominence_share_decides_which_maxima_are_prominent() -> None:
         rc, height, flag = pm.map_maxima(L, shoulders=True, share=share)
         assert len(rc) == 2 and int(flag.sum()) == prominent
     np.testing.assert_array_equal(pm.map_maxima(L)[0], pm.map_maxima(L, share=0.1)[0])
+    # a share too small for 1 - share to differ from 1 still gives a positive dynamic
+    rc, height, flag = pm.map_maxima(L, shoulders=True, share=1e-20)
+    assert len(rc) == 2 and flag.all()
 
 
 def test_prominence_share_is_a_setting_of_the_seeding() -> None:

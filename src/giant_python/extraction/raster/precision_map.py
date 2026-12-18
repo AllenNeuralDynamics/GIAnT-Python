@@ -297,7 +297,10 @@ def map_maxima(
     if L.size == 0 or not (L > MAP_FLOOR).any():
         return empty
     log_l = np.log(np.maximum(L, MAP_FLOOR))
-    tops = h_maxima(log_l, -np.log(1.0 - share))
+    dynamic = -np.log(1.0 - share)
+    if dynamic <= 0:  # a share below the float spacing near 1: 1 - share rounds to 1
+        dynamic = -np.log1p(-share)
+    tops = h_maxima(log_l, dynamic)
     structure = np.ones((3, 3), bool)
     labels, n = ndimage.label(tops, structure=structure)
     cells = np.zeros((0, 2), np.int64)
