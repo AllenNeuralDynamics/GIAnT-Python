@@ -690,3 +690,34 @@ def test_loader_warp() -> None:
     r, c = f(np.array([2.0]), np.array([3.0]))
     np.testing.assert_allclose(r, [2 + 0.3 + 0.5])
     np.testing.assert_allclose(c, [3 - 1.0])
+
+
+def test_seed_tests_reach_the_plan_and_its_hash() -> None:
+    """The seed tests go to PlanParams; the plan hash and the collect check count them when on."""
+    n = SiloParams(baseline_source="network")
+    names = ("seed_max_narrow_share", "seed_weak_u", "seed_wide_ratio")
+    assert tuple(getattr(n, k) for k in names) == (1.0, 0.0, 1.03)
+    plan = n.stage_settings("plan")
+    assert not set(names) & set(plan)
+    on = replace(n, seed_max_narrow_share=0.5, seed_weak_u=9.5)
+    pp = on.plan_params()
+    assert (pp.seed_max_narrow_share, pp.seed_weak_u, pp.seed_wide_ratio) == (0.5, 9.5, 1.03)
+    assert set(on.stage_settings("plan")) - set(plan) == {"seed_max_narrow_share", "seed_weak_u"}
+    saved = on.to_matlab(2, 80.0)
+    assert saved["seedMaxNarrowShare"] == 0.5 and saved["seedWeakU"] == 9.5
+    for name, bad in (
+        ("seed_max_narrow_share", 0.0),
+        ("seed_max_narrow_share", "0.5"),
+        ("seed_weak_u", -1.0),
+        ("seed_wide_ratio", math.inf),
+    ):
+        with pytest.raises(ValueError, match=name):
+            SiloParams(**{name: bad})
+    plan_n = SimpleNamespace(params=n.plan_params())
+    for name, value in (
+        ("seed_max_narrow_share", 0.5),
+        ("seed_weak_u", 9.5),
+        ("seed_wide_ratio", 1.1),
+    ):
+        with pytest.raises(ValueError, match=f"--set {name}="):
+            check_plan_seeding("plan", plan_n, replace(n, **{name: value}))
