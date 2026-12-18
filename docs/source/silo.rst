@@ -187,6 +187,17 @@ test; larger splits extended release regions less often). Their defaults
 are the values described above, and plans made before they were settings
 were seeded with them.
 
+Two prototype seed tests (2026-12-18, off by default) judge each final seed by
+the recorded maxima within 2 px whose nearest seed it is, before the solve.
+``seed_max_narrow_share`` (1: off) removes a seed when more than this share of
+its maxima were censored as narrow: the seeds that the kinetics test rejects
+after the solve sit where most maxima are narrow, their kept maxima the noise
+maxima that just passed the rule. ``seed_weak_u`` (0: off) with
+``seed_wide_ratio`` (1.03) removes a seed with at least 5 kept maxima whose
+90th strength percentile is below ``seed_weak_u`` and whose median width is
+above ``seed_wide_ratio`` times a point event's: weak, blurred events, which
+make most of the sources on somata.
+
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since this seeding: the map's threshold is the evidence,
 and the test would remove the rare sources it finds. ``getactimpeaks``

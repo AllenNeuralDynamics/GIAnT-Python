@@ -733,3 +733,109 @@ def test_plan_seeds_from_the_precision_map() -> None:
     assert plan.seeds[0, 0] >= details["seed_info"]["threshold"]
     with pytest.raises(ValueError, match="recording-scope censor"):
         plan_path(trials, params=params)
+
+
+def _seed_test_case() -> tuple:
+    """Three clusters for the seed tests: mostly narrow maxima, weak and wide events, strong points.
+
+    Returns
+    -------
+    tuple
+        (table with m_major, point moments (edges, m_point), the clusters' centres, shape,
+        act_aligned, discard).
+    """
+    rng = np.random.default_rng(5)
+    centres = np.array([[8.0, 10.0], [20.0, 30.0], [8.0, 30.0]])
+    edges = np.array([4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0, 50.0, np.inf])
+    m_point = np.full(8, 1.5)
+    parts = []
+    # A: 40 kept strong point events and 60 narrow-censored maxima
+    parts.append((rng.normal(centres[0], 0.3, (40, 2)), 10.0, 1.5, 0))
+    parts.append((rng.normal(centres[0], 0.3, (60, 2)), 7.0, 1.0, 1))
+    # B: 40 kept weak events 10% wider than a point event
+    parts.append((rng.normal(centres[1], 0.3, (40, 2)), 7.0, 1.65, 0))
+    # C: 40 kept strong point events
+    parts.append((rng.normal(centres[2], 0.3, (40, 2)), 12.0, 1.5, 0))
+    pos = np.vstack([p[0] for p in parts])
+    n = pos.shape[0]
+    table = _table(
+        pos,
+        np.concatenate([np.full(len(p[0]), p[1]) for p in parts]),
+        np.arange(n) % 5,
+        np.concatenate([np.full(len(p[0]), p[3]) for p in parts]),
+    )
+    table["m_major"] = np.concatenate([np.full(len(p[0]), p[2]) for p in parts])
+    shape = (30, 40)
+    act_aligned = np.zeros((5,) + shape)
+    discard = [np.zeros(4800, bool) for _ in range(5)]  # one minute each at 80 Hz
+    return table, (edges, m_point), centres, shape, act_aligned, discard
+
+
+def test_seed_event_stats_describe_the_maxima_around_each_seed() -> None:
+    """Narrow share of all maxima; strength quantile and width ratio of the kept ones."""
+    table, moments, centres, *_ = _seed_test_case()
+    s = pm.seed_event_stats(centres, table, np.arange(5), 6.0, moments)
+    assert s["n_events"].tolist() == [40, 40, 40]
+    assert s["narrow_share"] == pytest.approx([0.6, 0.0, 0.0])
+    assert s["u_q90"] == pytest.approx([10.0, 7.0, 12.0])
+    assert s["width_ratio"] == pytest.approx([1.0, 1.1, 1.0])
+    # without the point moments the width is unknown; trials not combined count for nothing
+    assert np.isnan(pm.seed_event_stats(centres, table, np.arange(5), 6.0)["width_ratio"]).all()
+    none = pm.seed_event_stats(centres, table, np.array([], int), 6.0, moments)
+    assert none["n_events"].tolist() == [0, 0, 0] and np.isnan(none["narrow_share"]).all()
+
+
+def test_seed_event_tests_are_off_by_default() -> None:
+    """Each test removes its own kind of seed; a seed with few events is not judged weak."""
+    table, moments, centres, *_ = _seed_test_case()
+    s = pm.seed_event_stats(centres, table, np.arange(5), 6.0, moments)
+    narrow, weak = pm.seed_event_tests(s)
+    assert not narrow.any() and not weak.any()
+    narrow, weak = pm.seed_event_tests(s, max_narrow_share=0.5, weak_u=9.5, wide_ratio=1.03)
+    assert narrow.tolist() == [True, False, False]
+    assert weak.tolist() == [False, True, False]
+    few = dict(s, n_events=np.array([40, pm.SEED_TEST_MIN_EVENTS - 1, 40]))
+    assert not pm.seed_event_tests(few, weak_u=9.5)[1].any()
+
+
+def test_seed_tests_remove_seeds_before_the_solve() -> None:
+    """precision_map_seeds applies both tests to its final seeds and counts what they remove."""
+    table, moments, centres, shape, act_aligned, discard = _seed_test_case()
+    args = (table, 6.0, act_aligned, np.arange(5), discard, 80.0, np.zeros(shape), None, 1.1)
+    base = pm.precision_map_seeds(*args)
+    assert len(base) == 3
+    info = {}
+    both = pm.precision_map_seeds(
+        *args, info, max_narrow_share=0.5, weak_u=9.5, point_moment=moments
+    )
+    assert both.shape == (1, 4)
+    assert both[0, 1:3] == pytest.approx(centres[2], abs=0.3)
+    assert info["narrow_removed"] == 1 and info["weak_wide_removed"] == 1 and info["seeds"] == 1
+    with pytest.raises(ValueError, match="point-event moments"):
+        pm.precision_map_seeds(*args, weak_u=9.5)
+
+
+def test_plan_params_check_the_seed_tests() -> None:
+    """The seed tests are off by default, and old plans read with them off."""
+    import json
+
+    from giant_python.extraction.raster.plan import PlanParams, _saved_params
+
+    p = PlanParams(peak_method="precision_map")
+    assert (p.seed_max_narrow_share, p.seed_weak_u, p.seed_wide_ratio) == (1.0, 0.0, 1.03)
+    for name, bad in (
+        ("seed_max_narrow_share", 0.0),
+        ("seed_max_narrow_share", 1.5),
+        ("seed_max_narrow_share", True),
+        ("seed_weak_u", -1.0),
+        ("seed_weak_u", np.inf),
+        ("seed_wide_ratio", np.nan),
+    ):
+        with pytest.raises(ValueError, match=name):
+            PlanParams(**{name: bad})
+    saved = PlanParams(**_saved_params(json.dumps({"peak_method": "precision_map"})))
+    assert (saved.seed_max_narrow_share, saved.seed_weak_u, saved.seed_wide_ratio) == (
+        1.0,
+        0.0,
+        1.03,
+    )
