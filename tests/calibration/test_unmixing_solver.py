@@ -252,3 +252,133 @@ def test_silo_params_unmixing_and_spine_structural_prefer_f0() -> None:
     names = ["mean_ch1", "mean_ch2", "f0_silo_ch1", "f0_silo_ch2"]
     assert structural_image(names, 1) == "mean_ch2"
     assert structural_image(names, 1, prefer_f0=True) == "f0_silo_ch2"
+
+
+def _photon_frames(rng: np.random.Generator, lam: np.ndarray, kern: np.ndarray) -> np.ndarray:
+    """Return photon counts of rate ``lam`` (pixels x frames) pooled into frames by ``kern``.
+
+    Neighbouring frames share samples, as SLAP2's 200 Hz frames do, so their
+    noise is correlated.
+
+    Returns
+    -------
+    np.ndarray
+        The pooled counts, of the shape of ``lam``.
+    """
+    counts = rng.poisson(lam).astype(np.float64)
+    pad = kern.size // 2
+    out = np.empty_like(counts)
+    for i in range(counts.shape[0]):
+        out[i] = np.convolve(np.pad(counts[i], pad, mode="reflect"), kern, mode="valid")
+    return out
+
+
+def _photon_counting_pair(seed: int) -> tuple[Subproblem, np.ndarray, np.ndarray]:
+    """Return a two-channel subproblem at photon-counting levels and its true events.
+
+    One source in channel 1 (0.4 photons per pixel and frame, events of
+    about 8 photons), a static channel 2 of 0.15 photons per pixel and
+    frame that bleeds into channel 1 by 0.3.
+
+    Returns
+    -------
+    tuple
+        The subproblem, the source's true events and the true channel-1 baseline.
+    """
+    rng = np.random.default_rng(seed)
+    hz, n_t, side = 200.0, 3000, 7
+    sel = np.ones((side, side), dtype=bool)
+    n_px = side * side
+    yy, xx = np.indices((side, side))
+    g = np.exp(-((yy.T.ravel() - 3) ** 2 + (xx.T.ravel() - 3) ** 2) / (2.0 * 1.33**2))
+    h = g / g.sum()
+    k = temporal_kernel(0.024 * hz)
+    s = np.zeros(n_t)
+    s[rng.choice(np.arange(50, n_t - 50), 60, replace=False)] = rng.uniform(20.0, 60.0, 60)
+    x = np.convolve(s, k, mode="same")
+    pool = np.exp(-np.abs(np.arange(-4, 5)))
+    pool = pool / pool.sum()
+    b2 = np.full((n_px, n_t), 0.15)
+    b1 = np.full((n_px, n_t), 0.4) + 0.3 * b2
+    y1 = _photon_frames(rng, b1 + h[:, None] * x[None, :], pool)
+    y2 = _photon_frames(rng, b2, pool)
+    finv = np.full((n_px, n_t), float(pool @ pool))
+    sb = Subproblem(
+        y=np.stack([y1, y2]),
+        finv=finv,
+        sel=sel,
+        sources_rc=np.array([[3, 3]]),
+        baseline=b1,
+    )
+    return sb, s, b1
+
+
+def test_unmixing_keeps_event_amplitudes_and_level_at_photon_counting() -> None:
+    """Unmixing a dim static channel 2 leaves channel 1's events and level as without it.
+
+    The variance of the activity fit must not follow the data (neighbouring
+    frames share its noise) and channel 2's baseline for the unmixing must
+    not sit below channel 2's level; either shrinks the fitted events.
+    """
+    sb, _, _ = _photon_counting_pair(11)
+    hz = 200.0
+    common = dict(
+        analyze_hz=hz,
+        tau_s=0.024,
+        baseline_mode="gain",
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        lam_z=1.5,
+        ch2_baseline_mode="bspline",
+        ch2_fit_shaft=False,
+        ch2_shared_drift=False,
+    )
+    opt = SolverOptions(device="cpu", dtype="float64", keep_baseline=True)
+    with_unmix = solve_subproblems(
+        [sb], SolverParams(**common, unmixing_matrix=((1.0, 0.3), (0.0, 1.0))), opt
+    )[0]
+    without = solve_subproblems([sb], SolverParams(**common), opt)[0]
+    k = np.asarray(SolverParams(**common).k, dtype=np.float64).ravel()
+    k = k[np.flatnonzero(k)[0] :]
+    for res in (with_unmix, without):
+        den = np.convolve(res.events[0, 0], k)[: sb.n_frames]
+        ls = res.ls[0, 0]
+        ok = np.isfinite(ls)
+        slope = float(np.sum(ls[ok] * den[ok]) / np.sum(den[ok] ** 2))
+        assert 0.85 < slope < 1.15  # the fitted events carry the data's amplitude
+    mass_ratio = with_unmix.events[0, 0].sum() / without.events[0, 0].sum()
+    assert 0.9 < mass_ratio < 1.1
+    level = np.nanmean(with_unmix.baseline[0]) / np.nanmean(without.baseline[0])
+    assert abs(level - 1.0) < 0.01  # channel 1's level is not shifted by the unmixing
+
+
+def test_gain_step_with_the_whole_activity_keeps_the_baseline_level() -> None:
+    """The gain fitted beside the whole activity stays near the true baseline.
+
+    With fitB's activity (above one noise SD per frame) the gain takes in the
+    rest of every event and the baseline sits above the data's quiet level.
+    """
+    common = dict(
+        analyze_hz=200.0,
+        tau_s=0.024,
+        baseline_mode="gain",
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        lam_z=1.5,
+        gain_prior_sd=0.25,
+        skip_activity_floor=True,
+    )
+    opt = SolverOptions(device="cpu", dtype="float64", keep_baseline=True)
+    for seed in (11, 12):
+        sb, _, b1 = _photon_counting_pair(seed)
+        one = Subproblem(
+            y=sb.y[:1], finv=sb.finv, sel=sb.sel, sources_rc=sb.sources_rc, baseline=b1
+        )
+        levels = {}
+        for full in (False, True):
+            res = solve_subproblems([one], SolverParams(**common, gain_full_activity=full), opt)[0]
+            levels[full] = float(np.nanmean(res.baseline[0]) / np.mean(b1))
+        assert levels[True] < 1.01
+        assert levels[True] < levels[False] - 0.004

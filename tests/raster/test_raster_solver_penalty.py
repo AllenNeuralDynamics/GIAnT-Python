@@ -314,6 +314,30 @@ def test_padded_sources_keep_lam(sub: Subproblem) -> None:
     assert lam[0, 0, 0] == pytest.approx(lam[1, 0, 0])
 
 
+def test_a_threshold_at_or_below_zero_is_floored_not_lam(sub: Subproblem) -> None:
+    """A calibrated threshold at or below zero becomes the floor, never the fixed ``lam``.
+
+    With the baseline far above the data the statistic's centre is far below
+    zero; falling back to ``lam`` there would raise the penalty exactly where
+    the threshold asks for the lowest one.
+    """
+    bt = solver._Batch([sub], CALIBRATED, SolverOptions())
+    k = bt.tensor(CALIBRATED.k)
+    h = bt.pixels_sources(
+        [
+            solver.initial_footprints(
+                sub.sel, sub.sources_rc, CALIBRATED.sigma_px, CALIBRATED.valid_kernel
+            )[1]
+        ]
+    )
+    y = np.asarray(sub.y[0], np.float64)
+    base = solver.initial_baseline(y, CALIBRATED)
+    z = bt.pixels_frames([y], 0.0)
+    b = bt.pixels_frames([3.0 * base], 1.0)
+    lam = solver._noise_penalty(bt, z, h, b, k, b + 1).numpy()
+    assert np.all(lam[0, :, 0] == solver._LAM_FLOOR)
+
+
 def test_default_settings_leave_the_solver_unchanged(sub: Subproblem) -> None:
     """With ``lam_z`` 0 and the model's variance the result is the default's, bit for bit."""
     a = solve_subproblem(sub, PARAMS, SolverOptions())

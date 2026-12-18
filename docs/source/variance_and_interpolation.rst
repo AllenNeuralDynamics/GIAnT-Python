@@ -465,8 +465,30 @@ F0 network's affine noise law:
      initialized directly through ``G @ hs``; ``skip_activity_floor=True``
      omits MATLAB's 4-s ``computeFloor`` subtraction when using the network
      baseline; ``gain_prior_sd=0.25`` places a mild Gaussian prior around unit
-     pixel gain; ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
+     pixel gain; ``gain_full_activity=True`` fits that gain beside the sources'
+     whole fitted activity (``fitB`` passes only the activity above one noise
+     SD per frame, so the gain takes in the rest of every event and the
+     baseline sits above the data's quiet level: 1.3--1.6% on simulated
+     photon-counting data with activity 3.5% of the baseline, 0.5--0.8% with
+     the whole activity); ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
      WLS (reused by ``snr_mode='projected'``); ``debias_support='positive'``
      thresholds active-set support in physical photons (~0.02 photons); and
      channel-2 outlier fills are tracked in ``finv_ch2`` with discarded frames
      blanked across all channels.
+   * A calibrated threshold at or below zero (a null statistic centred far
+     below zero, or a frame with a small predicted SD) is raised to a floor
+     of :math:`10^{-6}`, which keeps every event the data support; the fixed
+     ``lam`` remains only where the penalty cannot be computed.
+   * With ``unmixing_matrix`` set, the activity channel is unmixed as
+     :math:`B_1 + W_{00}(Y_1 - B_1) + W_{01}(Y_2 - B_2)` and the fits'
+     variance denominator is
+     :math:`W_{00}^2 s_0(T) + W_{01}^2 (F_2/F_1)\, s_{0,2}(B_2)`: channel 1's
+     term follows the model's prediction :math:`T`, channel 2's propagated
+     shot noise its smooth baseline. Neither reads a frame's data or its
+     neighbours' (200 Hz frames share samples), since a variance that rises
+     with the data down-weights upward excursions and shrinks the fitted
+     events (2.3x on a 2026 iGluSnFR4f recording). :math:`B_2` for this step
+     is one penalized WLS pass without the asymmetric reweighting, which at
+     photon-counting levels takes single photons for transients and sits far
+     below channel 2's level; any static part of :math:`Y_2 - B_2` would move
+     channel 1's level by :math:`W_{01}` times it.

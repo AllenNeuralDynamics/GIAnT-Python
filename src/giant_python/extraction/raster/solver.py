@@ -29,7 +29,10 @@ source's own statistic (:func:`_noise_penalty`): its median plus
 ``lam_z`` normal-equivalent SDs, the SD read below the median, where
 activity never reaches (``lam_level='measured'``), or predicted from the
 F0 network's noise law (``lam_level='law'``, for subproblems with
-``Subproblem.noise_slope``). Use it with ``activity_variance='fixed'``,
+``Subproblem.noise_slope``). A threshold at or below zero becomes
+``_LAM_FLOOR`` (every event the data support is kept); ``lam`` remains
+only where the penalty cannot be computed. Use it with
+``activity_variance='fixed'``,
 which holds the variance of the activity fits as the debias refit and the
 footprint fit do; with the variance following the model the statistic
 carries the squared residual, and its noise cannot be read from below the
@@ -427,26 +430,34 @@ class _Batch:
         self.var_c_np = [x[1] for x in laws]
         self.var_a = torch.tensor([[[a]] for a in self.var_a_np], dtype=self.dt, device=self.dev)
         self.var_c = torch.tensor([[[c]] for c in self.var_c_np], dtype=self.dt, device=self.dev)
-        self.unmix_s0_fixed: torch.Tensor | None = None
+        self.unmix_w00_sq = 1.0
+        self.unmix_s0_extra: torch.Tensor | None = None
 
     def model_s0(self, t_pred: torch.Tensor) -> torch.Tensor:
         """Return the fixed variance denominator for prediction ``t_pred``.
 
-        When spectral unmixing is active, returns the precomputed raw-channel
-        propagated variance ``W00^2 s0_1(T1_raw) + W01^2 (f2/f1) s0_2(T2_raw)``
-        so shot noise from removed bleedthrough is preserved across all passes.
+        When spectral unmixing is active, returns the propagated variance
+        ``W00^2 s0_1(t_pred) + W01^2 (f2/f1) s0_2(B2)``: channel 1's term
+        follows the model's prediction, as without unmixing, and the shot
+        noise of the subtracted channel 2 follows its smooth baseline
+        ``B2`` (``unmix_s0_extra``). Neither term reads a frame's own data
+        or its neighbours', whose noise the frame shares: a variance that
+        rises with the data down-weights upward excursions and shrinks the
+        fitted events.
 
         Returns
         -------
         torch.Tensor
             The variance denominator, of the shape of ``t_pred``.
         """
-        if self.unmix_s0_fixed is not None:
-            return self.unmix_s0_fixed
         if self.params.variance_model == "legacy":
-            return t_pred + 1
-        floor = 1e-8 * (self.var_a * self.var_a)
-        return torch.maximum(self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor)
+            base = t_pred + 1
+        else:
+            floor = 1e-8 * (self.var_a * self.var_a)
+            base = torch.maximum(self.var_a * t_pred.clamp_min(0.0) + self.var_c, floor)
+        if self.unmix_s0_extra is None:
+            return base
+        return self.unmix_w00_sq * base + self.unmix_s0_extra
 
     def tensor(self, a: np.ndarray) -> torch.Tensor:
         """Put an array on the fits' device, in their precision.
@@ -663,43 +674,11 @@ def _trial_min_baseline(p: SolverParams, a_val: float) -> float:
     return float(p.min_baseline)
 
 
-def _loo_neighbor_mean(y: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Return a leave-one-out local temporal mean of ``y`` floored at ``b``.
-
-    Averages the four adjacent frames ``t-2, t-1, t+1, t+2`` (excluding ``t``)
-    so the resulting intensity expectation tracks slow donor transients without
-    correlating with frame ``t``'s own measurement noise.
-
-    Parameters
-    ----------
-    y : np.ndarray
-        Raw channel array of shape ``(pixels, frames)``.
-    b : np.ndarray
-        Smooth baseline array of shape ``(pixels, frames)``.
-
-    Returns
-    -------
-    np.ndarray
-        Non-negative expected intensity of shape ``(pixels, frames)``.
-    """
-    n_f = y.shape[1]
-    if n_f < 3:
-        return np.maximum(b, 0.0)
-    acc = np.zeros_like(y, dtype=np.float64)
-    cnt = np.zeros_like(y, dtype=np.float64)
-    for shift in (-2, -1, 1, 2):
-        if shift < 0:
-            src = y[:, :shift]
-            ok = np.isfinite(src)
-            acc[:, -shift:] += np.where(ok, src, 0.0)
-            cnt[:, -shift:] += ok
-        else:
-            src = y[:, shift:]
-            ok = np.isfinite(src)
-            acc[:, :-shift] += np.where(ok, src, 0.0)
-            cnt[:, :-shift] += ok
-    loo = np.where(cnt > 0.0, acc / np.maximum(cnt, 1.0), b)
-    return np.maximum(np.maximum(loo, b), 0.0)
+_LAM_FLOOR = 1e-6
+"""Smallest calibrated event penalty: a threshold at or below zero (the
+null statistic's centre far below zero, or a frame whose predicted SD is
+small) admits every event the data support, which a penalty of zero
+expresses; the fixed ``lam`` is kept for penalties that cannot be computed."""
 
 
 _GAMMA_FACTORS: dict = {}
@@ -1086,7 +1065,9 @@ def _noise_penalty(
     """Return the event penalty of each source, from the noise of its statistic.
 
     Returns ``(batch, sources, 1)``, or ``(batch, sources, frames)`` when
-    ``lam_per_frame`` is True and ``lam_level='law'`` is active.
+    ``lam_per_frame`` is True and ``lam_level='law'`` is active. A
+    threshold at or below zero is raised to ``_LAM_FLOOR``; padded sources
+    and thresholds that are not finite take ``lam``.
 
     Returns
     -------
@@ -1134,8 +1115,8 @@ def _noise_penalty(
             h_np=h_np,
             tau_frames=tau_frames,
         )
-    ok = bt.src_ok & torch.isfinite(lam) & (lam > 0)
-    return torch.where(ok, lam, torch.full_like(lam, p.lam))
+    ok = bt.src_ok & torch.isfinite(lam)
+    return torch.where(ok, lam.clamp_min(_LAM_FLOOR), torch.full_like(lam, p.lam))
 
 
 def _pixel_prior_var(finv: np.ndarray, b: np.ndarray, a_val: float, c_val: float) -> np.ndarray:
@@ -1457,9 +1438,8 @@ def _fit_channel2(
     a2_t = torch.tensor([[[a]] for a in a2_list], dtype=bt.dt, device=bt.dev)
     a2_sq = a2_t * a2_t
 
-    # Exact propagated variance addend from raw channel 1 when unmixing is active.
-    # Uses expected raw Ch1 intensity max(y1_raw, b1) so shot noise from large
-    # subtracted Ch1 events is preserved, scaled by finv_1 / finv_2.
+    # Propagated variance when unmixing is active: channel 1's raw shot noise enters
+    # channel 2 through W10, at channel 1's baseline, scaled by finv_1 / finv_2.
     w11_sq = float(unmix_w[1, 1] ** 2) if unmix_w is not None else 1.0
     w10_sq = float(unmix_w[1, 0] ** 2) if unmix_w is not None else 0.0
     couple_1_to_2 = unmix_w is not None and w10_sq > 0.0 and b1_np is not None
@@ -1500,50 +1480,45 @@ def _fit_channel2(
             pv2 = pv2 + w10_sq * pvar1_raw_list[i]
         return pv2
 
-    s0_ch2_unmix_fixed: torch.Tensor | None = None
-    if unmix_w is not None:
-        v2_full: list[np.ndarray] = []
+    s0_ch2_extra: torch.Tensor | None = None
+    if couple_1_to_2 and b1_np is not None:
+        extra: list[np.ndarray] = []
         for i in range(bt.n):
             f1_i = np.asarray(subs[i].finv, dtype=np.float64)
             f2_i = f2_list[i]
-            a2 = a2_list[i]
-            t2_exp = _loo_neighbor_mean(y2_raw[i], b2_np[i])
+            ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
+            t1_b = np.maximum(b1_np[i], 0.0)
             if p.variance_model == "law":
-                s0_2_raw = np.maximum(a2 * t2_exp + 1e-3 * a2 * a2, 1e-8 * a2 * a2)
-            else:
-                s0_2_raw = np.maximum(t2_exp + 1.0, 1.0)
-            tot = w11_sq * s0_2_raw
-            if couple_1_to_2 and b1_np is not None:
-                ratio_f = np.where(f2_i > 0.0, f1_i / np.maximum(f2_i, 1e-12), 1.0)
-                t1_exp = (
-                    _loo_neighbor_mean(y1_raw[i], b1_np[i])
-                    if y1_raw is not None
-                    else np.maximum(b1_np[i], 0.0)
+                s0_1_raw = np.maximum(
+                    bt.var_a_np[i] * t1_b + bt.var_c_np[i],
+                    1e-8 * (bt.var_a_np[i] ** 2),
                 )
-                if p.variance_model == "law":
-                    s0_1_raw = np.maximum(
-                        bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
-                        1e-8 * (bt.var_a_np[i] ** 2),
-                    )
-                else:
-                    s0_1_raw = np.maximum(t1_exp + 1.0, 1.0)
-                tot = tot + w10_sq * ratio_f * s0_1_raw
-            v2_full.append(tot)
-        s0_ch2_unmix_fixed = bt.pixels_frames(v2_full, 1.0)
+            else:
+                s0_1_raw = t1_b + 1.0
+            extra.append(w10_sq * ratio_f * s0_1_raw)
+        s0_ch2_extra = bt.pixels_frames(extra, 0.0)
 
     def s0_ch2_fn(tp: torch.Tensor) -> torch.Tensor:
         """Return the variance denominator for channel 2 (with raw-channel unmixing propagation).
+
+        Channel 2's own term follows the prediction ``tp`` (``W11^2`` times
+        it when unmixing is active) and channel 1's propagated shot noise
+        its baseline, so the variance never reads the data it weighs (see
+        :meth:`_Batch.model_s0`).
 
         Returns
         -------
         torch.Tensor
             The variance denominator, of the shape of ``tp``.
         """
-        if s0_ch2_unmix_fixed is not None:
-            return s0_ch2_unmix_fixed
         if p.variance_model == "legacy":
-            return tp + 1
-        return torch.maximum(a2_t * tp.clamp_min(0.0) + 1e-3 * a2_sq, 1e-8 * a2_sq)
+            own = tp + 1
+        else:
+            own = torch.maximum(a2_t * tp.clamp_min(0.0) + 1e-3 * a2_sq, 1e-8 * a2_sq)
+        if unmix_w is None:
+            return own
+        out = w11_sq * own
+        return out if s0_ch2_extra is None else out + s0_ch2_extra
 
     def _run_ch2_fit(
         y2_cur: list[np.ndarray],
@@ -1615,7 +1590,11 @@ def _fit_channel2(
                     med_s = float(np.nanmedian(stat))
                     lo = med_s - stat[stat <= med_s]
                     sd_s = float(np.sqrt(np.mean(lo * lo))) if lo.size >= 4 else 0.0
-                    val = max(1e-6, med_s + float(p.lam_z) * sd_s) if sd_s > 0.0 else float(p.lam)
+                    val = (
+                        max(_LAM_FLOOR, med_s + float(p.lam_z) * sd_s)
+                        if sd_s > 0.0
+                        else float(p.lam)
+                    )
                     lam2[i, bt.n_src[i]] = val
             else:
                 lam2 = lam_sp
@@ -1855,8 +1834,8 @@ def _solve_batch(
         b_np = [b.copy() for b in b_ext]
 
     # Apply baseline-preserving dynamic unmixing to channel 1 before NMF when configured.
-    # Keep bt.var_a_np / bt.var_c_np as raw Ch1 coefficients and carry exact per-sample
-    # Ch2 noise propagation via bt.unmix_s0_scale / bt.unmix_s0_extra.
+    # Keep bt.var_a_np / bt.var_c_np as raw Ch1 coefficients and carry the per-sample
+    # Ch2 noise propagation via bt.unmix_w00_sq / bt.unmix_s0_extra (see _Batch.model_s0).
     pvar1_extra: list[np.ndarray] | None = None
     finv1_eff = list(finv)
     w00_sq = 1.0
@@ -1867,7 +1846,7 @@ def _solve_batch(
         w01_sq = float(unmix_w[0, 1] ** 2)
         couple_2_to_1 = w01_sq > 0.0
         y1 = []
-        v2_extra_ch1: list[np.ndarray] = []
+        s0_extra_ch1: list[np.ndarray] = []
         pvar1_extra = []
         legacy_pre = p.ls_mode == "ols" and p.variance_model == "legacy"
         for i, (sb, y1_i, y2_i, b1_i) in enumerate(zip(subs, y1_raw, y2_raw, b_np)):
@@ -1881,31 +1860,30 @@ def _solve_batch(
                     a2_i = float(est2)
             mb2_pre = _trial_min_baseline(p, a2_i)
             if not legacy_pre and p.ch2_baseline_mode == "bspline":
+                # One penalized WLS pass, no asymmetric reweighting: channel 1's level is
+                # preserved only if y2 - b2_pre has no static part, and at photon-counting
+                # levels the reweighting takes single photons for transients and fits
+                # far below channel 2's level (2-4x on SLAP2 recordings).
                 drift_pre = shared_relative_drift(b1_i) if p.ch2_shared_drift else None
                 b2_pre = fit_ch2_bspline_baseline(
-                    y2_i, f2_i, p, min_baseline=mb2_pre, shared_drift=drift_pre
+                    y2_i, f2_i, p, min_baseline=mb2_pre, shared_drift=drift_pre, n_irls=1
                 )
             else:
                 b2_pre = initial_baseline(y2_i, p, min_baseline=mb2_pre)
             u1_i, _ = unmix_dynamic_pair(y1_i, y2_i, b1_i, b2_pre, unmix_m)
             y1.append(u1_i)
-            t1_exp = _loo_neighbor_mean(y1_i, b1_i)
-            t2_exp = _loo_neighbor_mean(y2_i, b2_pre)
+            t2_b = np.maximum(b2_pre, 0.0)
             if p.variance_model == "law":
                 c2_i = 1e-3 * (a2_i * a2_i)
-                s0_1_raw = np.maximum(
-                    bt.var_a_np[i] * t1_exp + bt.var_c_np[i],
-                    1e-8 * (bt.var_a_np[i] ** 2),
-                )
-                s0_2_raw = np.maximum(a2_i * t2_exp + c2_i, 1e-8 * a2_i * a2_i)
+                s0_2_raw = np.maximum(a2_i * t2_b + c2_i, 1e-8 * a2_i * a2_i)
                 pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, a2_i, c2_i))
             else:
-                s0_1_raw = np.maximum(t1_exp + 1.0, 1.0)
-                s0_2_raw = np.maximum(t2_exp + 1.0, 1.0)
+                s0_2_raw = t2_b + 1.0
                 pvar1_extra.append(w01_sq * _pixel_prior_var(f2_i, b2_pre, 1.0, 1.0))
             ratio_f = np.where(f1_i > 0.0, f2_i / np.maximum(f1_i, 1e-12), 1.0)
-            v2_extra_ch1.append(w00_sq * s0_1_raw + w01_sq * ratio_f * s0_2_raw)
-        bt.unmix_s0_fixed = bt.pixels_frames(v2_extra_ch1, 1.0)
+            s0_extra_ch1.append(w01_sq * ratio_f * s0_2_raw)
+        bt.unmix_w00_sq = w00_sq
+        bt.unmix_s0_extra = bt.pixels_frames(s0_extra_ch1, 0.0)
         if couple_2_to_1:
             bt.w = bt.pixels_frames(
                 [np.where(_observed_finv_mask(f_eff), 1.0 / f_eff, 0.0) for f_eff in finv1_eff],
@@ -2017,7 +1995,9 @@ def _solve_batch(
                 p.snr_mode,
                 pixel_var=pvar_i,
             )
-            if p.skip_activity_floor:
+            if p.gain_full_activity and p.baseline_mode in ("gain", "gain_shared"):
+                xt = np.fmax(0, xi)
+            elif p.skip_activity_floor:
                 xt = np.fmax(0, xi - noise[:, None])
             else:
                 floor = compute_floor(xi, p.denoise_window, p.baseline_window)

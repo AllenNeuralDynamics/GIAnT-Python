@@ -643,6 +643,7 @@ class SiloParams:
     ``lam_corr_mode``             ``'constant'``   ``'footprint'``
     ``gain_prior_sd``             0.0              0.25
     ``skip_activity_floor``       False            True
+    ``gain_full_activity``        False            True
     ``consistent_init``           False            True
     ``ls_mode``                   ``'ols'``        ``'wls'``
     ``debias_support``            ``'floor'``      ``'positive'``
@@ -1083,6 +1084,7 @@ class SiloParams:
     gain_prior_sd: Optional[float] = None
     gain_fit_mode: Optional[str] = None
     skip_activity_floor: Optional[bool] = None
+    gain_full_activity: Optional[bool] = None
     consistent_init: Optional[bool] = None
     ls_mode: Optional[str] = None
     debias_support: Optional[str] = None
@@ -1326,6 +1328,7 @@ class SiloParams:
         for bname in (
             "lam_per_frame",
             "skip_activity_floor",
+            "gain_full_activity",
             "consistent_init",
         ):
             if not isinstance(getattr(self, bname), bool):
@@ -1615,6 +1618,7 @@ class SiloParams:
             gain_prior_sd=self.gain_prior_sd,
             gain_fit_mode=self.gain_fit_mode,
             skip_activity_floor=self.skip_activity_floor,
+            gain_full_activity=self.gain_full_activity,
             consistent_init=self.consistent_init,
             ls_mode=self.ls_mode,
             debias_support=self.debias_support,
@@ -2116,6 +2120,7 @@ _STAGE_FIELDS_ADDED = {
         "variance_model": "legacy",
         "lam_per_frame": False,
         "skip_activity_floor": False,
+        "gain_full_activity": False,
         "consistent_init": False,
         "ls_mode": "ols",
         "debias_support": "floor",
@@ -2152,6 +2157,7 @@ BASELINE_SOURCE_DEFAULTS = {
         "gain_prior_sd": 0.0,
         "gain_fit_mode": "qp",
         "skip_activity_floor": False,
+        "gain_full_activity": False,
         "consistent_init": False,
         "ls_mode": "ols",
         "debias_support": "floor",
@@ -2184,6 +2190,9 @@ BASELINE_SOURCE_DEFAULTS = {
         "gain_prior_sd": 0.25,
         "gain_fit_mode": "qp",
         "skip_activity_floor": True,
+        # the gain step fits the whole activity (2026-12-17): with the activity
+        # above one noise SD only, the gain took in the rest of every event
+        "gain_full_activity": True,
         "consistent_init": True,
         "ls_mode": "wls",
         "debias_support": "positive",
@@ -2247,6 +2256,7 @@ _PYTHON_ONLY = {
     "activity_variance": ("activityVariance", "model"),
     "variance_model": ("varianceModel", "legacy"),
     "skip_activity_floor": ("skipActivityFloor", False),
+    "gain_full_activity": ("gainFullActivity", False),
     "consistent_init": ("consistentInit", False),
     "ls_mode": ("lsMode", "ols"),
     "debias_support": ("debiasSupport", "floor"),
