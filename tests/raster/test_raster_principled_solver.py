@@ -583,6 +583,7 @@ def test_cli_photon_scale_auto_and_legacy_job_compat() -> None:
             "gain_prior_sd",
             "gain_fit_mode",
             "skip_activity_floor",
+            "gain_full_activity",
             "consistent_init",
             "ls_mode",
             "debias_support",
@@ -592,6 +593,7 @@ def test_cli_photon_scale_auto_and_legacy_job_compat() -> None:
     assert restored.photon_scale == 25.0
     assert restored.variance_model == "legacy"
     assert restored.ls_mode == "ols"
+    assert restored.gain_full_activity is False
 
 
 def test_activity_noise_pixel_var_stabilizer_and_wls_return() -> None:

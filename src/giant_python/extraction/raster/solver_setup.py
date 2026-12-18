@@ -110,6 +110,7 @@ _PARAM_CHOICES = {
 _BOOL_PARAMS = (
     "lam_per_frame",
     "skip_activity_floor",
+    "gain_full_activity",
     "consistent_init",
     "ch2_fit_shaft",
     "ch2_shared_drift",
@@ -581,6 +582,15 @@ class SolverParams:
         Gain solver in ``fit_gain``: joint box QP or closed-form WLS.
     skip_activity_floor : bool
         Skip subtracting ``compute_floor`` before footprint/baseline steps.
+    gain_full_activity : bool
+        With ``baseline_mode`` 'gain' or 'gain_shared', the gain step and the
+        footprint step fit the sources' whole fitted activity. False (fitB's
+        way) passes both only the activity above the floor and one noise SD
+        per frame, so the rest of every event's mass is taken into the gain
+        and the baseline sits above the data's quiet level. The footprint
+        step follows the gain step: once the gain sits at the quiet level,
+        the data carry every event's whole mass, and footprints fitted
+        against thresholded activity inflate the activity's rescale.
     consistent_init : bool
         Initialize footprints with subpixel cross and discrete ``g @ hs``.
     ls_mode : {'ols', 'wls'}
@@ -641,6 +651,7 @@ class SolverParams:
     gain_prior_sd: float = 0.0
     gain_fit_mode: str = "qp"
     skip_activity_floor: bool = False
+    gain_full_activity: bool = False
     consistent_init: bool = False
     ls_mode: str = "ols"
     debias_support: str = "floor"

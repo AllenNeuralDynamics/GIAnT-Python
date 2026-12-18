@@ -1711,6 +1711,83 @@ def shared_relative_drift(b1: np.ndarray) -> np.ndarray | None:
     return drift
 
 
+def _upper_huber(x: np.ndarray, ok: np.ndarray, z_th: float) -> np.ndarray | None:
+    """Return ``z_th / z`` where ``x`` lies more than ``z_th`` SDs above its median, else 1.
+
+    The SD is read below the median of ``x[ok]``, where positive transients
+    do not reach.
+
+    Returns
+    -------
+    np.ndarray or None
+        The weight factor (shape of ``x``), or None without enough samples.
+    """
+    v = x[ok]
+    if v.size < 8:
+        return None
+    med = float(np.median(v))
+    lo = v[v < med] - med
+    if lo.size < 4:
+        return None
+    sd = float(np.sqrt(np.mean(lo * lo)))
+    if not (math.isfinite(sd) and sd > 0.0):
+        return None
+    z = (x - med) / sd
+    return np.where(z > z_th, z_th / np.maximum(z, z_th), 1.0)
+
+
+def _pooled_transient_scale(
+    resid: np.ndarray,
+    obs: np.ndarray,
+    pool: int,
+    z_th: float = 3.0,
+) -> np.ndarray:
+    """Return the weight factor of each sample from transients found in pooled residuals.
+
+    The residual is summed over ``pool`` frames centred on each sample, per
+    pixel and over all pixels; a sum more than ``z_th`` SDs above its median
+    (the SD read below the median, where transients do not reach) scales
+    the samples' weight by ``z_th / z`` (an asymmetric Huber weight on the
+    pooled statistic; the smaller of the pixel's and the shared factor).
+    Transients of the channel's own timescale are so found even where
+    single samples hold zero or one photon, transients shared by many
+    pixels even where each pixel's are weak, and the SD of the sums needs no
+    noise model (neighbouring frames share samples, so a sum's variance is
+    several times its frames').
+
+    Parameters
+    ----------
+    resid : np.ndarray
+        Residual (pixels x frames).
+    obs : np.ndarray
+        Observed samples (pixels x frames).
+    pool : int
+        Frames summed (the channel's event timescale).
+    z_th : float
+        SDs above the median beyond which samples are down-weighted.
+
+    Returns
+    -------
+    np.ndarray
+        The weight factor, in (0, 1] (pixels x frames).
+    """
+    size = (1, max(1, int(pool)))
+    r_sum = ndimage.uniform_filter(np.where(obs, resid, 0.0), size=size, mode="constant")
+    out = np.ones_like(r_sum)
+    for p_idx in range(r_sum.shape[0]):
+        ok = obs[p_idx]
+        if int(ok.sum()) < 8 * size[1]:
+            continue
+        f = _upper_huber(r_sum[p_idx], ok, z_th)
+        if f is not None:
+            out[p_idx] = f
+    seen = obs.any(0)
+    shared = _upper_huber(r_sum.sum(0), seen, z_th) if int(seen.sum()) >= 8 * size[1] else None
+    if shared is not None:
+        out = np.minimum(out, shared[None, :])
+    return out
+
+
 def fit_ch2_bspline_baseline(
     y: np.ndarray,
     finv: np.ndarray,
@@ -1720,6 +1797,7 @@ def fit_ch2_bspline_baseline(
     active_mask: np.ndarray | None = None,
     shared_drift: np.ndarray | None = None,
     n_irls: int = 3,
+    transient_pool: int | None = None,
 ) -> np.ndarray:
     """Fit a penalized B-spline baseline for channel 2, replacing ``split_freq``.
 
@@ -1750,6 +1828,14 @@ def fit_ch2_bspline_baseline(
         channel 1 (:func:`shared_relative_drift`).
     n_irls : int
         Number of asymmetric-Huber IRLS passes when ``active_mask`` is None.
+    transient_pool : int, optional
+        Frames over which the reweighting passes sum the residual to find
+        transients (:func:`_pooled_transient_scale`), instead of testing
+        single samples against 1.5 SDs of the negative residuals: at
+        photon-counting levels that SD is about the baseline itself, so
+        every single photon counts as a transient and the fit sits far
+        below the channel's level, while a weak transient shows in no
+        single sample.
 
     Returns
     -------
@@ -1815,7 +1901,9 @@ def fit_ch2_bspline_baseline(
             coef = np.asarray(spsolve(gram_sp, rhs), dtype=np.float64).ravel()
             out[p_idx] = np.asarray(x_sp @ coef, dtype=np.float64).ravel()
 
-        if active_mask is None and it + 1 < passes:
+        if active_mask is None and it + 1 < passes and transient_pool is not None:
+            w_cur = w_base * _pooled_transient_scale(y_clean - out, obs, transient_pool)
+        elif active_mask is None and it + 1 < passes:
             resid = y_clean - out
             for p_idx in range(n_px):
                 ok = obs[p_idx]

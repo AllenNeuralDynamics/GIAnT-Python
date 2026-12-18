@@ -131,6 +131,18 @@ def effective_batch(options: SolverOptions) -> float | None:
     return None if str(options.device).split(":")[0] == "cpu" else 2e8
 
 
+SOLVER_REVISION = 2
+"""Changes when the solver's results change for the same settings, in the runs
+it concerns: it enters the solve record and the solve science hash of runs
+with the calibrated penalty or unmixing, so results files made before are
+solved again and the collect stage refuses them.
+
+2: with unmixing the fits' variance follows the model and the unmixing's
+channel-2 baseline channel 2's level; a calibrated threshold at or below zero
+is floored instead of set to ``lam`` (GIAnT-Python#153).
+"""
+
+
 def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     """Return what a results file depends on besides its container and range.
 
@@ -159,6 +171,8 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
             "cg_iter": options.cg_iter,
         },
     }
+    if params.lam_z > 0 or params.unmixing_matrix is not None:
+        record["solver_revision"] = SOLVER_REVISION
     if _effective_roi_unmixing(params.unmixing_matrix) is not None:
         record["roi_fsvd_unmixed"] = True
         record["activity_channel"] = int(params.activity_channel)
@@ -340,6 +354,8 @@ def solve_science(params: SiloParams) -> str:
         The settings hash.
     """
     record: dict = {"solve": params.stage_settings("solve")}
+    if params.lam_z > 0 or params.unmixing_matrix is not None:
+        record["solver_revision"] = SOLVER_REVISION
     if _effective_roi_unmixing(params.unmixing_matrix) is not None:
         record["roi_fsvd_unmixed"] = True
         record["activity_channel"] = int(params.activity_channel)
@@ -1065,6 +1081,7 @@ _JOB_LEGACY = {
     "gain_prior_sd": 0.0,
     "gain_fit_mode": "qp",
     "skip_activity_floor": False,
+    "gain_full_activity": False,
     "consistent_init": False,
     "ls_mode": "ols",
     "debias_support": "floor",
@@ -1130,6 +1147,7 @@ _JOB_LEGACY = {
     "gain_prior_sd": 0.0,
     "gain_fit_mode": "qp",
     "skip_activity_floor": False,
+    "gain_full_activity": False,
     "consistent_init": False,
     "ls_mode": "ols",
     "debias_support": "floor",

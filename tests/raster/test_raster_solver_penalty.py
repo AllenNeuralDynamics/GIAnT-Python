@@ -314,6 +314,30 @@ def test_padded_sources_keep_lam(sub: Subproblem) -> None:
     assert lam[0, 0, 0] == pytest.approx(lam[1, 0, 0])
 
 
+def test_a_threshold_at_or_below_zero_is_floored_not_lam(sub: Subproblem) -> None:
+    """A calibrated threshold at or below zero becomes the floor, never the fixed ``lam``.
+
+    With the baseline far above the data the statistic's centre is far below
+    zero; falling back to ``lam`` there would raise the penalty exactly where
+    the threshold asks for the lowest one.
+    """
+    bt = solver._Batch([sub], CALIBRATED, SolverOptions())
+    k = bt.tensor(CALIBRATED.k)
+    h = bt.pixels_sources(
+        [
+            solver.initial_footprints(
+                sub.sel, sub.sources_rc, CALIBRATED.sigma_px, CALIBRATED.valid_kernel
+            )[1]
+        ]
+    )
+    y = np.asarray(sub.y[0], np.float64)
+    base = solver.initial_baseline(y, CALIBRATED)
+    z = bt.pixels_frames([y], 0.0)
+    b = bt.pixels_frames([3.0 * base], 1.0)
+    lam = solver._noise_penalty(bt, z, h, b, k, b + 1).numpy()
+    assert np.all(lam[0, :, 0] == solver._LAM_FLOOR)
+
+
 def test_default_settings_leave_the_solver_unchanged(sub: Subproblem) -> None:
     """With ``lam_z`` 0 and the model's variance the result is the default's, bit for bit."""
     a = solve_subproblem(sub, PARAMS, SolverOptions())
@@ -918,3 +942,31 @@ def test_jobs_written_before_the_penalty_settings_keep_lam() -> None:
     # a job that holds them keeps its own
     kept = job_params({"params": {**old, "snr_mode": "projected"}})
     assert kept.snr_mode == "projected"
+
+
+def test_the_solver_revision_enters_the_runs_it_concerns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs with the calibrated penalty or unmixing are solved again after a solver revision.
+
+    Their results files and collect checks carry the revision; runs with the
+    fixed penalty and no unmixing keep their hashes.
+    """
+    from giant_python.pipeline import silo_solve
+
+    opt = SolverOptions()
+    net = SiloParams(baseline_source="network")
+    med = SiloParams(baseline_source="median")
+    unmixed = SiloParams(
+        baseline_source="network",
+        lam_z=0.0,
+        unmixing_matrix=((1.0, 0.2), (0.1, 1.0)),
+        activity_variance="fixed",
+        footprint_variance="fixed",
+        debias_variance="fixed",
+    )
+    for p in (net, unmixed):
+        assert silo_solve._solve_record(p, opt)["solver_revision"] == silo_solve.SOLVER_REVISION
+    assert "solver_revision" not in silo_solve._solve_record(med, opt)
+    before = {k: silo_solve.solve_science(p) for k, p in (("net", net), ("med", med))}
+    monkeypatch.setattr(silo_solve, "SOLVER_REVISION", silo_solve.SOLVER_REVISION + 1)
+    assert silo_solve.solve_science(net) != before["net"]
+    assert silo_solve.solve_science(med) == before["med"]
