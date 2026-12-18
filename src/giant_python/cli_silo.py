@@ -36,11 +36,15 @@ network too, and refuse to run on files made with another baseline.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import os
+import warnings
 from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .calibration.unmixing import resolve_session_unmixing
 from .models.params import SiloExecution, SiloParams
 
 if TYPE_CHECKING:
@@ -122,9 +126,11 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         choices=("median", "network"),
         default=None,
         help="Baseline of the run (SiloParams.baseline_source): MATLAB's "
-        "moving median and baseline fit, or the F0 network's baselines "
-        "(no surround, bootstrap null, min-source-event-rate 2 for seeds "
-        "below peak-th + 2, network baseline times one gain per pixel). "
+        "moving median, seeding and baseline fit, or the F0 network's baselines "
+        "(no surround, bootstrap null, the shape censor decided on the recording, "
+        "seeds at the maxima of the recorded events' precision map, network "
+        "baseline times one gain per pixel, calibrated event penalty lam_z 1.5 "
+        "with the noise law's SD; --set lam_z=0 gives the fixed penalty lam). "
         "Default: network with --baseline-dir or --f0-ckpt, median "
         "otherwise.",
     )
@@ -132,8 +138,17 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         "--peak-th",
         type=float,
         default=None,
-        help="Seed threshold, robust SDs (MATLAB peakth; default 3; 8 was "
-        "the network baseline's default until 2026-11-28).",
+        help="Threshold of the Gaussian seeding (the median baseline's) and of "
+        "each trial's peaks, robust SDs (MATLAB peakth; default 3).",
+    )
+    g.add_argument(
+        "--seed-threshold",
+        type=float,
+        default=None,
+        help="Threshold of the precision map's seeds (the network baseline's "
+        "seeding) at five trials, events per px^2 per minute (default 1.1; it "
+        "falls as (5 / trials)^0.3, 0.59 at 40 trials). Lower finds rarer sources "
+        "and more false ones.",
     )
     g.add_argument(
         "--min-kinetic-score",
@@ -146,10 +161,8 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="Remove sources seeded below peak-th + 2 (evidence_margin) "
-        "with fewer kinetics-test events per minute (default 0, off; 2 "
-        "with the network's baseline). --peak-th 8 "
-        "--min-source-event-rate 0 gives the network's defaults before "
-        "2026-11-28.",
+        "with fewer kinetics-test events per minute (default 0, off; it was 2 "
+        "with the network's baseline before the precision map's seeding).",
     )
     g.add_argument(
         "--footprint-variance",
@@ -205,10 +218,47 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         "network's *_BASELINE-80Hz.h5 files (default: that of --baseline).",
     )
     g.add_argument(
+        "--photon-scale",
+        type=_value,
+        default=None,
+        help="Raw counts per unit of the data (SiloParams.photon_scale): "
+        "a positive number (MATLAB's default is 25), or 'auto' to measure "
+        "each trial's physical single-photon pulse gain g2 = E[A^2]/E[A] "
+        "(the default with --baseline network).",
+    )
+    g.add_argument(
         "--no-trial-peaks",
         action="store_true",
         help="Do not fit each trial's peaks (they feed only the per-trial "
         "summary's per_trial_act_im_peaks and per_trial_num_peaks).",
+    )
+    g.add_argument(
+        "--auto-unmix",
+        dest="auto_unmix",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Look up the rig's 2x2 spectral mixing matrix from the unmixing "
+        "registry using the session's instrument.json and acquisition.json, "
+        "found in or above --moco-dir, the trial table's folder or --data-dir. "
+        "On by default: without this flag a calibration is applied when the "
+        "solver settings allow unmixing (fixed variance on all passes, as with "
+        "the network baseline) and skipped with a warning otherwise; with the "
+        "flag such settings are an error. Ignored if unmixing_matrix is set via "
+        "--params/--set; no matching calibration means no unmixing.",
+    )
+    g.add_argument(
+        "--no-auto-unmix",
+        dest="auto_unmix",
+        action="store_const",
+        const=False,
+        help="Do not unmix, even if the registry has a calibration for the rig.",
+    )
+    g.add_argument(
+        "--unmixing-registry",
+        default=None,
+        metavar="PATH",
+        help="Unmixing registry JSON path for --auto-unmix (implies --auto-unmix).",
     )
 
 
@@ -598,6 +648,8 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     for name in (
         "activity_channel",
         "peak_th",
+        "seed_threshold",
+        "photon_scale",
         "min_kinetic_score",
         "min_source_event_rate",
         "footprint_variance",
@@ -617,11 +669,71 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     if getattr(args, "baseline_dir", None) or getattr(args, "f0_ckpt", None):
         # the network's baselines given: they are the default
         values.setdefault("baseline_source", "network")
+    auto = getattr(args, "auto_unmix", None)
+    # --no-auto-unmix wins over everything; --auto-unmix or --unmixing-registry ask for it
+    explicit_unmix = auto is not False and (
+        bool(auto) or bool(getattr(args, "unmixing_registry", None))
+    )
+    auto_mat = None
+    metadata_found = False
+    if auto is not False and "unmixing_matrix" not in values:
+        candidates: list[Path] = []
+        moco = getattr(args, "moco_dir", None)
+        if moco:
+            candidates.append(Path(moco))
+        tt = getattr(args, "trial_table", None)
+        if tt:
+            tt_path = Path(tt)
+            candidates.append(tt_path if tt_path.is_dir() else tt_path.parent)
+        data = getattr(args, "data_dir", None)
+        if data:
+            # the raw files sit in <session>/slap2/dynamic_data: the metadata a few levels up
+            dp = Path(data).resolve()
+            candidates += [dp, *list(dp.parents)[:3]]
+        act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
+        reg_arg = getattr(args, "unmixing_registry", None)
+        for cand in candidates:
+            mat = resolve_session_unmixing(cand, activity_channel=act_ch, registry_path=reg_arg)
+            if mat is not None:
+                auto_mat = mat
+                break
+        # whether the session's metadata is here at all (a registry miss is an answer;
+        # metadata that is not on this machine is not): resolve_session_unmixing's search
+        for cand in candidates:
+            root = Path(cand).resolve()
+            dirs = [root] + ([root.parent] if root.name == "motion_correction" else [])
+            if any(
+                (d / n).is_file() for d in dirs for n in ("acquisition.json", "instrument.json")
+            ):
+                metadata_found = True
+                break
     known = {f.name for f in fields(SiloParams)}
     unknown = set(values) - known
     if unknown:
         raise ValueError(f"unknown SiloParams fields: {sorted(unknown)}")
-    return SiloParams(**values)
+    # what the registry gave and what decided it, for the stages' record (_share_auto_unmixing)
+    args._auto_unmix_matrix = auto_mat
+    args._auto_unmix_eligible = auto is not False and "unmixing_matrix" not in values
+    args._auto_unmix_metadata = metadata_found
+    args._auto_unmix_explicit = explicit_unmix
+    args._auto_unmix_channel = int(values.get("activity_channel", SiloParams.activity_channel))
+    if auto_mat is None:
+        return SiloParams(**values)
+    if explicit_unmix:
+        return SiloParams(**values, unmixing_matrix=auto_mat)
+    # unmixing by default: only where the solver accepts it (the solver's own checks decide:
+    # fixed variance on all passes, not OLS with the legacy variance model, ...)
+    base = SiloParams(**values)
+    try:
+        return dataclasses.replace(base, unmixing_matrix=auto_mat)
+    except ValueError as err:
+        warnings.warn(
+            f"the unmixing registry has this rig's calibration, but these settings cannot "
+            f"unmix ({err}); running without unmixing (pass --auto-unmix to make this an "
+            f"error, --no-auto-unmix to silence it)",
+            stacklevel=2,
+        )
+        return base
 
 
 def execution_from_args(args: argparse.Namespace) -> SiloExecution:
@@ -658,6 +770,157 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
         if hasattr(args, name):
             values[name] = getattr(args, name)
     return SiloExecution(**values)
+
+
+AUTO_UNMIXING_FILE = "auto_unmixing.json"
+"""The registry's matrix as a stage resolved it, in the work folder (_share_auto_unmixing)."""
+
+
+def _work_dir(args: argparse.Namespace) -> Path | None:
+    """Return the command's work folder (None if the session cannot be opened).
+
+    Returns
+    -------
+    Path or None
+        The folder the stages share.
+    """
+    from .pipeline.silo_session import SiloSession
+
+    try:
+        return SiloSession.open(
+            args.trial_table,
+            getattr(args, "moco_dir", None),
+            getattr(args, "data_dir", None),
+            getattr(args, "out_dir", None),
+            getattr(args, "work_dir", None),
+            getattr(args, "annotations", None),
+            inputs="collect",
+        ).work_dir
+    except Exception:  # noqa: BLE001 - no shared record without a session; the run itself reports
+        return None
+
+
+AUTO_UNMIXING_WRITERS = ("silo", "silo-prepare")
+"""The commands that build the solve problems, and so decide their unmixing."""
+
+
+def _share_auto_unmixing(
+    args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
+) -> SiloParams:
+    """Keep the stages' unmixing the same when only some of them find the session metadata.
+
+    The stages that build the solve problems (giant silo, silo-prepare)
+    record the unmixing they applied, or that they applied none, when they
+    finish (_publish_auto_unmixing). A stage that unmixes by default but finds
+    no session metadata at all (silo-collect on a machine without the raw
+    session) applies the recorded matrix when the channel matches, so its
+    solve settings match the solved results; a record of no unmixing keeps it
+    off. This function only reads the record. An explicit unmixing_matrix
+    (--params/--set) or --no-auto-unmix ignores it; with --auto-unmix or
+    --unmixing-registry a recorded matrix that the settings cannot use is an
+    error.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed command line, after params_from_args.
+    params : SiloParams
+        Its parameters.
+    work_dir : Path, optional
+        The work folder (found from the command line if None).
+
+    Returns
+    -------
+    SiloParams
+        params, with the recorded matrix where it applies.
+
+    Raises
+    ------
+    ValueError
+        With --auto-unmix or --unmixing-registry, if the recorded matrix does not
+        suit the solver settings.
+    """
+    if (
+        not getattr(args, "_auto_unmix_eligible", False)
+        or getattr(args, "_auto_unmix_matrix", None) is not None
+        or getattr(args, "_auto_unmix_metadata", False)
+        or params.unmixing_matrix is not None
+    ):
+        return params
+    work = work_dir if work_dir is not None else _work_dir(args)
+    if work is None:
+        return params
+    record = Path(work) / AUTO_UNMIXING_FILE
+    if not record.is_file():
+        return params
+    rec = json.loads(record.read_text(encoding="utf-8"))
+    if rec.get("unmixing_matrix") is None:
+        return params
+    channel = int(getattr(args, "_auto_unmix_channel", params.activity_channel))
+    if int(rec.get("activity_channel", -1)) != channel:
+        warnings.warn(
+            f"{record}: recorded for activity channel {rec.get('activity_channel')}, "
+            f"not {channel}; running without unmixing",
+            stacklevel=2,
+        )
+        return params
+    mat = tuple(tuple(float(v) for v in r) for r in rec["unmixing_matrix"])
+    try:
+        out = dataclasses.replace(params, unmixing_matrix=mat)
+    except ValueError as err:
+        if getattr(args, "_auto_unmix_explicit", False):
+            raise
+        warnings.warn(
+            f"{record}: its unmixing matrix does not suit these settings ({err})",
+            stacklevel=2,
+        )
+        return params
+    if getattr(args, "verbose", False):
+        print(f"unmixing with the matrix an earlier stage resolved ({record})")
+    return out
+
+
+def _publish_auto_unmixing(
+    args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
+) -> None:
+    """Record the unmixing a finished giant silo or silo-prepare applied, for later stages.
+
+    Writes the matrix, or null for none, with the activity channel, to
+    <work>/auto_unmixing.json (atomically), so a later preparation that finds
+    no calibration, or runs with --no-auto-unmix, replaces an earlier matrix.
+    Other commands write nothing: they do not decide what was solved.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed command line, after params_from_args.
+    params : SiloParams
+        The parameters the stage ran with.
+    work_dir : Path, optional
+        The work folder (found from the command line if None).
+    """
+    if getattr(args, "command", None) not in AUTO_UNMIXING_WRITERS or not hasattr(
+        args, "_auto_unmix_eligible"
+    ):
+        return
+    work = work_dir if work_dir is not None else _work_dir(args)
+    if work is None:
+        return
+    record = Path(work) / AUTO_UNMIXING_FILE
+    applied = params.unmixing_matrix
+    record.parent.mkdir(parents=True, exist_ok=True)
+    tmp = record.with_name(f"{record.name}.tmp{os.getpid()}")
+    try:
+        tmp.write_text(
+            json.dumps({
+                "activity_channel": int(params.activity_channel),
+                "unmixing_matrix": None if applied is None else [list(r) for r in applied],
+            }),
+            encoding="utf-8",
+        )
+        os.replace(tmp, record)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _session(args: argparse.Namespace) -> SiloSession:
@@ -737,7 +1000,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
     if args.command == "silo-solve":
         _print(silo_solve.solve_job(args.job, args.containers, args.results, ex))
         return 0
-    params = params_from_args(args)
+    params = _share_auto_unmixing(args, params_from_args(args))
     if args.command == "silo":
         _print(
             silo.run_silo(
@@ -760,6 +1023,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 f0_out_frames=args.f0_out_frames,
             )
         )
+        _publish_auto_unmixing(args, params)
         return 0
     session = _session(args)
     if args.command == "silo-localize":
@@ -779,6 +1043,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.f0_command,
                 ex.verbose,
                 args.f0_out_frames,
+                workers=ex.workers,
             )
         done = silo.localize(session, params, ex, units, args.baseline_dir)
         _print({**report, "localize": done} if report else done)
@@ -807,6 +1072,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.baseline_dir,
             )
         )
+        _publish_auto_unmixing(args, params, session.work_dir)
     elif args.command == "silo-dispatch":
         files = silo_solve.dispatch(session, params, args.machines, ex)
         _print([str(f) for f in files])

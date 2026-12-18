@@ -84,12 +84,313 @@ _POSITIVE = (
     "sigma_px",
     "sel_radius",
     "baseline_window_s",
+    "baseline_window_ch2_s",
     "denoise_window_s",
     "min_baseline",
     "baseline_knot_factor",
+    "law_correlation",
 )
 _POSITIVE_IF_GIVEN = ("tau_full", "photon_scale")
-_NOT_NEGATIVE = ("lam", "phi", "baseline_penalty")
+_NOT_NEGATIVE = ("lam", "lam_z", "phi", "baseline_penalty", "gain_prior_sd")
+_PARAM_CHOICES = {
+    "debias_variance": ("fixed", "model"),
+    "footprint_variance": ("fixed", "model"),
+    "activity_variance": ("fixed", "model"),
+    "lam_shape": ("gamma", "normal"),
+    "snr_mode": ("diagonal", "projected"),
+    "variance_model": ("legacy", "law"),
+    "lam_center": ("median", "quiet"),
+    "lam_skew": ("empirical", "campbell"),
+    "lam_corr_mode": ("constant", "footprint"),
+    "gain_fit_mode": ("qp", "wls"),
+    "ls_mode": ("ols", "wls"),
+    "debias_support": ("floor", "positive"),
+    "ch2_baseline_mode": ("bspline", "split_freq"),
+}
+_BOOL_PARAMS = (
+    "lam_per_frame",
+    "skip_activity_floor",
+    "gain_full_activity",
+    "consistent_init",
+    "ch2_fit_shaft",
+    "ch2_shared_drift",
+)
+_CROSS_OFFSETS = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
+
+LAM_Z_MAX = 37.0
+"""Largest ``SolverParams.lam_z``: the tail probability of more normal SDs
+(5.7e-300 at 37) is not representable, and a threshold that cannot be
+computed would fall back to ``lam``."""
+
+LAM_LEVELS = ("measured", "law")
+"""Where the calibrated penalty takes the SD of the fit statistic from
+(``SolverParams.lam_level``)."""
+
+LAW_CORRELATION = 2.15
+"""Default ``SolverParams.law_correlation``: the measured variance of the
+fit statistic over the variance that the network's noise law predicts for
+independent samples, where the only activity is injected (GFP and sensor
+recordings of two rigs); the correlation between neighbouring pixels and
+frames that the independent-sample prediction leaves out."""
+
+
+def _check_choices_and_flags(params: SolverParams) -> None:
+    """Validate choice strings and boolean flags of :class:`SolverParams`.
+
+    Raises
+    ------
+    ValueError
+        If a choice parameter is not one of its choices, or a flag is not a bool.
+    """
+    for name, choices in _PARAM_CHOICES.items():
+        val = getattr(params, name)
+        if val not in choices:
+            a, b = choices
+            raise ValueError(f"{name} must be {a!r} or {b!r}, not {val!r}")
+    for name in _BOOL_PARAMS:
+        val = getattr(params, name)
+        if not isinstance(val, (bool, np.bool_)):
+            raise ValueError(f"{name} must be a bool, not {val!r}")
+
+
+def _check_lam_level(params: SolverParams) -> None:
+    """Reject an unknown level of the calibrated penalty.
+
+    Also reject the noise law without the fixed variance term it is
+    computed from.
+
+    Raises
+    ------
+    ValueError
+        If ``lam_level`` is unknown, or is 'law' with ``lam_z > 0`` and
+        ``activity_variance`` not 'fixed'.
+    """
+    if params.lam_level not in LAM_LEVELS:
+        raise ValueError(f"lam_level must be one of {LAM_LEVELS}, not {params.lam_level!r}")
+    if params.lam_z > 0 and params.lam_level == "law" and params.activity_variance != "fixed":
+        raise ValueError(
+            "lam_level='law' predicts the fit statistic's noise from the "
+            "activity fit's fixed variance term: it needs "
+            "activity_variance='fixed' (or lam_level='measured', or lam_z=0)"
+        )
+
+
+def usable_noise_slope(value: object) -> float | None:
+    """Return a slope of the network's noise law as the solver uses it.
+
+    Parameters
+    ----------
+    value : float or None
+        ``Subproblem.noise_slope`` or a stored slope.
+
+    Returns
+    -------
+    float or None
+        The slope when it is a finite positive number; None otherwise
+        (the subproblem's penalty then uses the measured SD).
+    """
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        a = float(value)
+    except (TypeError, ValueError):
+        return None
+    return a if math.isfinite(a) and a > 0 else None
+
+
+def usable_noise_intercept(value: object) -> float | None:
+    """Return an intercept of the network's noise law as the solver uses it.
+
+    Parameters
+    ----------
+    value : float or None
+        ``Subproblem.noise_intercept`` or a stored intercept.
+
+    Returns
+    -------
+    float or None
+        The intercept when it is a finite non-negative number; None
+        otherwise.
+    """
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        c = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(c) and c >= 0.0):
+        return None
+    return 0.0 if c == 0.0 else c
+
+
+def _temporal_correlation_raw(dt: float, tau_f: float, p: int | None) -> float:
+    """Return the raw temporal kernel overlap factor ``c_temp / k_scale``.
+
+    Returns
+    -------
+    float
+        The factor ``c_temp / k_scale``.
+    """
+    dtk = max(1, int(math.ceil(dt)))
+    reach = max(3 * dtk, int(p or 0)) - 1
+    u = np.arange(-reach, reach + 1, dtype=np.float64)
+    w = np.exp(-np.abs(u) / float(dtk))
+    w2_sum = float((w * w).sum())
+    k_scale = float(w.sum() / w2_sum)
+    nk = max(1, int(math.ceil(6.0 * tau_f)))
+    k = np.exp(-np.arange(nk + 1, dtype=np.float64) / float(tau_f))
+    k /= k.sum()
+    k2_sum = float((k * k).sum())
+    c_temp = 0.0
+    n_k = len(k)
+    for d in range(n_k):
+        shift = int(round(d * dt))
+        if shift <= 2 * reach:
+            rho = 1.0 if shift == 0 else float((w[:-shift] * w[shift:]).sum() / w2_sum)
+            kk = float((k[: n_k - d] * k[d:]).sum())
+            c_temp += (1.0 if d == 0 else 2.0) * kk * rho / k2_sum
+    return c_temp / k_scale
+
+
+_DT_REF = 1.0 / (93.57e-6 * 200.0)
+_TEMPORAL_CORR_REF = _temporal_correlation_raw(_DT_REF, 4.8, 122)
+
+
+def temporal_correlation_ratio(
+    dt_lines: float | None,
+    tau_frames: float,
+    lines_per_cycle: int | None = None,
+) -> float:
+    """Return the normalized temporal kernel overlap ratio relative to SLAP2 200 Hz.
+
+    Returns ``1.0`` when ``dt_lines`` is ``None`` or not a positive finite
+    number.
+
+    Returns
+    -------
+    float
+        The overlap ratio, ``1.0`` when ``dt_lines`` is unusable.
+    """
+    if dt_lines is None or isinstance(dt_lines, (bool, np.bool_)):
+        return 1.0
+    try:
+        dt = float(dt_lines)
+        tau_f = float(tau_frames)
+    except (TypeError, ValueError):
+        return 1.0
+    if not (dt > 0 and math.isfinite(dt) and tau_f > 0 and math.isfinite(tau_f)):
+        return 1.0
+    raw = _temporal_correlation_raw(dt, tau_f, lines_per_cycle)
+    return raw / _TEMPORAL_CORR_REF
+
+
+def _neighbour_pairs(
+    rows: np.ndarray, cols: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return the undirected 4-connected and diagonal neighbour index pairs.
+
+    Returns
+    -------
+    p_adj, q_adj, p_diag, q_diag : np.ndarray
+        Index pairs of the 4-connected and of the diagonal neighbours.
+    """
+    n = rows.size
+    if n < 2:
+        empty = np.empty(0, dtype=np.int64)
+        return empty, empty, empty, empty
+    r = rows - rows.min()
+    c = cols - cols.min()
+    stride = int(c.max()) + 3
+    keys = (r + 1) * stride + (c + 1)
+    order = np.argsort(keys)
+    skeys = keys[order]
+    src = np.arange(n, dtype=np.int64)
+
+    def pairs_for(offsets: tuple[tuple[int, int], ...]) -> tuple[np.ndarray, np.ndarray]:
+        """Find all ``(p, q)`` pairs displaced by ``offsets``.
+
+        Returns
+        -------
+        tuple of np.ndarray
+            The indices ``p`` and ``q`` of the pairs.
+        """
+        ps, qs = [], []
+        for dr, dc in offsets:
+            target = keys + (dr * stride + dc)
+            idx = np.searchsorted(skeys, target)
+            ok = idx < n
+            ok[ok] &= skeys[idx[ok]] == target[ok]
+            ps.append(src[ok])
+            qs.append(order[idx[ok]])
+        return np.concatenate(ps), np.concatenate(qs)
+
+    p_adj, q_adj = pairs_for(((1, 0), (0, 1)))
+    p_diag, q_diag = pairs_for(((1, 1), (1, -1)))
+    return p_adj, q_adj, p_diag, q_diag
+
+
+def _footprint_quad_ratio(
+    h: np.ndarray, rows: np.ndarray, cols: np.ndarray, rho_adj: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute ``(h_i^T C h_i, sum(h_i^2))`` per source without O(P^2) work.
+
+    Returns
+    -------
+    quad, h2 : np.ndarray
+        ``h_i^T C h_i`` and ``sum(h_i^2)`` per source.
+    """
+    h2 = (h * h).sum(axis=0)
+    quad = h2.copy()
+    p_adj, q_adj, p_diag, q_diag = _neighbour_pairs(rows, cols)
+    if p_adj.size:
+        quad += 2.0 * float(rho_adj) * (h[p_adj] * h[q_adj]).sum(axis=0)
+    if p_diag.size:
+        quad += 2.0 * 0.04 * (h[p_diag] * h[q_diag]).sum(axis=0)
+    return quad, h2
+
+
+def spatial_correlation_ratio(
+    h: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    sigma_px: float = 1.33,
+    rho_adj: float = 0.14,
+) -> np.ndarray:
+    """Per-source spatial correlation inflation normalized by a 5x5 Gaussian.
+
+    Computes ``(h_i^T C h_i) / sum(h_i^2)`` divided by the same ratio on a
+    canonical 5x5 Gaussian of ``sigma_px``, clamped to ``[1.0, 2.0]`` and
+    returning ``1.0`` for all-zero footprint columns.
+
+    Returns
+    -------
+    np.ndarray
+        The inflation per source, shape (sources,).
+
+    Raises
+    ------
+    ValueError
+        If ``h`` is not 2-D or its rows do not match ``rows`` and ``cols``.
+    """
+    h = np.asarray(h, dtype=np.float64)
+    rows = np.asarray(rows, dtype=np.int64).ravel()
+    cols = np.asarray(cols, dtype=np.int64).ravel()
+    if h.ndim != 2 or h.shape[0] != rows.size or rows.size != cols.size:
+        raise ValueError(f"{h.shape} footprints and {rows.size} rows, {cols.size} columns")
+    out = np.ones(h.shape[1], dtype=np.float64)
+    if h.shape[0] == 0 or h.shape[1] == 0:
+        return out
+    quad, h2 = _footprint_quad_ratio(h, rows, cols, rho_adj)
+    live = h2 > 0
+    if not live.any():
+        return out
+    g5 = _impulse_response(float(sigma_px), 5).ravel()[:, None]
+    rr5, cc5 = np.mgrid[0:5, 0:5]
+    ref_q, ref_h2 = _footprint_quad_ratio(g5, rr5.ravel(), cc5.ravel(), rho_adj)
+    ref = float(ref_q[0] / ref_h2[0])
+    if ref > 0 and math.isfinite(ref):
+        out[live] = np.clip((quad[live] / h2[live]) / ref, 1.0, 2.0)
+    return out
 
 
 def _check_numbers(params: SolverParams) -> None:
@@ -103,12 +404,17 @@ def _check_numbers(params: SolverParams) -> None:
     given = [n for n in _POSITIVE_IF_GIVEN if getattr(params, n) is not None]
     for name in list(_POSITIVE) + given:
         v = getattr(params, name)
-        if not (v > 0 and math.isfinite(v)):
+        if isinstance(v, (bool, np.bool_)) or not (v > 0 and math.isfinite(v)):
             raise ValueError(f"{name} must be positive and finite")
     for name in _NOT_NEGATIVE:
         v = getattr(params, name)
-        if not (v >= 0 and math.isfinite(v)):
+        if isinstance(v, (bool, np.bool_)) or not (v >= 0 and math.isfinite(v)):
             raise ValueError(f"{name} must not be negative")
+    if params.lam_z > LAM_Z_MAX:
+        raise ValueError(
+            f"lam_z must be at most {LAM_Z_MAX:g} (the tail probability "
+            f"of more normal SDs is not representable), not {params.lam_z!r}"
+        )
 
 
 def f0_image_frames(discard: npt.ArrayLike, trim_s: float, analyze_hz: float) -> np.ndarray:
@@ -166,8 +472,42 @@ class SolverParams:
         Lower bound of the baseline, in normalized units.
     lam : float
         L1 penalty on the events (params.lambda).
+    lam_z : float
+        Calibrated event penalty: above 0, each source's penalty in each
+        subproblem is the median of its fit statistic plus ``lam_z``
+        normal-equivalent SDs of the statistic's noise
+        (``solver._noise_penalty``); ``lam`` is then used only for
+        channel 2. 0 (the default) keeps ``lam`` for every source. Meant
+        for ``activity_variance='fixed'``. At most ``LAM_Z_MAX`` (37).
+    lam_shape : {'gamma', 'normal'}
+        With ``lam_z``: the threshold at the tail probability of ``lam_z``
+        normal SDs of a gamma distribution fitted below the median
+        (``'gamma'``, the default; allows for the skew of photon counts),
+        or the median plus ``lam_z`` SDs (``'normal'``).
+    lam_level : {'measured', 'law'}
+        With ``lam_z``: where the statistic's SD comes from. 'measured'
+        (the default) reads it below the statistic's median, per source;
+        it takes in the source's own activity, which makes the penalty too
+        strict at active sources. 'law' predicts it from the F0 network's
+        noise law (``Subproblem.noise_slope``, the slope of the network's
+        variance against the baseline in the trial) and the fit's fixed
+        variance term, for every subproblem that has a finite positive
+        slope; the others use the measured SD. Needs
+        ``activity_variance='fixed'``.
+    law_correlation : float
+        With ``lam_level='law'``: the variance of the statistic over the
+        law's prediction for independent samples (the correlation between
+        neighbouring pixels and frames that the prediction leaves out;
+        ``LAW_CORRELATION``, 2.15, measured on injected events in GFP and
+        sensor recordings of two rigs). Positive.
+    activity_variance : {'model', 'fixed'}
+        Variance term of the activity fits: the model's, ``T + 1``
+        (``'model'``, the default, MATLAB's), or held at the baseline + 1
+        in the first fit and at the previous fit's model + 1 afterwards
+        (``'fixed'``).
     phi : float
-        Share of lam kept in the debias refit.
+        Share of the event penalty kept in the debias refit: of ``lam``,
+        or with ``lam_z`` of each source's calibrated penalty.
     nmf_iter : int
         Outer iterations (activity, baseline, footprints).
     photon_scale : float or None
@@ -224,6 +564,57 @@ class SolverParams:
         Trace noise SD mode in activity_noise: MATLAB's pixel-independent
         normal matrix ('diagonal'), or WLS-projected residuals capturing
         spatial bilinear and short-lag temporal correlations ('projected').
+    variance_model : {'legacy', 'law'}
+        Variance model of the held-variance fits: legacy ``finv * (T + 1)``
+        or physical noise law ``finv * (a * T + c)``.
+    lam_per_frame : bool
+        Whether the calibrated event penalty varies per frame ``(batch,
+        sources, frames)`` rather than scalar per source.
+    lam_center : {'median', 'quiet'}
+        Center estimator for the null fit statistic in ``_noise_penalty``.
+    lam_skew : {'empirical', 'campbell'}
+        Skewness source for the gamma threshold in ``_noise_penalty``.
+    lam_corr_mode : {'constant', 'footprint'}
+        Correlation factor mode for ``lam_level='law'``.
+    gain_prior_sd : float
+        Prior SD around 1.0 on per-pixel baseline gain (0.0: unregularized).
+    gain_fit_mode : {'qp', 'wls'}
+        Gain solver in ``fit_gain``: joint box QP or closed-form WLS.
+    skip_activity_floor : bool
+        Skip subtracting ``compute_floor`` before footprint/baseline steps.
+    gain_full_activity : bool
+        With ``baseline_mode`` 'gain' or 'gain_shared', the gain step and the
+        footprint step fit the sources' whole fitted activity. False (fitB's
+        way) passes both only the activity above the floor and one noise SD
+        per frame, so the rest of every event's mass is taken into the gain
+        and the baseline sits above the data's quiet level. The footprint
+        step follows the gain step: once the gain sits at the quiet level,
+        the data carry every event's whole mass, and footprints fitted
+        against thresholded activity inflate the activity's rescale.
+    consistent_init : bool
+        Initialize footprints with subpixel cross and discrete ``g @ hs``.
+    ls_mode : {'ols', 'wls'}
+        Least-squares trace readout: unweighted OLS or gap-masked WLS.
+    debias_support : {'floor', 'positive'}
+        Active event support in debias refit: ``>= 0.1`` or scale-invariant
+        ``>= 0.02`` noise-equivalent photons.
+    unmixing_matrix : tuple of ((float, float), (float, float)) or None
+        Optional 2x2 forward spectral mixing matrix in analysis order
+        ``[activity, secondary]``. When set on a 2-channel subproblem,
+        baseline-preserving dynamic unmixing and exact variance propagation
+        are applied before solving.
+    ch2_baseline_mode : {'bspline', 'split_freq'}
+        Channel-2 baseline method in principled mode: penalized B-spline with
+        iterative activity-masked refit (``'bspline'``, default) or legacy
+        ``splitFreq`` (``'split_freq'``).
+    baseline_window_ch2_s : float
+        Baseline knot window for channel 2 (calcium) in seconds (default 15.0).
+    ch2_fit_shaft : bool
+        Include a baseline-weighted diffuse/shaft calcium component alongside
+        the spine footprints when fitting channel 2 in principled mode.
+    ch2_shared_drift : bool
+        Transfer channel 1's median relative baseline drift as a shared
+        motion/defocus predictor into channel 2's B-spline baseline fit.
     """
 
     analyze_hz: float = 200.0
@@ -235,6 +626,11 @@ class SolverParams:
     denoise_window_s: float = 0.2
     min_baseline: float = 0.01
     lam: float = 0.9
+    lam_z: float = 0.0
+    lam_shape: str = "gamma"
+    lam_level: str = "measured"
+    law_correlation: float = LAW_CORRELATION
+    activity_variance: str = "model"
     phi: float = 0.0
     nmf_iter: int = 2
     photon_scale: float | None = 25.0
@@ -247,6 +643,23 @@ class SolverParams:
     outside_footprint: float = 0.1
     valid_kernel: int = 5
     snr_mode: str = "diagonal"
+    variance_model: str = "legacy"
+    lam_per_frame: bool = False
+    lam_center: str = "median"
+    lam_skew: str = "empirical"
+    lam_corr_mode: str = "constant"
+    gain_prior_sd: float = 0.0
+    gain_fit_mode: str = "qp"
+    skip_activity_floor: bool = False
+    gain_full_activity: bool = False
+    consistent_init: bool = False
+    ls_mode: str = "ols"
+    debias_support: str = "floor"
+    unmixing_matrix: tuple[tuple[float, float], tuple[float, float]] | None = None
+    ch2_baseline_mode: str = "split_freq"
+    baseline_window_ch2_s: float = 15.0
+    ch2_fit_shaft: bool = False
+    ch2_shared_drift: bool = False
 
     def __post_init__(self) -> None:
         """Reject values the solver cannot run with.
@@ -256,11 +669,7 @@ class SolverParams:
         ValueError
             If a value is not allowed (see the parameter descriptions).
         """
-        for name in ("debias_variance", "footprint_variance"):
-            if getattr(self, name) not in ("fixed", "model"):
-                raise ValueError(f"{name} must be 'fixed' or 'model', not {getattr(self, name)!r}")
-        if self.snr_mode not in ("diagonal", "projected"):
-            raise ValueError(f"snr_mode must be 'diagonal' or 'projected', not {self.snr_mode!r}")
+        _check_choices_and_flags(self)
         if self.baseline_mode not in BASELINE_MODES:
             raise ValueError(
                 f"baseline_mode must be one of {BASELINE_MODES}, not {self.baseline_mode!r}"
@@ -274,7 +683,27 @@ class SolverParams:
             raise ValueError(f"valid_kernel must be odd and positive, not {vk}")
         if self.nmf_iter < 1:
             raise ValueError(f"nmf_iter must be >= 1, not {self.nmf_iter}")
+        if self.unmixing_matrix is not None:
+            from ...numerics.unmixing import invert_mixing_matrix
+
+            invert_mixing_matrix(np.asarray(self.unmixing_matrix, dtype=np.float64))
+            if (
+                self.activity_variance != "fixed"
+                or self.footprint_variance != "fixed"
+                or self.debias_variance != "fixed"
+            ):
+                raise ValueError(
+                    "unmixing_matrix requires fixed variance on all passes "
+                    "(activity_variance='fixed', footprint_variance='fixed', "
+                    "debias_variance='fixed')"
+                )
+            if self.ls_mode == "ols" and self.variance_model == "legacy":
+                raise ValueError(
+                    "unmixing_matrix is not supported in legacy OLS mode; "
+                    "use variance_model='law' or ls_mode='wls'"
+                )
         _check_numbers(self)
+        _check_lam_level(self)
         if self.lp_factor < 2:
             # splitFreq takes a low order statistic over this many pages
             raise ValueError(
@@ -375,6 +804,25 @@ class Subproblem:
         Frames over which the solver averages each pixel's final baseline
         (SubproblemResult.f0_image; :func:`f0_image_frames`); None: no
         F0 image.
+    noise_slope : float or None
+        The slope of the F0 network's noise law in the subproblem's trial
+        (:func:`~giant_python.extraction.raster.baseline_map.
+        trial_noise_slope`): the network's variance per unit of baseline,
+        in the data's units. The calibrated penalty uses it with
+        ``SolverParams.lam_level='law'`` when it is a finite positive
+        number (:func:`usable_noise_slope`); None: the measured SD.
+    noise_intercept : float or None
+        Intercept of the physical noise law in normalized units.
+    sources_rc_sub : ndarray of float, shape (n, 2) or None
+        Continuous subpixel source positions ``(row, col)`` within the crop.
+    finv_ch2 : ndarray of shape (pixels, frames) or None
+        Channel-2 variance multiplier when distinct from ``finv``.
+    pulse_skew : float or None
+        PMT single-photon pulse-height Campbell skew factor ``mu3 / mu2``.
+    dt_lines : float or None
+        Line-period spacing per analysis frame, for temporal correlation.
+    lines_per_cycle : int or None
+        Scan lines per cycle of the recording layout.
     """
 
     y: np.ndarray
@@ -387,6 +835,13 @@ class Subproblem:
     col0: int = 0
     baseline: np.ndarray | None = None
     f0_frames: np.ndarray | None = None
+    noise_slope: float | None = None
+    noise_intercept: float | None = None
+    sources_rc_sub: np.ndarray | None = None
+    finv_ch2: np.ndarray | None = None
+    pulse_skew: float | None = None
+    dt_lines: float | None = None
+    lines_per_cycle: int | None = None
     _coords: tuple | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
@@ -427,6 +882,35 @@ class Subproblem:
                 )
             if not np.isfinite(self.baseline).all():
                 raise ValueError("the baseline holds NaN or infinite values")
+        self._check_optional_arrays()
+
+    def _check_optional_arrays(self) -> None:
+        """Validate optional ``sources_rc_sub`` and ``finv_ch2`` arrays.
+
+        Raises
+        ------
+        ValueError
+            If ``sources_rc_sub`` has the wrong shape or holds NaN or infinite
+            values, or ``finv_ch2`` does not have the shape of ``finv`` or is
+            not positive and finite.
+        """
+        if self.sources_rc_sub is not None:
+            sub_rc = np.asarray(self.sources_rc_sub, dtype=np.float64)
+            if sub_rc.size != self.sources_rc.size or (sub_rc.ndim == 2 and sub_rc.shape[1] != 2):
+                raise ValueError(
+                    "sources_rc_sub must have shape "
+                    f"{self.sources_rc.shape}, got "
+                    f"{np.shape(self.sources_rc_sub)}"
+                )
+            self.sources_rc_sub = sub_rc.reshape(-1, 2)
+            if not np.isfinite(self.sources_rc_sub).all():
+                raise ValueError("sources_rc_sub holds NaN or infinite values")
+        if self.finv_ch2 is not None:
+            self.finv_ch2 = np.asarray(self.finv_ch2)
+            if self.finv_ch2.shape != self.finv.shape:
+                raise ValueError(f"finv_ch2 is {self.finv_ch2.shape}; finv is {self.finv.shape}")
+            if not (np.isfinite(self.finv_ch2).all() and (self.finv_ch2 > 0).all()):
+                raise ValueError("finv_ch2 must be positive and finite")
 
     @property
     def n_pixels(self) -> int:
@@ -466,7 +950,7 @@ def sel_coords(sel: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def conv_operator(sel: np.ndarray, filt: np.ndarray) -> sparse.csr_matrix:
-    """``convn(map, filt, 'same')`` on the selected pixels, as a matrix.
+    """Return ``convn(map, filt, 'same')`` on the selected pixels, as a matrix.
 
     The map is zero outside sel; the result is read at the selected
     pixels. Row p of the (pixels x pixels) matrix holds the filter values
@@ -496,21 +980,128 @@ def conv_operator(sel: np.ndarray, filt: np.ndarray) -> sparse.csr_matrix:
     return sparse.csr_matrix((wts[use], (dst[use], src[use])), shape=(n, n), dtype=np.float64)
 
 
+def _subpixel_cross(rc_f: np.ndarray, ok: np.ndarray) -> np.ndarray:
+    """Return the bilinearly shifted 5-tap cross clamped to the crop and ``ok``.
+
+    Returns
+    -------
+    np.ndarray
+        The cross weights, same shape as ``ok``.
+    """
+    nr, nc = ok.shape
+    tmp = np.zeros(ok.shape, dtype=np.float64)
+    if nr == 0 or nc == 0 or not np.isfinite(rc_f).all():
+        return tmp
+    rf = min(max(float(rc_f[0]), 0.0), float(nr - 1))
+    cf = min(max(float(rc_f[1]), 0.0), float(nc - 1))
+    for dr, dc in _CROSS_OFFSETS:
+        ry, cx = rf + dr, cf + dc
+        r0, c0 = int(math.floor(ry)), int(math.floor(cx))
+        fr, fc = ry - r0, cx - c0
+        for ir, wr in ((r0, 1.0 - fr), (r0 + 1, fr)):
+            if wr <= 0.0 or not (0 <= ir < nr):
+                continue
+            for ic, wc in ((c0, 1.0 - fc), (c0 + 1, fc)):
+                if wc > 0.0 and 0 <= ic < nc and ok[ir, ic]:
+                    tmp[ir, ic] += wr * wc
+    return tmp
+
+
+def _integer_cross(r: int, c: int, ok: np.ndarray) -> np.ndarray:
+    """Return the integer 5-tap cross around ``(r, c)`` inside ``ok``.
+
+    Returns
+    -------
+    np.ndarray
+        The cross weights (1.0 on the taps), same shape as ``ok``.
+    """
+    nr, nc = ok.shape
+    tmp = np.zeros(ok.shape, dtype=np.float64)
+    for dr, dc in _CROSS_OFFSETS:
+        rr, cc = r + dr, c + dc
+        if 0 <= rr < nr and 0 <= cc < nc and ok[rr, cc]:
+            tmp[rr, cc] = 1.0
+    return tmp
+
+
+def _initial_footprints_consistent(
+    sel: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    sources_rc: np.ndarray,
+    sigma_px: float,
+    r_v: int,
+    sources_rc_sub: np.ndarray | None,
+    g: sparse.csr_matrix | np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the subpixel-shifted and/or ``g``-consistent starting footprints.
+
+    Returns
+    -------
+    hs, h, valid : np.ndarray
+        The super-resolved footprints, the footprints (``g @ hs`` or ``hs``
+        blurred) and the valid-pixel mask, each (pixels, sources).
+
+    Raises
+    ------
+    ValueError
+        If ``sources_rc_sub`` and ``sources_rc`` have different numbers of sources.
+    """
+    rc_int = np.asarray(sources_rc, dtype=np.int64).reshape(-1, 2)
+    n_src = rc_int.shape[0]
+    sub_rc = None
+    if sources_rc_sub is not None:
+        sub_rc = np.asarray(sources_rc_sub, dtype=np.float64).reshape(-1, 2)
+        if sub_rc.shape[0] != n_src:
+            raise ValueError(
+                f"sources_rc_sub has {sub_rc.shape[0]} sources; sources_rc has {n_src}"
+            )
+    shape = (rows.size, n_src)
+    hs, h = np.zeros(shape), np.zeros(shape)
+    valid = np.zeros(shape, dtype=bool)
+    for i, (r, c) in enumerate(rc_int):
+        ok = np.zeros(sel.shape, dtype=bool)
+        ok[max(r - r_v, 0) : r + r_v + 1, max(c - r_v, 0) : c + r_v + 1] = True
+        tmp = _subpixel_cross(sub_rc[i], ok) if sub_rc is not None else None
+        if tmp is None or tmp.sum() <= 0:
+            tmp = _integer_cross(r, c, ok)
+        tmp /= tmp.sum()
+        hs[:, i] = tmp[rows, cols]
+        if g is None:
+            h[:, i] = gauss_filter(tmp[None], sigma_px)[0][rows, cols]
+        valid[:, i] = ok[rows, cols]
+    if g is not None:
+        h = np.asarray(g @ hs, dtype=np.float64)
+        h_sum = h.sum(0)
+        pos = h_sum > 0
+        h[:, pos] /= h_sum[pos]
+        hs[:, pos] /= h_sum[pos]
+    return hs, h, valid
+
+
 def initial_footprints(
     sel: np.ndarray,
     sources_rc: np.ndarray,
     sigma_px: float,
     valid_kernel: int = 3,
+    *,
+    sources_rc_sub: np.ndarray | None = None,
+    g: sparse.csr_matrix | np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the starting footprints of extractSources.
+    """Return the starting footprints of ``extractSources``.
+
+    When ``sources_rc_sub`` is given, places a bilinearly shifted 5-tap
+    cross inside ``valid``; when ``g`` is given, forms ``h = g @ hs`` and
+    normalizes both ``h`` and ``hs`` so ``h == g @ hs`` has unit column sum.
 
     Returns
     -------
     hs : ndarray of shape (pixels, sources)
         Super-resolved footprints: a plus-shaped 5 pixels at each source,
-        sum 1 (over the crop).
+        sum 1 (over the crop, or such that ``g @ hs`` sums to 1).
     h : ndarray of shape (pixels, sources)
-        hs blurred with a Gaussian of sigma_px (replicate padding).
+        hs blurred with a Gaussian of sigma_px (replicate padding)
+        or ``g @ hs``.
     valid : ndarray of bool, shape (pixels, sources)
         The valid_kernel x valid_kernel pixels around each source
         (MATLAB: 3 x 3), where the footprint fit may put intensity.
@@ -518,6 +1109,10 @@ def initial_footprints(
     r_v = (int(valid_kernel) - 1) // 2
     sel = np.asarray(sel, dtype=bool)
     rows, cols = sel_coords(sel)
+    if sources_rc_sub is not None or g is not None:
+        return _initial_footprints_consistent(
+            sel, rows, cols, sources_rc, sigma_px, r_v, sources_rc_sub, g
+        )
     n_src = len(sources_rc)
     shape = (rows.size, n_src)
     hs, h = np.zeros(shape), np.zeros(shape)
@@ -525,7 +1120,7 @@ def initial_footprints(
     nr, nc = sel.shape
     for i, (r, c) in enumerate(np.asarray(sources_rc, dtype=np.int64)):
         tmp = np.zeros(sel.shape)
-        for dr, dc in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
+        for dr, dc in _CROSS_OFFSETS:
             if 0 <= r + dr < nr and 0 <= c + dc < nc:
                 tmp[r + dr, c + dc] = 1
         tmp /= tmp.sum()
@@ -626,6 +1221,9 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         """
         return _mat_scalar(g, name, default)
 
+    ps_saved = num("photonScale", None)
+    if ps_saved is not None and not (math.isfinite(ps_saved) and ps_saved > 0):
+        ps_saved = None
     p = SolverParams(
         analyze_hz=num("analyzeHz", d.analyze_hz),
         tau_s=num("tau_s", d.tau_s),
@@ -638,7 +1236,7 @@ def params_from_matlab(g: h5py.Group) -> SolverParams:
         lam=num("lambda", d.lam),
         phi=num("phi", d.phi),
         nmf_iter=int(num("nmfIter", d.nmf_iter)),
-        photon_scale=num("photonScale", None),
+        photon_scale=ps_saved,
         debias_variance=_mat_str(g, "debiasVariance", "fixed").lower(),
         footprint_variance=_mat_str(g, "footprintVariance", d.footprint_variance).lower(),
         baseline_knot_factor=num("baselineKnotFactor", 0.5),

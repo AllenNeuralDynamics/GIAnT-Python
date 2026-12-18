@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from giant_python.extraction.raster.trial import (
+    _medfilt1_truncate,
     discard_frames,
     half_mean_images,
     load_registered_trial,
@@ -20,15 +21,48 @@ def test_discard_frames_around_a_motion_event() -> None:
     """Discard a motion event and its neighbours.
 
     A jump of recNegErr discards it and neighbours above half the
-    threshold (MATLAB: dilate by ~50 ms, keep above half, close).
+    threshold (MATLAB: dilate by ~50 ms, keep above half, close). The
+    threshold is twice the 5th percentile's magnitude, about 3.3 noise SDs
+    here, so a white-noise frame elsewhere may cross it too.
     """
     rne = -0.5 + 0.01 * np.random.default_rng(0).standard_normal(800)
     rne[400:402] += 0.2  # registration error jumps for two frames
     d = discard_frames(rne, 80.0, motion_thresh=2.0)
     assert d[400:402].all()
-    assert d.sum() <= 8 and not d[:395].any() and not d[408:].any()
+    assert not d[392:400].any() and not d[404:412].any()
+    assert d.sum() <= 8
     d0 = discard_frames(rne, 80.0, discard_initial_s=0.5)
-    assert d0[:40].all() and not d0[40:395].any()
+    assert d0[:40].all() and (d0[40:] == d[40:]).all()
+
+
+@pytest.mark.parametrize("n", [5, 6, 320, 321])
+def test_medfilt1_truncate_matches_matlab_windows(n: int) -> None:
+    """Take the median over MATLAB's window, cut at the ends.
+
+    For even n MATLAB's window is x(k - n/2 : k + n/2 - 1); with
+    'truncate' only the samples that exist enter the median.
+    """
+    x = np.random.default_rng(1).standard_normal(700)
+    lo = n // 2 if n % 2 == 0 else (n - 1) // 2
+    hi = n - 1 - lo
+    ref = [np.median(x[max(0, k - lo) : k + hi + 1]) for k in range(x.size)]
+    np.testing.assert_allclose(_medfilt1_truncate(x, n), ref)
+    short = x[: n // 2 + 1]  # shorter than the window
+    ref_short = [np.median(short[max(0, k - lo) : k + hi + 1]) for k in range(short.size)]
+    np.testing.assert_allclose(_medfilt1_truncate(short, n), ref_short)
+
+
+def test_discard_frames_keeps_trial_edges() -> None:
+    """Keep the ends of a trial without motion.
+
+    With zero padding the 4 s median fell toward zero near the ends of a
+    trial, so a positive recNegErr there looked like a motion event.
+    """
+    rng = np.random.default_rng(2)
+    rne = 0.05 + 0.002 * rng.standard_normal(1400)  # 17.5 s at 80 Hz
+    d = discard_frames(rne, 80.0)
+    assert not d[:160].any() and not d[-160:].any()
+    assert d.mean() < 0.01
 
 
 @pytest.mark.parametrize("layout", ["one_series", "page_by_page"])
@@ -120,7 +154,7 @@ def test_localize_trial_retries_numerical_failures(monkeypatch: pytest.MonkeyPat
 
     movie = np.ones((20, 6, 7), np.float32)
     fake = trial_mod.RegisteredTrial(movie, None, np.ones((6, 7, 1)), np.zeros(20, bool), 80.0)
-    monkeypatch.setattr(trial_mod, "load_registered_trial", lambda *a: fake)
+    monkeypatch.setattr(trial_mod, "load_registered_trial", lambda *a, **k: fake)
     seen = []
 
     def flaky(mov: np.ndarray, *args: object, **kwargs: object) -> str:

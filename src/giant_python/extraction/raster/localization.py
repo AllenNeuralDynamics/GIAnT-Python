@@ -33,6 +33,16 @@ Options, all off by default (:class:`RasterLocalizationParams`):
 * score="soft_threshold" sums max(0, u - soft_th)^2 at the local maxima
   instead of their squares, with u the filtered value in robust SD units,
   so noise maxima add nothing.
+* ``censor`` (prototype, local test of 2026-12-05): shape statistics of every
+  maximum of at least ``censor_u`` robust SDs, from the movie minus its
+  baseline around it (:func:`event_statistics`), and a rule that leaves
+  maxima out of the sum: ``"narrow"`` (narrower in space and faster in time
+  than a point event of the sensor: noise such as single large photon
+  pulses), ``"wide"`` (wider along their major axis than a point event of
+  that strength: suspected events of two sources at once), ``"both"``, or
+  ``"record"`` (statistics only). The record of the maxima is in
+  ``info["censor"]``; the bootstrap null's movies get the same rule with the
+  trial's thresholds.
 
 Arrays are (frames, rows, cols): MATLAB's rows x cols x frames with the
 frame axis first. Rows and columns are those of the registered TIFF.
@@ -57,6 +67,14 @@ if TYPE_CHECKING:
 
 _NULLS = ("none", "bootstrap")
 _SCORES = ("squared_maxima", "soft_threshold")
+_CENSOR_RULES = ("none", "record", "narrow", "wide", "both")
+_CENSOR_CALIBRATIONS = ("self", "model", "file")
+_CENSOR_SCOPES = ("trial", "recording")
+# strength bins (u, robust SDs of the filtered movie) of the wide rule
+CENSOR_U_EDGES = (4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0, 50.0, math.inf)
+_CENSOR_MIN_BIN = 30  # maxima a strength bin needs for its own threshold
+_CENSOR_HALF = 5  # half-width of the event image of the statistics (pixels)
+_CENSOR_RADIUS = 3.5  # radius of the moments and of the amplitude fit
 
 
 @dataclass(frozen=True)
@@ -104,6 +122,54 @@ class RasterLocalizationParams:
     use_baseline_sd : bool
         Use baseline_sd when provided to :func:`localize_sources` or
         present as /sd in ``*_BASELINE-80Hz.h5`` (:func:`localize_trial`).
+    censor : str
+        ``"none"`` (default: the score as without the option, bit for bit),
+        ``"record"``, ``"narrow"``, ``"wide"`` or ``"both"`` (see the module
+        docstring). Needs the squared-maxima score.
+    censor_u : float
+        Strength cut of the record and of the narrow rule, in robust SDs of
+        the filtered movie (u); weaker maxima are left as they are.
+    censor_wide_u : float
+        Strength cut of the wide rule.
+    censor_level : float
+        Share of point events the wide rule may give up in each strength
+        bin (sets its threshold on the major-axis moment).
+    censor_calibration : str
+        Thresholds of the wide rule per strength bin: ``"self"`` (the
+        trial's own maxima that pass the narrow rule: median plus the
+        normal quantile of ``1 - censor_level`` times the robust SD),
+        ``"model"`` (a point source of width ``sigma_px`` in white noise,
+        the same filters and statistics, tabulated once) or ``"file"``
+        (``censor_thresholds``).
+    censor_thresholds : str
+        JSON file of the wide rule's thresholds (``u_edges``, ``m_major``),
+        for ``censor_calibration="file"``.
+    censor_sharp, censor_decay : float
+        The narrow rule: sharpness above ``censor_sharp`` and decay ratio
+        measured below ``censor_decay`` (a missing decay ratio, at the
+        trial's end or next to frames without data, is not fast).
+    censor_scope : str
+        ``"trial"`` (default): each trial calibrates the wide rule on its own
+        maxima and censors in the localization. ``"recording"``: the
+        localization only records (statistics, centroid and major axis of
+        every maximum from the strength cut, and each pixel's weight that
+        turns a maximum's squared value into its share of the calibrated
+        activity image); the plan stage calibrates on the whole recording's
+        maxima and decides there
+        (:mod:`~giant_python.extraction.raster.censor_recording`). The
+        bootstrap null is not censored in this scope.
+    censor_elongation : bool
+        The wide rule also needs an elongation (major minus minor moment)
+        above its strength bin's threshold (calibrated as the moment), so
+        that round wide events, such as those of a source wider than the
+        PSF, are not judged wide.
+    censor_pattern : bool
+        Recording scope: spare a wide event whose recording shows the
+        pattern of one source there (its other events centred on it)
+        rather than two (point-like events at both ends of its major axis).
+    censor_null : bool
+        Apply the rule in the bootstrap null's movies too (with the trial's
+        scale and thresholds).
     """
 
     align_hz: float = 80.0
@@ -124,6 +190,18 @@ class RasterLocalizationParams:
     score: str = "squared_maxima"
     soft_th: float = 2.0
     use_baseline_sd: bool = True
+    censor: str = "none"
+    censor_u: float = 6.0
+    censor_wide_u: float = 8.0
+    censor_level: float = 0.1
+    censor_calibration: str = "self"
+    censor_thresholds: str = ""
+    censor_sharp: float = 0.8
+    censor_decay: float = 0.3
+    censor_null: bool = True
+    censor_scope: str = "trial"
+    censor_elongation: bool = False
+    censor_pattern: bool = True
 
     def __post_init__(self) -> None:
         """Validate the option values.
@@ -159,6 +237,63 @@ class RasterLocalizationParams:
             raise ValueError("soft_th must be a finite number >= 0")
         if not isinstance(self.use_baseline_sd, bool):
             raise ValueError("use_baseline_sd must be a bool")
+        self._check_censor()
+
+    def _check_censor(self) -> None:
+        """Validate the shape censor's options.
+
+        Raises
+        ------
+        ValueError
+            If an option is not one of its choices, or the censor is on with another score or
+            without the file its calibration needs.
+        """
+        if self.censor not in _CENSOR_RULES:
+            raise ValueError(
+                f"censor must be one of {_CENSOR_RULES}, not {self.censor!r}"
+            )
+        if self.censor_scope not in _CENSOR_SCOPES:
+            raise ValueError(f"censor_scope must be one of {_CENSOR_SCOPES}")
+        for name in ("censor_null", "censor_elongation", "censor_pattern"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a bool")
+        if self.censor_calibration not in _CENSOR_CALIBRATIONS:
+            raise ValueError(
+                f"censor_calibration must be one of {_CENSOR_CALIBRATIONS}"
+            )
+        if self.censor == "none":
+            return
+        if self.score != "squared_maxima":
+            raise ValueError("censor needs the squared-maxima score")
+        self._check_censor_bounds()
+        if (
+            self.censor_calibration == "file"
+            and self.censor in ("wide", "both")
+            and not self.censor_thresholds
+        ):
+            raise ValueError("censor_calibration 'file' needs a file")
+
+    def _check_censor_bounds(self) -> None:
+        """Keep the censor's rules to the tails they are meant for.
+
+        The wide rule gives up at most half the point events, the cuts are positive strengths,
+        the narrow rule's thresholds are a sharpness and a decay ratio.
+
+        Raises
+        ------
+        ValueError
+            If a bound is broken.
+        """
+        if not 0 < self.censor_level <= 0.5:
+            raise ValueError("censor_level must lie in (0, 0.5]")
+        for name in ("censor_u", "censor_wide_u"):
+            v = getattr(self, name)
+            if not (np.isfinite(v) and v > 0):
+                raise ValueError(f"{name} must be a positive number")
+        if not (np.isfinite(self.censor_sharp) and self.censor_sharp >= 0):
+            raise ValueError("censor_sharp must be a number >= 0")
+        if not 0 <= self.censor_decay <= 1:
+            raise ValueError("censor_decay must lie in [0, 1]")
 
     @property
     def tau_frames(self) -> float:
@@ -484,12 +619,15 @@ def _score_maxima(
     last: int,
     params: RasterLocalizationParams,
     sd_u: float | None,
+    collect: list | None = None,
 ) -> np.ndarray:
     """Sum the squared values at the local maxima of a filtered movie.
 
     The sum runs over frames 1 .. last-1 of the squared values at the local
     maxima in space (3x3) and time of a filtered movie (NaN where not
     observed); with the soft-threshold score, of max(0, u - soft_th)^2.
+    With ``collect`` (a list), the positive maxima are appended to it as
+    ``(frames, rows, cols, values)`` arrays (the censor's input).
 
     Returns
     -------
@@ -507,6 +645,9 @@ def _score_maxima(
                 (cur == _max3x3(cur)) & (cur > imf[a - 1 : b - 1]) & (cur >= imf[a + 1 : b + 1])
             )
             v = np.where(is_max, cur, 0).astype(np.float64)
+            if collect is not None:
+                fr, rr, cc = np.nonzero(is_max & (cur > 0))
+                collect.append((fr + a, rr, cc, cur[fr, rr, cc]))
             if soft:
                 v = np.where(is_max, np.maximum(0.0, v / sd_u - params.soft_th), 0.0)
             sk += (v**2).sum(0)
@@ -617,11 +758,103 @@ def score_tiles(
     return [tuple(int(v) for v in t) for t in best]
 
 
+# the censor's robust SD of the filtered movie: from every 11th frame (from
+# frame 1), unless those frames hold fewer observed values than this
+POOL_STEP = 11
+POOL_MIN_SAMPLES = 1000
+
+
+def _pool_frames(nan_v: np.ndarray, last: int) -> slice | np.ndarray:
+    """Return the frames of the filtered movie whose values set the censor's robust SD.
+
+    Parameters
+    ----------
+    nan_v : ndarray of bool, shape (frames, valid pixels)
+        The samples not imaged.
+    last : int
+        The end of the frames the score uses (exclusive).
+
+    Returns
+    -------
+    slice or ndarray of int
+        Every ``POOL_STEP``-th frame from frame 1 (a slice); when those frames hold fewer than
+        ``POOL_MIN_SAMPLES`` observed values (frames discarded in step with the sampling),
+        every ``POOL_STEP``-th of the frames with data instead, if they hold more.
+    """
+    regular = slice(1, last, POOL_STEP)
+    n_regular = int((~nan_v[regular]).sum())
+    if n_regular >= POOL_MIN_SAMPLES:
+        return regular
+    with_data = 1 + np.flatnonzero(~nan_v[1:last].all(axis=1))
+    other = with_data[::POOL_STEP]
+    return other if int((~nan_v[other]).sum()) > n_regular else regular
+
+
+def _pool_sample(imf: np.ndarray, frames: slice | np.ndarray, own: np.ndarray) -> np.ndarray:
+    """Return the finite values of the filtered tile ``imf`` in ``frames`` at its pixels ``own``.
+
+    Parameters
+    ----------
+    imf : ndarray of shape (frames, rows, cols)
+        The filtered tile.
+    frames : slice or ndarray of int
+        The frames (:func:`_pool_frames`).
+    own : ndarray of bool, shape (rows, cols)
+        The tile's own pixels.
+
+    Returns
+    -------
+    ndarray
+        The finite values, flattened.
+    """
+    if isinstance(frames, slice):
+        sample = imf[frames][:, own]
+    else:
+        flat = imf.reshape(imf.shape[0], -1)
+        sample = flat[np.ix_(frames, np.flatnonzero(own.ravel()))]
+    return sample[np.isfinite(sample)]
+
+
+def _censor_raw_movie(y: np.ndarray, censor: dict, scale: np.ndarray | None) -> np.ndarray:
+    """Return the Z-scored movie before the filters, for the censor's statistics.
+
+    The filter in time runs in place, so this is one more copy of the valid pixels while the
+    pass runs; the null's draws reuse one buffer kept in their state (freed after the null).
+
+    Returns
+    -------
+    ndarray
+        A copy of ``y`` (frames, valid pixels).
+
+    Raises
+    ------
+    ValueError
+        If ``scale`` is missing or does not fit the movie.
+    """
+    if scale is None:
+        raise ValueError("the censor needs the Z-score's scale")
+    if np.shape(scale) != y.shape:
+        raise ValueError(
+            f"the censor's scale has shape {np.shape(scale)}, the movie "
+            f"{y.shape}: it must be the Z-score's SD at the same frames "
+            "and valid pixels"
+        )
+    if censor.get("role") != "null":
+        return y.copy()
+    buf = censor.get("_buffer")
+    if buf is None or buf.shape != y.shape or buf.dtype != y.dtype:
+        buf = censor["_buffer"] = np.empty_like(y)
+    np.copyto(buf, y)
+    return buf
+
+
 def activity_score_tiled(
     y: np.ndarray,
     nan_v: np.ndarray,
     valid: np.ndarray,
     params: RasterLocalizationParams,
+    censor: dict | None = None,
+    scale: np.ndarray | None = None,
 ) -> np.ndarray:
     """:func:`activity_score` from the valid pixels alone, the same values.
 
@@ -634,6 +867,13 @@ def activity_score_tiled(
     enters the score is the sum of the same terms in the same order as on
     the whole frame. For the squared-maxima score (the soft threshold takes
     its scale from the whole filtered movie).
+
+    With ``censor`` (a dict, :mod:`~giant_python.extraction.raster.censor`;
+    ``params.censor`` not ``"none"``) and ``scale`` (the Z-score's SD at the
+    valid pixels, so that ``y * scale`` is the movie minus its baseline),
+    the maxima of at least the censor's strength cut get shape statistics
+    and those the rule flags are left out of the sum; what was done is
+    written into ``censor``.
 
     Returns
     -------
@@ -652,9 +892,18 @@ def activity_score_tiled(
     n_t = y.shape[0]
     rows, cols = valid.shape
     y = np.ascontiguousarray(y)  # frame by frame in memory, for the filter
+    use_censor = censor is not None and params.censor != "none"
+    if use_censor:
+        y_raw = _censor_raw_movie(y, censor, scale)
+        # the data's robust SD of the filtered movie: only the data role
+        # pools samples for it (the null takes the data's)
+        pool_samples = censor.get("role", "data") == "data"
+        found, pool = [], []
     temporal_filter(y, tau)
     y[nan_v] = 0
     last = n_t - math.ceil(1.5 * tau)
+    if use_censor and pool_samples:
+        pool_frames = _pool_frames(nan_v, last)
     margin = filter_reach(params)
     index = np.full(valid.shape, -1, np.int64)  # of a pixel among the valid
     index[valid] = np.arange(int(valid.sum()))
@@ -682,10 +931,30 @@ def activity_score_tiled(
         # its pixels (the frame's own border keeps its zero padding)
         s0, s1 = max(a0, r0 - 1), min(a1, r1 + 1)
         t0, t1 = max(b0, c0 - 1), min(b1, c1 + 1)
-        part = _score_maxima(imf[:, s0 - a0 : s1 - a0, t0 - b0 : t1 - b0], last, params, None)
+        listed = [] if use_censor else None
+        part = _score_maxima(
+            imf[:, s0 - a0 : s1 - a0, t0 - b0 : t1 - b0], last, params, None, listed
+        )
         own = valid[r0:r1, c0:c1]
         sk[r0:r1, c0:c1][own] = part[r0 - s0 : r1 - s0, c0 - t0 : c1 - t0][own]
+        if use_censor:
+            from .censor import keep_own_maxima
+
+            found.append(
+                keep_own_maxima(listed, s0, t0, (r0, r1, c0, c1), valid)
+            )
+            if pool_samples:
+                own_full = np.zeros(imf.shape[1:], bool)
+                own_full[r0 - a0 : r1 - a0, c0 - b0 : c1 - b0] = own
+                pool.append(_pool_sample(imf, pool_frames, own_full))
         del imf
+    if use_censor:
+        from .censor import apply_censor
+
+        sk = apply_censor(
+            sk, found, pool, y_raw, scale, nan_v, valid, params, censor
+        )
+        del y_raw
     n_obs = np.zeros(valid.shape, np.int64)
     n_obs[valid] = (~nan_v[1:last]).sum(0)
     return sk / (300.0 + n_obs)
@@ -857,6 +1126,41 @@ def _left_out(shape2d: tuple[int, ...], find_peaks: bool, reason: object) -> Ras
     return RasterLocalization(empty, empty.copy(), peaks, np.zeros(shape2d, bool))
 
 
+def censor_weights(
+    nan_v: np.ndarray,
+    valid: np.ndarray,
+    params: RasterLocalizationParams,
+    scale_map: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return, per pixel, what one unit of squared filtered value at a maximum adds to the image.
+
+    Parameters
+    ----------
+    nan_v : ndarray of bool, shape (frames, valid pixels)
+        The samples not imaged.
+    valid : ndarray of bool, shape (rows, cols)
+        The valid pixels.
+    params : RasterLocalizationParams
+        The localization parameters (``tau_frames``).
+    scale_map : ndarray, optional
+        The bootstrap null's scale, when the image is calibrated.
+
+    Returns
+    -------
+    ndarray of float32, shape (rows, cols)
+        ``1 / (300 + n_obs)``, over ``scale_map`` when given; NaN outside ``valid``.
+    """
+    n_t = nan_v.shape[0]
+    last = n_t - math.ceil(1.5 * params.tau_frames)
+    w = np.full(valid.shape, np.nan, np.float32)
+    n_obs = (~nan_v[1:last]).sum(0)
+    w[valid] = 1.0 / (300.0 + n_obs)
+    if scale_map is not None:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            w = (w / np.asarray(scale_map, np.float32)).astype(np.float32)
+    return w
+
+
 def localize_sources(
     movie: np.ndarray,
     var_factor: np.ndarray | None = None,
@@ -1010,10 +1314,25 @@ def localize_sources(
             raise ValueError("no positive noise variance without the floor")
         std = np.maximum(std, np.float32(guard))
     y /= std
+    censor = None
+    if p.censor != "none":
+        censor = {"role": "data"}
+        censor_scale = std
     if p.null != "bootstrap":
-        del imb, vf, std
+        del imb, vf
+        if censor is None:
+            del std
     if tiled:
-        sk, sd_u = activity_score_tiled(y, nan_v, valid, p), None
+        if censor is None:
+            sk = activity_score_tiled(y, nan_v, valid, p)
+        else:
+            sk = activity_score_tiled(
+                y, nan_v, valid, p, censor=censor, scale=censor_scale
+            )
+            del censor_scale
+            if p.null != "bootstrap":
+                del std
+        sd_u = None
         del y
         nans = None
     else:
@@ -1029,6 +1348,17 @@ def localize_sources(
         from .null import NullUnavailable, null_calibration
 
         nv_arg = net_var if use_sd else None
+        null_censor = None
+        # the null needs the rule only where it can leave maxima out
+        if (
+            censor is not None
+            and p.censor_null
+            and p.censor != "record"
+            and p.censor_scope == "trial"
+        ):
+            from .censor import null_state
+
+            null_censor = null_state(censor)
         try:
             sk, info["null"] = null_calibration(
                 sk,
@@ -1043,10 +1373,22 @@ def localize_sources(
                 sd_u,
                 noise_var=nv_arg,
                 nan_v=nan_v if tiled else None,
+                censor=null_censor,
             )
         except NullUnavailable as exc:
             return _left_out(shape[1:], find_peaks, exc)
         del imb, vf, vf_raw, net_var, nv_arg, std
+        if null_censor is not None:
+            null_censor.pop("_buffer", None)
+            censor["null"] = null_censor.get("counts", {})
+    if censor is not None:
+        # a maximum's squared value v^2 is v^2 * weight of the calibrated
+        # activity image at its pixel (the recording scope removes it later)
+        scale_map = info.get("null", {}).get("s_map") if tiled else None
+        censor["weight"] = censor_weights(
+            nan_v, valid, p, None if scale_map is None else scale_map
+        )
+        info["censor"] = censor
 
     summary = summary_image(sk, valid)
     sk[~valid] = np.nan

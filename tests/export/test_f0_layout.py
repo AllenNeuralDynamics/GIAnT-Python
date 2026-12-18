@@ -82,7 +82,7 @@ def registered(tmp_path_factory: pytest.TempPathFactory) -> Registered:
         mp.setattr(multiroi, "raster_layout", lambda path: layout)
         register_multiroi(
             table,
-            {"maxshift": 5},
+            {"maxshift": 5, "compensate_online": False},
             execution={"device": "cpu", "max_workers": 1},
             stats=False,
         )

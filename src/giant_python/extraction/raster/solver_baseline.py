@@ -160,12 +160,15 @@ def split_freq(a: np.ndarray, denoise_window: int, lp_factor: int) -> tuple[np.n
     return lp, a - lp
 
 
-def initial_baseline(y: np.ndarray, params: SolverParams) -> np.ndarray:
-    """Return the starting baseline of a channel: splitFreq's low-pass, bounded.
+def initial_baseline(
+    y: np.ndarray, params: SolverParams, min_baseline: float | None = None
+) -> np.ndarray:
+    """Return the starting baseline of a channel: ``splitFreq``'s low-pass, bounded.
 
     Where the low-pass is NaN (a pixel with no low page for longer than
     the fill passes of :func:`split_freq_pages` reach), the baseline is
-    params.min_baseline, as MATLAB's max returns it.
+    ``min_baseline`` (default: params.min_baseline), as MATLAB's
+    max returns it.
 
     Returns
     -------
@@ -173,7 +176,8 @@ def initial_baseline(y: np.ndarray, params: SolverParams) -> np.ndarray:
         The baseline, same shape as y (pixels x frames).
     """
     lp, _ = split_freq(y, params.denoise_window, params.lp_factor)
-    return np.fmax(params.min_baseline, lp)
+    mb = params.min_baseline if min_baseline is None else float(min_baseline)
+    return np.fmax(mb, lp)
 
 
 def compute_floor(x: np.ndarray, denoise_window: float, baseline_window: float) -> np.ndarray:
@@ -302,15 +306,20 @@ def _per_frame_wls_traces(
     fin_f = np.isfinite(finv_a) & (finv_a > 0)
     if not fin_f.any():
         return None
+    sub_ref = float(np.nanpercentile(finv_a[fin_f], 10))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        ref_f = np.nanpercentile(np.where(fin_f, finv_a, np.nan), 25, axis=1, keepdims=True)
+        row_ref = np.nanpercentile(np.where(fin_f, finv_a, np.nan), 10, axis=1, keepdims=True)
+    ref_f = np.minimum(row_ref, 5.0 * sub_ref)
     obs_pf = np.isfinite(yb) & fin_f & (finv_a <= 50.0 * ref_f)
     if obs_pf.any(axis=0).sum() < 16:
         return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        obs_ref = np.nanmedian(np.where(obs_pf, finv_a, np.nan), axis=1)
     rv_scale = np.where(
-        (resid_var > 0) & np.isfinite(ref_f[:, 0]) & (ref_f[:, 0] > 0),
-        resid_var / np.maximum(ref_f[:, 0], 1e-12),
+        (resid_var > 0) & np.isfinite(obs_ref) & (obs_ref > 0),
+        resid_var / np.maximum(obs_ref, 1e-12),
         0.0,
     )
     inv_rv = np.where(resid_var > 0, 1.0 / resid_var, 0.0)
@@ -402,6 +411,7 @@ def _projected_trace_noise(
     resid_var: np.ndarray,
     cov: np.ndarray,
     tau: float,
+    wls: tuple | None = None,
 ) -> np.ndarray:
     """Compute the WLS-projected trace noise SD from y - b.
 
@@ -417,8 +427,9 @@ def _projected_trace_noise(
     diag_var = np.diag(cov)
     if not np.isfinite(diag_var).all():
         return np.sqrt(diag_var / tau)
-    yb = np.asarray(y, dtype=np.float64) - np.asarray(b, dtype=np.float64)
-    wls = _per_frame_wls_traces(yb, np.asarray(finv, np.float64), h, resid_var)
+    if wls is None:
+        yb = np.asarray(y, dtype=np.float64) - np.asarray(b, dtype=np.float64)
+        wls = _per_frame_wls_traces(yb, np.asarray(finv, np.float64), h, resid_var)
     if wls is None:
         return np.sqrt(np.maximum(0.0, diag_var) / tau)
     z_all, cov_t, obs_src = wls
@@ -450,6 +461,57 @@ def _projected_trace_noise(
     return out
 
 
+def _stabilize_resid_var(
+    resid: np.ndarray,
+    finv: np.ndarray,
+    resid_var: np.ndarray,
+    pixel_var: np.ndarray,
+) -> np.ndarray:
+    """Fill pixels with ``< 8`` negative residuals or invalid variance.
+
+    Returns
+    -------
+    np.ndarray
+        The residual variance per pixel, with the filled pixels taking
+        ``pixel_var``.
+    """
+    pv = np.asarray(pixel_var, dtype=np.float64)
+    obs = _observed_finv_mask(finv)
+    obs_neg = np.isfinite(resid) & (resid < 0) & obs
+    neg_cnt = obs_neg.sum(1)
+    keep = (neg_cnt >= 8) & np.isfinite(resid_var) & (resid_var > 0)
+    return np.where(keep, resid_var, pv)
+
+
+def _filled_wls_traces(
+    yb: np.ndarray, h: np.ndarray, wls: tuple | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(z_wls, obs_src)`` with unobserved frames filled via OLS.
+
+    Returns
+    -------
+    z_wls : np.ndarray of shape (sources, frames)
+        The WLS traces, with the unobserved frames filled via OLS.
+    obs_src : np.ndarray of shape (sources, frames)
+        Boolean mask of the observed source samples.
+    """
+    n_src, n_f = h.shape[1], yb.shape[1]
+    if wls is None:
+        z_wls = np.zeros((n_src, n_f), dtype=np.float64)
+        obs_src = np.zeros((n_src, n_f), dtype=bool)
+    else:
+        z_all, _, obs_src = wls
+        z_wls = z_all.copy()
+    need_t = ~obs_src.all(axis=0)
+    if need_t.any() and n_src > 0:
+        yb_sub = yb[:, need_t]
+        if not np.isfinite(yb_sub).all():
+            yb_sub = np.where(np.isfinite(yb_sub), yb_sub, 0.0)
+        fb = np.linalg.lstsq(np.asarray(h, dtype=np.float64), yb_sub, rcond=None)[0]
+        z_wls[:, need_t] = np.where(obs_src[:, need_t], z_wls[:, need_t], fb)
+    return z_wls, obs_src
+
+
 def activity_noise(
     y: np.ndarray,
     finv: np.ndarray,
@@ -458,6 +520,9 @@ def activity_noise(
     x: np.ndarray,
     tau: float,
     snr_mode: str = "diagonal",
+    *,
+    pixel_var: np.ndarray | None = None,
+    return_wls: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Noise and SNR of the activity, as extractSources estimates them.
 
@@ -466,21 +531,29 @@ def activity_noise(
     from the footprints by weighted least squares, over tau frames
     (snr_mode='diagonal'), or directly from the WLS-projected negative
     and quiet residuals so spatial bilinear covariance and short-lag
-    temporal correlation enter (snr_mode='projected').
-    When the weighted footprints' normal matrix is exactly singular (for
-    example a source whose fitted footprint is all zero), MATLAB's inv
-    warns and returns Inf everywhere; so does this: every source's noise
-    is then Inf and its SNR 0 (numpy would raise LinAlgError).
+    temporal correlation enter (``snr_mode='projected'``).
+    When ``pixel_var`` is given, pixels with fewer than 8 negative
+    residuals or non-positive/NaN empirical variance use ``pixel_var``.
+    When ``return_wls`` is True, also returns ``(z_wls, obs_src)`` as a
+    fourth element, with unobserved frames filled from unweighted ``lstsq``.
 
     Returns
     -------
     resid_var : ndarray of shape (pixels,)
     x_noise, x_snr : ndarray of shape (sources,)
+    wls_pair : tuple ``(z_wls, obs_src)``, optional
+        Returned when ``return_wls`` is True.
     """
     resid = y - (b + h @ x)
     w = np.where(resid >= 0, 0.0, 1.0 / finv)
+    if pixel_var is not None:
+        w = np.where(_observed_finv_mask(finv), w, 0.0)
+    wls = None
+    yb = None
     with np.errstate(invalid="ignore", divide="ignore"):
         resid_var = (resid * resid * w).sum(1) / w.sum(1)
+        if pixel_var is not None:
+            resid_var = _stabilize_resid_var(resid, finv, resid_var, pixel_var)
         normal = h.T @ (h / resid_var[:, None])
         try:
             cov = np.linalg.inv(normal)
@@ -492,11 +565,16 @@ def activity_noise(
                 stacklevel=2,
             )
             cov = np.full(normal.shape, np.inf)
+        if return_wls:
+            yb = np.asarray(y, dtype=np.float64) - np.asarray(b, dtype=np.float64)
+            wls = _per_frame_wls_traces(yb, np.asarray(finv, np.float64), h, resid_var)
         if snr_mode == "projected":
-            x_noise = _projected_trace_noise(y, b, finv, h, resid_var, cov, tau)
+            x_noise = _projected_trace_noise(y, b, finv, h, resid_var, cov, tau, wls=wls)
         else:
             x_noise = np.sqrt(np.diag(cov) / tau)
         x_snr = np.std(x, axis=1, ddof=1) / x_noise
+    if return_wls:
+        return resid_var, x_noise, x_snr, _filled_wls_traces(yb, h, wls)
     return resid_var, x_noise, x_snr
 
 
@@ -958,6 +1036,7 @@ def fit_baseline(
     operators: list | None = None,
     return_info: bool = False,
     offset: np.ndarray | None = None,
+    min_baseline: float | None = None,
 ) -> np.ndarray | tuple[np.ndarray, dict]:
     """MATLAB's fitB: the baseline given the activity, per pixel.
 
@@ -997,7 +1076,8 @@ def fit_baseline(
     """
     programs = baseline_programs(b0, y, x, h, finv, sel, params, operators, offset)
     coef, info = solve_box_qp(programs["g"], programs["c"], programs["lb"], programs["ub"])
-    b = baseline_from_coef(coef, programs, params.min_baseline, offset)
+    mb = params.min_baseline if min_baseline is None else float(min_baseline)
+    b = baseline_from_coef(coef, programs, mb, offset)
     if return_info:
         return b, dict(coef=coef, **info)
     return b
@@ -1019,6 +1099,47 @@ RELIABLE_FACTOR = 4.0
 FILLED_FACTOR = 100.0
 
 
+def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
+    """Return the samples whose ``finv`` is not a filled-frame placeholder.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the shape of ``finv``, True at the observed samples.
+    """
+    fin_f = np.isfinite(finv) & (finv > 0)
+    if not fin_f.any():
+        return np.zeros(finv.shape, dtype=bool)
+    sub_ref = float(np.nanpercentile(finv[fin_f], 10))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        row_ref = np.nanpercentile(np.where(fin_f, finv, np.nan), 10, axis=1, keepdims=True)
+    ref = np.minimum(row_ref, 5.0 * sub_ref)
+    return fin_f & (finv <= FILLED_FACTOR * ref)
+
+
+def _gain_weights(
+    b0: np.ndarray,
+    hx: np.ndarray,
+    finv: np.ndarray,
+    s0_var: np.ndarray | None,
+) -> np.ndarray:
+    """Return the per-sample weights for gain fitting, masking synthetic samples.
+
+    Returns
+    -------
+    np.ndarray
+        The weights, same shape as ``finv``.
+    """
+    if s0_var is None:
+        return (1.0 / finv) * (b0 / (b0 + hx)) ** 2
+    obs = _observed_finv_mask(finv)
+    ratio2 = (b0 / np.maximum(b0 + hx, np.maximum(b0, 1e-30))) ** 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (1.0 / s0_var) * ratio2
+    return np.where(obs, w, 0.0)
+
+
 def gain_programs(
     b0: np.ndarray,
     y: np.ndarray,
@@ -1026,15 +1147,18 @@ def gain_programs(
     h: np.ndarray,
     finv: np.ndarray,
     predictor: np.ndarray,
+    gain_prior_sd: float = 0.0,
+    s0_var: np.ndarray | None = None,
 ) -> dict:
     """Per-pixel programs of the gain fit, fitB's with one predictor.
 
     Each pixel's data are fitted by its sources' contributions (each with
     a coefficient >= 0, as in :func:`baseline_programs`) and a gain times
-    predictor (pixels x frames; an external baseline), with fitB's
-    weights (1 / F) (b0 / (b0 + H x))^2 and no penalty. The sources'
-    coefficients are bounded as in fitB, the gain to
-    [0, GAIN_MAX].
+    ``predictor`` (pixels x frames; an external baseline), with ``fitB``'s
+    weights ``(1 / F) (b0 / (b0 + H x))^2`` (or ``s0_var`` weights) and
+    optional Gaussian prior ``N(1, gain_prior_sd^2)`` on the gain. The
+    sources' coefficients are bounded as in ``fitB``, the gain to
+    ``[0, GAIN_MAX]``.
 
     Returns
     -------
@@ -1045,7 +1169,7 @@ def gain_programs(
     n_px, _ = y.shape
     n_src = h.shape[1]
     hx = h @ x
-    w = (1.0 / finv) * (b0 / (b0 + hx)) ** 2
+    w = _gain_weights(b0, hx, finv, s0_var)
     n = n_src + 1
     g = np.zeros((n_px, n, n))
     c = np.zeros((n_px, n))
@@ -1061,11 +1185,18 @@ def gain_programs(
     g[:, n_src, n_src] = (wq * predictor).sum(1)
     c[:, :n_src] = ((w * y) @ x.T) * h
     c[:, n_src] = (wq * y).sum(1)
+    if gain_prior_sd > 0:
+        lam_g = 1.0 / (float(gain_prior_sd) ** 2)
+        g[:, n_src, n_src] += lam_g
+        c[:, n_src] += lam_g
     g = (g + g.transpose(0, 2, 1)) / 2
-    scale = np.fmax(1e-3, y.mean(1))
     lb = np.zeros((n_px, n))
-    ub = 10 * scale[:, None] * np.ones((1, n))
-    ub[:, n_src] = GAIN_MAX
+    if s0_var is not None:
+        ub = np.full((n_px, n), GAIN_MAX)
+    else:
+        scale = np.fmax(1e-3, y.mean(1))
+        ub = 10 * scale[:, None] * np.ones((1, n))
+        ub[:, n_src] = GAIN_MAX
     return {"g": g, "c": c, "lb": lb, "ub": ub, "n_sources": n_src}
 
 
@@ -1077,21 +1208,63 @@ def fit_gain(
     finv: np.ndarray,
     predictor: np.ndarray,
     min_baseline: float,
+    gain_prior_sd: float = 0.0,
+    gain_fit_mode: str = "qp",
+    s0_var: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the baseline max(min_baseline, gain * predictor) per pixel.
 
-    The gains come from :func:`gain_programs`, solved by
-    :func:`solve_box_qp`.
+    When ``gain_fit_mode == 'qp'``, solves :func:`gain_programs` by
+    :func:`solve_box_qp`. When ``gain_fit_mode == 'wls'``, computes the
+    closed-form regularized gain holding ``h @ x`` fixed, excluding
+    synthetic filled samples.
 
     Returns
     -------
     b : ndarray of shape (pixels, frames)
     coef : ndarray of shape (pixels, sources + 1)
         The sources' coefficients and the gain (last).
+
+    Raises
+    ------
+    ValueError
+        If ``gain_fit_mode`` is neither 'qp' nor 'wls'.
     """
-    programs = gain_programs(b0, y, x, h, finv, predictor)
-    coef, _ = solve_box_qp(programs["g"], programs["c"], programs["lb"], programs["ub"])
-    b = np.fmax(min_baseline, coef[:, -1:] * predictor)
+    if gain_fit_mode == "qp":
+        programs = gain_programs(
+            b0,
+            y,
+            x,
+            h,
+            finv,
+            predictor,
+            gain_prior_sd=gain_prior_sd,
+            s0_var=s0_var,
+        )
+        coef, _ = solve_box_qp(programs["g"], programs["c"], programs["lb"], programs["ub"])
+        b = np.fmax(min_baseline, coef[:, -1:] * predictor)
+        return b, coef
+    if gain_fit_mode != "wls":
+        raise ValueError(f"gain_fit_mode must be 'qp' or 'wls', not {gain_fit_mode!r}")
+    n_px = y.shape[0]
+    n_src = h.shape[1]
+    hx = h @ x
+    obs = _observed_finv_mask(finv)
+    ratio2 = (b0 / np.maximum(b0 + hx, np.maximum(b0, 1e-30))) ** 2
+    denom = finv if s0_var is None else s0_var
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = (1.0 / denom) * ratio2
+    w_obs = np.where(obs, w, 0.0)
+    den = (w_obs * predictor * predictor).sum(1)
+    num = (w_obs * (y - hx) * predictor).sum(1)
+    if gain_prior_sd > 0:
+        lam_g = 1.0 / (float(gain_prior_sd) ** 2)
+        num = num + lam_g
+        den = den + lam_g
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gain = np.where(den > 0, np.clip(num / np.maximum(den, 1e-30), 0.0, GAIN_MAX), 1.0)
+    b = np.fmax(min_baseline, gain[:, None] * predictor)
+    coef = np.column_stack([np.ones((n_px, n_src)), gain])
     return b, coef
 
 
@@ -1101,6 +1274,7 @@ def shared_time_course(
     src: np.ndarray,
     finv: np.ndarray,
     halves: tuple | None = None,
+    s0_var: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Estimate a factor per frame shared by pixels, and how it was shrunk.
 
@@ -1147,7 +1321,12 @@ def shared_time_course(
         raw (the unshrunk factors), mean (m), alpha, s2.
     """
     y, q, src = (np.asarray(a, np.float64) for a in (y, q, src))
-    w = 1.0 / (np.asarray(finv, np.float64) * (q + src + 1))
+    if s0_var is None:
+        w = 1.0 / (np.asarray(finv, np.float64) * (q + src + 1))
+    else:
+        obs = _observed_finv_mask(np.asarray(finv, np.float64))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            w = np.where(obs, 1.0 / np.asarray(s0_var, np.float64), 0.0)
     r = y - src
     den = (w * q * q).sum(0)
     num = (w * r * q).sum(0)
@@ -1292,6 +1471,10 @@ def fit_network_gain(
     params: SolverParams,
     shared: bool = False,
     sel: np.ndarray | None = None,
+    gain_prior_sd: float | None = None,
+    gain_fit_mode: str | None = None,
+    s0_var: np.ndarray | None = None,
+    min_baseline: float | None = None,
 ) -> tuple[np.ndarray, dict]:
     """Fit the baseline step of the 'gain' and 'gain_shared' modes.
 
@@ -1322,6 +1505,13 @@ def fit_network_gain(
         spatially separate halves (:func:`outside_halves`) for the shared
         variance. Without it the shared variance assumes independent
         pixel noise (see :func:`shared_time_course`).
+    gain_prior_sd : float, optional
+        Gaussian prior SD around 1.0 on pixel gains; defaults to
+        ``params.gain_prior_sd``.
+    gain_fit_mode : {'qp', 'wls'}, optional
+        Gain solver mode; defaults to ``params.gain_fit_mode``.
+    s0_var : ndarray of shape (pixels, frames), optional
+        Physical variance denominator ``finv * (a * (b0 + hx) + c)``.
 
     Returns
     -------
@@ -1330,7 +1520,21 @@ def fit_network_gain(
         gain (pixels); with shared: shared (frames, c),
         n_outside, and the :func:`shared_time_course` record.
     """
-    b, coef = fit_gain(b0, y, x, h, finv, b_ext, params.min_baseline)
+    prior_sd = getattr(params, "gain_prior_sd", 0.0) if gain_prior_sd is None else gain_prior_sd
+    fit_mode = getattr(params, "gain_fit_mode", "qp") if gain_fit_mode is None else gain_fit_mode
+    min_b = params.min_baseline if min_baseline is None else float(min_baseline)
+    b, coef = fit_gain(
+        b0,
+        y,
+        x,
+        h,
+        finv,
+        b_ext,
+        min_b,
+        gain_prior_sd=prior_sd,
+        gain_fit_mode=fit_mode,
+        s0_var=s0_var,
+    )
     info = {"gain": coef[:, -1].copy()}
     if not shared:
         return b, info
@@ -1345,8 +1549,22 @@ def fit_network_gain(
     src = (coef[:, :n_src] * h) @ x
     q = coef[:, -1:] * b_ext
     halves = None if sel is None else outside_halves(sel, outside)
-    c, record = shared_time_course(y[outside], q[outside], src[outside], finv[outside], halves)
-    b, coef = fit_gain(b0, y, x, h, finv, b_ext * c[None, :], params.min_baseline)
+    s0_out = None if s0_var is None else s0_var[outside]
+    c, record = shared_time_course(
+        y[outside], q[outside], src[outside], finv[outside], halves, s0_out
+    )
+    b, coef = fit_gain(
+        b0,
+        y,
+        x,
+        h,
+        finv,
+        b_ext * c[None, :],
+        min_b,
+        gain_prior_sd=prior_sd,
+        gain_fit_mode=fit_mode,
+        s0_var=s0_var,
+    )
     info.update(gain=coef[:, -1].copy(), shared=c, **record)
     return b, info
 
@@ -1455,3 +1673,254 @@ def source_core_f0(
         out = num / w[:, None]
     out[~(w > 0)] = np.nan
     return out
+
+
+def shared_relative_drift(b1: np.ndarray) -> np.ndarray | None:
+    """Compute a zero-mean shared relative baseline drift trace from channel 1.
+
+    Takes the per-frame median over pixels of ``(b1 - mean(b1)) / mean(b1)``.
+    Because residual motion and Z-defocus affect both SLAP2 SiPM channels
+    together, this predictor lets channel 2's baseline track fast shared
+    fluctuations without absorbing global calcium bAPs.
+
+    Parameters
+    ----------
+    b1 : np.ndarray
+        Channel-1 baseline of shape ``(pixels, frames)``.
+
+    Returns
+    -------
+    np.ndarray or None
+        Zero-mean 1-D drift trace of shape ``(frames,)``, or None if the
+        baseline is flat or has no positive pixels.
+    """
+    b = np.asarray(b1, dtype=np.float64)
+    if b.ndim != 2 or b.shape[1] < 4:
+        return None
+    mu = np.nanmean(b, axis=1)
+    ok = np.isfinite(mu) & (mu > 0.0)
+    if not ok.any():
+        return None
+    rel = (b[ok] - mu[ok, None]) / mu[ok, None]
+    drift = np.nanmedian(rel, axis=0)
+    if not np.all(np.isfinite(drift)):
+        return None
+    drift = drift - float(np.mean(drift))
+    if float(np.std(drift)) <= 1e-8:
+        return None
+    return drift
+
+
+def _upper_huber(x: np.ndarray, ok: np.ndarray, z_th: float) -> np.ndarray | None:
+    """Return ``z_th / z`` where ``x`` lies more than ``z_th`` SDs above its median, else 1.
+
+    The SD is read below the median of ``x[ok]``, where positive transients
+    do not reach.
+
+    Returns
+    -------
+    np.ndarray or None
+        The weight factor (shape of ``x``), or None without enough samples.
+    """
+    v = x[ok]
+    if v.size < 8:
+        return None
+    med = float(np.median(v))
+    lo = v[v < med] - med
+    if lo.size < 4:
+        return None
+    sd = float(np.sqrt(np.mean(lo * lo)))
+    if not (math.isfinite(sd) and sd > 0.0):
+        return None
+    z = (x - med) / sd
+    return np.where(z > z_th, z_th / np.maximum(z, z_th), 1.0)
+
+
+def _pooled_transient_scale(
+    resid: np.ndarray,
+    obs: np.ndarray,
+    pool: int,
+    z_th: float = 3.0,
+) -> np.ndarray:
+    """Return the weight factor of each sample from transients found in pooled residuals.
+
+    The residual is summed over ``pool`` frames centred on each sample, per
+    pixel and over all pixels; a sum more than ``z_th`` SDs above its median
+    (the SD read below the median, where transients do not reach) scales
+    the samples' weight by ``z_th / z`` (an asymmetric Huber weight on the
+    pooled statistic; the smaller of the pixel's and the shared factor).
+    Transients of the channel's own timescale are so found even where
+    single samples hold zero or one photon, transients shared by many
+    pixels even where each pixel's are weak, and the SD of the sums needs no
+    noise model (neighbouring frames share samples, so a sum's variance is
+    several times its frames').
+
+    Parameters
+    ----------
+    resid : np.ndarray
+        Residual (pixels x frames).
+    obs : np.ndarray
+        Observed samples (pixels x frames).
+    pool : int
+        Frames summed (the channel's event timescale).
+    z_th : float
+        SDs above the median beyond which samples are down-weighted.
+
+    Returns
+    -------
+    np.ndarray
+        The weight factor, in (0, 1] (pixels x frames).
+    """
+    size = (1, max(1, int(pool)))
+    r_sum = ndimage.uniform_filter(np.where(obs, resid, 0.0), size=size, mode="constant")
+    out = np.ones_like(r_sum)
+    for p_idx in range(r_sum.shape[0]):
+        ok = obs[p_idx]
+        if int(ok.sum()) < 8 * size[1]:
+            continue
+        f = _upper_huber(r_sum[p_idx], ok, z_th)
+        if f is not None:
+            out[p_idx] = f
+    seen = obs.any(0)
+    shared = _upper_huber(r_sum.sum(0), seen, z_th) if int(seen.sum()) >= 8 * size[1] else None
+    if shared is not None:
+        out = np.minimum(out, shared[None, :])
+    return out
+
+
+def fit_ch2_bspline_baseline(
+    y: np.ndarray,
+    finv: np.ndarray,
+    params: SolverParams,
+    *,
+    min_baseline: float | None = None,
+    active_mask: np.ndarray | None = None,
+    shared_drift: np.ndarray | None = None,
+    n_irls: int = 3,
+    transient_pool: int | None = None,
+) -> np.ndarray:
+    """Fit a penalized B-spline baseline for channel 2, replacing ``split_freq``.
+
+    Uses a calcium-appropriate knot spacing (``baseline_window_ch2_s``) and
+    curvature penalty (:func:`curvature_penalty`). Without ``active_mask``,
+    runs asymmetric-Huber IRLS (downweighting positive upward calcium spikes
+    while keeping unit weight on quiet/negative residuals, avoiding the
+    downward quantile bias of ``split_freq``). With ``active_mask``, performs
+    one activity-masked penalized WLS refit. When ``shared_drift`` is given,
+    appends it as an extra drift column to track shared motion/Z-defocus.
+
+    Parameters
+    ----------
+    y : np.ndarray
+        Channel-2 pixel traces of shape ``(pixels, frames)``.
+    finv : np.ndarray
+        Per-sample variance multiplier of shape ``(pixels, frames)``.
+    params : SolverParams
+        Solver parameters (uses ``baseline_window_ch2_s``, ``analyze_hz``,
+        ``baseline_knot_factor``, ``baseline_penalty``, ``min_baseline``).
+    min_baseline : float, optional
+        Lower clamp on the returned baseline (default: ``params.min_baseline``).
+    active_mask : np.ndarray, optional
+        Boolean mask of shape ``(pixels, frames)`` marking active calcium
+        samples to downweight during the refit pass.
+    shared_drift : np.ndarray, optional
+        Zero-mean 1-D shared relative drift trace of shape ``(frames,)`` from
+        channel 1 (:func:`shared_relative_drift`).
+    n_irls : int
+        Number of asymmetric-Huber IRLS passes when ``active_mask`` is None.
+    transient_pool : int, optional
+        Frames over which the reweighting passes sum the residual to find
+        transients (:func:`_pooled_transient_scale`), instead of testing
+        single samples against 1.5 SDs of the negative residuals: at
+        photon-counting levels that SD is about the baseline itself, so
+        every single photon counts as a transient and the fit sits far
+        below the channel's level, while a weak transient shows in no
+        single sample.
+
+    Returns
+    -------
+    np.ndarray
+        Fitted baseline of shape ``(pixels, frames)`` (float64).
+    """
+    y_arr = np.asarray(y, dtype=np.float64)
+    n_px, n_t = y_arr.shape
+    mb = params.min_baseline if min_baseline is None else float(min_baseline)
+    if n_t < 4 or n_px == 0:
+        with np.errstate(invalid="ignore"):
+            mu = np.nanmean(y_arr, axis=1, keepdims=True)
+        return np.fmax(mb, np.broadcast_to(np.nan_to_num(mu, nan=mb), (n_px, n_t))).copy()
+
+    from scipy.sparse.linalg import spsolve
+
+    delta = max(4.0, params.baseline_window_ch2_s * params.analyze_hz * params.baseline_knot_factor)
+    # Keep B-spline basis and normal matrix sparse (4 nonzeros/row -> banded Gram)
+    # so both memory and solve cost stay O(n_t) on long recordings.
+    basis_sp = bspline_basis(n_t, delta).tocsr()
+    basis_t = basis_sp.T.tocsr()
+    n_sp = basis_sp.shape[1]
+    pen_sp_csr = sparse.csr_matrix(curvature_penalty(n_sp) * (params.baseline_penalty * delta))
+
+    has_drift = shared_drift is not None and shared_drift.shape == (n_t,)
+    drift_vec = np.asarray(shared_drift, dtype=np.float64) if has_drift else None
+    n_cols = n_sp + (1 if has_drift else 0)
+    if has_drift and drift_vec is not None:
+        x_sp = sparse.hstack([basis_sp, sparse.csc_matrix(drift_vec[:, None])], format="csr")
+        x_t = x_sp.T.tocsr()
+        pen_csr = sparse.block_diag(
+            [pen_sp_csr, sparse.csr_matrix([[1e-4 * n_t]], dtype=np.float64)], format="csr"
+        )
+    else:
+        x_sp = basis_sp
+        x_t = basis_t
+        pen_csr = pen_sp_csr
+    ridge_sp = sparse.eye(n_cols, format="csr", dtype=np.float64) * 1e-6
+
+    obs = _observed_finv_mask(finv) & np.isfinite(y_arr)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w_base = np.where(obs, 1.0 / np.asarray(finv, dtype=np.float64), 0.0)
+    y_clean = np.where(obs, y_arr, 0.0)
+
+    if active_mask is not None:
+        w_cur = np.where(np.asarray(active_mask, dtype=bool), w_base * 1e-4, w_base)
+        passes = 1
+    else:
+        w_cur = w_base.copy()
+        passes = max(1, int(n_irls))
+
+    out = np.empty((n_px, n_t), dtype=np.float64)
+    for it in range(passes):
+        for p_idx in range(n_px):
+            wp = w_cur[p_idx]
+            w_sum = float(wp.sum())
+            if w_sum <= 0.0:
+                out[p_idx] = mb
+                continue
+            w_mean = w_sum / float(n_t)
+            gram_sp = (x_t @ x_sp.multiply(wp[:, None]) + w_mean * pen_csr + ridge_sp).tocsc()
+            rhs = np.asarray(x_t @ (wp * y_clean[p_idx]), dtype=np.float64).ravel()
+            coef = np.asarray(spsolve(gram_sp, rhs), dtype=np.float64).ravel()
+            out[p_idx] = np.asarray(x_sp @ coef, dtype=np.float64).ravel()
+
+        if active_mask is None and it + 1 < passes and transient_pool is not None:
+            w_cur = w_base * _pooled_transient_scale(y_clean - out, obs, transient_pool)
+        elif active_mask is None and it + 1 < passes:
+            resid = y_clean - out
+            for p_idx in range(n_px):
+                ok = obs[p_idx]
+                if int(ok.sum()) < 8:
+                    continue
+                r = resid[p_idx, ok]
+                neg = r[r <= 0.0]
+                if neg.size >= 4:
+                    sd = float(np.sqrt(np.mean(neg * neg)))
+                else:
+                    sd = 1.4826 * float(np.median(np.abs(r - np.median(r))))
+                if not (math.isfinite(sd) and sd > 0.0):
+                    continue
+                thresh = 1.5 * sd
+                # Asymmetric Huber: downweight positive spikes only
+                r_all = resid[p_idx]
+                scale = np.where(r_all > thresh, thresh / np.maximum(r_all, thresh), 1.0)
+                w_cur[p_idx] = w_base[p_idx] * scale
+
+    return np.fmax(mb, out)

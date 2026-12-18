@@ -54,6 +54,11 @@ All module names below are relative to ``giant_python``.
    * - ``registration.outputs``
      - Registered movie (TIFF/HDF5) and ``_ALIGNMENTDATA.h5`` writers,
        ``recNegErr``.
+   * - ``registration.focus``
+     - Per-frame gain and loss of in-focus structure (``focusGain``,
+       ``focusLoss``), saved by registration or in ``<trial>_FOCUS-80Hz.h5``
+       sidecars (``giant focus-stats``); ``extraction.raster.discards``
+       turns them into SILo's motion discards.
    * - ``io.slap2_raster``
      - Raster sample layout from the vendor reader, bulk raw sample reads and
        line-header online offsets.

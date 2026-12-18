@@ -20,6 +20,7 @@ import math
 import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -33,11 +34,17 @@ from .localization import (
     matlab_prctile,
 )
 
+if TYPE_CHECKING:
+    from .discards import FocusRule
 
-def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
-    """Apply MATLAB medfilt1(x, n): zero padding.
 
-    For even n the median of x(k - n/2 : k + n/2 - 1).
+def _medfilt1_truncate(x: np.ndarray, n: int) -> np.ndarray:
+    """Apply MATLAB medfilt1(x, n, 'truncate').
+
+    For even n the median of x(k - n/2 : k + n/2 - 1). Near the ends the
+    window is cut to the samples that exist, so the ends are not pulled
+    toward zero as with medfilt1's default zero padding. A window holding
+    a NaN gives NaN, as medfilt1 does by default.
 
     Parameters
     ----------
@@ -51,10 +58,20 @@ def _medfilt1_zeropad(x: np.ndarray, n: int) -> np.ndarray:
     np.ndarray
         The median filtered signal, as long as x.
     """
+    x = np.asarray(x, dtype=np.float64)
+    size = x.size
     lo = n // 2 if n % 2 == 0 else (n - 1) // 2
     hi = n - 1 - lo
-    xp = np.concatenate([np.zeros(lo), x, np.zeros(hi)])
-    return np.median(np.lib.stride_tricks.sliding_window_view(xp, n), axis=1)
+    out = np.empty(size)
+    if size >= n:
+        windows = np.lib.stride_tricks.sliding_window_view(x, n)
+        out[lo : size - hi] = np.median(windows, axis=1)
+        edges = np.r_[0:lo, size - hi : size]
+    else:
+        edges = np.arange(size)
+    for k in edges:
+        out[k] = np.median(x[max(0, k - lo) : min(size, k + hi + 1)])
+    return out
 
 
 def _dilate(b: np.ndarray, w: int) -> np.ndarray:
@@ -105,10 +122,13 @@ def discard_frames(
 ) -> np.ndarray:
     """Return SiLo's motion discards from the alignment's recNegErr.
 
-    recNegErr minus its 4 s median, normalized by the larger of its 5th
-    percentile's magnitude and 0.005, above motion_thresh (dilated by
+    recNegErr minus its 4 s running median, normalized by the larger of its
+    5th percentile's magnitude and 0.005, above motion_thresh (dilated by
     about 50 ms, kept where above half the threshold, then closed); plus the
-    first discard_initial_s.
+    first discard_initial_s. The running median's window is truncated at the
+    ends of the trial (MATLAB's medfilt1 with 'truncate'). With medfilt1's
+    default zero padding, used until December 2026, the median fell toward
+    zero within 2 s of either end, and most discards were frames there.
 
     Parameters
     ----------
@@ -127,7 +147,7 @@ def discard_frames(
         Boolean array with a value per frame, True at the discarded frames.
     """
     rne = np.asarray(rec_neg_err, dtype=np.float64).ravel()
-    tmp = rne - _medfilt1_zeropad(rne, math.floor(4 * align_hz + 0.5))
+    tmp = rne - _medfilt1_truncate(rne, math.floor(4 * align_hz + 0.5))
     tmp = -tmp / min(-0.005, matlab_prctile(tmp, 5))
     window = 2 * math.ceil(0.025 * align_hz) + 1
     over = _dilate(tmp > motion_thresh, window) & (tmp > motion_thresh / 2)
@@ -716,6 +736,8 @@ def load_registered_trial(
     nan_thresh: float = 0.33,
     half_ims: bool = False,
     lazy: bool = False,
+    alpha_sec_to_act: float = 0.0,
+    focus: FocusRule | None = None,
 ) -> RegisteredTrial:
     """Read a registered trial as loadAndProcessTrialAsync does.
 
@@ -742,6 +764,14 @@ def load_registered_trial(
         :class:`SparseMovie` instead of an array), and the variance factor
         is returned as a :class:`PixelReader` (read when localization knows
         the valid pixels).
+    alpha_sec_to_act : float
+        Optional secondary-to-activity bleedthrough slope subtracted from the
+        80 Hz activity channel (dynamic component only) before localization
+        when ``num_channels == 2`` (default 0.0: no pre-cleaning).
+    focus : FocusRule, optional
+        Discard frames by their loss of in-focus structure, with these
+        thresholds (:mod:`.discards`; SiloParams.focus_rule); by default
+        by recNegErr and motion_thresh, as MATLAB.
 
     Returns
     -------
@@ -759,11 +789,19 @@ def load_registered_trial(
         If the page count is not a multiple of num_channels (the pages
         after the last full frame are left out).
     """  # noqa: DOC502
+    from .discards import motion_discards
+
     _check_channels(num_channels, activity_channel)
     moco_dir = Path(moco_dir)
     path = moco_dir / fn
     stem = fn[: fn.index("_REGISTERED")]
-    if lazy and path.suffix == ".h5":
+    do_preclean = (
+        num_channels == 2
+        and math.isfinite(float(alpha_sec_to_act))
+        and float(alpha_sec_to_act) != 0.0
+    )
+    discard = None
+    if lazy and not do_preclean and path.suffix == ".h5":
         with h5py.File(path, "r") as f:
             n_frames = f[next(iter(f.keys()))].shape[0] // num_channels
         half = None
@@ -776,7 +814,9 @@ def load_registered_trial(
             rne = np.asarray(f["recNegErr"]).ravel()
         # the discards come from the alignment alone: known before the movie
         # is read, so the valid pixels can be counted while reading
-        discard = discard_frames(rne[:n_frames], hz, motion_thresh, discard_initial_s)
+        discard = motion_discards(
+            moco_dir, stem, n_frames, hz, rne, motion_thresh, discard_initial_s, focus
+        )
         movie, mean_im, halves = _read_h5_trial(
             path, num_channels, activity_channel, nan_thresh, half, discard
         )
@@ -811,6 +851,7 @@ def load_registered_trial(
                 nan_thresh,
             )
         movie = np.ascontiguousarray(stack[:, activity_channel - 1])
+        sec_movie = np.ascontiguousarray(stack[:, 2 - activity_channel]) if do_preclean else None
         del stack, raw
 
     with h5py.File(moco_dir / f"{stem}_ALIGNMENTDATA.h5", "r") as f:
@@ -819,7 +860,7 @@ def load_registered_trial(
         vf = None
         if "slap2" in f and "varFacDS" in f["slap2"]:
             # HDF5 holds MATLAB's rows x cols x frames as (frames, cols, rows)
-            if lazy:
+            if lazy and not do_preclean:
                 vf = PixelReader(
                     moco_dir / f"{stem}_ALIGNMENTDATA.h5",
                     "slap2/varFacDS",
@@ -828,7 +869,20 @@ def load_registered_trial(
             else:
                 vf = np.asarray(f["slap2/varFacDS"][()], np.float32)
                 vf = np.ascontiguousarray(vf.transpose(0, 2, 1))
-    discard = discard_frames(rne[:n_frames], align_hz, motion_thresh, discard_initial_s)
+    if discard is None or discard.size != n_frames:
+        discard = motion_discards(
+            moco_dir, stem, n_frames, align_hz, rne, motion_thresh, discard_initial_s, focus
+        )
+    if do_preclean and sec_movie is not None and not isinstance(movie, SparseMovie):
+        from ...numerics.unmixing import preclean_activity_movie_80hz
+
+        movie = preclean_activity_movie_80hz(
+            movie,
+            sec_movie,
+            float(alpha_sec_to_act),
+            bad_frames=discard,
+            align_hz=align_hz,
+        )
     if not isinstance(movie, SparseMovie):
         movie[discard] = np.nan
     return RegisteredTrial(movie, vf, mean_im, discard, align_hz, halves)
@@ -845,6 +899,7 @@ def localize_trial(
     discard_initial_s: float = 0.0,
     half_ims: bool = False,
     find_peaks: bool = True,
+    focus: FocusRule | None = None,
 ) -> tuple[RasterLocalization, RegisteredTrial]:
     """Load one registered trial and localize it (SiLo's per-trial step).
 
@@ -864,7 +919,8 @@ def localize_trial(
     localization.peaks ([amplitude, row, col, sigma], zero-based),
     discardFrames is trial.discard and hIM is
     trial.half_ims. The alignment data (aData) is not returned;
-    extraction reads what it needs from the file.
+    extraction reads what it needs from the file. focus selects the
+    focal-shift discards (:func:`load_registered_trial`).
 
     Returns
     -------
@@ -887,6 +943,7 @@ def localize_trial(
         p.nan_thresh,
         half_ims,
         True,  # one channel and blocks of frames in memory, not the movie
+        focus=focus,
     )
     p = replace(p, align_hz=trial.align_hz)
     baseline = None

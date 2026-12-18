@@ -77,6 +77,8 @@ Root attributes: the MATLAB exporter's names (``path``, ``trial``,
 ``frames``, ``nSources``, ``validPixels``, ``kernelDtLines``,
 ``kernelHalfWidthLines``, ``linesPerCycle``, ``shiftRC``, ``blurSigma``,
 ``activityGain`` = 1, the QC values below, ``discardedFrames``,
+``motionDiscards`` (the run's rule, ``focus`` or ``recnegerr``) with its
+thresholds (``focusLossThresh`` and ``focusZThresh``, or ``motionThresh``),
 ``channels``, ``activityChannel``, ``alignHz``, ``photonScale``, ``label``,
 ``giantRef``) and ``exporter``, ``exporterVersion``, ``kernel``,
 ``kernelR``, ``kernelDt200Lines``, ``movieDtLines``, ``footprintInterp``,
@@ -249,6 +251,8 @@ GFP kind: injected copies (``giant export-f0-injected``)
    giant export-f0-injected COPY OUT [--device cpu|cuda] [--expected]
                             [--paths D ...] [--trials T ...] [--channels C ...]
                             [--var-fac mean|full] [--label TEXT] [--giant-ref REF]
+                            [--motion-discards focus|recnegerr]
+                            [--focus-loss-thresh F] [--focus-z-thresh Z]
 
 ``COPY`` is a copy with injected events made by ``giant_python.simulation.
 injection`` and registered (``trial_table.h5``, ``raw/``,
@@ -268,6 +272,9 @@ and ``injectedEvents``, and ``registrationStem`` of the copy's registration;
 the SILo QC attributes are NaN (slap2-f0's
 ``filter_trials`` keeps files without ``peakR``). Trials are the copy's
 (``--trials`` counts its columns); ``originalTrial`` names the recording's.
+Frames are discarded by SILo's default rule, the loss of in-focus structure
+(``--motion-discards recnegerr``: by ``recNegErr``, as exports before
+17 December 2026).
 On the dim copy of 847983 (path 1 trial 1) the activity equals the truth that
 the activity-mask check rendered on the GPU, and ``drawnOverExpected`` is
 1.0006; the CPU takes about 100 s per trial-path.

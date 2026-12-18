@@ -8,7 +8,9 @@ same files: ``source_extraction/experiment_summary.h5``,
 ``source_extraction`` group, in MATLAB's schema (names, sizes as MATLAB's
 ``h5read`` sees them, classes, ``/row_major = 0``). MATLAB's algorithm is the
 default (moving-median localization, the fitted baseline,
-``getActImPeaks`` seeding, the kinetics test). The alternative
+``getActImPeaks`` seeding, the kinetics test). With the F0 network's
+baselines (``--baseline network``) the plan seeds at the maxima of the
+recorded events' precision map instead (below). The alternative
 ``peak_method='wmf'`` seeds sources from the aligned trial images with
 MATLAB's whitened matched filter. By default the trials are aligned with
 patchwise displacement fields
@@ -121,34 +123,90 @@ these options existed (with MATLAB's fit); ``seed_fit='matlab'`` with
 :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`, and the
 standalone per-trial localization, keep MATLAB's fit as their own default.
 
+Seeding from the precision map (the network baseline's default)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``peak_method='precision_map'``
+(:mod:`~giant_python.extraction.raster.precision_map`) seeds where the
+recording's localized events pile up rather than at the peaks of the
+combined activity image. Its events are the maxima that the shape censor
+records and keeps (below; both rules, decided on the recording, with the
+elongation test: the network baseline's defaults, which it needs), from the
+censor's strength cut on, at their consensus centroids. Each is a Gaussian
+whose variance is its localization error, ``0.162**2 + (4.83 / u)**2`` px²
+(at least ``0.25**2``), counted only on the pixels its own trial imaged; the
+sum over each pixel's imaging time is the map, in events per px² per
+minute on a 0.25 px grid. Seeds are the map's maxima whose prominence is at
+least 10% of their height and whose height reaches ``seed_threshold`` x
+(5 / trials)\ :sup:`0.3` (``--seed-threshold``, default 1.1 events per px²
+per minute at five trials: 0.59 at 40), moved three mean-shift steps toward
+their events; a seed on a pixel without data or in a soma is dropped, and
+so is one within 1.25 px of a higher seed (1.25 px separates sources 1.5 px
+apart: on the GFP pairs 15 of 16 such pairs keep both members, 1 of 16 at
+1.5 px; wide sources are split somewhat more often). A seed's amplitude in
+the plan is the map's height.
+
+The maximum of a source on the flank of a brighter one 2-4 px away (a
+shoulder) stands only a few percent of its height above the saddle between
+them, so it falls short of the prominence rule. Each shoulder above the threshold is therefore tested
+by its events, highest first: the events within 3 px of it and of the seeds
+within 5 px of it are fitted by EM twice, once with those seeds and a
+uniform background and once with a source at the shoulder as well (each
+source an isotropic Gaussian of its own spread, widened by each event's
+localization variance). The shoulder becomes a seed when the log-likelihood
+gains at least 40 and its source takes at least five events. Because every
+event must be explained by some source, a bright source explains away its
+own events, where the map's sum lets its tail hide the neighbour. On
+780125 (40 trials) three such clusters of 120-280 events gain 48-285 and
+become seeds; the test adds 11 and 8 seeds to that session's paths, 1 and
+0 to 885233's, and one seed each to two of the GFP and injected test sets
+of 5 trials (none at 2 trials).
+
+The threshold falls with the number of trials so that the seeds follow the
+evidence: a fixed rate keeps the seed count of short sessions but loses
+rare real sources as sessions grow (on 40-trial sessions of 885233 with
+injected sources at five event rates, a fixed threshold found none of the
+sources with about 0.5 events per trial, the falling one all of them when
+isolated and 6 to 7 of 8 when 3-6 px from an active source). The uninjected
+copy of the same trials puts 0.2-0.4 seeds per path at the 40 injected
+places, and the six GFP sets get 2 false seeds at five trials and 11 at two.
+Counting each event only where its trial imaged keeps the rate right at the
+edge of the imaged area: pixels imaged by a few trials would otherwise
+divide the tails of other trials' events by a small imaging time and seed
+there (with it, the seeds grow 1.2-1.5 times from 5 to 40 trials on two
+recordings, without it 1.5-2.1 times, mostly at the edge).
+
+Four of the map's constants can be set for testing how they trade false
+and split sources against rare real ones (``--set``, plan stage onward):
+``seed_trial_exponent`` (0.3; 0 is a fixed rate), ``seed_shoulder_gain``
+(40; ``Infinity`` seeds no shoulders), ``seed_map_merge_px`` (1.25 px,
+also the closest a tested shoulder may be to a seed) and
+``seed_prominence_share`` (0.1: the drop to the saddle, as a share of its
+height, that makes a maximum a seed without the shoulders' likelihood
+test; larger splits extended release regions less often). Their defaults
+are the values described above, and plans made before they were settings
+were seeded with them.
+
+The evidence test (``min_source_event_rate``, below) is off with the
+network baseline since this seeding: the map's threshold is the evidence,
+and the test would remove the rare sources it finds. ``getactimpeaks``
+stays the median baseline's (MATLAB's) seeding, and ``--set
+peak_method=getactimpeaks`` gives it with the network baseline.
+
 Seed thresholds for dim sources
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 MATLAB's seed threshold counts in robust SDs of the combined activity
 image itself (``peak_th``), so it rises with the number of pixels that
-carry real activity. GIAnT-Python#51 added options for seeding more of the
-dim sources; none is MATLAB's. Since 2026-11-28 the network baseline
-seeds at MATLAB's threshold 3 (it was 8) with the evidence test
-``min_source_event_rate`` 2 for the sources seeded below ``peak_th`` + 2
-(``evidence_margin``; below); ``--peak-th 8 --min-source-event-rate 0``
-gives the earlier defaults. With the moving
-median (MATLAB's SILo) the evidence test is off, and the other options
-are off with either baseline:
+carry real activity. GIAnT-Python#51 added options for the Gaussian seeding
+of more of the dim sources; none is MATLAB's. From 2026-11-28 until the
+precision map the network baseline seeded at MATLAB's threshold 3 (it was
+8) with the evidence test ``min_source_event_rate`` 2 for the sources
+seeded below ``peak_th`` + 2 (``evidence_margin``; below). The evidence test
+is now off with both baselines, and the other option is off with either
+baseline (the null seed thresholds, ``seed_acceptance``, were removed on
+2026-12-11):
 
-* ``seed_acceptance='null'`` sets the plan's threshold from the null of
-  the combined image instead: each trial's bootstrap null image (the noise
-  movie the localization already draws, calibrated as the trial's image;
-  kept in the localization files with ``localization_keep_null``, which
-  this turns on) is combined as the data (aligned, averaged, scaled, its
-  5 x 5 median subtracted), and the threshold's centre and scale are that
-  null's median and robust SD, its level where the null's candidates
-  exceed it ``seed_false_per_field`` times per path (an exponential tail
-  fitted to the null's 50 largest candidates per path where it has fewer;
-  :func:`~giant_python.extraction.raster.seeding.null_threshold`).
-  ``peak_th`` then sets only the per-trial peaks. It needs
-  ``localization_null='bootstrap'`` (the network baseline's default).
-  ``seed_acceptance='null_sd'`` keeps only that null's scale: ``peak_th``
-  counts in robust SDs of the combined null, no tail is extrapolated.
 * ``seed_amplitude_rule='pixel'`` changes the seeding's final test of each
   fitted peak. MATLAB's (``'matlab'``) requires the fitted Gaussian's mean
   over a 2 x 2 pixel square to reach the threshold, which drops sharp
@@ -173,20 +231,11 @@ are off with either baseline:
   3 x 3 neighbourhood of its pixel in the combined image, in the robust
   SDs the threshold counts
   (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
-  seeds are kept whatever their evidence. With the null seed thresholds or
+  seeds are kept whatever their evidence. With the precision map or
   ``peak_method='wmf'``, the test judges every source, including on a path
-  that used the four-trial fallback. ``min_source_event_rate`` is 2
-  by default with the network baseline (0, off, with the moving median);
-  ``min_source_snr`` is off with both.
-
-The bootstrap null holds the photon noise of each trial's model only: on
-the GFP control (no activity, registered with older code) the calibrated
-activity images of bright pixels are wider than their null (about twice,
-in the upper tail; 5 false seeds per path where ``seed_false_per_field``
-promised 1e-6), so the promised false seeds are a lower bound and GFP data
-are the reference for the false-source rate. With kept null images each
-trial-path draws its null movies from its own seed, so that the trials'
-nulls are independent.
+  that used the four-trial fallback. ``min_source_event_rate`` is off
+  (0) by default with both baselines (it was 2 with the network baseline's
+  Gaussian seeding); ``min_source_snr`` is off with both.
 
 Evaluated on injected dim-source ground truth (GFP session 847983, 2.35
 minutes) and on three recordings (180 s each; GIAnT-Python#58 and #51):
@@ -202,10 +251,111 @@ would remove 10 / 3 of threshold 8's sources on the dense recording
 (780125), whose events their new neighbours share; the exemption keeps
 about 6 more seeds per path beside bright injected sources on the dim
 copy.
-The null modes behaved like a lower ``peak_th``, since the image's robust
-SD was 1.0-1.7 times its null's on every set. Dim sources 2-4 pixels from
+Dim sources 2-4 pixels from
 a much brighter one mostly have no maximum of their own in the activity
 image, and no threshold seeds them.
+
+Shape censor of the localization
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When two sources 3 to 4 px apart are active in the same frame, the
+localization's filtered movie has one maximum between them, and the
+plan can seed a third source there. ``localization_censor`` (``'both'``
+decided on the recording with the elongation test by default with the
+network baseline, whose precision map maps the events it records; off,
+``'none'``, with the moving median) leaves such maxima out of the activity image
+instead of splitting them
+(:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least
+``localization_censor_u`` robust SDs of the trial's filtered movie (6)
+gets shape statistics from the movie minus its baseline (the mean of the
+maximum's frame and the next): the second moments along its major and
+minor axes about the image's centroid, a sharpness (the centre pixel
+minus its 8 neighbours, over the amplitude of a Gaussian of
+``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1).
+Two rules use them:
+
+* ``'narrow'``: sharper than ``localization_censor_sharp`` (0.8) and
+  measured to decay faster than ``localization_censor_decay`` (0.3),
+  which point events of the sensor are not (single large photon pulses
+  are); an event whose decay ratio is missing (at a trial's end, next to
+  frames without data) is not judged fast;
+* ``'wide'``: from ``localization_censor_wide_u`` (8), a major-axis moment
+  above the threshold of its strength bin that point events exceed with
+  probability ``localization_censor_level`` (0.1). By default
+  (``localization_censor_calibration='self'``) the thresholds come from
+  the trial's own strong maxima that pass the narrow rule (median plus the
+  normal quantile times the robust SD), on the premise that most strong
+  events are isolated; ``'model'`` simulates a point source in white
+  noise, ``'file'`` reads them from ``localization_censor_thresholds``.
+
+With ``localization_censor_elongation`` the wide rule also needs an
+elongation (major minus minor moment) above its bin's threshold, so that
+round wide events, such as those of a source wider than the PSF, are not
+judged wide.
+
+``localization_censor_scope='recording'`` decides on the whole recording
+instead of each trial (:mod:`~giant_python.extraction.raster.
+censor_recording`): the localization only records the maxima (with their
+centroids, major axes and each pixel's weight in the calibrated image), and
+the plan stage pools every trial-path's records to calibrate the
+thresholds, maps the path's events to its consensus frame and, with
+``localization_censor_pattern``, judges each wide candidate by the
+recording's other events around it. Two sources active at once leave
+point-like events of each source at both ends of the candidate's major
+axis, so the candidate is censored; a source as large as the candidate
+leaves its other events centred on it, so the candidate is kept; a
+candidate whose width implies sources less than 1.2 px apart is kept too
+(no seed could lie between them); without such evidence its width
+decides. Only the trials the plan combines take part. The censored maxima leave the trials'
+activity images before they are combined; the plan keeps the decisions
+(``/censor``), and the spot annotation counts them per spot
+(``rec_events``, ``rec_wide``, ``rec_joint``, ``rec_two``, ``rec_one``).
+In this scope the bootstrap null is not censored.
+
+``'both'`` applies the two, ``'record'`` only records. The bootstrap null's
+movies get the trial's rule, scale and thresholds
+(``localization_censor_null``). Each localization file then has a record
+of its strong maxima beside it (``*_maxima.npz``: frame, position,
+strength, statistics, the rule that censored it), the input of a later
+clustering of events.
+
+On injected ground truth (GFP 847983 with pairs that share 25-100% of
+their events, 780125 and the existing injected sets; local test of
+2026-12-05/06), ``'both'`` at the defaults removed 7 of 9 final sources
+between the members of 76 pairs 3-4 px apart sharing 25-50% of their
+events and found both members in 71 instead of 69 pairs; pairs that share
+no events and isolated sources in groups of 12 or more were unchanged
+within 2 points of recovery. It lost recovery of small events in the
+brightest groups of 2-6 isolated sources (by 0.1-0.3) and gave up 45% of
+the strong events of sources wider than the PSF (sigma 2 px), which stayed
+seeded. Localization takes about a fifth longer, and while it scores a
+trial or one of its null movies it holds one more copy of the Z-scored
+movie at the valid pixels (the statistics need it before the filters).
+
+Deciding on the whole recording (``localization_censor_scope='recording'``
+with ``localization_censor_elongation`` and the pattern test; full runs on
+13 of the injected sets, 2026-12-06) gave the same result on those pairs
+(between 9 -> 2, both members 69 -> 71) and censored 2% instead of 45% of
+the strong events of the sources wider than the PSF. Of the brightest-group
+losses, the one on 780125's own sources was gone; on a 780125 copy one
+source and on an 885233 copy two sources were still lost at seeding, with
+the activity image at their pixels unchanged and one or two maxima
+censored near them. With 25 bright isolated sources on a 780125 copy
+neither scope lost recovery. Without elongation and the pattern test the
+width alone also censored the events of pairs 2 px apart that are never
+active apart (recovery of their small joint events 1.66 -> 0.95).
+
+On the Code Ocean QC datasets (12 sets: GFP copies, copies of 780125,
+885233 and an external recording, and a real 780125 recording; s8_ft
+baselines; 2026-12-06), the recording scope with elongation and the
+pattern test found the same injected sources within 2 per set, with the
+events of every size class found within 0.02 of the default (the dim
+set's small events 0.02 lower, and 2 of its 72 dim sources beside bright
+ones lost). Sources away from injected ones fell on the GFP copies
+(28 -> 20 over the seven sets) and changed by -11 to +7 on the copies of
+real recordings (their own sources, without truth); the real 780125
+recording kept 366 sources against 369. The run took about the same time
+(70 min against 68).
 
 Footprint support
 ~~~~~~~~~~~~~~~~~
@@ -351,7 +501,11 @@ indicator the events outlast the window and leak into the baseline
 ``--f0-ckpt`` runs ``slap2-f0 predict-registered`` (found on the PATH, or
 ``--f0-command``) once for every trial-path without a baseline file,
 with ``--sd``, ``--fast`` and the run's ``activity_channel``,
-``nan_thresh``, ``motion_thresh`` and ``discard_initial_s``, on the GPU
+``nan_thresh``, ``motion_thresh``, ``discard_initial_s`` and motion
+discards (``--motion_discards`` with ``focus_loss_thresh`` and
+``focus_z_thresh``: slap2-f0 discards the frames SILo discards; with the
+focal-shift rule the loss of in-focus structure is first saved beside the
+movies, which slap2-f0 then reads), on the GPU
 (``--f0-device cpu`` works, many times slower), into ``--baseline-dir`` or
 ``<work-dir>/baselines``. ``--fast`` streams each trial in bounded chunks
 (about three times faster, with the same baselines to float16 rounding);
@@ -363,8 +517,11 @@ alignment and baseline files, the checkpoint's SHA-256 at prediction
 time); a baseline whose record does not fit the run, or that another
 checkpoint (by its SHA-256) made, is refused, and the
 summary takes the checkpoint's identity from the record. Files made
-elsewhere (without a record) are used as they are; slap2-f0 records only
-the checkpoint's path and step in them. The record identifies files by
+elsewhere (without a record) are used as they are, unless slap2-f0
+recorded in them another discard rule than the run's (attribute
+``motion_discards``; a file that records none, from before December 2026,
+discarded by ``recNegErr`` and is used with a warning); slap2-f0 records
+the checkpoint's path and step in them as well. The record identifies files by
 name, size and modification time, so a copied file does not match it.
 A prediction step that runs elsewhere (slap2-F0-network's Code Ocean
 ``predict_registered`` mode) writes the same record with each file's
@@ -378,13 +535,47 @@ baseline; any of them can still be set:
 ============================  ===============  ======================
 setting                       ``'median'``     ``'network'``
 ============================  ===============  ======================
+``photon_scale``              25               ``'auto'`` (:math:`g_2`)
 ``localization_baseline``     ``'median'``     ``'network'``
 ``localization_surround``     True             False
 ``localization_null``         ``'none'``       ``'bootstrap'``
 ``peak_th``                   3                3
 ``min_source_event_rate``     0                2
 ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
+``lam_z``                     0                1.5
+``lam_level``                 ``'measured'``   ``'law'``
+``variance_model``            ``'legacy'``     ``'law'``
+``lam_per_frame``             False            True
+``lam_center``                ``'median'``     ``'quiet'``
+``lam_skew``                  ``'empirical'``  ``'campbell'``
+``lam_corr_mode``             ``'constant'``   ``'footprint'``
+``gain_prior_sd``             0.0              0.25
+``skip_activity_floor``       False            True
+``consistent_init``           False            True
+``ls_mode``                   ``'ols'``        ``'wls'``
+``debias_support``            ``'floor'``      ``'positive'``
 ============================  ===============  ======================
+
+``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` above 0,
+``'model'`` (MATLAB's) otherwise. With the network's baseline, ``photon_scale``
+defaults to ``'auto'`` (measuring each trial's single-photon pulse gain
+:math:`g_2 = \mathbb{E}[A^2]/\mathbb{E}[A]` from ``*_REGSTATS-80Hz.h5`` or raw
+second differences; ``--photon-scale 25`` restores MATLAB's fixed scale), the
+held variance denominator follows the trial's affine noise law
+:math:`a T_0 + c` (``variance_model='law'``), and the calibrated penalty
+evaluates per-frame noise SDs with Campbell skewness and leave-one-out quiet
+centering (``lam_per_frame=True``, ``lam_skew='campbell'``,
+``lam_center='quiet'``, ``lam_corr_mode='footprint'``), alongside sub-pixel
+``G @ hs`` footprint initialization (``consistent_init=True``), regularized
+pixel gains (``gain_prior_sd=0.25``), and gap-masked WLS traces
+(``ls_mode='wls'``). Trials whose
+baseline file has no ``/sd``, or whose alignment file has no ``varFacDS``,
+use the SD measured below the median, with a warning. ``--photon-scale 25
+--set lam_z=0 --set variance_model=legacy`` restores the fixed
+penalty ``lam`` on MATLAB's 25-count scale (for comparisons with
+GIAnT-MATLAB). See "A calibrated event penalty" and "Physical
+``photon_scale`` and unified noise-law extraction" in
+:doc:`variance_and_interpolation`.
 
 The localization settings are those recommended for the network's baseline
 (slap2-F0-network#6: no surround, the bootstrap null, the variance floor
@@ -405,6 +596,9 @@ registered frame (the across-trial map the data are read through), divided
 by ``photonScale``, kept at the registration's frames in the container's
 ``/baseline``; each subproblem's baseline is interpolated from it to the
 extraction's frames (:mod:`~giant_python.extraction.raster.baseline_map`).
+With the noise law's penalty it also fits the trial's slope of the law and
+stores it with the baseline (``noise_slope``), which every subproblem of
+the trial gets.
 Pixels without a network value start from MATLAB's ``splitFreq`` baseline.
 A container's settings hash covers its baseline file, so new baselines
 redo the containers made from them. ``experiment_summary.h5`` records
@@ -878,7 +1072,7 @@ or small region below:
 * *Aligned movie*: the trial's registered 80 Hz movie
   (``*_REGISTERED_DOWNSAMPLED-80Hz``, activity channel) in the trial's own
   registered frame, not resampled. It is blank at SILo's motion discards
-  (``recNegErr``, as the trial loader) and at the frames whose time kernel
+  (by the run's rule, as the trial loader) and at the frames whose time kernel
   falls mostly on SILo's discarded 200 Hz frames; only the pixels missing
   in less than ``nanThresh`` of the frames, counting the motion discards as
   the trial loader and the exporter do, are shown (held in memory: the

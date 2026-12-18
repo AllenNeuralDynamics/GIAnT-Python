@@ -13,11 +13,13 @@ import math
 import re
 from dataclasses import asdict, dataclass, fields
 from numbers import Integral, Real
-from typing import TYPE_CHECKING, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional, Union
 
 import numpy as np
 
 if TYPE_CHECKING:
+    from ..extraction.raster.discards import FocusRule
     from ..extraction.raster.localization import RasterLocalizationParams
     from ..extraction.raster.plan import PlanParams
     from ..extraction.raster.solver import SolverOptions
@@ -200,7 +202,8 @@ class MultiRoiRegistrationParams:
     compensate_online : bool
         Undo the online motion correction line by line, so that frames
         spanning a change of the DMD offset are not blurred
-        (compensateOnline).
+        (compensateOnline). On by default for SLAP2 since 2026-12-04;
+        ``False`` is GIAnT-MATLAB's default (for comparisons with it).
     init_frames : int
         Frames matched pairwise for the initial template (MATLAB: 40).
     init_search : int
@@ -243,7 +246,7 @@ class MultiRoiRegistrationParams:
     ref_stack_template: bool = False
     is_revolt: bool = False
     include_integration_rois: bool = False
-    compensate_online: bool = False
+    compensate_online: bool = True
     init_frames: int = 40
     init_search: int = 3
     min_samples: int = 15
@@ -376,6 +379,14 @@ class ExecutionOptions:
         device's memory, and a trial that still runs out of it is
         registered again alone. On a 48 GB card, 6 were 1.7 times as fast
         as 1 on 20 s trials, with the same results.
+    gpu_mps : str
+        Whether several ``gpu_workers`` share the device through NVIDIA's
+        Multi-Process Service, so that their calls run side by side
+        instead of taking turns (see
+        :mod:`giant_python.registration.mps`): ``'auto'`` (default) uses it
+        where it can be started and goes on without it otherwise,
+        ``'on'`` requires it, ``'off'`` never starts it. The results do
+        not depend on it. Ignored with one worker and on the CPU.
     """
 
     max_workers: int = 6
@@ -383,6 +394,7 @@ class ExecutionOptions:
     max_trials: int | None = None
     device: str = "auto"
     gpu_workers: int = 1
+    gpu_mps: str = "auto"
 
     def __post_init__(self) -> None:
         """Validate scheduling and debug limits.
@@ -392,6 +404,8 @@ class ExecutionOptions:
         ValueError
             If a setting is invalid.
         """
+        if self.gpu_mps not in ("auto", "on", "off"):
+            raise ValueError("gpu_mps must be 'auto', 'on' or 'off'")
         _positive("max_workers", self.max_workers, integer=True)
         _positive("gpu_workers", self.gpu_workers, integer=True)
         if self.max_trials is not None:
@@ -551,6 +565,28 @@ def _odd(name: str, value: int) -> None:
         raise ValueError(f"{name} must be odd, not {value}")
 
 
+def _effective_roi_unmixing(
+    matrix: Optional[tuple[tuple[float, float], tuple[float, float]]],
+) -> Optional[tuple[tuple[float, float], tuple[float, float]]]:
+    """Return ``matrix`` when it is a non-identity 2x2 mixing matrix, else ``None``.
+
+    Parameters
+    ----------
+    matrix : tuple of ((float, float), (float, float)) or None
+        Candidate 2x2 mixing matrix.
+
+    Returns
+    -------
+    tuple of ((float, float), (float, float)) or None
+        ``matrix`` if non-identity, otherwise ``None``.
+    """
+    if matrix is None:
+        return None
+    if np.array_equal(np.asarray(matrix, dtype=np.float64), np.eye(2)):
+        return None
+    return matrix
+
+
 def _choice(name: str, value: object, allowed: tuple) -> None:
     """Reject a value that is not one of allowed.
 
@@ -587,26 +623,59 @@ class SiloParams:
     ============================  ===============  =====================
     setting                       'median'     'network'
     ============================  ===============  =====================
-    localization_baseline     'median'     'network'
-    localization_surround     True             False
-    localization_null         'none'       'bootstrap'
-    peak_th                   3                3
-    min_source_event_rate     0                2
-    baseline_mode             'fit' (R0)   'gain' (N1)
+    ``photon_scale``              25               ``'auto'`` (:math:`g_2`)
+    ``localization_baseline``     ``'median'``     ``'network'``
+    ``localization_surround``     True             False
+    ``localization_null``         ``'none'``       ``'bootstrap'``
+    ``peak_method``               'getactimpeaks'  ``'precision_map'``
+    ``localization_censor``       ``'none'``       ``'both'``
+    ``localization_censor_scope`` ``'trial'``      ``'recording'``
+    ``localization_censor_elongation`` False       True
+    ``peak_th``                   3                3
+    ``min_source_event_rate``     0                0
+    ``baseline_mode``             ``'fit'`` (R0)   ``'gain'`` (N1)
+    ``lam_z``                     0                1.5
+    ``lam_level``                 ``'measured'``   ``'law'``
+    ``variance_model``            ``'legacy'``     ``'law'``
+    ``lam_per_frame``             False            True
+    ``lam_center``                ``'median'``     ``'quiet'``
+    ``lam_skew``                  ``'empirical'``  ``'campbell'``
+    ``lam_corr_mode``             ``'constant'``   ``'footprint'``
+    ``gain_prior_sd``             0.0              0.25
+    ``skip_activity_floor``       False            True
+    ``gain_full_activity``        False            True
+    ``consistent_init``           False            True
+    ``ls_mode``                   ``'ols'``        ``'wls'``
+    ``debias_support``            ``'floor'``      ``'positive'``
     ============================  ===============  =====================
+
+    ``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` when
+    it is above 0, ``'model'`` (MATLAB's) otherwise.
+
+    ``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` when
+    it is above 0, ``'model'`` (MATLAB's) otherwise.
 
     'median' is MATLAB's SILo. 'network' uses the F0 network's
     baselines (slap2-f0 predict-registered): localization with the
     settings recommended in slap2-F0-network#6 (no surround, the bootstrap
-    null, the variance floor kept), seeding at peak_th 3 with the
-    evidence test min_source_event_rate 2 events per minute for the
-    sources seeded below peak_th + evidence_margin (2)
-    (GIAnT-Python#51: more of the dim sources; until 2026-11-28 peak_th
-    was 8 with no evidence test, peak_th=8, min_source_event_rate=0),
-    and
+    null, the variance floor kept) and the shape censor of co-active and
+    noise maxima decided on the whole recording (both rules, with the
+    elongation test), seeding at the maxima of the recorded events'
+    precision map (:mod:`~giant_python.extraction.raster.precision_map`;
+    since 2026-12-11: it finds rare real sources as sessions grow and
+    seeds none where nothing was injected; until then Gaussian peaks of the
+    activity image at peak_th 3 with the evidence test
+    min_source_event_rate 2, which would remove the rare sources the map
+    finds), and
     extraction with the network's baseline times one gain per pixel (N1),
     the variant that the baseline test of the SILo port (WP6) found within
-    tolerance of refitting the baseline from the network's.
+    tolerance of refitting the baseline from the network's, and with the
+    calibrated event penalty at ``lam_z`` 1.5, its SD predicted from the
+    network's noise law (``lam_level='law'``; since 2026-12-05;
+    ``lam_z=0`` gives the fixed penalty ``lam`` as before, and is the
+    setting for comparisons with MATLAB). The object holds the resolved
+    values, so ``dataclasses.replace`` keeps them: set ``lam_z=0`` and
+    ``activity_variance='model'`` together when replacing.
 
     Attributes
     ----------
@@ -653,6 +722,18 @@ class SiloParams:
         (motionThresh).
     discard_initial_s : float
         Seconds discarded at the start of each trial (discardInitial_s).
+    motion_discards : {'focus', 'recnegerr'}
+        The rule that discards frames for motion. 'focus' (default since
+        December 2026): frames that have lost at least
+        focus_loss_thresh of their in-focus structure, focus_z_thresh
+        robust SDs above the trial's noise, both channels and the trial's
+        paths pooled (:mod:`giant_python.extraction.raster.discards`);
+        frame-wide changes of brightness are kept. 'recnegerr':
+        recNegErr above motion_thresh, MATLAB's rule (the setting to
+        compare with MATLAB).
+    focus_loss_thresh, focus_z_thresh : float
+        The focal-shift rule's thresholds: the least share of the in-focus
+        structure lost (0.1) and the least significance (4 robust SDs).
     nan_thresh : float
         Largest share of missing samples of an included pixel
         (nanThresh).
@@ -692,15 +773,21 @@ class SiloParams:
         Use /sd from ``*_BASELINE-80Hz.h5`` (scaled by
         sqrt(varFacDS_t / mean_t(varFacDS))) in localization when
         present (default True; False keeps the fitted Vk slope).
-    localization_keep_null : bool or None
-        Keep each trial's calibrated null images (the bootstrap null's
-        activity images) in its localization file, for the null seed
-        thresholds. Each trial-path's null movies are then drawn with its
-        own seed (localization_null_seed plus a trial-path offset,
-        :func:`~giant_python.pipeline.silo.trial_null_seed`), so that the
-        trials' nulls are independent; the calibration differs from a run
-        without kept nulls only by that random draw. None: kept exactly when
-        seed_acceptance is not 'image'. Not a MATLAB option.
+    localization_censor, localization_censor_u, localization_censor_wide_u,
+    localization_censor_level, localization_censor_calibration,
+    localization_censor_thresholds, localization_censor_sharp,
+    localization_censor_decay, localization_censor_null,
+    localization_censor_scope, localization_censor_elongation,
+    localization_censor_pattern
+        The localization's shape censor; see
+        ``RasterLocalizationParams.censor`` and its ``censor_*`` fields.
+        localization_censor, localization_censor_scope and
+        localization_censor_elongation None take the default of
+        baseline_source: off with the median baseline, both rules decided
+        on the recording with the elongation test with the network (the
+        precision map maps the events it records). With it on, each
+        localization file gets a record of its strong maxima
+        (``*_maxima.npz`` beside it).
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
@@ -715,10 +802,41 @@ class SiloParams:
         localize stage also stores each trial's half images.
     align_patch_px : int
         Imaged pixels per patch of the patchwise field (alignPatchPx).
-    peak_method : {'getactimpeaks', 'wmf'}
-        Seed the combined activity image with Gaussian fits or the aligned
-        trials with a whitened matched filter (peakMethod). WMF falls
-        back to Gaussian seeding with fewer than four imaged valid trials.
+    peak_method : {'precision_map', 'getactimpeaks', 'wmf'} or None
+        Seed at the maxima of the recorded events' precision map
+        ('precision_map', the network's default; needs the recording-scope
+        censor, :mod:`~giant_python.extraction.raster.precision_map`), the
+        combined activity image with Gaussian fits ('getactimpeaks',
+        MATLAB's and the median baseline's default) or the aligned trials
+        with a whitened matched filter ('wmf'; it falls back to Gaussian
+        seeding with fewer than four imaged valid trials) (peakMethod).
+        None takes the default of baseline_source.
+    seed_threshold : float
+        The precision map's seed threshold at five trials, events per px²
+        per minute (1.1); it falls as (5 / trials) ** 0.3 with the trials
+        the plan combines (0.59 at 40). Lower finds rarer sources and
+        more false ones. Not a MATLAB option.
+    seed_trial_exponent : float
+        The precision map's threshold falls as (5 / trials) **
+        seed_trial_exponent (0.3; 0 keeps the same rate at any session
+        length, so that long sessions do not seed rarer sources). Not a
+        MATLAB option.
+    seed_shoulder_gain : float
+        The log-likelihood gain of its events at which a maximum of the
+        precision map on the flank of a brighter seed (a shoulder) becomes a
+        seed (40; ``Infinity`` seeds no shoulders). Not a MATLAB option.
+    seed_map_merge_px : float
+        A precision-map seed closer than this to a higher one is dropped,
+        and a shoulder this close to a seed is not tested (1.25 px; larger
+        splits extended sources less often and resolves close pairs less
+        often). Not a MATLAB option.
+    seed_prominence_share : float
+        A maximum of the precision map is a seed without a likelihood test
+        when its prominence is at least this share of its height (0.1;
+        between 0 and 1); the others are shoulders, which the test keeps
+        only when their events need a source of their own beside one up to
+        3 px wide. Larger splits extended release regions less often. Not a
+        MATLAB option.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence ('local', the default: seconds per path
@@ -732,16 +850,6 @@ class SiloParams:
         another peak (default 1.5, which keeps a source between pixels
         from being seeded two or three times; 0 is MATLAB's rule only).
         None takes the plan stage's default.
-    seed_acceptance : {'image', 'null', 'null_sd'}
-        How the Gaussian seed threshold is set: peak_th robust SDs of the
-        combined activity image ('image', MATLAB's); from the null of the
-        combined image so that seed_false_per_field false seeds are
-        expected per path ('null'; peak_th then sets only the per-trial
-        peaks); or peak_th robust SDs of that null ('null_sd'). Both
-        null modes need localization_null='bootstrap'. Not a MATLAB
-        option.
-    seed_false_per_field : float
-        Expected false seeds per path with seed_acceptance='null'.
     seed_amplitude_rule : {'matlab', 'pixel'}
         The plan's final test of each fitted seed (see
         :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`):
@@ -749,14 +857,55 @@ class SiloParams:
         value on its own pixel ('pixel', not in MATLAB).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum WMF peak, intervening dip and deblending residual peak in
-        robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Set
-        wmf_deblend_th to positive infinity to skip the fit.
-    photon_scale : float
-        Raw counts per unit of the data (photonScale; 25 for SLAP2).
+        robust SDs (``wmfPeakth``, ``wmfDip``, ``wmfDeblendth``). Set
+        ``wmf_deblend_th`` to positive infinity to skip the fit.
+    photon_scale : float or {'auto'} or None
+        Raw counts per unit of the data (``photonScale``; 25 with
+        ``'median'``, ``'auto'`` measuring each trial's single-photon
+        pulse gain :math:`g_2` with ``'network'``).
     lam : float
-        L1 penalty of the activity fit (lambda).
+        L1 penalty of the activity fit (``lambda``).
+    lam_z : float or None
+        Calibrated event penalty: above 0, each source's penalty is set
+        from the noise of its own fit statistic, at ``lam_z``
+        normal-equivalent SDs above its median, in place of ``lam``
+        (which channel 2 keeps in legacy mode). 0 keeps ``lam`` (MATLAB's
+        penalty); at most 37. Meant for ``activity_variance='fixed'``, its
+        default when ``lam_z`` is above 0 (see
+        ``docs/source/variance_and_interpolation.rst``). None takes the
+        default of ``baseline_source`` (0, or 1.5 with the network).
+    lam_shape : {'gamma', 'normal'}
+        Tail of the statistic's noise that ``lam_z`` assumes: a gamma
+        distribution fitted below the median (the default) or a normal
+        one.
+    lam_level : {'measured', 'law'} or None
+        With ``lam_z`` above 0: where the SD of the statistic comes from.
+        'measured' reads it below the statistic's median, per source (it
+        takes in the source's own activity); 'law' predicts it from the
+        F0 network's noise law (the slope of the network's variance
+        against the baseline in each trial, computed from the baseline
+        file's ``/sd`` and the alignment file's ``varFacDS`` when the
+        trial is prepared) for every trial that has a slope, and uses the
+        measured SD in the others (with a
+        warning; so do all trials with ``baseline_mode='fit'``, which
+        reads no baseline file). 'law' needs
+        ``activity_variance='fixed'`` and cannot be combined with
+        ``solver_sd``. None takes the default of ``baseline_source``
+        ('measured', or 'law' with the network). Not a MATLAB option.
+    law_correlation : float
+        With ``lam_level='law'``: the variance of the statistic over the
+        noise law's prediction for independent samples (the correlation
+        between neighbouring pixels and frames that the prediction
+        leaves out). Default 2.15, measured where the only activity is
+        injected, on GFP and sensor recordings of two rigs.
+    activity_variance : {'model', 'fixed'} or None
+        Variance term of the activity fits: the model's (MATLAB's) or held
+        fixed, as the debias refit and the footprint fit hold theirs. None
+        takes 'fixed' when the resolved ``lam_z`` is above 0 and 'model'
+        otherwise.
     phi : float
-        Share of lam kept in the debias refit (phi).
+        Share of the event penalty kept in the debias refit (``phi``): of
+        ``lam``, or with ``lam_z`` of each source's calibrated penalty.
     nmf_iter : int
         Outer iterations of the solver (nmfIter).
     min_baseline : float
@@ -785,21 +934,22 @@ class SiloParams:
         sources whose SNR (the solver's, averaged over the extracted
         trials) is below this are removed after extraction with those the
         kinetics test rejects. Meant for permissive seeding (a lower
-        peak_th or a larger seed_false_per_field).
+        peak_th).
     min_source_event_rate : float or None
         The evidence test's other criterion (0: off; not in MATLAB):
         sources whose trace has fewer kinetics-test events per minute than
         this (events over the minutes of the trace's frames that were not
         discarded) are removed. A rate, so that it means the same in short
         and long recordings. None takes the default of baseline_source
-        (0, or 2 with the network, where it goes with the seed threshold).
+        (0 with both; it was 2 with the network's Gaussian seeding before
+        the precision map, whose threshold is the evidence and whose rare
+        sources the test would remove).
     evidence_margin : float or None
         The evidence test judges only the sources seeded below peak_th
         + evidence_margin robust SDs (their seed height,
         :func:`~giant_python.extraction.raster.seeding.seed_heights`):
         stronger seeds are kept whatever their evidence. Default 2; None
-        judges every source, as do WMF and the null seed thresholds
-        (seed_acceptance 'null' or 'null_sd'). Matters only
+        judges every source, as do the precision map and WMF. Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
     spot_min_events, spot_min_power, spot_compact_px
@@ -855,7 +1005,9 @@ class SiloParams:
         False: the solver's event penalty lam is tuned to its own
         variance model in units of photon_scale, and with the
         network's larger variance on bright pixels it drops real events
-        there (see docs/source/variance_and_interpolation.rst).
+        there (see ``docs/source/variance_and_interpolation.rst``). Not
+        with ``lam_level='law'`` and ``lam_z`` above 0 (the noise law is
+        measured against the unscaled ``finv``).
     """
 
     activity_channel: int = 1
@@ -871,6 +1023,9 @@ class SiloParams:
     vif: float = 1.67
     motion_thresh: float = 2.0
     discard_initial_s: float = 0.0
+    motion_discards: str = "focus"
+    focus_loss_thresh: float = 0.1
+    focus_z_thresh: float = 4.0
     nan_thresh: float = 0.33
     peak_th: float | None = None
     min_peak_distance: int = 1
@@ -886,21 +1041,40 @@ class SiloParams:
     localization_soft_th: float = 2.0
     localization_peak_th: float | None = None
     localization_sd: bool = True
-    localization_keep_null: bool | None = None
+    localization_censor: str | None = None
+    localization_censor_u: float = 6.0
+    localization_censor_wide_u: float = 8.0
+    localization_censor_level: float = 0.1
+    localization_censor_calibration: str = "self"
+    localization_censor_thresholds: str = ""
+    localization_censor_sharp: float = 0.8
+    localization_censor_decay: float = 0.3
+    localization_censor_null: bool = True
+    localization_censor_scope: str | None = None
+    localization_censor_elongation: bool | None = None
+    localization_censor_pattern: bool = True
     trial_peaks: bool = True
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
-    peak_method: str = "getactimpeaks"
+    peak_method: str | None = None
+    seed_threshold: float = 1.1
+    seed_trial_exponent: float = 0.3
+    seed_shoulder_gain: float = 40.0
+    seed_map_merge_px: float = 1.25
+    seed_prominence_share: float = 0.1
     seed_fit: str | None = None
     seed_merge_px: float | None = None
-    seed_acceptance: str = "image"
-    seed_false_per_field: float = 1.0
     seed_amplitude_rule: str = "matlab"
     wmf_peak_th: float = 3.0
     wmf_dip: float = 3.0
     wmf_deblend_th: float = 8.0
-    photon_scale: float = 25.0
+    photon_scale: Optional[Union[float, str]] = None
     lam: float = 0.9
+    lam_z: Optional[float] = None
+    lam_shape: str = "gamma"
+    lam_level: Optional[str] = None
+    law_correlation: float = 2.15
+    activity_variance: Optional[str] = None
     phi: float = 0.0
     nmf_iter: int = 2
     min_baseline: float = 0.01
@@ -927,6 +1101,26 @@ class SiloParams:
     snr_mode: str = "projected"
     warp_interp: str = "cubic_clamped"
     solver_sd: bool = False
+    variance_model: Optional[str] = None
+    lam_per_frame: Optional[bool] = None
+    lam_center: Optional[str] = None
+    lam_skew: Optional[str] = None
+    lam_corr_mode: Optional[str] = None
+    gain_prior_sd: Optional[float] = None
+    gain_fit_mode: Optional[str] = None
+    skip_activity_floor: Optional[bool] = None
+    gain_full_activity: Optional[bool] = None
+    consistent_init: Optional[bool] = None
+    ls_mode: Optional[str] = None
+    debias_support: Optional[str] = None
+    unmixing_matrix: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
+    ch2_baseline_mode: Optional[str] = None
+    baseline_window_ch2_s: float = 15.0
+    ch2_fit_shaft: Optional[bool] = None
+    ch2_shared_drift: Optional[bool] = None
+    roi_extract: bool = False
+    roi_baseline_window_s: float = 15.0
+    roi_lam_z: float = 2.0
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported.
@@ -937,6 +1131,7 @@ class SiloParams:
             If a setting is invalid.
         """
         self._baseline_defaults()
+        self._check_photon_scale()
         for name in (
             "analyze_hz",
             "sigma_px",
@@ -948,9 +1143,10 @@ class SiloParams:
             "denoise_window_s",
             "vif",
             "motion_thresh",
+            "focus_loss_thresh",
+            "focus_z_thresh",
             "nan_thresh",
             "peak_th",
-            "photon_scale",
             "min_baseline",
             "baseline_knot_factor",
         ):
@@ -970,6 +1166,7 @@ class SiloParams:
         for name in (
             "discard_initial_s",
             "lam",
+            "lam_z",
             "phi",
             "baseline_penalty",
             "min_kinetic_score",
@@ -1001,8 +1198,10 @@ class SiloParams:
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
         _choice("debias_variance", self.debias_variance, ("fixed", "model"))
+        _choice("motion_discards", self.motion_discards, ("focus", "recnegerr"))
         _choice("variance_mode", self.variance_mode, ("freshness", "kernel"))
         _choice("snr_mode", self.snr_mode, ("diagonal", "projected"))
+        _choice("lam_shape", self.lam_shape, ("gamma", "normal"))
         _choice(
             "warp_interp",
             self.warp_interp,
@@ -1043,6 +1242,12 @@ class SiloParams:
             if isinstance(v, bool) or not isinstance(v, Real) or not 0 <= v <= 1:
                 raise ValueError(f"{name} must lie in [0, 1]")
 
+    def _check_photon_scale(self) -> None:
+        """Validate ``photon_scale``: ``'auto'`` or a positive number."""
+        if self.photon_scale != "auto":
+            _positive("photon_scale", self.photon_scale)
+            object.__setattr__(self, "photon_scale", float(self.photon_scale))
+
     def _baseline_defaults(self) -> None:
         """Fill the settings left at None from baseline_source."""
         _choice("baseline_source", self.baseline_source, ("median", "network"))
@@ -1061,54 +1266,116 @@ class SiloParams:
         Raises
         ------
         ValueError
-            If a seeding setting is invalid or inconsistent with the localization null.
+            If a seeding setting is invalid or inconsistent with the localization's censor.
         """
         from ..extraction.raster.plan import PlanParams
         from ..extraction.raster.seeding import SEEDING_METHODS
 
         _choice("peak_method", self.peak_method, SEEDING_METHODS)
+        _positive("seed_threshold", self.seed_threshold)
+        object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
+        for name in ("seed_trial_exponent", "seed_map_merge_px"):
+            _nonnegative(name, getattr(self, name))
+            object.__setattr__(self, name, float(getattr(self, name)))
+        gain = self.seed_shoulder_gain
+        if isinstance(gain, bool) or not isinstance(gain, Real) or not gain >= 0:
+            raise ValueError("seed_shoulder_gain must be nonnegative (Infinity: no shoulders)")
+        object.__setattr__(self, "seed_shoulder_gain", float(gain))
+        share = self.seed_prominence_share
+        if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
+            raise ValueError("seed_prominence_share must be between 0 and 1")
+        object.__setattr__(self, "seed_prominence_share", float(share))
+        if self.peak_method == "precision_map" and not self.censor_in_plan:
+            raise ValueError(
+                "peak_method='precision_map' maps the events that the recording-scope censor "
+                "records: set localization_censor to 'narrow', 'wide' or 'both' and "
+                "localization_censor_scope='recording'"
+            )
         for name in ("seed_fit", "seed_merge_px"):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, getattr(PlanParams, name))
         _choice("seed_fit", self.seed_fit, ("matlab", "local"))
         _nonnegative("seed_merge_px", self.seed_merge_px)
         _choice(
-            "seed_acceptance",
-            self.seed_acceptance,
-            ("image", "null", "null_sd"),
-        )
-        _positive("seed_false_per_field", self.seed_false_per_field)
-        _choice(
             "seed_amplitude_rule",
             self.seed_amplitude_rule,
             ("matlab", "pixel"),
         )
-        if self.localization_keep_null is None:
-            object.__setattr__(
-                self,
-                "localization_keep_null",
-                self.seed_acceptance != "image",
-            )
-        if not isinstance(self.localization_keep_null, bool):
-            raise ValueError("localization_keep_null must be a bool")
-        null_seeding = self.seed_acceptance != "image"
-        if (self.localization_keep_null or null_seeding) and self.localization_null != "bootstrap":
-            raise ValueError(
-                "seed_acceptance 'null' or 'null_sd' and "
-                "localization_keep_null need localization_null='bootstrap'"
-            )
-        if null_seeding and not self.localization_keep_null:
-            raise ValueError(
-                f"seed_acceptance={self.seed_acceptance!r} needs localization_keep_null"
-            )
 
     def _solver_defaults(self) -> None:
-        """Take the footprint fit's default from the solver (one default)."""
+        """Take the footprint fit's default from the solver, the activity fit's from the penalty.
+
+        The footprint fit's default comes from the solver (one default) and the activity fit's
+        variance from the event penalty; the penalty's settings that the solver's type cannot
+        check are checked here.
+
+        Raises
+        ------
+        ValueError
+            If a boolean option is not a bool, or ``solver_sd`` is combined with the noise law.
+        """
         if self.footprint_variance is None:
             from ..extraction.raster.solver_setup import SolverParams
 
             object.__setattr__(self, "footprint_variance", SolverParams.footprint_variance)
         _choice("footprint_variance", self.footprint_variance, ("model", "fixed"))
+        _choice("lam_level", self.lam_level, ("measured", "law"))
+        _positive("law_correlation", self.law_correlation)
+        if self.activity_variance is None:
+            # the calibrated penalty is read with the variance held
+            object.__setattr__(
+                self,
+                "activity_variance",
+                "fixed" if self.lam_z > 0 else "model",
+            )
+        _choice("activity_variance", self.activity_variance, ("model", "fixed"))
+        if self.variance_model is None:
+            use_law = self.baseline_source == "network" and not self.solver_sd
+            object.__setattr__(self, "variance_model", "law" if use_law else "legacy")
+        _choice("variance_model", self.variance_model, ("legacy", "law"))
+        _choice("lam_center", self.lam_center, ("median", "quiet"))
+        _choice("lam_skew", self.lam_skew, ("empirical", "campbell"))
+        _choice("lam_corr_mode", self.lam_corr_mode, ("constant", "footprint"))
+        _choice("gain_fit_mode", self.gain_fit_mode, ("qp", "wls"))
+        _choice("ls_mode", self.ls_mode, ("ols", "wls"))
+        _choice("debias_support", self.debias_support, ("floor", "positive"))
+        _choice("ch2_baseline_mode", self.ch2_baseline_mode, ("bspline", "split_freq"))
+        _positive("baseline_window_ch2_s", self.baseline_window_ch2_s)
+        if not isinstance(self.ch2_fit_shaft, bool):
+            raise ValueError(f"ch2_fit_shaft must be a bool, not {self.ch2_fit_shaft!r}")
+        if not isinstance(self.ch2_shared_drift, bool):
+            raise ValueError(f"ch2_shared_drift must be a bool, not {self.ch2_shared_drift!r}")
+        if not isinstance(self.roi_extract, bool):
+            raise ValueError(f"roi_extract must be a bool, not {self.roi_extract!r}")
+        _positive("roi_baseline_window_s", self.roi_baseline_window_s)
+        _nonnegative("roi_lam_z", self.roi_lam_z)
+        if self.unmixing_matrix is not None:
+            from ..numerics.unmixing import invert_mixing_matrix
+
+            m = np.asarray(self.unmixing_matrix, dtype=np.float64)
+            invert_mixing_matrix(m)
+            object.__setattr__(
+                self,
+                "unmixing_matrix",
+                ((float(m[0, 0]), float(m[0, 1])), (float(m[1, 0]), float(m[1, 1]))),
+            )
+        _nonnegative("gain_prior_sd", self.gain_prior_sd)
+        object.__setattr__(self, "gain_prior_sd", float(self.gain_prior_sd))
+        for bname in (
+            "lam_per_frame",
+            "skip_activity_floor",
+            "gain_full_activity",
+            "consistent_init",
+        ):
+            if not isinstance(getattr(self, bname), bool):
+                raise ValueError(f"{bname} must be a bool")
+        if self.solver_sd and self.needs_noise_law:
+            raise ValueError(
+                "solver_sd scales the solver's variance by the network's, "
+                "and cannot be combined with lam_level='law' (lam_z > 0) or "
+                "variance_model='law': set solver_sd=False, or use "
+                "variance_model='legacy' with lam_level='measured' or lam_z=0"
+            )
 
     def _check_localization(self) -> None:
         """Check the localization options that their type cannot do.
@@ -1133,6 +1400,127 @@ class SiloParams:
         seed = self.localization_null_seed
         if isinstance(seed, bool) or not isinstance(seed, Integral) or seed < 0:
             raise ValueError("localization_null_seed must be a nonnegative integer")
+        self._check_censor()
+
+    def _censor_stage_settings(self, stage: str, out: dict) -> None:
+        """Update a stage's settings (``out``) with the censor's part.
+
+        In the recording scope its plan-only fields leave the localize stage's settings (that
+        localization only records) and the censor's fields enter the plan stage's; the
+        thresholds file's contents where it is read.
+        """
+        if stage == "localize" and self.censor_in_plan:
+            for n in _CENSOR_PLAN_ONLY:
+                out.pop(n, None)
+        if stage == "plan" and self.censor_in_plan:
+            out.update({
+                n: getattr(self, n)
+                for n in _STAGE_FIELDS_ADDED["localize"]
+                if n.startswith("localization_censor")
+            })
+            if self._censor_uses_model():
+                # the model's thresholds also follow the sensor's decay and
+                # the surround, which the plan otherwise sees only through
+                # the localization files' hashes (a staged silo-plan with
+                # other values would reuse or overwrite the plan)
+                out["tau_s"] = self.tau_s
+                out["localization_surround"] = self.localization_surround
+        if stage in ("localize", "plan") and self._censor_reads_file():
+            if (stage == "localize") != self.censor_in_plan:
+                # by its contents, so that editing it in place redoes them
+                out["localization_censor_thresholds_sha256"] = _sha256_file(
+                    self.localization_censor_thresholds
+                )
+
+    @property
+    def censor_in_plan(self) -> bool:
+        """Whether the plan stage decides the localization's censor (the recording scope)."""
+        return (
+            self.localization_censor not in ("none", "record")
+            and self.localization_censor_scope == "recording"
+        )
+
+    def _censor_uses_model(self) -> bool:
+        """Return whether the localization's wide rule takes its thresholds from the model.
+
+        Returns
+        -------
+        bool
+            True with the wide rule and ``localization_censor_calibration='model'`` (the
+            point-event model).
+        """
+        return (
+            self.localization_censor in ("wide", "both")
+            and self.localization_censor_calibration == "model"
+        )
+
+    def _censor_reads_file(self) -> bool:
+        """Return whether the localization's wide rule reads its thresholds from a file.
+
+        Returns
+        -------
+        bool
+            True with the wide rule and ``localization_censor_calibration='file'``
+            (``localization_censor_thresholds``).
+        """
+        return (
+            self.localization_censor in ("wide", "both")
+            and self.localization_censor_calibration == "file"
+        )
+
+    def _check_censor(self) -> None:
+        """Check the localization's shape censor settings.
+
+        The rest are made by ``RasterLocalizationParams`` when a stage uses them.
+
+        Raises
+        ------
+        ValueError
+            If a censor setting is not one of its choices or a flag is not a bool.
+        """
+        from ..extraction.raster.localization import (
+            _CENSOR_CALIBRATIONS,
+            _CENSOR_RULES,
+            _CENSOR_SCOPES,
+        )
+
+        _choice("localization_censor", self.localization_censor, _CENSOR_RULES)
+        _choice(
+            "localization_censor_calibration",
+            self.localization_censor_calibration,
+            _CENSOR_CALIBRATIONS,
+        )
+        _choice(
+            "localization_censor_scope",
+            self.localization_censor_scope,
+            _CENSOR_SCOPES,
+        )
+        for name in (
+            "localization_censor_null",
+            "localization_censor_elongation",
+            "localization_censor_pattern",
+        ):
+            # text such as 'False' (from --set, not JSON) would read as true
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be a bool")
+        if self.localization_censor != "none":
+            self.localization_params(80.0)  # the remaining checks
+
+    @property
+    def uses_noise_law(self) -> bool:
+        """Whether the solver's penalty uses the network's noise law.
+
+        True when ``lam_z`` is above 0 and ``lam_level='law'``.
+        """
+        return self.lam_z > 0 and self.lam_level == "law"
+
+    @property
+    def needs_noise_law(self) -> bool:
+        """Whether extraction needs the trial's noise-law fit.
+
+        Either for the calibrated penalty or for ``variance_model='law'``.
+        """
+        return self.uses_noise_law or self.variance_model == "law"
 
     @property
     def evidence_test(self) -> bool:
@@ -1147,13 +1535,10 @@ class SiloParams:
         """Seed height below which the evidence test judges a source.
 
         The height is peak_th + evidence_margin; None judges every source: without
-        a margin, with WMF, or with the null seed thresholds.
+        a margin, or with the precision map or WMF (their seeds do not come from the
+        activity image's threshold).
         """
-        if (
-            self.evidence_margin is None
-            or self.peak_method == "wmf"
-            or self.seed_acceptance != "image"
-        ):
+        if self.evidence_margin is None or self.peak_method in ("wmf", "precision_map"):
             return None
         return float(self.peak_th) + float(self.evidence_margin)
 
@@ -1177,14 +1562,17 @@ class SiloParams:
             inter_trial_alignment=self.inter_trial_alignment,
             align_patch_px=float(self.align_patch_px),
             peak_method=self.peak_method,
+            seed_threshold=self.seed_threshold,
+            seed_trial_exponent=self.seed_trial_exponent,
+            seed_shoulder_gain=self.seed_shoulder_gain,
+            seed_map_merge_px=self.seed_map_merge_px,
+            seed_prominence_share=self.seed_prominence_share,
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
             wmf_deblend_th=self.wmf_deblend_th,
             seed_fit=self.seed_fit,
             seed_merge_px=self.seed_merge_px,
             peak_th=self.peak_th,
-            seed_acceptance=self.seed_acceptance,
-            seed_false_per_field=self.seed_false_per_field,
             seed_amplitude_rule=self.seed_amplitude_rule,
             min_peak_distance=self.min_peak_distance,
             d_xy=self.d_xy,
@@ -1192,6 +1580,13 @@ class SiloParams:
             valid_kernel=self.valid_kernel,
             warp_interp=self.warp_interp,
         )
+
+    @property
+    def _resolved_photon_scale(self) -> Optional[float]:
+        """Float photon scale, or ``None`` when ``'auto'``."""
+        if self.photon_scale == "auto":
+            return None
+        return float(self.photon_scale)
 
     def load_params(self) -> TrialLoadParams:
         """Return the trial loader's parameters.
@@ -1207,10 +1602,16 @@ class SiloParams:
         return TrialLoadParams(
             analyze_hz=self.analyze_hz,
             activity_channel=self.activity_channel,
-            photon_scale=self.photon_scale,
+            photon_scale=self._resolved_photon_scale,
             baseline_window_s=self.baseline_window_s,
             nan_thresh=self.nan_thresh,
             variance_mode=self.variance_mode,
+            unmixing_matrix=_effective_roi_unmixing(self.unmixing_matrix),
+            roi_extract=bool(self.roi_extract),
+            roi_baseline_window_s=float(self.roi_baseline_window_s),
+            roi_tau_s=float(self.tau_s),
+            roi_tau2_s=float(self.tau2_s),
+            roi_lam_z=float(self.roi_lam_z),
         )
 
     def solver_params(self) -> SolverParams:
@@ -1234,9 +1635,14 @@ class SiloParams:
             denoise_window_s=self.denoise_window_s,
             min_baseline=self.min_baseline,
             lam=self.lam,
+            lam_z=self.lam_z,
+            lam_shape=self.lam_shape,
+            lam_level=self.lam_level,
+            law_correlation=self.law_correlation,
+            activity_variance=self.activity_variance,
             phi=self.phi,
             nmf_iter=self.nmf_iter,
-            photon_scale=self.photon_scale,
+            photon_scale=self._resolved_photon_scale,
             debias_variance=self.debias_variance,
             footprint_variance=self.footprint_variance,
             baseline_knot_factor=self.baseline_knot_factor,
@@ -1244,6 +1650,23 @@ class SiloParams:
             baseline_mode=self.baseline_mode,
             valid_kernel=self.valid_kernel,
             snr_mode=self.snr_mode,
+            variance_model=self.variance_model,
+            lam_per_frame=self.lam_per_frame,
+            lam_center=self.lam_center,
+            lam_skew=self.lam_skew,
+            lam_corr_mode=self.lam_corr_mode,
+            gain_prior_sd=self.gain_prior_sd,
+            gain_fit_mode=self.gain_fit_mode,
+            skip_activity_floor=self.skip_activity_floor,
+            gain_full_activity=self.gain_full_activity,
+            consistent_init=self.consistent_init,
+            ls_mode=self.ls_mode,
+            debias_support=self.debias_support,
+            unmixing_matrix=self.unmixing_matrix,
+            ch2_baseline_mode=self.ch2_baseline_mode,
+            baseline_window_ch2_s=self.baseline_window_ch2_s,
+            ch2_fit_shaft=self.ch2_fit_shaft,
+            ch2_shared_drift=self.ch2_shared_drift,
         )
 
     @property
@@ -1253,6 +1676,37 @@ class SiloParams:
         That is localization, or the solver's baseline mode.
         """
         return self.localization_baseline == "network" or self.baseline_mode != "fit"
+
+    def focus_rule(self) -> FocusRule | None:
+        """Return the focal-shift discards' thresholds, or None for recNegErr's rule.
+
+        Returns
+        -------
+        FocusRule or None
+            With motion_discards 'focus', its thresholds.
+        """
+        if self.motion_discards != "focus":
+            return None
+        from ..extraction.raster.discards import FocusRule
+
+        return FocusRule(float(self.focus_loss_thresh), float(self.focus_z_thresh))
+
+    def _discard_settings(self) -> dict:
+        """Return the discard rule's settings that differ from MATLAB's rule.
+
+        Returns
+        -------
+        dict
+            motion_discards and the focal-shift thresholds, or nothing for
+            recNegErr's rule.
+        """
+        if self.motion_discards != "focus":
+            return {}
+        return {
+            "motion_discards": self.motion_discards,
+            "focus_loss_thresh": self.focus_loss_thresh,
+            "focus_z_thresh": self.focus_z_thresh,
+        }
 
     def localization_params(self, align_hz: float) -> RasterLocalizationParams:
         """Return the per-trial localization's parameters.
@@ -1290,6 +1744,18 @@ class SiloParams:
             score=self.localization_score,
             soft_th=self.localization_soft_th,
             use_baseline_sd=self.localization_sd,
+            censor=self.localization_censor,
+            censor_u=float(self.localization_censor_u),
+            censor_wide_u=float(self.localization_censor_wide_u),
+            censor_level=float(self.localization_censor_level),
+            censor_calibration=self.localization_censor_calibration,
+            censor_thresholds=self.localization_censor_thresholds,
+            censor_sharp=float(self.localization_censor_sharp),
+            censor_decay=float(self.localization_censor_decay),
+            censor_null=self.localization_censor_null,
+            censor_scope=self.localization_censor_scope,
+            censor_elongation=self.localization_censor_elongation,
+            censor_pattern=self.localization_censor_pattern,
         )
 
     def stage_settings(self, stage: str) -> dict:
@@ -1315,28 +1781,87 @@ class SiloParams:
         for n, before in _STAGE_FIELDS_ADDED.get(stage, {}).items():
             if getattr(self, n) != before:
                 out[n] = getattr(self, n)
+        if stage == "localize":
+            # recNegErr's rule keeps the hashes of outputs made before
+            out.update(self._discard_settings())
+        if stage == "prepare" and _effective_roi_unmixing(self.unmixing_matrix) is not None:
+            out["unmixing_matrix"] = self.unmixing_matrix
+        if stage == "prepare" and self.roi_extract:
+            out["tau_s"] = self.tau_s
+            out["tau2_s"] = self.tau2_s
+        if stage == "plan" and self.peak_method == "precision_map":
+            out["seed_threshold"] = self.seed_threshold
+            # settings exposed later count only when they differ from the constants
+            # that seeded plans made before them
+            for n, before in _PRECISION_MAP_ADDED.items():
+                if getattr(self, n) != before:
+                    out[n] = getattr(self, n)
         if stage == "plan" and self.peak_method == "wmf":
             out.update(
                 wmf_peak_th=self.wmf_peak_th,
                 wmf_dip=self.wmf_dip,
                 wmf_deblend_th=self.wmf_deblend_th,
             )
+        self._censor_stage_settings(stage, out)
         if stage == "localize" and self.localization_baseline == "network":
             # before /sd was wired in, network localization behaved as
             # localization_sd=False; median localization never reads /sd
             if self.localization_sd:
                 out["localization_sd"] = True
         if stage == "prepare" and self.baseline_mode != "fit":
-            if self.warp_interp != "linear":
-                out["warp_interp"] = self.warp_interp
-            if self.solver_sd:
-                out["solver_sd"] = True
-                out["motion_thresh"] = self.motion_thresh
-                out["discard_initial_s"] = self.discard_initial_s
+            out.update(self._network_prepare_settings())
+        if stage == "solve":
+            self._add_solve_stage_extras(out)
         if stage == "collect" and self.evidence_test:
             # which sources the evidence test judges (an option added
             # with it; without the test it changes nothing)
             out["evidence_margin"] = self.evidence_margin
+        return out
+
+    def _add_solve_stage_extras(self, out: dict) -> None:
+        """Conditional solve settings counted only when in effect."""
+        if self.lam_z > 0 and self.lam_center != "median":
+            out["lam_center"] = self.lam_center
+        if self.uses_noise_law:
+            out["lam_level"] = "law"
+            out["law_correlation"] = self.law_correlation
+            if self.lam_skew != "empirical":
+                out["lam_skew"] = self.lam_skew
+            if self.lam_corr_mode != "constant":
+                out["lam_corr_mode"] = self.lam_corr_mode
+        if self.baseline_mode in ("gain", "gain_shared"):
+            if self.gain_prior_sd != 0.0:
+                out["gain_prior_sd"] = self.gain_prior_sd
+            if self.gain_fit_mode != "qp":
+                out["gain_fit_mode"] = self.gain_fit_mode
+
+    def _network_prepare_settings(self) -> dict:
+        """Return the prepare stage's settings of mapping the network's baseline.
+
+        The settings are those of mapping the network's baseline (with a solver mode that reads
+        it), each counted only where it changes the containers.
+
+        Returns
+        -------
+        dict
+            The settings that differ from their defaults, by name.
+        """
+        out = {}
+        if self.warp_interp != "linear":
+            out["warp_interp"] = self.warp_interp
+        if self.solver_sd or self.needs_noise_law:
+            # both average the network's variance over the frames the
+            # trial keeps
+            out["motion_thresh"] = self.motion_thresh
+            out["discard_initial_s"] = self.discard_initial_s
+            out.update(self._discard_settings())
+        if self.solver_sd:
+            out["solver_sd"] = True
+        if self.variance_model == "law":
+            out["variance_model"] = "law"
+        if self.uses_noise_law:
+            # the container holds the noise law's slope
+            out["lam_level"] = "law"
         return out
 
     def to_matlab(
@@ -1347,6 +1872,7 @@ class SiloParams:
         start_time: str = "",
         end_time: str = "",
         save_subproblems_dir: str = "",
+        photon_scale: Optional[float] = None,
     ) -> dict:
         """Return the params struct that GIAnT-MATLAB's SILo saves.
 
@@ -1382,13 +1908,18 @@ class SiloParams:
         dict
         """
         sp = self.solver_params()
+        ps_val = (
+            float(photon_scale)
+            if photon_scale is not None
+            else (float("nan") if self.photon_scale == "auto" else float(self.photon_scale))
+        )
         out = {
             "isSLAP2": np.bool_(True),
             "includeIntegrationROIs": np.bool_(False),
             "sigma_px": float(self.sigma_px),
             "nmfIter": float(self.nmf_iter),
             "dXY": float(self.d_xy),
-            "photonScale": float(self.photon_scale),
+            "photonScale": ps_val,
             "lambda": float(self.lam),
             "phi": float(self.phi),
             "debiasVariance": self.debias_variance,
@@ -1437,17 +1968,85 @@ class SiloParams:
         if self.evidence_test:
             margin = self.evidence_margin
             out["evidenceMargin"] = float(np.inf if margin is None else margin)
+        if self.photon_scale == "auto":
+            out["photonScaleMode"] = "auto"
         for name, (key, matlab) in _PYTHON_ONLY.items():
             value = getattr(self, name)
-            if value == matlab:
+            if value == matlab or not self._in_effect(name):
                 continue
             if isinstance(value, bool):
                 out[key] = np.bool_(value)
             elif isinstance(value, str):
                 out[key] = value
+            elif isinstance(value, (tuple, list, np.ndarray)):
+                out[key] = np.asarray(value, dtype=np.float64)
             else:
                 out[key] = float(value)
         return out
+
+    def _in_effect(self, name: str) -> bool:
+        """Whether a setting changes the algorithm.
+
+        Returns
+        -------
+        bool
+            True when the setting ``name`` has an effect with the current parameters.
+        """
+        if name in ("lam_level", "lam_center"):
+            return self.lam_z > 0
+        if name in ("law_correlation", "lam_skew", "lam_corr_mode"):
+            return self.uses_noise_law
+        if name in ("gain_prior_sd", "gain_fit_mode"):
+            return self.baseline_mode in ("gain", "gain_shared")
+        if name == "seed_threshold" or name in _PRECISION_MAP_ADDED:
+            return self.peak_method == "precision_map"
+        if name in ("focus_loss_thresh", "focus_z_thresh"):
+            return self.motion_discards == "focus"
+        return True
+
+
+# the precision map's settings exposed after its plans were first written, and the value of
+# the constant that seeded those plans (see SiloParams.stage_settings)
+_PRECISION_MAP_ADDED = {
+    "seed_trial_exponent": 0.3,
+    "seed_shoulder_gain": 40.0,
+    "seed_map_merge_px": 1.25,
+    "seed_prominence_share": 0.1,
+}
+
+# the censor's settings that only the plan uses in the recording scope
+_CENSOR_PLAN_ONLY = (
+    "localization_censor_level",
+    "localization_censor_calibration",
+    "localization_censor_thresholds",
+    "localization_censor_sharp",
+    "localization_censor_decay",
+    "localization_censor_null",
+    "localization_censor_elongation",
+    "localization_censor_pattern",
+)
+
+
+def _sha256_file(path: str | Path) -> str:
+    """Return the SHA-256 of a file's contents.
+
+    Parameters
+    ----------
+    path : str or Path
+        The file.
+
+    Returns
+    -------
+    str
+        The digest in hex.
+    """
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 _STAGE_FIELDS = {
@@ -1528,13 +2127,22 @@ _STAGE_FIELDS_ADDED = {
     "localize": {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
-        "localization_keep_null": False,
+        "localization_censor": "none",
+        "localization_censor_u": 6.0,
+        "localization_censor_wide_u": 8.0,
+        "localization_censor_level": 0.1,
+        "localization_censor_calibration": "self",
+        "localization_censor_thresholds": "",
+        "localization_censor_sharp": 0.8,
+        "localization_censor_decay": 0.3,
+        "localization_censor_null": True,
+        "localization_censor_scope": "trial",
+        "localization_censor_elongation": False,
+        "localization_censor_pattern": True,
     },
     "plan": {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
-        "seed_acceptance": "image",
-        "seed_false_per_field": 1.0,
         "seed_amplitude_rule": "matlab",
         "align_patch_px": 1500,
         # each stage after localization checks the source of the stage
@@ -1547,6 +2155,10 @@ _STAGE_FIELDS_ADDED = {
     "prepare": {
         "baseline_source": "median",
         "variance_mode": "freshness",
+        "consistent_init": False,
+        "roi_extract": False,
+        "roi_baseline_window_s": 15.0,
+        "roi_lam_z": 2.0,
     },
     "solve": {
         "baseline_mode": "fit",
@@ -1555,6 +2167,22 @@ _STAGE_FIELDS_ADDED = {
         # for runs that do not make them)
         "f0_im_trim_s": None,
         "snr_mode": "diagonal",
+        # the calibrated event penalty and the activity fit's variance
+        "lam_z": 0.0,
+        "lam_shape": "gamma",
+        "activity_variance": "model",
+        "variance_model": "legacy",
+        "lam_per_frame": False,
+        "skip_activity_floor": False,
+        "gain_full_activity": False,
+        "consistent_init": False,
+        "ls_mode": "ols",
+        "debias_support": "floor",
+        "unmixing_matrix": None,
+        "ch2_baseline_mode": "split_freq",
+        "baseline_window_ch2_s": 15.0,
+        "ch2_fit_shaft": False,
+        "ch2_shared_drift": False,
     },
     "collect": {"min_source_snr": 0.0, "min_source_event_rate": 0.0},
 }
@@ -1563,26 +2191,78 @@ _STAGE_FIELDS_ADDED = {
 # class docstring)
 BASELINE_SOURCE_DEFAULTS = {
     "median": {
+        "photon_scale": 25.0,
         "localization_baseline": "median",
         "localization_surround": True,
         "localization_null": "none",
+        "localization_censor": "none",
+        "localization_censor_scope": "trial",
+        "localization_censor_elongation": False,
+        "peak_method": "getactimpeaks",
         "peak_th": 3.0,
         "min_source_event_rate": 0.0,
         "baseline_mode": "fit",
+        "lam_z": 0.0,
+        "lam_level": "measured",
+        "lam_per_frame": False,
+        "lam_center": "median",
+        "lam_skew": "empirical",
+        "lam_corr_mode": "constant",
+        "gain_prior_sd": 0.0,
+        "gain_fit_mode": "qp",
+        "skip_activity_floor": False,
+        "gain_full_activity": False,
+        "consistent_init": False,
+        "ls_mode": "ols",
+        "debias_support": "floor",
+        "ch2_baseline_mode": "split_freq",
+        "ch2_fit_shaft": False,
+        "ch2_shared_drift": False,
     },
     "network": {
+        "photon_scale": "auto",
         "localization_baseline": "network",
         "localization_surround": False,
         "localization_null": "bootstrap",
+        # the precision map's seeding and the censor it maps the events of (2026-12-11)
+        "localization_censor": "both",
+        "localization_censor_scope": "recording",
+        "localization_censor_elongation": True,
+        "peak_method": "precision_map",
         "peak_th": 3.0,
-        "min_source_event_rate": 2.0,
+        # off: the map's own threshold is the evidence (the test would remove the rare
+        # sources it finds); 2 with the Gaussian seeding until 2026-12-11
+        "min_source_event_rate": 0.0,
         "baseline_mode": "gain",
+        # the calibrated penalty with the network's noise law (2026-12-05)
+        "lam_z": 1.5,
+        "lam_level": "law",
+        "lam_per_frame": True,
+        "lam_center": "quiet",
+        "lam_skew": "campbell",
+        "lam_corr_mode": "footprint",
+        "gain_prior_sd": 0.25,
+        "gain_fit_mode": "qp",
+        "skip_activity_floor": True,
+        # the gain and footprint steps fit the whole activity (2026-12-17):
+        # with the activity above one noise SD only, the gain took in the rest
+        # of every event
+        "gain_full_activity": True,
+        "consistent_init": True,
+        "ls_mode": "wls",
+        "debias_support": "positive",
+        "ch2_baseline_mode": "bspline",
+        "ch2_fit_shaft": True,
+        "ch2_shared_drift": True,
     },
 }
 
 
 _PYTHON_ONLY = {
     "footprint_variance": ("footprintVariance", "model"),
+    "motion_discards": ("motionDiscards", "recnegerr"),
+    "focus_loss_thresh": ("focusLossThresh", None),
+    "focus_z_thresh": ("focusZThresh", None),
     "localization_baseline": ("localizationBaseline", "median"),
     "localization_surround": ("localizationSurround", True),
     "localization_null": ("localizationNull", "none"),
@@ -1600,12 +2280,29 @@ _PYTHON_ONLY = {
     "min_frames": ("minFrames", 100),
     "seed_fit": ("seedFit", "matlab"),
     "seed_merge_px": ("seedMergePx", 0.0),
-    "localization_keep_null": ("localizationKeepNull", False),
+    "localization_censor": ("localizationCensor", "none"),
+    "localization_censor_u": ("localizationCensorU", 6.0),
+    "localization_censor_wide_u": ("localizationCensorWideU", 8.0),
+    "localization_censor_level": ("localizationCensorLevel", 0.1),
+    "localization_censor_calibration": (
+        "localizationCensorCalibration",
+        "self",
+    ),
+    "localization_censor_thresholds": ("localizationCensorThresholds", ""),
+    "localization_censor_sharp": ("localizationCensorSharp", 0.8),
+    "localization_censor_decay": ("localizationCensorDecay", 0.3),
+    "localization_censor_null": ("localizationCensorNull", True),
+    "localization_censor_scope": ("localizationCensorScope", "trial"),
+    "localization_censor_elongation": ("localizationCensorElongation", False),
+    "localization_censor_pattern": ("localizationCensorPattern", True),
     "min_source_snr": ("minSourceSNR", 0.0),
     "min_source_event_rate": ("minSourceEventRate", 0.0),
-    "seed_acceptance": ("seedAcceptance", "image"),
     "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
-    "seed_false_per_field": ("seedFalsePerField", 1.0),
+    "seed_threshold": ("seedThreshold", None),
+    "seed_trial_exponent": ("seedTrialExponent", None),
+    "seed_shoulder_gain": ("seedShoulderGain", None),
+    "seed_map_merge_px": ("seedMapMergePx", None),
+    "seed_prominence_share": ("seedProminenceShare", None),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),
@@ -1613,6 +2310,32 @@ _PYTHON_ONLY = {
     "snr_mode": ("snrMode", "diagonal"),
     "warp_interp": ("warpInterp", "linear"),
     "solver_sd": ("solverSd", False),
+    "lam_z": ("lamZ", 0.0),
+    "lam_shape": ("lamShape", "gamma"),
+    "activity_variance": ("activityVariance", "model"),
+    "variance_model": ("varianceModel", "legacy"),
+    "skip_activity_floor": ("skipActivityFloor", False),
+    "gain_full_activity": ("gainFullActivity", False),
+    "consistent_init": ("consistentInit", False),
+    "ls_mode": ("lsMode", "ols"),
+    "debias_support": ("debiasSupport", "floor"),
+    "unmixing_matrix": ("unmixingMatrix", None),
+    "ch2_baseline_mode": ("ch2BaselineMode", "split_freq"),
+    "baseline_window_ch2_s": ("baselineWindowCh2_s", 15.0),
+    "ch2_fit_shaft": ("ch2FitShaft", False),
+    "ch2_shared_drift": ("ch2SharedDrift", False),
+    "roi_extract": ("roiExtract", False),
+    "roi_baseline_window_s": ("roiBaselineWindow_s", 15.0),
+    "roi_lam_z": ("roiLamZ", 2.0),
+    # recorded only where they change the penalty or gain fit (_in_effect)
+    "lam_level": ("lamLevel", "measured"),
+    "law_correlation": ("lawCorrelation", 2.15),
+    "lam_per_frame": ("lamPerFrame", False),
+    "lam_center": ("lamCenter", "median"),
+    "lam_skew": ("lamSkew", "empirical"),
+    "lam_corr_mode": ("lamCorrMode", "constant"),
+    "gain_prior_sd": ("gainPriorSd", 0.0),
+    "gain_fit_mode": ("gainFitMode", "qp"),
 }
 
 

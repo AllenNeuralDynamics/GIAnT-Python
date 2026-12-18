@@ -190,6 +190,8 @@ not consumed by BandSILo::
    ├── motionDSz             (BandRegistration; MultiRoiRegistration with refStackTemplate)
    ├── meanIM               (StripRegistration and MultiRoiRegistration)
    ├── recNegErr            (StripRegistration and MultiRoiRegistration)
+   ├── focusGain            (GIAnT-Python MultiRoiRegistration, December 2026 on)
+   ├── focusLoss            (GIAnT-Python MultiRoiRegistration, December 2026 on)
    ├── motionC              (StripRegistration / Bergamo only)
    ├── motionR              (StripRegistration / Bergamo only)
    ├── motionZ              (reserved; not written by current external scripts)
@@ -576,7 +578,18 @@ BandRegistration-only. The ``slap2`` group is populated only for SLAP2.
      - 1 x nDSframes
      - numeric
      - Per-frame reconstruction error; alignment QC metric used for motion
-       censoring. Not written by BandRegistration.
+       censoring (GIAnT-MATLAB, and GIAnT-Python's SILo with
+       ``motion_discards='recnegerr'``). Not written by BandRegistration.
+   * - ``focusGain``, ``focusLoss``
+     - nDSframes x channels
+     - single
+     - GIAnT-Python only. Per frame and channel, the gain and the share of
+       in-focus structure lost (structure finer than 8 pixels of the 10 s
+       chunk's mean image), by which GIAnT-Python's SILo discards frames
+       for focal shifts. ``focusLoss`` carries the attributes
+       ``focus_version`` and ``scale_px``. Trials registered without them
+       can get them in a ``<trial>_FOCUS-80Hz.h5`` sidecar
+       (``giant focus-stats``).
    * - ``brightnessDS``
      - nDSframes x channels
      - numeric

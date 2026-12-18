@@ -1,0 +1,80 @@
+name: Code Ocean Integration
+
+# Runs pull-request code in Code Ocean, never on the runner. A maintainer adds the
+# `run-integration-test` label to approve each run; the label is removed when the run starts,
+# so every new commit needs a fresh approval. The result is set as the
+# `Code Ocean integration` commit status on the commit under test.
+on:
+  pull_request:
+    types: [labeled]
+    branches: [main, dev]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit to test
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: co-integration-${{ github.event.pull_request.number || inputs.commit }}
+  cancel-in-progress: true
+
+env:
+  STATUS_CONTEXT: Code Ocean integration
+
+jobs:
+  prepare_run:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-integration-test'
+    runs-on: ubuntu-latest
+    env:
+      TEST_COMMIT: ${{ github.event.pull_request.head.sha || inputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Remove approval label
+        if: github.event_name == 'pull_request_target'
+        run: gh pr edit ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --remove-label run-integration-test
+
+      - name: Set pending status
+        run: >
+          gh api "repos/${{ github.repository }}/statuses/$TEST_COMMIT"
+          -f state=pending -f context="$STATUS_CONTEXT" -f target_url="$RUN_URL"
+          -f description="Running in Code Ocean"
+  
+  code_ocean:
+    name: Run CO Workflow
+    needs: prepare_run
+    uses: AllenNeuralDynamics/.github/.github/workflows/run-co-integration.yml@main
+    with:
+      commit:  ${{ github.event.pull_request.head.sha || inputs.commit }}
+      co_capsule_id: ${{ vars.CO_INTEGRATION_TEST_CAPSULE_ID }}
+      co_data_asset_ids: ${{ vars.CO_TEST_DATA_ASSET_IDS }}
+      cancel_on_failure: true
+    secrets:
+      co_token: ${{ secrets.CODEOCEAN_TOKEN }}
+
+  post_run:
+    name: Set final status
+    needs: [prepare_run, code_ocean]
+    if: always() && needs.prepare_run.result != 'skipped'
+    runs-on: ubuntu-latest
+    env:
+      JOB_STATUS: ${{ needs.code_ocean.result }}
+      GH_TOKEN: ${{ github.token }}
+      TEST_COMMIT: ${{ github.event.pull_request.head.sha || inputs.commit }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Set final status
+        run: |
+          case "$JOB_STATUS" in
+            success) state=success; description="Passed in Code Ocean" ;;
+            failure) state=failure; description="Failed in Code Ocean" ;;
+            *) state=error; description="Check did not finish ($JOB_STATUS)" ;;
+          esac
+          gh api "repos/${{ github.repository }}/statuses/$TEST_COMMIT" \
+            -f state="$state" -f context="$STATUS_CONTEXT" -f target_url="$RUN_URL" \
+            -f description="$description"

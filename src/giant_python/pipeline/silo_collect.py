@@ -24,7 +24,7 @@ import os
 import time
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import h5py
 import numpy as np
@@ -224,8 +224,10 @@ def path_result(
         If a valid trial has neither a skip marker of the current plan nor
         results files made from the current plan with the current
         scientific solve settings (solve_science).
+    ValueError
+        If the plan was seeded with the removed null seed thresholds.
     """
-    from ..extraction.raster.plan import read_plan
+    from ..extraction.raster.plan import read_plan, removed_seed_acceptance
     from ..extraction.raster.stage_files import read_localization
     from ..extraction.raster.summary import PathResult, read_alignment_record
     from .silo import (
@@ -248,6 +250,15 @@ def path_result(
         params.baseline_source,
         "baseline_source",
     )
+    legacy = removed_seed_acceptance(pf)
+    if legacy is not None:
+        # the evidence test judged every source of such a plan; today it would exempt the
+        # strong ones (evidence_judge_below)
+        raise ValueError(
+            f"the plan {pf.name} was seeded with the removed null seed thresholds "
+            f"(seed_acceptance={legacy!r}): make the plan again with these settings "
+            "(giant silo redoes it)"
+        )
     plan = read_plan(pf)
     check_plan_seeding(f"the plan {pf.name}", plan, params)
     check_plan_support(f"the plan {pf.name}", plan, params)
@@ -319,6 +330,30 @@ def update_trial_table(session: SiloSession, params_matlab: dict) -> None:
     )
 
 
+def _measured_photon_scale(results: list, params: SiloParams) -> Optional[float]:
+    """Return the median ``photon_scale`` across the collected trial-paths.
+
+    Returns
+    -------
+    float or None
+        The median, or None when ``params.photon_scale`` is not ``"auto"`` or no trial has one.
+    """
+    if params.photon_scale != "auto":
+        return None
+    scales = []
+    for r in results:
+        if r is None:
+            continue
+        for loader in r.trials:
+            files = getattr(loader, "files", None)
+            if not files or not int(attr(files[0], "extracted") or 0):
+                continue
+            ps = attr(files[0], "photon_scale")
+            if ps is not None and np.isfinite(ps) and float(ps) > 0:
+                scales.append(float(ps))
+    return float(np.median(scales)) if scales else None
+
+
 def collect(
     session: SiloSession,
     params: SiloParams,
@@ -383,6 +418,7 @@ def collect(
         start_time,
         "",
         save_subproblems_dir,
+        photon_scale=_measured_photon_scale(results, params),
     )
     pm["endTime"] = now()
     write_summaries(
@@ -394,6 +430,15 @@ def collect(
         session.num_channels,
         params.activity_channel,
     )
+    with h5py.File(session.out_dir / "experiment_summary.h5", "a") as f:
+        # the plan each path was collected from (what later readers of the
+        # plan, such as the spots' censor evidence, check against)
+        for d, r in enumerate(results):
+            name = f"Path{d + 1}"
+            if r is not None and name in f:
+                f[name].attrs["plan_hash"] = str(
+                    attr(session.plan_file(d), "settings_hash") or ""
+                )
     localized = localization_baselines(session)
     if params.needs_network_baseline or params.baseline_source != "median":
         # MATLAB's algorithm leaves the file as MATLAB writes it

@@ -258,17 +258,51 @@ def injected_frames(
     return out[0], (out[1] if expected else None), grid, dt
 
 
-def _settings(settings: InjectionSettings, alignment_file: str | Path) -> dict:
+def discard_settings(
+    motion_discards: str = "focus",
+    focus_loss_thresh: float | None = None,
+    focus_z_thresh: float | None = None,
+) -> dict:
+    """Return the motion discards' settings of an export (SILo's defaults unless given).
+
+    Returns
+    -------
+    dict
+        motion_discards, focus_loss_thresh and focus_z_thresh, as
+        :func:`~giant_python.extraction.raster.discards.recorded_settings`.
+
+    Raises
+    ------
+    ValueError
+        For another rule than 'focus' or 'recnegerr', or a threshold that
+        is not positive.
+    """
+    from ..extraction.raster.discards import FocusRule
+
+    loss = FocusRule.loss_thresh if focus_loss_thresh is None else float(focus_loss_thresh)
+    z = FocusRule.z_thresh if focus_z_thresh is None else float(focus_z_thresh)
+    if motion_discards not in ("focus", "recnegerr"):
+        raise ValueError(f"motion_discards must be focus or recnegerr, not {motion_discards!r}")
+    if not (loss > 0 and z > 0):
+        raise ValueError(f"the focus thresholds must be positive, not {loss} and {z}")
+    return {"motion_discards": motion_discards, "focus_loss_thresh": loss, "focus_z_thresh": z}
+
+
+def _settings(
+    settings: InjectionSettings, alignment_file: str | Path, discards: dict | None = None
+) -> dict:
     """Return the exporter's frame settings for a copy.
 
-    SILo's SLAP2 defaults; channels and frame rate from the trial's
+    SILo's SLAP2 defaults (motion discards by :func:`discard_settings`
+    unless discards gives them); channels and frame rate from the trial's
     alignment file; the activity channel is the injected one.
 
     Returns
     -------
     dict
         The frame settings: num_channels, activity_channel (one-based), motion_thresh,
-        discard_initial_s, nan_thresh, ratio, align_hz and photon_scale.
+        discard_initial_s, the motion discards' settings, nan_thresh, ratio,
+        align_hz and photon_scale.
     """
     import h5py
 
@@ -280,6 +314,7 @@ def _settings(settings: InjectionSettings, alignment_file: str | Path) -> dict:
         "activity_channel": int(settings.channel) + 1,
         "motion_thresh": 2.0,
         "discard_initial_s": 0.0,
+        **(discards or discard_settings()),
         "nan_thresh": 0.33,
         "ratio": 200.0 / hz,
         "align_hz": hz,
@@ -517,6 +552,7 @@ def export_injected(
     device: str = "cpu",
     expected: bool = False,
     log: Callable[[str], None] = print,
+    discards: dict | None = None,
 ) -> dict:
     """Export a registered injected copy as the GFP kind of F0 training data.
 
@@ -539,6 +575,10 @@ def export_injected(
     expected : bool
         Also write activity_expected and drawnOverExpected.
     log : callable
+    discards : dict, optional
+        How frames are discarded (:func:`discard_settings`; default SILo's
+        default, the loss of in-focus structure). Recorded in each trial's
+        attributes (motionDiscards and its thresholds) and in the summary.
 
     Returns
     -------
@@ -549,6 +589,7 @@ def export_injected(
 
     options = options or ExportOptions()
     _check_options(options)
+    discards = discards or discard_settings()
     copy_dir, out_dir = Path(copy_dir), Path(out_dir)
     truth_path = copy_dir / inj.TRUTH_NAME
     truth = inj.read_truth(truth_path)
@@ -569,6 +610,7 @@ def export_injected(
         "exporter": EXPORTER,
         "exporterVersion": __version__,
         "options": asdict(options),
+        "discards": dict(discards),
         "trials": [],
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -590,7 +632,7 @@ def export_injected(
         for k in present:
             # each column's own settings (copies may mix 1- and 2-channel
             # recordings)
-            st = _settings(settings, session.alignment_file(d - 1, k - 1))
+            st = _settings(settings, session.alignment_file(d - 1, k - 1), discards)
             _check_channels(options.channels, st["num_channels"])
             job = TrialJob(
                 path=d,
@@ -661,6 +703,26 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         default=None,
         help="the copy's one-based trials (default all)",
     )
+    p.add_argument(
+        "--motion-discards",
+        choices=("focus", "recnegerr"),
+        default="focus",
+        help="how frames are discarded, as SILo's motion_discards: focus (the loss "
+        "of in-focus structure, SILo's default since December 2026) or recnegerr "
+        "(recNegErr's rule, exports before then)",
+    )
+    p.add_argument(
+        "--focus-loss-thresh",
+        type=float,
+        default=None,
+        help="focal-shift discards: least loss of in-focus structure (default 0.1)",
+    )
+    p.add_argument(
+        "--focus-z-thresh",
+        type=float,
+        default=None,
+        help="focal-shift discards: least loss in robust noise SDs (default 4)",
+    )
 
 
 def run_command(args: argparse.Namespace) -> int:
@@ -670,6 +732,11 @@ def run_command(args: argparse.Namespace) -> int:
     -------
     int
         1 if any trial failed to export, else 0.
+
+    Raises
+    ------
+    SystemExit
+        For discard settings that are not valid.
     """
     options = ExportOptions(
         channels=tuple(args.channels) if args.channels else None,
@@ -680,11 +747,18 @@ def run_command(args: argparse.Namespace) -> int:
         paths=tuple(args.paths) if args.paths else None,
         trials=tuple(args.trials) if args.trials else None,
     )
+    try:
+        discards = discard_settings(
+            args.motion_discards, args.focus_loss_thresh, args.focus_z_thresh
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     summary = export_injected(
         args.copy,
         args.out,
         options,
         device=args.device,
         expected=args.expected,
+        discards=discards,
     )
     return int(any("error" in q for q in summary["trials"]))

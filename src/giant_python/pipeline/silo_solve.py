@@ -43,6 +43,7 @@ import itertools
 import json
 import shutil
 import time
+import warnings
 from collections.abc import Sequence
 from concurrent.futures import Executor, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -53,7 +54,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
-from ..models.params import SiloExecution, SiloParams
+from ..models.params import SiloExecution, SiloParams, _effective_roi_unmixing
 from .silo_session import (
     SiloSession,
     attr,
@@ -130,6 +131,18 @@ def effective_batch(options: SolverOptions) -> float | None:
     return None if str(options.device).split(":")[0] == "cpu" else 2e8
 
 
+SOLVER_REVISION = 2
+"""Changes when the solver's results change for the same settings, in the runs
+it concerns: it enters the solve record and the solve science hash of runs
+with the calibrated penalty or unmixing, so results files made before are
+solved again and the collect stage refuses them.
+
+2: with unmixing the fits' variance follows the model and the unmixing's
+channel-2 baseline channel 2's level; a calibrated threshold at or below zero
+is floored instead of set to ``lam`` (GIAnT-Python#153).
+"""
+
+
 def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     """Return what a results file depends on besides its container and range.
 
@@ -145,7 +158,7 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
     dict
         The solve stage's settings and the solver's options.
     """
-    return {
+    record: dict = {
         "stage": "solve",
         "settings": params.stage_settings("solve"),
         "solver": {
@@ -158,6 +171,20 @@ def _solve_record(params: SiloParams, options: SolverOptions) -> dict:
             "cg_iter": options.cg_iter,
         },
     }
+    if params.lam_z > 0 or params.unmixing_matrix is not None:
+        record["solver_revision"] = SOLVER_REVISION
+    if _effective_roi_unmixing(params.unmixing_matrix) is not None:
+        record["roi_fsvd_unmixed"] = True
+        record["activity_channel"] = int(params.activity_channel)
+    if params.roi_extract:
+        record["roi_extract"] = {
+            "activity_channel": int(params.activity_channel),
+            "baseline_window_s": float(params.roi_baseline_window_s),
+            "lam_z": float(params.roi_lam_z),
+            "tau_s": float(params.tau_s),
+            "tau2_s": float(params.tau2_s),
+        }
+    return record
 
 
 def solve_settings(params: SiloParams, options: SolverOptions) -> str:
@@ -326,7 +353,69 @@ def solve_science(params: SiloParams) -> str:
     str
         The settings hash.
     """
-    return stage_hash({"solve": params.stage_settings("solve")})
+    record: dict = {"solve": params.stage_settings("solve")}
+    if params.lam_z > 0 or params.unmixing_matrix is not None:
+        record["solver_revision"] = SOLVER_REVISION
+    if _effective_roi_unmixing(params.unmixing_matrix) is not None:
+        record["roi_fsvd_unmixed"] = True
+        record["activity_channel"] = int(params.activity_channel)
+    if params.roi_extract:
+        record["roi_extract"] = {
+            "activity_channel": int(params.activity_channel),
+            "baseline_window_s": float(params.roi_baseline_window_s),
+            "lam_z": float(params.roi_lam_z),
+            "tau_s": float(params.tau_s),
+            "tau2_s": float(params.tau2_s),
+        }
+    return stage_hash(record)
+
+
+def penalty_level(params: SiloParams, slope: float | None, extracted: bool = True) -> str:
+    """Which SD the trial's sources' event penalty used.
+
+    Parameters
+    ----------
+    params : SiloParams
+    slope : float or None
+        The trial's slope of the network's noise law
+        (``Container.noise_slope``).
+    extracted : bool
+        Whether the trial's subproblems were solved.
+
+    Returns
+    -------
+    str
+        'none' (no calibrated penalty: ``lam_z`` 0, or the trial was not
+        extracted), 'law' (the SD predicted from the noise law) or
+        'measured' (the SD measured below the median: asked for, or 'law'
+        asked for and the trial has no usable slope).
+    """
+    from ..extraction.raster.solver_setup import usable_noise_slope
+
+    if not params.lam_z > 0 or not extracted:
+        return "none"
+    if params.uses_noise_law and usable_noise_slope(slope) is not None:
+        return "law"
+    return "measured"
+
+
+def _warn_no_slope(src: dict, cparams: dict) -> None:
+    """Warn that a trial asked for the noise law has no slope of it.
+
+    The warning gives the reason prepare recorded (``noise_law`` of the baseline's identity)
+    when there is one.
+    """
+    law = (cparams.get("baseline") or {}).get("noise_law") or {}
+    reason = f": {law['reason']}" if law.get("reason") else ""
+    warnings.warn(
+        f"path {src.get('path', '?')}, trial {src.get('trial', '?')}: "
+        "lam_level='law', but the trial has no slope of the network's "
+        f"noise law{reason} (its baseline file has no /sd, its alignment "
+        "file has no varFacDS, no pixel gave one, or the solver does not "
+        "use the network's baseline); its sources' penalty uses the "
+        "measured SD",
+        stacklevel=3,
+    )
 
 
 def results_attrs(
@@ -346,8 +435,12 @@ def results_attrs(
     solve_settings (:func:`solve_settings`), solve_science
     (:func:`solve_science`) and plan_hash (the plan the container was
     made from), which the collect stage checks, and, when the solver used
-    the container's network baseline (a baseline_mode other than
-    'fit'), network_baseline (JSON: its identity).
+    the container's network baseline (a ``baseline_mode`` other than
+    'fit'), ``network_baseline`` (JSON: its identity). ``lam_level``
+    names the SD the sources' event penalty used (:func:`penalty_level`)
+    and ``noise_slope`` is the trial's slope of the network's noise law
+    (NaN without one). When the noise law was asked for and the trial has
+    no slope, a warning says so (its sources use the measured SD).
 
     Parameters
     ----------
@@ -376,6 +469,8 @@ def results_attrs(
     dict
         The attributes to write.
     """
+    from ..extraction.raster.solver_setup import usable_noise_slope
+
     src = getattr(container, "source", {}) or {}
     cparams = getattr(container, "params", {}) or {}
     plan_hash = cparams.get("plan", "")
@@ -383,6 +478,13 @@ def results_attrs(
     if cparams.get("baseline") and params.baseline_mode != "fit":
         # only a baseline the solver used ('fit' ignores the container's)
         extra["network_baseline"] = json.dumps(cparams["baseline"], sort_keys=True)
+    slope = None
+    if params.baseline_mode != "fit":
+        # the subproblems get the container's slope with its baseline
+        slope = usable_noise_slope(getattr(container, "noise_slope", None))
+    level = penalty_level(params, slope, extracted)
+    if params.uses_noise_law and extracted and slope is None:
+        _warn_no_slope(src, cparams)
     return {
         "settings_hash": h,
         "solve_settings": solve_settings(params, options),
@@ -396,8 +498,11 @@ def results_attrs(
         "n_pixels": int(container.pixel_rc.shape[0]),
         "n_sources": int(container.sources_rc.shape[0]),
         "photon_scale": float(container.photon_scale),
+        "activity_channel": int(params.activity_channel),
         "extracted": int(extracted),
         "span": np.asarray(span, np.int64),
+        "lam_level": level,
+        "noise_slope": float("nan") if slope is None else slope,
         **extra,
     }
 
@@ -451,6 +556,64 @@ def check_container(container: Container, params: SiloParams, name: str) -> None
             f"{name} was prepared with the network's baseline for a mode "
             "that uses it; these settings have baseline_mode 'fit': give "
             "every stage the same settings (or prepare it again)"
+        )
+    cparams = container.params or {}
+    prep_cfg = cparams.get("prepare")
+    eff_m = _effective_roi_unmixing(params.unmixing_matrix)
+    if eff_m is not None or params.roi_extract:
+        prep_act = prep_cfg.get("activity_channel") if isinstance(prep_cfg, dict) else None
+        if prep_act is None or int(prep_act) != int(params.activity_channel):
+            raise ValueError(
+                f"{name} was prepared with activity_channel={prep_act!r}, "
+                f"these settings have {params.activity_channel}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
+    roi_f = getattr(container, "roi_f", None)
+    has_rois = roi_f is None or (np.asarray(roi_f).ndim == 3 and np.asarray(roi_f).shape[0] > 0)
+    if not has_rois:
+        return
+    prep_roi_ext = bool(prep_cfg.get("roi_extract", False)) if isinstance(prep_cfg, dict) else False
+    if prep_roi_ext != bool(params.roi_extract):
+        raise ValueError(
+            f"{name} was prepared with roi_extract={prep_roi_ext}, "
+            f"these settings have roi_extract={params.roi_extract}: give every "
+            "stage the same settings (or re-run silo-prepare)"
+        )
+    if params.roi_extract and isinstance(prep_cfg, dict):
+        for k_name, expected, default in (
+            ("roi_baseline_window_s", float(params.roi_baseline_window_s), 15.0),
+            ("roi_lam_z", float(params.roi_lam_z), 2.0),
+            ("tau_s", float(params.tau_s), None),
+            ("tau2_s", float(params.tau2_s), None),
+        ):
+            got = prep_cfg.get(k_name, default)
+            if got is None or float(got) != expected:
+                raise ValueError(
+                    f"{name} was prepared with {k_name}={got!r}, "
+                    f"these settings have {expected!r}: give every stage the "
+                    "same settings (or re-run silo-prepare)"
+                )
+    prep_m_raw = prep_cfg.get("unmixing_matrix") if isinstance(prep_cfg, dict) else None
+    prep_m = (
+        [[float(x) for x in row] for row in prep_m_raw]
+        if isinstance(prep_m_raw, (list, tuple)) and len(prep_m_raw) == 2
+        else None
+    )
+    if prep_m is not None and np.array_equal(np.asarray(prep_m, dtype=np.float64), np.eye(2)):
+        prep_m = None
+    if eff_m is not None:
+        expected_m = [[float(x) for x in row] for row in eff_m]
+        if prep_m != expected_m:
+            raise ValueError(
+                f"{name} was prepared with unmixing_matrix={prep_m_raw!r}, "
+                f"these settings have {params.unmixing_matrix!r}: give every "
+                "stage the same settings (or re-run silo-prepare)"
+            )
+    elif prep_m is not None:
+        raise ValueError(
+            f"{name} was prepared with unmixing_matrix={prep_m_raw!r}, "
+            "these settings have unmixing disabled: give every stage the "
+            "same settings (or re-run silo-prepare)"
         )
 
 
@@ -885,6 +1048,117 @@ def _n_sub(entries: list, name: str) -> int:
     return 0
 
 
+# fields that job files were once written with and SiloParams no longer has (the null seed
+# thresholds, removed 2026-12-11); they do not change what a job solves
+_JOB_REMOVED = ("seed_acceptance", "seed_false_per_field", "localization_keep_null")
+
+_JOB_LEGACY = {
+    # job files written before valid_kernel existed were made for MATLAB's
+    # 3 x 3 support (their containers record none, which means 3), not for
+    # today's default
+    "valid_kernel": 3,
+    # and before the calibrated penalty's settings existed for the fixed
+    # penalty lam (before GIAnT-Python#112 none of the three; from #112
+    # until the noise law, lam_z and activity_variance without lam_level,
+    # which then was the measured SD), not for today's network defaults
+    "lam_z": 0.0,
+    "lam_level": "measured",
+    "activity_variance": "model",
+    # and before GIAnT-Python#89 (2026-12-01) for the SNR of the diagonal
+    # noise model, which the solver's footprint step thresholds with, on
+    # containers prepared with the freshness variance and the linear warp
+    "snr_mode": "diagonal",
+    "variance_mode": "freshness",
+    "warp_interp": "linear",
+    # and before the principled solver overhaul: fixed photon_scale 25 and
+    # legacy solver defaults
+    "photon_scale": 25.0,
+    "variance_model": "legacy",
+    "lam_per_frame": False,
+    "lam_center": "median",
+    "lam_skew": "empirical",
+    "lam_corr_mode": "constant",
+    "gain_prior_sd": 0.0,
+    "gain_fit_mode": "qp",
+    "skip_activity_floor": False,
+    "gain_full_activity": False,
+    "consistent_init": False,
+    "ls_mode": "ols",
+    "debias_support": "floor",
+    "ch2_baseline_mode": "split_freq",
+    "ch2_fit_shaft": False,
+    "ch2_shared_drift": False,
+}
+"""The settings a job file written before they existed was made with
+(:func:`job_params`); a job written since stores every field."""
+
+
+def job_params(job: dict) -> SiloParams:
+    """Return the scientific settings of a job (its ``params``).
+
+    ``dispatch`` stores every field of the run's ``SiloParams`` with its
+    resolved value. A field missing from a job file that an earlier
+    version wrote takes the value that reproduces what the job was made
+    for (``_JOB_LEGACY``: MATLAB's 3 x 3 footprint support, the fixed
+    event penalty ``lam``, and the diagonal SNR, freshness variance and
+    linear warp from before GIAnT-Python#89), not today's default; the
+    values the job holds always win. Fields that were removed since
+    (``_JOB_REMOVED``) are left out.
+
+    Parameters
+    ----------
+    job : dict
+        A job (:func:`read_job`).
+
+    Returns
+    -------
+    SiloParams
+    """
+    saved = {k: v for k, v in job["params"].items() if k not in _JOB_REMOVED}
+    return SiloParams(**{**_JOB_LEGACY, **saved})
+
+
+_JOB_LEGACY = {
+    # job files written before valid_kernel existed were made for MATLAB's
+    # 3 x 3 support (their containers record none, which means 3), not for
+    # today's default
+    "valid_kernel": 3,
+    # and before the calibrated penalty's settings existed for the fixed
+    # penalty lam (before GIAnT-Python#112 none of the three; from #112
+    # until the noise law, lam_z and activity_variance without lam_level,
+    # which then was the measured SD), not for today's network defaults
+    "lam_z": 0.0,
+    "lam_level": "measured",
+    "activity_variance": "model",
+    # and before GIAnT-Python#89 (2026-12-01) for the SNR of the diagonal
+    # noise model, which the solver's footprint step thresholds with, on
+    # containers prepared with the freshness variance and the linear warp
+    "snr_mode": "diagonal",
+    "variance_mode": "freshness",
+    "warp_interp": "linear",
+    # and before the principled solver overhaul: fixed photon_scale 25 and
+    # legacy solver defaults
+    "photon_scale": 25.0,
+    "variance_model": "legacy",
+    "lam_per_frame": False,
+    "lam_center": "median",
+    "lam_skew": "empirical",
+    "lam_corr_mode": "constant",
+    "gain_prior_sd": 0.0,
+    "gain_fit_mode": "qp",
+    "skip_activity_floor": False,
+    "gain_full_activity": False,
+    "consistent_init": False,
+    "ls_mode": "ols",
+    "debias_support": "floor",
+    "ch2_baseline_mode": "split_freq",
+    "ch2_fit_shaft": False,
+    "ch2_shared_drift": False,
+}
+"""The settings a job file written before they existed was made with
+(:func:`job_params`); a job written since stores every field."""
+
+
 def read_job(path: str | Path) -> dict:
     """Read and check a job file.
 
@@ -945,10 +1219,7 @@ def solve_job(
     containers_dir = Path(containers_dir or root / "containers")
     results_dir = Path(results_dir or root / "results")
     ex = execution or SiloExecution()
-    # job files written before valid_kernel existed were made for MATLAB's
-    # 3 x 3 support (their containers record none, which means 3), not for
-    # today's default
-    params = SiloParams(**{"valid_kernel": 3, **job["params"]})
+    params = job_params(job)
     options = SolverOptions(**job["solver"])
     t0 = time.perf_counter()
     done = {}

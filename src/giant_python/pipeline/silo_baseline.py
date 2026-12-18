@@ -7,9 +7,10 @@ it is installed, for the trial-paths whose baseline file is missing
 (giant silo --f0-ckpt PATH). Elsewhere (Code Ocean) the prediction is
 its own step and the files are given with --baseline-dir.
 
-slap2-f0's files do not record how the trial was prepared for the network
-(channel, thresholds). :func:`predict_baselines` therefore writes a record
-beside each file it makes (<trial>_BASELINE-80Hz.json: those settings,
+slap2-f0's files record only how frames were discarded (their attributes
+motion_discards and its thresholds, since December 2026), not the rest of
+the trial's preparation (channel, NaN threshold). :func:`predict_baselines`
+therefore writes a record beside each file it makes (<trial>_BASELINE-80Hz.json: those settings,
 the movie, alignment and baseline files' identities, and the checkpoint's
 SHA-256 at prediction time), and :func:`check_baseline_record` refuses a
 baseline whose record does not fit the run. A file without a record (made
@@ -50,6 +51,9 @@ _PREDICTION_SETTINGS = (
     "motion_thresh",
     "discard_initial_s",
 )
+
+# and, with the focal-shift discards, how they discard frames
+_FOCUS_SETTINGS = ("motion_discards", "focus_loss_thresh", "focus_z_thresh")
 
 _SHA_CACHE: dict = {}
 
@@ -194,12 +198,157 @@ def same_file(recorded: dict | None, path: Path) -> bool:
 def prediction_settings(params: SiloParams) -> dict:
     """Return the run's settings that a baseline's prediction depends on.
 
+    With the focal-shift discards (motion_discards 'focus') they include
+    motion_discards and its thresholds; recNegErr's rule adds nothing, so
+    that records written before December 2026 (recNegErr's discards) still
+    fit runs with it.
+
     Returns
     -------
     dict
         The value of each prediction setting of params, by name.
     """
-    return {n: getattr(params, n) for n in _PREDICTION_SETTINGS}
+    out = {n: getattr(params, n) for n in _PREDICTION_SETTINGS}
+    if params.focus_rule() is not None:
+        out.update({n: getattr(params, n) for n in _FOCUS_SETTINGS})
+    return out
+
+
+def _file_discards(baseline: Path) -> dict | None:
+    """Return how slap2-f0 says a baseline file's frames were discarded.
+
+    Returns
+    -------
+    dict or None
+        motion_discards and its thresholds as prediction_settings has them
+        (focus_loss_thresh and focus_z_thresh, or motion_thresh); None for
+        a file that records no rule (slap2-f0 before December 2026, which
+        discarded by recNegErr).
+    """
+    import h5py
+
+    with h5py.File(baseline, "r") as f:
+        a = dict(f.attrs)
+    rule = a.get("motion_discards")
+    if rule is None:
+        return None
+    rule = rule.decode() if isinstance(rule, bytes) else str(rule)
+    if rule == "focus":
+        return {
+            "motion_discards": "focus",
+            "focus_loss_thresh": float(a.get("focus_loss_thresh", float("nan"))),
+            "focus_z_thresh": float(a.get("focus_z_thresh", float("nan"))),
+        }
+    return {"motion_discards": rule, "motion_thresh": float(a.get("motion_thresh", float("nan")))}
+
+
+def _check_file_discards(baseline: Path, params: SiloParams) -> None:
+    """Refuse a baseline file without a record whose frames were discarded otherwise.
+
+    A file that records no rule (made before December 2026, by recNegErr)
+    is used with a warning when the run discards by the loss of in-focus
+    structure.
+
+    Raises
+    ------
+    ValueError
+        If the file records another rule or other thresholds than the run's.
+    """
+    made = _file_discards(baseline)
+    rule = params.focus_rule()
+    if rule is None:
+        given = {"motion_discards": "recnegerr", "motion_thresh": float(params.motion_thresh)}
+    else:
+        given = {
+            "motion_discards": "focus",
+            "focus_loss_thresh": float(rule.loss_thresh),
+            "focus_z_thresh": float(rule.z_thresh),
+        }
+    if made is None:
+        if rule is not None:
+            warnings.warn(
+                "baseline files that record no discard rule (slap2-f0 before December "
+                "2026, which discarded frames by recNegErr) are used with this run's "
+                "focal-shift discards; predict them again for the same frames"
+            )
+        return
+    if made != given:
+        raise ValueError(
+            f"{Path(baseline).name} was predicted with frames discarded by {made}, "
+            f"this run discards by {given}: predict it again (remove it), or give "
+            "the run the same rule (--set motion_discards=...)"
+        )
+
+
+def _pooled_paths(alignment: Path, params: SiloParams, digest: bool) -> list | None:
+    """Return the trial's other paths whose loss the focal-shift discards pool.
+
+    The discards of a trial-path pool the loss of in-focus structure of
+    every path of its trial, so its baseline depends on their registrations
+    too.
+
+    Returns
+    -------
+    list of dict or None
+        Per other path (:func:`~giant_python.extraction.raster.discards.trial_paths`):
+        its stem and its alignment file's and registered movie's identities
+        (:func:`_identity`; movie None without one); None for recNegErr's
+        rule, which uses the trial-path alone.
+    """
+    if params.focus_rule() is None:
+        return None
+    import h5py
+
+    from ..extraction.raster.discards import trial_paths
+    from ..registration.focus import registered_movie
+
+    alignment = Path(alignment)
+    moco = alignment.parent
+    stems, me = trial_paths(moco, alignment.name.removesuffix("_ALIGNMENTDATA.h5"))
+    out = []
+    for i, other in enumerate(stems):
+        if i == me:
+            continue
+        adata = moco / f"{other}_ALIGNMENTDATA.h5"
+        with h5py.File(adata, "r") as f:
+            hz = float(f["alignHz"][()].ravel()[0]) if "alignHz" in f else None
+        movie = registered_movie(moco, other, hz)
+        out.append({
+            "stem": other,
+            "alignment": _identity(adata, digest),
+            "movie": None if movie is None else _identity(movie, digest),
+        })
+    return out
+
+
+def _check_pooled_paths(recorded: list | None, alignment: Path, params: SiloParams) -> str | None:
+    """Return why the trial's other paths differ from those a baseline was predicted with.
+
+    Returns
+    -------
+    str or None
+        None when they are the same paths with the same files (by
+        :func:`same_file`), or the rule is recNegErr's.
+    """
+    now = _pooled_paths(alignment, params, False)
+    if now is None:
+        return None
+    if recorded is None:
+        return "the record does not list the trial's other paths"
+    if [r.get("stem") for r in recorded] != [n["stem"] for n in now]:
+        return (
+            f"the trial's paths were {[r.get('stem') for r in recorded]}, "
+            f"now {[n['stem'] for n in now]}"
+        )
+    moco = Path(alignment).parent
+    for rec, cur in zip(recorded, now):
+        if not same_file(rec.get("alignment"), moco / cur["alignment"]["name"]):
+            return f"{cur['stem']}'s alignment file changed (registered again?)"
+        if (rec.get("movie") is None) != (cur["movie"] is None) or (
+            cur["movie"] is not None and not same_file(rec["movie"], moco / cur["movie"]["name"])
+        ):
+            return f"{cur['stem']}'s registered movie changed"
+    return None
 
 
 def write_baseline_record(
@@ -222,6 +371,9 @@ def write_baseline_record(
     also hold their SHA-256, so that the record still identifies them after
     they are copied or moved to another place (:func:`same_file`), for
     example when the baselines and the registration become data assets.
+    With the focal-shift discards the record also lists the trial's other
+    paths, whose loss of in-focus structure the discards pool, with their
+    alignment files' and movies' identities (:func:`_pooled_paths`).
 
     Returns
     -------
@@ -237,6 +389,9 @@ def write_baseline_record(
         "settings": prediction_settings(params),
         "checkpoint": checkpoint,
     }
+    pooled = _pooled_paths(alignment, params, digests)
+    if pooled is not None:
+        rec["pooled_paths"] = pooled
     path.write_text(json.dumps(rec, indent=1, sort_keys=True))
     return path
 
@@ -256,12 +411,16 @@ def check_baseline_record(
     ValueError
         If the record is not of this file (replaced since), or the file was
         predicted with other settings, or from another movie or alignment
-        than the run's. Files are compared by :func:`same_file`: a file
-        moved or copied since (another modification time) passes only if
-        the record has its SHA-256 and the content still has it.
+        than the run's, or (focal-shift discards) the trial's other paths or
+        their files changed since; for a file without a record, if it says
+        its frames were discarded otherwise than the run discards them. Files are
+        compared by :func:`same_file`: a file moved or copied since
+        (another modification time) passes only if the record has its
+        SHA-256 and the content still has it.
     """
     path = record_path(baseline)
     if not path.exists():
+        _check_file_discards(baseline, params)
         return None
     rec = json.loads(path.read_text())
     again = f"predict {Path(baseline).name} again (remove it and its record)"
@@ -284,6 +443,11 @@ def check_baseline_record(
                 f"{Path(baseline).name} was predicted from another {name} "
                 f"file than {Path(f).name} is now: {again}"
             )
+    why = _check_pooled_paths(rec.get("pooled_paths"), alignment, params)
+    if why is not None:
+        raise ValueError(
+            f"{Path(baseline).name}'s discards pool the trial's other paths, and {why}: {again}"
+        )
     return rec
 
 
@@ -481,6 +645,18 @@ def _predict_args(
         repr(float(params.motion_thresh)),
         "--discard_initial_s",
         repr(float(params.discard_initial_s)),
+        "--motion_discards",
+        str(params.motion_discards),
+    ]
+    rule = params.focus_rule()
+    if rule is not None:
+        args += [
+            "--focus_loss_thresh",
+            repr(float(rule.loss_thresh)),
+            "--focus_z_thresh",
+            repr(float(rule.z_thresh)),
+        ]
+    args += [
         "--device",
         device,
         "--sd",
@@ -504,13 +680,18 @@ def predict_baselines(
     out_frames: int | None = None,
     digests: bool = False,
     fast: bool = True,
+    workers: int = 1,
 ) -> dict:
     """Predict the missing baselines with slap2-f0 predict-registered.
 
     One process predicts every missing trial-path (the model is loaded
     once). The prediction prepares each trial as SILo does, with the run's
-    activity_channel, nan_thresh, motion_thresh and
-    discard_initial_s.
+    activity_channel, nan_thresh, discard_initial_s and motion discards
+    (motion_discards with its thresholds). With the focal-shift discards,
+    the loss of in-focus structure of trial-paths registered without it
+    is first saved beside their movies
+    (:func:`~giant_python.pipeline.silo.ensure_focus_statistics`), so that
+    slap2-f0 reads it instead of computing it.
 
     Parameters
     ----------
@@ -547,6 +728,8 @@ def predict_baselines(
         prefetch and chunked HDF5 reads; about three times faster, with
         the same baselines to float16 rounding) when out_frames is not
         given.
+    workers : int
+        Parallel trial-paths when saving the loss of in-focus structure.
 
     Returns
     -------
@@ -576,6 +759,11 @@ def predict_baselines(
         return record
     _check_movies(session, todo)
     exe = f0_command(command)
+    from .silo import ensure_focus_statistics
+
+    focus = ensure_focus_statistics(session, params, workers, [(d, t) for d, t, _ in todo])
+    if focus:
+        record["focus_stats_seconds"] = focus["seconds"]
     baseline_dir.mkdir(parents=True, exist_ok=True)
     for d, t, movie in todo:  # the settings, before any file is written
         write_baseline_record(
@@ -625,3 +813,121 @@ def predict_baselines(
         )
     record["predicted"] = [[d + 1, t + 1] for d, t, _ in todo]
     return record
+
+
+def preclean_movie_file(
+    movie_path: str | Path,
+    alignment_path: str | Path,
+    out_path: str | Path,
+    *,
+    activity_channel: int = 1,
+    alpha_sec_to_act: float = 0.0,
+    motion_thresh: float = 2.0,
+    discard_initial_s: float = 0.0,
+) -> Path:
+    """Write a bleedthrough-precleaned 80 Hz HDF5 movie for ``slap2-f0`` (``s8_ft``).
+
+    Reads a 2-channel registered 80 Hz movie (``.h5`` or ``.tif``), subtracts
+    the dynamic secondary-channel bleedthrough from the activity channel via
+    :func:`~giant_python.numerics.unmixing.preclean_activity_movie_80hz`
+    (preserving static baselines, NaN masks, and the secondary channel), and
+    writes an interleaved HDF5 movie ``/data`` (pages x MATLAB col x row)
+    ready for ``slap2-f0 predict-registered``.
+
+    Parameters
+    ----------
+    movie_path : str or Path
+        Input 2-channel registered 80 Hz movie (``.h5`` or ``.tif``).
+    alignment_path : str or Path
+        Corresponding ``*_ALIGNMENTDATA.h5``.
+    out_path : str or Path
+        Destination ``.h5`` movie path.
+    activity_channel : int
+        One-based physical channel of the primary activity signal (1 or 2).
+    alpha_sec_to_act : float
+        Secondary-to-activity bleedthrough slope to subtract dynamically.
+    motion_thresh, discard_initial_s : float
+        Discard-frame parameters matching SILo localization.
+
+    Returns
+    -------
+    Path
+        Path to the written HDF5 movie.
+
+    Raises
+    ------
+    ValueError
+        If ``activity_channel`` is not 1 or 2, or the movie is not 2-channel.
+    """
+    import tempfile
+
+    import h5py
+    import numpy as np
+
+    from ..calibration.estimate import _read_alignment, _read_two_channel_movie
+    from ..extraction.raster.trial import discard_frames
+    from ..numerics.unmixing import preclean_activity_movie_80hz
+
+    if activity_channel not in (1, 2):
+        raise ValueError(f"activity_channel must be 1 or 2, not {activity_channel!r}")
+    align = _read_alignment(alignment_path)
+    if align["num_channels"] != 2:
+        raise ValueError(
+            f"preclean_movie_file requires a 2-channel movie, got {align['num_channels']}"
+        )
+
+    stack = _read_two_channel_movie(movie_path)  # (frames, 2, rows, cols)
+    n_f = stack.shape[0]
+    if align["rec_neg_err"] is not None:
+        disc = discard_frames(
+            align["rec_neg_err"][:n_f], align["align_hz"], motion_thresh, discard_initial_s
+        )
+    else:
+        import math
+
+        disc = np.zeros(n_f, dtype=bool)
+        if discard_initial_s > 0.0:
+            disc[: math.ceil(float(discard_initial_s) * float(align["align_hz"]))] = True
+    act_idx = activity_channel - 1
+    sec_idx = 1 - act_idx
+    stack[:, act_idx] = preclean_activity_movie_80hz(
+        stack[:, act_idx],
+        stack[:, sec_idx],
+        float(alpha_sec_to_act),
+        bad_frames=disc,
+        align_hz=align["align_hz"],
+    )
+
+    # Write interleaved (frames * 2, cols, rows) in 256-frame blocks to avoid
+    # copying the full non-contiguous transposed 2-channel array in RAM.
+    n_rows, n_cols = stack.shape[2], stack.shape[3]
+    dst = Path(out_path)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with h5py.File(tmp_name, "w") as f:
+            ds = f.create_dataset(
+                "data",
+                shape=(n_f * 2, n_cols, n_rows),
+                dtype=np.float32,
+                chunks=(1, n_cols, n_rows),
+                compression="gzip",
+                compression_opts=1,
+            )
+            block = 256
+            for a in range(0, n_f, block):
+                b = min(n_f, a + block)
+                chunk = np.ascontiguousarray(
+                    np.transpose(stack[a:b], (0, 1, 3, 2)).reshape((b - a) * 2, n_cols, n_rows),
+                    dtype=np.float32,
+                )
+                ds[a * 2 : b * 2] = chunk
+            f.attrs["preclean_activity_channel"] = int(activity_channel)
+            f.attrs["preclean_alpha_sec_to_act"] = float(alpha_sec_to_act)
+        os.replace(tmp_name, dst)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return dst

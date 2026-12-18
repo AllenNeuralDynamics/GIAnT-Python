@@ -37,7 +37,9 @@ import math
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
+from numbers import Real
 from pathlib import Path
+from typing import Optional
 
 import h5py
 import numpy as np
@@ -57,8 +59,15 @@ from .alignment import (
 )
 from .localization import RasterLocalization, nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
+from .precision_map import (
+    DEFAULT_THRESHOLD,
+    MERGE_PX,
+    PROMINENCE_SHARE,
+    SHOULDER_GAIN,
+    TRIAL_EXPONENT,
+    precision_map_seeds,
+)
 from .seeding import (
-    SEED_ACCEPTANCE,
     SEEDING_METHODS,
     disk_strel,
     seed_sources,
@@ -101,9 +110,33 @@ class PlanParams:
     align_patch_px : float
         Imaged pixels per patch of the patchwise field (alignPatchPx).
     peak_method : str
-        "getactimpeaks" fits Gaussian peaks in the combined image.
-        "wmf" uses whitened matched filtering of the aligned activity
-        images when at least four valid trials have data (peakMethod).
+        "precision_map" seeds at the maxima of the recorded events'
+        precision map (needs the recording-scope censor; see
+        :mod:`~giant_python.extraction.raster.precision_map`).
+        "getactimpeaks" fits Gaussian peaks in the combined image
+        (MATLAB's; the default here). "wmf" uses whitened matched filtering
+        of the aligned activity images when at least four valid trials
+        have data (peakMethod).
+    seed_threshold : float
+        peak_method="precision_map": the map's seed threshold at five
+        trials, events / px² / min (1.1); it falls as
+        (5 / trials) ** seed_trial_exponent with the trials the plan
+        combines.
+    seed_trial_exponent : float
+        peak_method="precision_map": how the threshold falls with the
+        trials (0.3; 0 keeps the same rate at any session length).
+    seed_shoulder_gain : float
+        peak_method="precision_map": the log-likelihood gain of its events
+        at which a maximum on the flank of a brighter seed (a shoulder)
+        becomes a seed (40; infinity seeds no shoulders).
+    seed_map_merge_px : float
+        peak_method="precision_map": a seed closer than this to a higher
+        one is dropped, and a shoulder this close to a seed is not tested
+        (1.25 px).
+    seed_prominence_share : float
+        peak_method="precision_map": the smallest prominence of a maximum
+        that is a seed without a likelihood test, as a share of its height
+        (0.1; between 0 and 1); maxima with less are shoulders.
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -118,16 +151,6 @@ class PlanParams:
     peak_th : float
         Seed threshold in robust SDs of the combined activity image
         (peakth: 3 for SLAP2, 8 otherwise).
-    seed_acceptance : str
-        "image" (the default, MATLAB's): peak_th counts in robust
-        SDs of the combined image. "null": the threshold is set from
-        the combined image's null so that seed_false_per_field false
-        seeds are expected per path (needs every valid trial's null images,
-        :attr:`TrialImages.null_im`; peak_th is then not used). See
-        :func:`~giant_python.extraction.raster.seeding.null_threshold`.
-        "null_sd": peak_th counts in robust SDs of that null.
-    seed_false_per_field : float
-        Expected false seeds per path with seed_acceptance="null".
     seed_amplitude_rule : str
         The seeding's final test of each fitted peak: "matlab" (the
         default) or "pixel" (its value on its own pixel; see
@@ -156,11 +179,14 @@ class PlanParams:
     inter_trial_alignment: str = "patchwise"
     align_patch_px: float = 1500.0
     peak_method: str = "getactimpeaks"
+    seed_threshold: float = DEFAULT_THRESHOLD
+    seed_trial_exponent: float = TRIAL_EXPONENT
+    seed_shoulder_gain: float = SHOULDER_GAIN
+    seed_map_merge_px: float = MERGE_PX
+    seed_prominence_share: float = PROMINENCE_SHARE
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
-    seed_acceptance: str = "image"
-    seed_false_per_field: float = 1.0
     seed_amplitude_rule: str = "matlab"
     min_peak_distance: int = 1
     d_xy: float = 3.0
@@ -198,6 +224,10 @@ class PlanParams:
             raise ValueError(f"seed_fit must be one of {SEED_FITS}, not {self.seed_fit!r}")
         if not self.seed_merge_px >= 0:
             raise ValueError("seed_merge_px must be nonnegative")
+        if isinstance(self.seed_threshold, bool) or not 0 < self.seed_threshold < math.inf:
+            raise ValueError("seed_threshold must be finite and positive")
+        object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
+        self._check_map_settings()
         self._check_acceptance()
         for name in (
             "d_xy",
@@ -212,6 +242,34 @@ class PlanParams:
             raise ValueError("max_shift must not be negative")
         if not self.align_patch_px >= 1:
             raise ValueError("align_patch_px must be at least 1 pixel")
+
+    def _check_map_settings(self) -> None:
+        """Validate the precision map's trial exponent, shoulder gain, merge radius and prominence.
+
+        Raises
+        ------
+        ValueError
+            If a setting has a value that is not allowed.
+        """
+        for name, infinite_ok in (
+            ("seed_trial_exponent", False),
+            ("seed_shoulder_gain", True),
+            ("seed_map_merge_px", False),
+        ):
+            v = getattr(self, name)
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, Real)
+                or not v >= 0
+                or (v == math.inf and not infinite_ok)
+            ):
+                bound = "nonnegative" if infinite_ok else "finite and nonnegative"
+                raise ValueError(f"{name} must be {bound}")
+            object.__setattr__(self, name, float(v))
+        share = self.seed_prominence_share
+        if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
+            raise ValueError("seed_prominence_share must be between 0 and 1")
+        object.__setattr__(self, "seed_prominence_share", float(share))
 
     def _check_acceptance(self) -> None:
         """Validate the seed threshold's settings.
@@ -228,12 +286,6 @@ class PlanParams:
         if not self.wmf_deblend_th >= 0:
             raise ValueError("wmf_deblend_th must be nonnegative")
         object.__setattr__(self, "wmf_deblend_th", float(self.wmf_deblend_th))
-        if self.seed_acceptance not in SEED_ACCEPTANCE:
-            raise ValueError(
-                f"seed_acceptance must be one of {SEED_ACCEPTANCE}, not {self.seed_acceptance!r}"
-            )
-        if not self.seed_false_per_field > 0:
-            raise ValueError("seed_false_per_field must be positive")
         if self.seed_amplitude_rule not in AMPLITUDE_RULES:
             raise ValueError(
                 f"seed_amplitude_rule must be one of {AMPLITUDE_RULES}, "
@@ -268,9 +320,6 @@ class TrialImages:
     half_ims : ndarray of shape (2, rows, cols, channels), optional
         Mean images of two halves of the trial's frames, which weight the
         patchwise alignment's patches (only that mode uses them).
-    null_im : ndarray of shape (draws, rows, cols), optional
-        The trial's null activity images, calibrated like act_im
-        (seed_acceptance="null" combines them as the activity images).
     """
 
     mean_im: np.ndarray
@@ -278,7 +327,6 @@ class TrialImages:
     peaks: np.ndarray | None = None
     discard: np.ndarray | None = None
     half_ims: np.ndarray | None = None
-    null_im: np.ndarray | None = None
 
     @classmethod
     def from_localization(
@@ -287,13 +335,12 @@ class TrialImages:
         """Build the images from the two results of localize_trial.
 
         The two results are those of
-        :func:`~giant_python.extraction.raster.trial.localize_trial` (with
-        the bootstrap null's images, when the localization drew them).
+        :func:`~giant_python.extraction.raster.trial.localize_trial`.
 
         Returns
         -------
         TrialImages
-            The trial's images, peaks, discarded frames, half images and null images.
+            The trial's images, peaks, discarded frames and half images.
         """
         return cls(
             trial.mean_im,
@@ -301,7 +348,6 @@ class TrialImages:
             localization.peaks,
             trial.discard,
             trial.half_ims,
-            localization.info.get("null", {}).get("null_im"),
         )
 
 
@@ -322,6 +368,8 @@ class SubproblemGroup:
         column-major order is the order of pixels.
     sources_rc : ndarray of int, shape (n, 2)
         The sources' positions within the crop.
+    sources_rc_sub : ndarray of float64, shape (n, 2), optional
+        Continuous zero-based seed coordinates within the crop.
     """
 
     sources: np.ndarray
@@ -330,6 +378,7 @@ class SubproblemGroup:
     col0: int
     sel: np.ndarray
     sources_rc: np.ndarray
+    sources_rc_sub: Optional[np.ndarray] = None
 
     def subproblem(
         self,
@@ -355,6 +404,9 @@ class SubproblemGroup:
         Subproblem
             The solver's input, with the group's pixels, sources and crop.
         """
+        extra = {}
+        if self.sources_rc_sub is not None and "sources_rc_sub" in Subproblem.__dataclass_fields__:
+            extra["sources_rc_sub"] = self.sources_rc_sub
         return Subproblem(
             y=y[:, self.pixels],
             finv=finv[self.pixels],
@@ -365,6 +417,7 @@ class SubproblemGroup:
             row0=int(self.row0),
             col0=int(self.col0),
             baseline=baseline,
+            **extra,
         )
 
 
@@ -474,6 +527,7 @@ def group_sources(
     sel: np.ndarray,
     zone_radius: int,
     sel_radius: int,
+    sources_rc_sub: Optional[np.ndarray] = None,
 ) -> list[SubproblemGroup]:
     """Group sources into separable subproblems (as extractTrial.m).
 
@@ -495,14 +549,30 @@ def group_sources(
     sel_radius : int
         Radius of a source's selected pixels
         (:attr:`PlanParams.sel_radius`).
+    sources_rc_sub : ndarray of float, shape (N, 2), optional
+        Continuous zero-based consensus coordinates of the sources.
 
     Returns
     -------
     list of SubproblemGroup
+        The groups, in MATLAB's order.
+
+    Raises
+    ------
+    ValueError
+        If ``sources_rc_sub`` does not have one row per source, or a group of sources has no
+        selected pixels.
     """
     rows = np.asarray(rows, dtype=np.int64)
     cols = np.asarray(cols, dtype=np.int64)
     sel = np.asarray(sel, dtype=bool)
+    rc_sub = (
+        None
+        if sources_rc_sub is None
+        else np.asarray(sources_rc_sub, dtype=np.float64).reshape(-1, 2)
+    )
+    if rc_sub is not None and rc_sub.shape[0] != rows.size:
+        raise ValueError(f"sources_rc_sub has {rc_sub.shape[0]} sources, expected {rows.size}")
     if rows.size == 0:
         return []
     zones = np.zeros(sel.shape, bool)
@@ -518,6 +588,7 @@ def group_sources(
         src = np.flatnonzero(source_label == g)
         crop, row0, col0 = _group_pixels(rows[src], cols[src], sel, nhood)
         index = sel_index[row0 : row0 + crop.shape[0], col0 : col0 + crop.shape[1]]
+        sub_rc = None if rc_sub is None else rc_sub[src] - np.array([row0, col0], dtype=np.float64)
         groups.append(
             SubproblemGroup(
                 sources=src,
@@ -526,6 +597,7 @@ def group_sources(
                 col0=col0,
                 sel=crop,
                 sources_rc=np.column_stack([rows[src] - row0, cols[src] - col0]),
+                sources_rc_sub=sub_rc,
             )
         )
     return groups
@@ -609,6 +681,8 @@ class ExtractionPlan:
         to the earliest kept trial (rows, columns; zero unless the ROIs
         changed between acquisitions). shifts and warp include it.
         None in plans made before it existed (all zero).
+    sources_rc_sub : ndarray of float64, shape (N, 2), optional
+        Continuous zero-based consensus seed coordinates of the sources.
     """
 
     params: PlanParams
@@ -639,6 +713,7 @@ class ExtractionPlan:
     trial_peaks: list = field(default_factory=list)
     trial_discard: list = field(default_factory=list)
     frame_offset: np.ndarray | None = None
+    sources_rc_sub: Optional[np.ndarray] = None
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -904,88 +979,6 @@ def combined_activity_image(
     return act_im - med_im, med_im, nan_frac
 
 
-def combined_null_image(
-    null_aligned: np.ndarray, act_aligned: np.ndarray, nan_thresh: float
-) -> np.ndarray:
-    """Return the combined activity image's null, combined as the image itself.
-
-    Each draw's null images of the trials (aligned like the activity
-    images) are averaged, scaled by the factor that scaled the combined
-    activity image (from act_aligned), set to NaN where that image is
-    NaN, and their own 5 x 5 NaN-median is subtracted
-    (:func:`combined_activity_image`).
-
-    Parameters
-    ----------
-    null_aligned : ndarray of shape (trials, draws, rows, cols)
-        The valid trials' aligned null images.
-    act_aligned : ndarray of shape (trials, rows, cols)
-        The same trials' aligned activity images.
-    nan_thresh : float
-        As for :func:`combined_activity_image`.
-
-    Returns
-    -------
-    ndarray of shape (draws, rows, cols)
-    """
-    null_aligned = np.asarray(null_aligned, dtype=np.float64)
-    act_mean = act_aligned.mean(axis=0)
-    top = np.nanmax(act_mean) if not np.isnan(act_mean).all() else np.nan
-    scale = 10.0 ** (math.floor(math.log10(top)) - 1) if top > 0 else 1.0
-    off = np.isnan(act_aligned).mean(axis=0) > nan_thresh
-    out = np.empty(null_aligned.shape[1:])
-    for k in range(null_aligned.shape[1]):
-        im = null_aligned[:, k].mean(axis=0) / scale
-        im[off] = np.nan
-        out[k] = im - nanmedfilt2(im, 5)
-    return out
-
-
-def _aligned_nulls(
-    trials: Sequence[TrialImages | None],
-    valid: np.ndarray,
-    warp: TrialWarp,
-    shape: tuple[int, int],
-    refined: bool,
-    method: str = "linear",
-) -> np.ndarray:
-    """Return the valid trials' null images in the consensus frame.
-
-    The shape is (trials, draws, rows, cols); they are placed and warped as the activity
-    images.
-
-    Returns
-    -------
-    np.ndarray
-        The aligned null images, of shape (valid trials, draws, rows, cols).
-
-    Raises
-    ------
-    ValueError
-        If a valid trial has no null images.
-    """
-    nulls = []
-    for t in valid:
-        im = trials[t].null_im if trials[t] is not None else None
-        if im is None:
-            raise ValueError(
-                f"seed_acceptance='null': trial {t} has no null images "
-                "(localize with the bootstrap null and keep its images)"
-            )
-        im = np.asarray(im, dtype=np.float64)
-        nulls.append(im.reshape((-1,) + im.shape[-2:]))
-    draws = min(n.shape[0] for n in nulls)
-    out = np.full((len(valid), draws) + tuple(shape), np.nan)
-    for i, t in enumerate(valid):
-        grid = warp.grid_coords(t, shape) if refined else None
-        for k in range(draws):
-            canvas = np.full(shape, np.nan)
-            n = nulls[i][k]
-            canvas[: n.shape[0], : n.shape[1]] = n
-            out[i, k] = warp_trial_image(canvas, warp, t, method=method, coords=grid)
-    return out
-
-
 #: Share of the kept trials that must have imaged a pixel for it to take
 #: part in the template and the rigid alignment when the trials image
 #: different areas (``SILo.m``)
@@ -996,21 +989,37 @@ COMMON_FRACTION = 0.9
 # (MATLAB's seed fit, no merging, its patch size, its 3 x 3 support, the
 # image's own threshold)
 _PLAN_FIELDS_ADDED = {
+    "seed_trial_exponent": TRIAL_EXPONENT,
+    "seed_shoulder_gain": SHOULDER_GAIN,
+    "seed_map_merge_px": MERGE_PX,
+    "seed_prominence_share": PROMINENCE_SHARE,
     "seed_fit": "matlab",
     "seed_merge_px": 0.0,
     "align_patch_px": 1500.0,
     "valid_kernel": 3,
-    "seed_acceptance": "image",
-    "seed_false_per_field": 1.0,
     "seed_amplitude_rule": "matlab",
     "warp_interp": "linear",
 }
+
+# fields that only the precision map uses: a plan seeded otherwise is written without them
+_PRECISION_MAP_FIELDS = (
+    "seed_threshold",
+    "seed_trial_exponent",
+    "seed_shoulder_gain",
+    "seed_map_merge_px",
+    "seed_prominence_share",
+)
+
+# fields that plans were once written with and PlanParams no longer has: the null seed
+# thresholds (removed 2026-12-11); a plan seeded with them keeps its seeds
+_PLAN_FIELDS_REMOVED = ("seed_acceptance", "seed_false_per_field")
 
 
 def _saved_params(text: str) -> dict:
     """Return a plan file's saved PlanParams.
 
-    Fields it predates get the values it was made with, not today's defaults.
+    Fields it predates get the values it was made with, not today's defaults; fields that
+    were removed since it was written are left out.
 
     Returns
     -------
@@ -1018,9 +1027,37 @@ def _saved_params(text: str) -> dict:
         The saved parameters by field name.
     """
     saved = json.loads(text)
+    for name in _PLAN_FIELDS_REMOVED:
+        saved.pop(name, None)
     for name, before in _PLAN_FIELDS_ADDED.items():
         saved.setdefault(name, before)
     return saved
+
+
+def removed_seed_acceptance(path: str | Path, group: str = "/") -> str | None:
+    """Return the removed null seed acceptance a plan file was seeded with, if any.
+
+    Plans written before the null seed thresholds were removed (2026-12-11) could seed with
+    ``seed_acceptance`` 'null' or 'null_sd', whose sources the evidence test judged all;
+    :func:`read_plan` leaves the field out.
+
+    Parameters
+    ----------
+    path : str or Path
+        The plan file.
+    group : str
+        The plan's group in the file.
+
+    Returns
+    -------
+    str or None
+        The saved ``seed_acceptance`` when it is not 'image'; None otherwise.
+    """
+    with h5py.File(path, "r") as f:
+        g = f[group] if group not in ("", "/") else f
+        saved = json.loads(g.attrs["params"])
+    value = saved.get("seed_acceptance", "image")
+    return None if value == "image" else str(value)
 
 
 def _soma_canvas(
@@ -1208,7 +1245,64 @@ def _wmf_plan_seeds(
     return np.column_stack((info["value"], rc, np.full(len(rc), np.nan)))
 
 
-def plan_path(
+def _censor_aligned(
+    censor: dict,
+    act_ims: np.ndarray,
+    act_aligned: np.ndarray,
+    warp: TrialWarp,
+    shifts: np.ndarray,
+    refined: bool,
+    p: PlanParams,
+    details: dict | None,
+    valid: np.ndarray,
+) -> dict:
+    """Decide the recording-scope censor on a path and replace the censored trials' images.
+
+    The aligned activity images of the trials it changes are replaced in place. Only the
+    trials the plan combines (``valid``) take part: a trial it leaves out for its poor
+    alignment would put its events in the wrong places as evidence for the others' (the
+    thresholds, pooled from each trial's own frame, keep every trial).
+
+    Returns
+    -------
+    dict
+        The censor's decisions on the path (one row per recorded maximum,
+        :func:`~giant_python.extraction.raster.censor_recording.decide_path`'s table).
+    """
+    from .censor_recording import censored_images, decide_path
+
+    use = {int(t) for t in np.asarray(valid).ravel()}
+    records = [r if t in use else None for t, r in enumerate(censor["records"])]
+    decision = decide_path(records, warp, shifts, censor["pooled"], censor["params"])
+    act_c = censored_images(act_ims, records, decision["codes"])
+    shape = act_ims.shape[1:]
+    for t in np.flatnonzero(warp.aligned):
+        code = decision["codes"][t] if t < len(decision["codes"]) else None
+        if code is None or not (code > 0).any():
+            continue
+        grid = warp.grid_coords(t, shape) if refined else None
+        act_aligned[t] = warp_trial_image(act_c[t], warp, t, method=p.warp_interp, coords=grid)
+    if details is not None:
+        details["censor"] = decision["table"]
+    return decision["table"]
+
+
+def _unique_seeds(seeds: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """Deduplicate seeds at rounded pixels, as ``sources_from_seeds``.
+
+    Returns
+    -------
+    np.ndarray
+        The first seed of each rounded pixel, in the order of ``seeds``.
+    """
+    r = np.clip(matlab_round(seeds[:, 1] + 1).astype(np.int64) - 1, 0, shape[0] - 1)
+    c = np.clip(matlab_round(seeds[:, 2] + 1).astype(np.int64) - 1, 0, shape[1] - 1)
+    _, first = np.unique(r + c * shape[0], return_index=True)
+    first.sort()
+    return seeds[first]
+
+
+def plan_path(  # noqa: C901
     trials: Sequence[TrialImages | None],
     soma_mask: np.ndarray | None = None,
     params: PlanParams | None = None,
@@ -1218,6 +1312,7 @@ def plan_path(
     soma_mask_trial: int | None = None,
     frame_origins: np.ndarray | None = None,
     workers: int = 1,
+    censor: dict | None = None,
 ) -> ExtractionPlan:
     """Plan the extraction of one imaging path (the path stage of SiLo).
 
@@ -1248,7 +1343,7 @@ def plan_path(
         (rows, cols, values, pixels, keep_sources), the
         seeding diagnostics (seed_info; WMF records wmf_fallback and
         the images and per-seed diagnostics of :func:`find_sources_wmf`
-        when used), the combined null (null_im) when used, and, for a
+        when used), and, for a
         refined alignment,
         alignment_info
         (:class:`~giant_python.extraction.raster.alignment.AlignmentInfo`).
@@ -1264,6 +1359,15 @@ def plan_path(
         Worker processes for the patchwise alignment's per-trial refits
         (:func:`refine_alignment`; 1: none; the plan does not depend on
         it).
+    censor : dict, optional
+        The localization's censor decided on the recording
+        (:mod:`~giant_python.extraction.raster.censor_recording`):
+        ``records`` (the path's records by trial), ``pooled`` (the
+        recording's thresholds) and ``params`` (the localization's
+        parameters). After the alignment, the maxima it censors are left out
+        of the trials' activity images before they are combined; the
+        alignment and the choice of valid trials do not change.
+        ``details["censor"]`` receives the decisions' table.
 
     Returns
     -------
@@ -1326,25 +1430,54 @@ def plan_path(
         mean_aligned[t] = warp_trial_image(mean_ims[t], warp, t, method=p.warp_interp, coords=grid)
         del grid
 
+    if p.peak_method == "precision_map" and seeds is None and censor is None:
+        raise ValueError(
+            "peak_method='precision_map' maps the recorded events of the recording-scope "
+            "censor: set localization_censor (not 'none' or 'record') and "
+            "localization_censor_scope='recording'"
+        )
+    table = None
+    if censor is not None:
+        table = _censor_aligned(
+            censor,
+            act_ims,
+            act_aligned,
+            warp,
+            shifts,
+            refined,
+            p,
+            details,
+            valid,
+        )
     act_valid = act_aligned[valid]
     act_im, med_im, nan_frac = combined_activity_image(act_valid, p.nan_thresh)
     soma = _soma_canvas(soma_mask, shape, warp, soma_mask_trial)
     seed_info = {} if details is not None else None
+    if seeds is None and p.peak_method == "precision_map":
+        from .censor import censor_cut
+
+        seeds = precision_map_seeds(
+            table,
+            censor_cut(censor["params"]),
+            act_aligned,
+            valid,
+            [None if t is None else t.discard for t in trials],
+            censor["params"].align_hz,
+            act_im,
+            soma,
+            p.seed_threshold,
+            seed_info,
+            trial_exponent=p.seed_trial_exponent,
+            shoulder_gain=p.seed_shoulder_gain,
+            merge_px=p.seed_map_merge_px,
+            prominence_share=p.seed_prominence_share,
+        )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)
     if seeds is None and valid.size == 0:
         # no valid trial: the combined image is empty, so are the seeds
-        # (the image threshold's result, without a null to combine)
+        # (the image threshold's result)
         seeds = np.zeros((0, 4))
-    null_im = None
-    if seeds is None and p.seed_acceptance != "image":
-        null_im = combined_null_image(
-            _aligned_nulls(trials, valid, warp, shape, refined, p.warp_interp),
-            act_valid,
-            p.nan_thresh,
-        )
-        if details is not None:
-            details["null_im"] = null_im
     del act_valid
     if seeds is None:
         seeds = seed_sources(
@@ -1355,13 +1488,11 @@ def plan_path(
             "getactimpeaks",
             p.seed_fit,
             p.seed_merge_px,
-            acceptance=p.seed_acceptance,
-            null_im=null_im,
-            false_per_field=p.seed_false_per_field,
             info=seed_info,
             amplitude_rule=p.seed_amplitude_rule,
         )
     seeds = np.asarray(seeds, dtype=np.float64).reshape(-1, 4)
+    theta = _unique_seeds(seeds, shape)
     rows, cols, values = sources_from_seeds(seeds, shape)
     with np.errstate(invalid="ignore"):
         px_always_valid = (
@@ -1382,6 +1513,8 @@ def plan_path(
             keep_sources=selection.keep,
         )
     kept = np.flatnonzero(selection.keep)
+    theta = theta[kept]
+    rc_sub = np.column_stack([theta[:, 1], theta[:, 2]]).astype(np.float64)
     rows, cols, values = rows[kept], cols[kept], values[kept]
     lists = [selection.pixels[k] for k in kept]
     union = np.unique(np.concatenate(lists)) if lists else np.zeros(0, np.int64)
@@ -1412,12 +1545,13 @@ def plan_path(
         source_values=values,
         sel=sel,
         source_pixels=[np.searchsorted(union, x) for x in lists],
-        groups=group_sources(rows, cols, sel, p.zone_radius, p.sel_radius),
+        groups=group_sources(rows, cols, sel, p.zone_radius, p.sel_radius, sources_rc_sub=rc_sub),
         trial_peaks=[None if t is None or t.peaks is None else np.asarray(t.peaks) for t in trials],
         trial_discard=[
             None if t is None or t.discard is None else np.asarray(t.discard) for t in trials
         ],
         frame_offset=offset,
+        sources_rc_sub=rc_sub,
     )
 
 
@@ -1458,6 +1592,19 @@ def _write_images(g: h5py.Group, name: str, data: np.ndarray) -> None:
     if data.size:
         kwargs = {"compression": "gzip", "compression_opts": 4, "shuffle": True}
     g.create_dataset(name, data=data, **kwargs)
+
+
+def _write_sources(g: h5py.Group, plan: ExtractionPlan) -> None:
+    """Write the ``sources`` group of a plan file."""
+    s = g.create_group("sources")
+    s["seeds"] = plan.seeds
+    s["rows"] = plan.source_rows.astype(np.int32)
+    s["cols"] = plan.source_cols.astype(np.int32)
+    s["values"] = plan.source_values
+    if plan.sources_rc_sub is not None:
+        s["rc_sub"] = np.asarray(plan.sources_rc_sub, dtype=np.float64)
+    _write_images(s, "sel", plan.sel)
+    s["pixel_index"], s["pixel_ptr"] = _ragged(plan.source_pixels)
 
 
 def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None:
@@ -1501,6 +1648,9 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
         params = asdict(plan.params)
+        if plan.params.peak_method != "precision_map":
+            for name in _PRECISION_MAP_FIELDS:
+                del params[name]
         if plan.params.peak_method != "wmf":
             del params["wmf_peak_th"]
             del params["wmf_dip"]
@@ -1536,13 +1686,7 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
             "px_always_valid",
         ):
             _write_images(im, name, getattr(plan, name))
-        s = g.create_group("sources")
-        s["seeds"] = plan.seeds
-        s["rows"] = plan.source_rows.astype(np.int32)
-        s["cols"] = plan.source_cols.astype(np.int32)
-        s["values"] = plan.source_values
-        _write_images(s, "sel", plan.sel)
-        s["pixel_index"], s["pixel_ptr"] = _ragged(plan.source_pixels)
+        _write_sources(g, plan)
         gr = g.create_group("groups")
         gr["origin"] = np.array([[x.row0, x.col0] for x in plan.groups], dtype=np.int32).reshape(
             -1, 2
@@ -1569,6 +1713,7 @@ def _read_groups(
     cols: np.ndarray,
     src_rows: np.ndarray,
     src_cols: np.ndarray,
+    rc_sub: Optional[np.ndarray] = None,
 ) -> list:
     """Return the subproblem groups of a plan file.
 
@@ -1584,6 +1729,7 @@ def _read_groups(
         row0, col0 = int(origin[0]), int(origin[1])
         crop = np.zeros(tuple(int(x) for x in shape), bool)
         crop[rows[pix] - row0, cols[pix] - col0] = True
+        sub_rc = None if rc_sub is None else rc_sub[src] - np.array([row0, col0], dtype=np.float64)
         groups.append(
             SubproblemGroup(
                 sources=src,
@@ -1592,9 +1738,54 @@ def _read_groups(
                 col0=col0,
                 sel=crop,
                 sources_rc=np.column_stack([src_rows[src] - row0, src_cols[src] - col0]),
+                sources_rc_sub=sub_rc,
             )
         )
     return groups
+
+
+def _recover_rc_sub(
+    seeds: np.ndarray,
+    shape: tuple[int, int],
+    src_rows: np.ndarray,
+    src_cols: np.ndarray,
+) -> Optional[np.ndarray]:
+    """Recover continuous ``rc_sub`` from stored ``seeds`` for legacy plans.
+
+    Returns
+    -------
+    np.ndarray or None
+        The ``(sources, 2)`` continuous positions, or None when they cannot be recovered.
+    """
+    seeds = np.asarray(seeds, dtype=np.float64)
+    if seeds.ndim != 2 or seeds.shape[1] != 4:
+        return None
+    if src_rows.size == 0:
+        return np.zeros((0, 2), dtype=np.float64)
+    theta = _unique_seeds(seeds, shape)
+    rows, cols, _ = sources_from_seeds(seeds, shape)
+    if rows.size == 0:
+        return None
+    stride = shape[1] + 1
+    keys_all = rows * stride + cols
+    keys_kept = src_rows * stride + src_cols
+    order = np.argsort(keys_all)
+    idx = np.searchsorted(keys_all[order], keys_kept)
+    if idx.max() >= order.size or not np.array_equal(keys_all[order[idx]], keys_kept):
+        return None
+    picked = theta[order[idx]]
+    return np.column_stack([picked[:, 1], picked[:, 2]]).astype(np.float64)
+
+
+def _opt_array(grp: h5py.Group, name: str, dtype: npt.DTypeLike) -> Optional[np.ndarray]:
+    """Read optional dataset ``name`` from ``grp`` cast to ``dtype``.
+
+    Returns
+    -------
+    np.ndarray or None
+        The dataset as ``dtype``, or None when ``grp`` has none.
+    """
+    return np.asarray(grp[name][()], dtype=dtype) if name in grp else None
 
 
 class TrialStack:
@@ -1682,6 +1873,10 @@ def read_plan(path: str | Path, group: str = "/", trial_images: bool = True) -> 
         sel_cols, sel_rows = np.nonzero(sel.T)
         src_rows = s["rows"][()].astype(np.int64)
         src_cols = s["cols"][()].astype(np.int64)
+        seeds_arr = s["seeds"][()]
+        rc_sub = _opt_array(s, "rc_sub", np.float64)
+        if rc_sub is None:
+            rc_sub = _recover_rc_sub(seeds_arr, sel.shape, src_rows, src_cols)
         n_trials = a["shifts"].shape[0]
         tr = g["trials"]
 
@@ -1725,14 +1920,15 @@ def read_plan(path: str | Path, group: str = "/", trial_images: bool = True) -> 
             act_im=im["act_im"][()],
             soma_mask=im["soma_mask"][()].astype(bool),
             px_always_valid=im["px_always_valid"][()].astype(bool),
-            seeds=s["seeds"][()],
+            seeds=seeds_arr,
             source_rows=src_rows,
             source_cols=src_cols,
             source_values=s["values"][()],
             sel=sel,
             source_pixels=_unragged(s["pixel_index"][()], s["pixel_ptr"][()]),
-            groups=_read_groups(g["groups"], sel_rows, sel_cols, src_rows, src_cols),
+            groups=_read_groups(g["groups"], sel_rows, sel_cols, src_rows, src_cols, rc_sub),
             trial_peaks=trial_data("peaks"),
             trial_discard=trial_data("discard", as_bool=True),
-            frame_offset=(a["frame_offset"][()].astype(np.int64) if "frame_offset" in a else None),
+            frame_offset=_opt_array(a, "frame_offset", np.int64),
+            sources_rc_sub=rc_sub,
         )

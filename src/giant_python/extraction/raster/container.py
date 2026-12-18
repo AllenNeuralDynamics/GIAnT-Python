@@ -41,12 +41,18 @@ File layout (HDF5, row-major, zero-based indices; lines are one-based)::
                            NaN where a pixel has no network value
     /baseline/frame_lines  (registered frames,), resizable: their lines
 
-/baseline has the attributes filled (0 while empty) and, when
-filled, identity (JSON: the baseline file and the network's record,
-:class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`). A
-subproblem's baseline is interpolated from it to the extraction's frames
+``/baseline`` has the attributes ``filled`` (0 while empty) and, when
+filled, ``identity`` (JSON: the baseline file and the network's record,
+:class:`~giant_python.extraction.raster.baseline_map.TrialBaseline`) and,
+when prepare computed one, ``noise_slope`` (float: the slope of the
+network's noise law in the trial,
+:func:`~giant_python.extraction.raster.baseline_map.trial_noise_slope`,
+for the calibrated penalty's ``lam_level='law'``; a container without it
+has no slope). A subproblem's baseline is interpolated from it to the
+extraction's frames
 (:func:`~giant_python.extraction.raster.baseline_map.subproblem_baseline`)
-when it is read for a solver mode that uses it.
+when it is read for a solver mode that uses it, and it gets the slope
+then (``Subproblem.noise_slope``).
 """
 
 from __future__ import annotations
@@ -55,11 +61,12 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import h5py
 import numpy as np
@@ -67,6 +74,7 @@ from numpy.typing import ArrayLike
 
 from ... import __version__
 from .baseline_map import TrialBaseline, subproblem_baseline
+from .roi_extract import read_roi_extracted
 from .solver_setup import SolverParams, Subproblem
 from .trial_data import TrialData
 
@@ -175,10 +183,29 @@ class Container:
         Lines of the registered frames (when filled).
     baseline_identity : dict
         The baseline file and the network's record (when filled).
+    noise_slope : float or None
+        The slope of the network's noise law in the trial, when prepare
+        computed one (``/baseline``'s ``noise_slope``).
+    noise_intercept : float or None
+        The additive variance floor of the network's noise law in the
+        trial, when prepare computed one (``/baseline``'s
+        ``noise_intercept``).
+    sources_rc_sub : ndarray or None
+        ``(sources, 2)`` continuous zero-based consensus coordinates of
+        the path's sources, when stored.
+    ch2_filled : ndarray of bool or None
+        ``(pixels, frames)`` mask of filled samples on channel 2, when
+        stored and read with the data.
+    pulse_skew : float or None
+        Dimensionless pulse-height skewness ``g3 / g2^2`` of the trial.
+    dt_lines : float or None
+        Extraction frame spacing / kernel time constant in lines.
+    lines_per_cycle : int or None
+        Raster lines per cycle of the recording.
     """
 
-    y: np.ndarray | None
-    finv: np.ndarray | None
+    y: Optional[np.ndarray]
+    finv: Optional[np.ndarray]
     frame_lines: np.ndarray
     discard: np.ndarray
     motion_r: np.ndarray
@@ -202,6 +229,15 @@ class Container:
     baseline_values: np.ndarray | None = None
     baseline_lines: np.ndarray | None = None
     baseline_identity: dict = field(default_factory=dict)
+    noise_slope: Optional[float] = None
+    roi_extracted: Optional[object] = None
+    noise_intercept: Optional[float] = None
+    sources_rc_sub: Optional[np.ndarray] = None
+    ch2_filled: Optional[np.ndarray] = None
+    pulse_skew: Optional[float] = None
+    dt_lines: Optional[float] = None
+    lines_per_cycle: Optional[int] = None
+    _fill_finv: Optional[float] = field(default=None, repr=False)
 
     @property
     def n_subproblems(self) -> int:
@@ -209,7 +245,10 @@ class Container:
         return len(self.subproblem_pixels)
 
     def subproblem(self, k: int, solver_params: SolverParams | None = None) -> Subproblem:
-        """Subproblem k (zero-based) of a container read with its data.
+        """Return subproblem k (zero-based) of a container read with its data.
+
+        ``k`` must be one of the subproblems: negative indices are not accepted, as when reading
+        from the file (otherwise an ``IndexError`` is raised).
 
         Parameters
         ----------
@@ -217,7 +256,14 @@ class Container:
         solver_params : SolverParams, optional
             The solver's parameters. When their baseline_mode uses an
             external baseline, the subproblem gets the network's
-            (:func:`~.baseline_map.subproblem_baseline`).
+            (:func:`~.baseline_map.subproblem_baseline`) and the slope of
+            its noise law (:attr:`noise_slope`).
+
+        Returns
+        -------
+        Subproblem
+            The subproblem's data, pixels and sources, with the network's baseline when the solver
+            parameters need one.
 
         Returns
         -------
@@ -235,7 +281,7 @@ class Container:
             raise ValueError("the container was read without its data")
         _check_index(k, self.n_subproblems)
         pix = self.subproblem_pixels[k]
-        baseline = None
+        baseline = slope = intercept = None
         if _uses_baseline(solver_params):
             if self.baseline_values is None:
                 raise ValueError(_NO_BASELINE)
@@ -246,15 +292,30 @@ class Container:
                 self.y[0, pix],
                 solver_params,
             )
+            slope = self.noise_slope
+            intercept = self.noise_intercept
+        finv_sub = self.finv[pix]
+        finv_ch2 = None
+        if self.ch2_filled is not None:
+            if self._fill_finv is None:
+                self._fill_finv = _infer_fill_finv(self.finv)
+            finv_ch2 = _build_finv_ch2(finv_sub, self.ch2_filled[pix], self._fill_finv)
         return _subproblem(
             self.y[:, pix],
-            self.finv[pix],
+            finv_sub,
             self.pixel_rc[pix],
             self.sources_rc,
             pix,
             self.subproblem_sources[k],
             self.crops[k],
             baseline,
+            slope,
+            noise_intercept=intercept,
+            sources_rc_sub=self.sources_rc_sub,
+            finv_ch2=finv_ch2,
+            pulse_skew=self.pulse_skew,
+            dt_lines=self.dt_lines,
+            lines_per_cycle=self.lines_per_cycle,
         )
 
 
@@ -301,6 +362,49 @@ def crop_of(pixel_rc: np.ndarray) -> np.ndarray:
     return np.array([lo[0], lo[1], hi[0] - lo[0] + 1, hi[1] - lo[1] + 1])
 
 
+def _infer_fill_finv(finv: Optional[np.ndarray]) -> Optional[float]:
+    """Infer ``1000 * mean(unfilled finv)`` from ``finv``.
+
+    Returns
+    -------
+    float or None
+        The inferred fill value, or None when ``finv`` is None or has no positive finite sample.
+    """
+    if finv is None:
+        return None
+    arr = np.asarray(finv, dtype=np.float64)
+    fin = arr[np.isfinite(arr) & (arr > 0)]
+    if fin.size == 0:
+        return None
+    high = fin > 50.0 * float(fin.min())
+    if high.any():
+        return float(fin[high].max())
+    return 1000.0 * float(fin.mean())
+
+
+def _build_finv_ch2(
+    finv_sub: np.ndarray,
+    ch2_sub: Optional[np.ndarray],
+    fill_finv: Optional[float],
+) -> Optional[np.ndarray]:
+    """Build the per-sample channel-2 variance multiplier for a subproblem.
+
+    Returns
+    -------
+    np.ndarray or None
+        The multiplier, or None when ``ch2_sub`` is None.
+    """
+    if ch2_sub is None:
+        return None
+    mask = np.asarray(ch2_sub, dtype=bool)
+    if mask.size == 0 or not mask.any():
+        return finv_sub.copy()
+    fv = fill_finv if fill_finv is not None else _infer_fill_finv(finv_sub)
+    if fv is None:
+        return finv_sub.copy()
+    return np.where(mask, np.asarray(fv, dtype=finv_sub.dtype), finv_sub)
+
+
 def _subproblem(
     y: np.ndarray,
     finv: np.ndarray,
@@ -310,6 +414,14 @@ def _subproblem(
     sources: np.ndarray,
     crop: np.ndarray,
     baseline: np.ndarray | None = None,
+    noise_slope: float | None = None,
+    *,
+    noise_intercept: float | None = None,
+    sources_rc_sub: np.ndarray | None = None,
+    finv_ch2: np.ndarray | None = None,
+    pulse_skew: float | None = None,
+    dt_lines: float | None = None,
+    lines_per_cycle: int | None = None,
 ) -> Subproblem:
     """Assemble a :class:`Subproblem` from its rows and index lists.
 
@@ -322,17 +434,65 @@ def _subproblem(
     row0, col0, rows, cols = (int(v) for v in crop)
     sel = np.zeros((rows, cols), dtype=bool)
     sel[pixel_rc[:, 0] - row0, pixel_rc[:, 1] - col0] = True
+    src_idx = np.asarray(sources, dtype=np.int64)
+    rc_sub_crop = (
+        None
+        if sources_rc_sub is None
+        else np.asarray(sources_rc_sub, dtype=np.float64)[src_idx]
+        - np.array([row0, col0], dtype=np.float64)
+    )
+    fields = Subproblem.__dataclass_fields__
+    extra = {}
+    for name, val in (
+        ("noise_intercept", noise_intercept),
+        ("sources_rc_sub", rc_sub_crop),
+        ("finv_ch2", finv_ch2),
+        ("pulse_skew", pulse_skew),
+        ("dt_lines", dt_lines),
+        ("lines_per_cycle", lines_per_cycle),
+    ):
+        if val is not None and name in fields:
+            extra[name] = val
     return Subproblem(
         y=y,
         finv=finv,
         sel=sel,
-        sources_rc=sources_rc[sources] - np.array([row0, col0]),
+        sources_rc=sources_rc[src_idx] - np.array([row0, col0]),
         pixels=np.asarray(pixels, dtype=np.int64),
-        sources=np.asarray(sources, dtype=np.int64),
+        sources=src_idx,
         row0=row0,
         col0=col0,
         baseline=baseline,
+        noise_slope=noise_slope,
+        **extra,
     )
+
+
+def _read_slope(g: h5py.Group) -> Optional[float]:
+    """Return the noise law's slope of a filled ``/baseline`` group, or None.
+
+    Returns
+    -------
+    float or None
+        The slope, or None when the group is not filled or has none.
+    """
+    if not g.attrs["filled"] or "noise_slope" not in g.attrs:
+        return None
+    return float(g.attrs["noise_slope"])
+
+
+def _read_intercept(g: h5py.Group) -> Optional[float]:
+    """Return the noise law's intercept of a filled ``/baseline`` group, or None.
+
+    Returns
+    -------
+    float or None
+        The intercept, or None when the group is not filled or has no finite non-negative one.
+    """
+    if not g.attrs["filled"] or "noise_intercept" not in g.attrs:
+        return None
+    val = float(g.attrs["noise_intercept"])
+    return val if math.isfinite(val) and val >= 0.0 else None
 
 
 def _index_list(values: ArrayLike, k: int, what: str) -> np.ndarray:
@@ -412,6 +572,71 @@ def _data_kwargs(
     return kwargs
 
 
+def _check_sources_rc_sub(
+    sources_rc_sub: Optional[np.ndarray], n_sources: int
+) -> Optional[np.ndarray]:
+    """Validate optional continuous source positions ``(n_sources, 2)``.
+
+    Returns
+    -------
+    np.ndarray or None
+        The positions as a float64 array, or None when ``sources_rc_sub`` is None.
+
+    Raises
+    ------
+    ValueError
+        If the positions do not have shape ``(n_sources, 2)`` or are not finite.
+    """
+    if sources_rc_sub is None:
+        return None
+    arr = np.asarray(sources_rc_sub, dtype=np.float64)
+    if arr.shape != (n_sources, 2):
+        raise ValueError(f"sources_rc_sub must have shape ({n_sources}, 2), not {arr.shape}")
+    if not np.isfinite(arr).all():
+        raise ValueError("sources_rc_sub must be finite")
+    return arr
+
+
+def _write_trial_extras(
+    f: h5py.File,
+    trial: TrialData,
+    chunk_pixels: int,
+    compression: Optional[str],
+    compression_opts: int | None,
+) -> None:
+    """Write optional trial attributes and ``/data/ch2_filled`` dataset.
+
+    Raises
+    ------
+    ValueError
+        If ``ch2_filled`` does not have the shape of ``finv``.
+    """
+    for attr_name, cast in (
+        ("pulse_skew", float),
+        ("dt_lines", float),
+        ("lines_per_cycle", int),
+    ):
+        val = getattr(trial, attr_name, None)
+        if val is not None:
+            f.attrs[attr_name] = cast(val)
+    ch2 = getattr(trial, "ch2_filled", None)
+    if ch2 is None:
+        return
+    ch2_arr = np.asarray(ch2, dtype=np.uint8)
+    if ch2_arr.shape != trial.finv.shape:
+        raise ValueError(f"ch2_filled has shape {ch2_arr.shape}, expected {trial.finv.shape}")
+    ds = f.create_dataset(
+        "data/ch2_filled",
+        data=ch2_arr,
+        **_data_kwargs(ch2_arr.shape, chunk_pixels, compression, compression_opts),
+    )
+    fv = getattr(trial, "_fill_finv", None)
+    if fv is None:
+        fv = _infer_fill_finv(trial.finv)
+    if fv is not None and math.isfinite(float(fv)):
+        ds.attrs["fill_finv"] = float(fv)
+
+
 def write_container(
     path: str | Path,
     trial: TrialData,
@@ -424,7 +649,8 @@ def write_container(
     compression: str | None = COMPRESSION,
     compression_opts: int | None = None,
     chunk_pixels: int = CHUNK_PIXELS,
-    baseline: TrialBaseline | None = None,
+    baseline: Optional[TrialBaseline] = None,
+    sources_rc_sub: Optional[np.ndarray] = None,
 ) -> Path:
     """Write one trial-path's container.
 
@@ -465,7 +691,10 @@ def write_container(
     baseline : TrialBaseline, optional
         The network's baseline at the trial's pixels
         (:func:`~.baseline_map.read_trial_baseline`), written to
-        /baseline.
+        ``/baseline``, with the slope of the noise law when it has one
+        (``TrialBaseline.noise_slope``).
+    sources_rc_sub : array_like of shape (sources, 2), optional
+        Continuous zero-based consensus coordinates of the path's sources.
 
     Returns
     -------
@@ -480,6 +709,7 @@ def write_container(
     """
     path = Path(path)
     sources_rc = np.asarray(sources_rc).reshape(-1, 2)
+    rc_sub = _check_sources_rc_sub(sources_rc_sub, sources_rc.shape[0])
     n_px = trial.y.shape[1]
     if len(subproblem_pixels) != len(subproblem_sources):
         raise ValueError("one source list is needed per subproblem")
@@ -511,6 +741,7 @@ def write_container(
                     data=np.asarray(a, dtype=np.float32),
                     **_data_kwargs(a.shape, chunk_pixels, compression, compression_opts),
                 )
+            _write_trial_extras(f, trial, chunk_pixels, compression, compression_opts)
             f["frames/lines"] = np.asarray(trial.frame_lines, np.int64)
             f["frames/discard"] = np.asarray(trial.discard, np.uint8)
             f["frames/motion_r"] = np.asarray(trial.motion_r, np.float64)
@@ -518,6 +749,8 @@ def write_container(
             f["pixels/consensus_rc"] = np.asarray(trial.pixel_rc, np.int32)
             f["pixels/trial_rc"] = np.asarray(trial.trial_rc, np.float64)
             f["sources/rc"] = sources_rc
+            if rc_sub is not None:
+                f["sources/rc_sub"] = rc_sub
             f["subproblems/pixel_index"] = pix_flat
             f["subproblems/pixel_offset"] = pix_off
             f["subproblems/source_index"] = src_flat
@@ -526,6 +759,9 @@ def write_container(
             f["traces/global_f"] = trial.global_f
             f["traces/roi_f"] = trial.roi_f
             f["traces/roi_fsvd"] = trial.roi_fsvd
+            from .roi_extract import write_roi_extracted
+
+            write_roi_extracted(f["traces"], getattr(trial, "roi_extracted", None))
             _reserve_baseline(f, n_px, chunk_pixels, compression, compression_opts)
             if baseline is not None:
                 _write_baseline(f["baseline"], baseline)
@@ -587,6 +823,17 @@ def _write_baseline(g: h5py.Group, baseline: TrialBaseline) -> None:
     g["frame_lines"][...] = lines
     g.attrs["filled"] = 1
     g.attrs["identity"] = json.dumps(_jsonable(baseline.identity), sort_keys=True)
+    slope = getattr(baseline, "noise_slope", None)
+    if slope is not None:
+        g.attrs["noise_slope"] = float(slope)
+    intercept = getattr(baseline, "noise_intercept", None)
+    if (
+        intercept is not None
+        and not isinstance(intercept, bool)
+        and math.isfinite(float(intercept))
+        and float(intercept) >= 0.0
+    ):
+        g.attrs["noise_intercept"] = float(intercept)
 
 
 def _check_format(f: h5py.File) -> None:
@@ -617,6 +864,40 @@ def _split(flat: np.ndarray, offsets: np.ndarray) -> list:
     return [flat[a:b].astype(np.int64) for a, b in itertools.pairwise(offsets)]
 
 
+def _opt_root_attrs(f: h5py.File) -> dict:
+    """Read optional trial attributes stored on the container root.
+
+    Returns
+    -------
+    dict
+        ``pulse_skew``, ``dt_lines`` and ``lines_per_cycle``, each None when absent.
+    """
+    return {
+        "pulse_skew": (float(f.attrs["pulse_skew"]) if "pulse_skew" in f.attrs else None),
+        "dt_lines": (float(f.attrs["dt_lines"]) if "dt_lines" in f.attrs else None),
+        "lines_per_cycle": (
+            int(f.attrs["lines_per_cycle"]) if "lines_per_cycle" in f.attrs else None
+        ),
+    }
+
+
+def _read_ch2_meta(f: h5py.File, data: bool) -> tuple[Optional[np.ndarray], Optional[float]]:
+    """Read ``ch2_filled`` (when ``data``) and ``fill_finv`` from ``f``.
+
+    Returns
+    -------
+    tuple of (np.ndarray or None, float or None)
+        The ``ch2_filled`` mask (None when absent or not ``data``) and ``fill_finv`` (None when
+        absent).
+    """
+    if "data/ch2_filled" not in f:
+        return None, None
+    ds = f["data/ch2_filled"]
+    fv = float(ds.attrs["fill_finv"]) if "fill_finv" in ds.attrs else None
+    arr = ds[()].astype(bool) if data else None
+    return arr, fv
+
+
 def read_container(path: str | Path, data: bool = True) -> Container:
     """Read a container.
 
@@ -638,6 +919,10 @@ def read_container(path: str | Path, data: bool = True) -> Container:
         sub = f["subproblems"]
         g = f["baseline"]
         filled = bool(g.attrs["filled"])
+        ch2_filled, fill_finv = _read_ch2_meta(f, data)
+        rc_sub = (
+            np.asarray(f["sources/rc_sub"][()], dtype=np.float64) if "sources/rc_sub" in f else None
+        )
         return Container(
             y=f["data/y"][()] if data else None,
             finv=f["data/finv"][()] if data else None,
@@ -655,6 +940,7 @@ def read_container(path: str | Path, data: bool = True) -> Container:
             global_f=f["traces/global_f"][()],
             roi_f=f["traces/roi_f"][()],
             roi_fsvd=f["traces/roi_fsvd"][()],
+            roi_extracted=read_roi_extracted(f["traces"]),
             photon_scale=float(f.attrs["photon_scale"]),
             params=json.loads(f.attrs["params"]),
             source=json.loads(f.attrs["source"]),
@@ -666,6 +952,12 @@ def read_container(path: str | Path, data: bool = True) -> Container:
             baseline_identity=(
                 json.loads(g.attrs["identity"]) if filled and "identity" in g.attrs else {}
             ),
+            noise_slope=_read_slope(g),
+            noise_intercept=_read_intercept(g),
+            sources_rc_sub=rc_sub,
+            ch2_filled=ch2_filled,
+            _fill_finv=fill_finv,
+            **_opt_root_attrs(f),
         )
 
 
@@ -685,6 +977,28 @@ def _read_rows(ds: h5py.Dataset, rows: np.ndarray) -> np.ndarray:
         return ds[..., :0, :]
     a, b = int(rows[0]), int(rows[-1]) + 1
     return ds[..., a:b, :][..., rows - a, :]
+
+
+def _read_file_finv_ch2(
+    f: h5py.File, finv_sub: np.ndarray, pix: np.ndarray
+) -> Optional[np.ndarray]:
+    """Read channel-2 ``finv`` slice for ``pix`` from ``f``, when stored.
+
+    Returns
+    -------
+    np.ndarray or None
+        The channel-2 variance multiplier, or None when ``f`` stores no ``ch2_filled``.
+    """
+    if "data/ch2_filled" not in f:
+        return None
+    ds = f["data/ch2_filled"]
+    ch2_sub = _read_rows(ds, pix).astype(bool)
+    fv = (
+        float(ds.attrs["fill_finv"])
+        if "fill_finv" in ds.attrs
+        else _infer_fill_finv(f["data/finv"][()])
+    )
+    return _build_finv_ch2(finv_sub, ch2_sub, fv)
 
 
 def read_subproblem(
@@ -727,7 +1041,8 @@ def read_subproblem(
     pix = sub["pixel_index"][p0:p1].astype(np.int64)
     rc = _read_rows(f["pixels/consensus_rc"], pix).astype(np.int64)
     y = _read_rows(f["data/y"], pix)
-    baseline = None
+    finv_sub = _read_rows(f["data/finv"], pix)
+    baseline = slope = intercept = None
     if _uses_baseline(solver_params):
         g = f["baseline"]
         if not g.attrs["filled"]:
@@ -739,13 +1054,23 @@ def read_subproblem(
             y[0],
             solver_params,
         )
+        slope = _read_slope(g)
+        intercept = _read_intercept(g)
+    rc_sub = (
+        np.asarray(f["sources/rc_sub"][()], dtype=np.float64) if "sources/rc_sub" in f else None
+    )
     return _subproblem(
         y,
-        _read_rows(f["data/finv"], pix),
+        finv_sub,
         rc,
         f["sources/rc"][()],
         pix,
         sub["source_index"][s0:s1].astype(np.int64),
         sub["crop"][k],
         baseline,
+        slope,
+        noise_intercept=intercept,
+        sources_rc_sub=rc_sub,
+        finv_ch2=_read_file_finv_ch2(f, finv_sub, pix),
+        **_opt_root_attrs(f),
     )

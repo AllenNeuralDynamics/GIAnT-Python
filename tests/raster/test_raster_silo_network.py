@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import subprocess
+import warnings
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import NoReturn
@@ -137,7 +138,16 @@ def test_params_baseline_source() -> None:
     assert not m.needs_network_baseline
     n = SiloParams(baseline_source="network")
     assert n.peak_th == 3.0 and n.localization_baseline == "network"
-    assert n.min_source_event_rate == 2.0 and n.min_source_snr == 0
+    assert n.min_source_event_rate == 0 and n.min_source_snr == 0
+    # the precision map's seeding and its censor (2026-12-11); MATLAB's otherwise
+    assert (n.peak_method, n.localization_censor, n.localization_censor_scope) == (
+        "precision_map",
+        "both",
+        "recording",
+    )
+    assert (m.peak_method, m.localization_censor) == ("getactimpeaks", "none")
+    assert n.stage_settings("plan")["seed_threshold"] == 1.1
+    assert "seed_threshold" not in m.stage_settings("plan")
     assert not n.localization_surround and n.localization_null == "bootstrap"
     assert n.localization_variance_floor
     assert n.baseline_mode == "gain" == n.solver_params().baseline_mode
@@ -148,7 +158,7 @@ def test_params_baseline_source() -> None:
     old = SiloParams(baseline_source="network", peak_th=8, min_source_event_rate=0)
     assert old.min_source_event_rate == 0
     assert "min_source_event_rate" not in old.stage_settings("collect")
-    assert n.stage_settings("collect")["min_source_event_rate"] == 2.0
+    assert "min_source_event_rate" not in n.stage_settings("collect")
     assert n.stage_settings("plan")["peak_th"] == 3.0
     assert SiloParams(**asdict(n)) == n
     assert SiloParams(**json.loads(json.dumps(asdict(n)))) == n
@@ -162,7 +172,8 @@ def test_params_baseline_source() -> None:
     pn = n.to_matlab(2, 80.0)
     assert pn["baselineSource"] == "network" and pn["baselineMode"] == "gain"
     assert pn["peakth"] == 3.0 and pn["localizationNull"] == "bootstrap"
-    assert pn["minSourceEventRate"] == 2.0
+    assert "minSourceEventRate" not in pn and pn["seedThreshold"] == 1.1
+    assert "seedThreshold" not in pm
     with pytest.raises(ValueError, match="baseline_source"):
         SiloParams(baseline_source="spline")
     with pytest.raises(ValueError, match="baseline_mode"):
@@ -267,6 +278,176 @@ def test_container_holds_the_baseline(tmp_path: Path) -> None:
         read_subproblem(bare, 0, sp)
     with pytest.raises(ValueError, match="no network baseline"):
         read_container(bare).subproblem(0, sp)
+
+
+def test_container_holds_the_noise_slope(tmp_path: Path) -> None:
+    """Check that a container holds the noise slope.
+
+    A container stores the trial's slope of the noise law with its
+    baseline; its subproblems get it back, from memory or the file, for a
+    mode that uses the baseline; a baseline without a slope gives none.
+    """
+    trial = fake_load(
+        "x_DMD1-TRIAL000001.dat",
+        1,
+        2000,
+        None,
+        np.ones((H, W), bool),
+        None,
+        None,
+        None,
+    )
+    path = tmp_path / "E1T1DMD1_BASELINE-80Hz.h5"
+    with h5py.File(path, "w") as f:
+        f["baseline"] = _baseline_stack(0, 0, 6).transpose(0, 2, 1)
+    ds_lines = np.linspace(1, FRAMES[0] * 8, 6)
+    tb = read_trial_baseline(path, trial.trial_rc, ds_lines, 25.0)
+    assert tb.noise_slope is None
+    tb.noise_slope = 0.8125
+    n_px = trial.y.shape[1]
+    groups = [np.arange(0, 50), np.arange(40, n_px)]
+    sources = np.array([[5, 1], [10, 10]])
+
+    def container(name: str) -> Path:
+        """Write the trial's container with ``tb``.
+
+        Returns
+        -------
+        Path
+            The container file.
+        """
+        return write_container(
+            tmp_path / name,
+            trial,
+            sources,
+            groups,
+            [[0], [1]],
+            (H, W),
+            baseline=tb,
+        )
+
+    out = container("c.h5")
+    sp = SolverParams(baseline_mode="gain")
+    for data in (True, False):
+        assert read_container(out, data=data).noise_slope == 0.8125
+    c = read_container(out)
+    for k in range(len(groups)):
+        assert c.subproblem(k, sp).noise_slope == 0.8125
+        assert read_subproblem(out, k, sp).noise_slope == 0.8125
+        # MATLAB's fit reads no baseline, and no slope
+        assert c.subproblem(k).noise_slope is None
+        assert read_subproblem(out, k, SolverParams()).noise_slope is None
+    tb.noise_slope = None
+    none = container("none.h5")
+    assert read_container(none).noise_slope is None
+    assert read_subproblem(none, 0, sp).noise_slope is None
+    assert read_container(none).subproblem(1, sp).noise_slope is None
+
+
+def _add_sd(folder: Path, a: float = 0.9) -> None:
+    """Give the baseline files ``/sd``.
+
+    It is the network's variance in movie counts ``a * 25 * baseline``
+    (proportional to the baseline, as the network's noise law).
+    """
+    for f in sorted(folder.glob("*_BASELINE-80Hz.h5")):
+        with h5py.File(f, "a") as h:
+            base = h["baseline"][()].astype(np.float32)
+            h["sd"] = np.sqrt(a * 25.0 * base).astype(np.float16)
+
+
+def _add_varfac(root: Path) -> Path:
+    """Give a session's alignment files ``/slap2/varFacDS``.
+
+    Its axes are (frame, col, row): the variance multiplier the noise law
+    is measured against; the same values in every session.
+
+    Returns
+    -------
+    Path
+        The session's trial table.
+    """
+    for d in range(N_PATHS):
+        for t in range(N_TRIALS):
+            f = root / "motion_correction" / f"E1T{t + 1}DMD{d + 1}"
+            with h5py.File(f"{f}_ALIGNMENTDATA.h5", "a") as h:
+                n = np.asarray(h["DSframes"]).size
+                rng = np.random.default_rng(10 * d + t)
+                vf = 1.0 + 0.5 * rng.random((n, W, H))
+                h["slap2"].create_dataset("varFacDS", data=vf.astype("f4"))
+    return root / "trial_table.h5"
+
+
+def test_noise_law_reaches_the_solver_in_both_runs(tmp_path: Path, fake: None) -> None:
+    """Check that the noise law reaches the solver in both runs.
+
+    With baseline files that have /sd, alignment files with varFacDS
+    and the network's defaults, prepare stores each trial's slope of the
+    noise law in its container, the solve stage hands it to the
+    subproblems, and the streamed run, which computes it from the loaded
+    trial, gives the same slopes and results; the results files say that
+    the law was used, and with which slope; the law changes the solve.
+    The job file stores the resolved settings (the legacy defaults of
+    job_params never apply to it).
+    """
+    table = _add_varfac(make_session(tmp_path / "streamed").parent)
+    bdir = write_baselines(tmp_path / "streamed", tmp_path / "baselines")
+    _add_sd(bdir)
+    s = SiloSession.open(_add_varfac(make_session(tmp_path / "staged").parent))
+    silo.localize(s, NET, EX, baseline_dir=bdir)
+    silo.plan(s, NET, EX, seeds=_seeds(s, tmp_path))
+    silo.prepare(s, NET, EX, baseline_dir=bdir)
+    for path in silo_solve.dispatch(s, NET, 1, EX):
+        job = silo_solve.read_job(path)
+        stored = {k: job["params"][k] for k in ("lam_z", "lam_level", "activity_variance")}
+        assert stored == {
+            "lam_z": 1.5,
+            "lam_level": "law",
+            "activity_variance": "fixed",
+        }
+        assert silo_solve.job_params(job) == NET
+        silo_solve.solve_job(path, execution=EX)
+    staged = _all_results(s)
+    slopes = {}
+    for d in range(N_PATHS):
+        for t in range(N_TRIALS):
+            c = read_container(s.container_file(d, t), data=False)
+            assert c.noise_slope > 0
+            assert c.params["baseline"]["noise_law"]["slope"] == c.noise_slope
+            slopes[(d + 1, t + 1)] = c.noise_slope
+            with h5py.File(s.results_file(d, t), "r") as h:
+                assert h.attrs["noise_slope"] == c.noise_slope
+                level = "law" if h.attrs["extracted"] else "none"
+                assert h.attrs["lam_level"] == level
+    assert len(set(slopes.values())) > 1  # one per trial-path
+    c = read_container(s.container_file(0, 0))
+    sub = c.subproblem(0, NET.solver_params())
+    assert sub.noise_slope == slopes[(1, 1)]
+
+    silo.run_silo(table, NET, EX, seeds_file=seeds_file(tmp_path), baseline_dir=bdir)
+    s2 = SiloSession.open(table)
+    streamed = _all_results(s2)
+    assert streamed.keys() == staged.keys()
+    for key in staged:
+        for name, value in staged[key].items():
+            np.testing.assert_array_equal(value, streamed[key][name])
+    for (d, t), slope in slopes.items():
+        with h5py.File(s2.results_file(d - 1, t - 1), "r") as h:
+            assert h.attrs["noise_slope"] == slope
+
+    # the measured SD solves the same container otherwise
+    out = tmp_path / "measured.h5"
+    silo_solve.solve_container(
+        s.container_file(0, 0),
+        out,
+        replace(NET, lam_level="measured"),
+        EX.solver_options(),
+    )
+    with h5py.File(out, "r") as h:
+        assert h.attrs["lam_level"] == "measured"
+    measured = stages._data(out)
+    law = stages._data(s.results_file(0, 0))
+    assert any(not np.array_equal(measured[k]["events"], law[k]["events"]) for k in law)
 
 
 def test_network_streamed_and_staged_runs_agree(tmp_path: Path, fake: None) -> None:
@@ -418,7 +599,9 @@ def test_cli_baseline_default() -> None:
     assert p.baseline_source == "median" and p.peak_th == 3.0
     p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b"))
     assert p.baseline_source == "network" and p.peak_th == 3.0
-    assert p.min_source_event_rate == 2.0
+    assert p.min_source_event_rate == 0.0 and p.peak_method == "precision_map"
+    p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b", "--seed-threshold", "1.5"))
+    assert p.seed_threshold == 1.5
     p = params_from_args(
         _args(
             "silo",
@@ -652,21 +835,124 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         silo_baseline.predict_baselines(s, params, bdir, tmp_path / "x.pt")
 
 
+def test_prediction_follows_the_discard_rule(tmp_path: Path) -> None:
+    """The run's discard rule reaches slap2-f0 and its records.
+
+    With the focal-shift discards the command line and record carry the rule
+    and its thresholds; with recNegErr's rule the record holds what records
+    held before the focal-shift rule. A baseline file without a record is
+    refused when it says its frames were discarded otherwise than the run
+    discards them, and used with a warning when it says nothing.
+    """
+    root = tmp_path / "s"
+    s = SiloSession.open(make_session(root))
+    todo = [(0, 0, s.movie(0, 0))]
+    focus = SiloParams(baseline_source="network")
+    args = silo_baseline._predict_args("f0", s, focus, "c.pt", tmp_path, todo, "cpu", None)
+    assert args[args.index("--motion_discards") + 1] == "focus"
+    assert args[args.index("--focus_loss_thresh") + 1] == "0.1"
+    assert args[args.index("--focus_z_thresh") + 1] == "4.0"
+    assert silo_baseline.prediction_settings(focus) == {
+        "activity_channel": 1,
+        "nan_thresh": focus.nan_thresh,
+        "motion_thresh": focus.motion_thresh,
+        "discard_initial_s": focus.discard_initial_s,
+        "motion_discards": "focus",
+        "focus_loss_thresh": 0.1,
+        "focus_z_thresh": 4.0,
+    }
+    matlab = replace(focus, motion_discards="recnegerr")
+    args = silo_baseline._predict_args("f0", s, matlab, "c.pt", tmp_path, todo, "cpu", None)
+    assert args[args.index("--motion_discards") + 1] == "recnegerr"
+    assert "--focus_loss_thresh" not in args
+    assert sorted(silo_baseline.prediction_settings(matlab)) == sorted([
+        "activity_channel",
+        "nan_thresh",
+        "motion_thresh",
+        "discard_initial_s",
+    ])
+
+    bdir = tmp_path / "b"
+    write_baselines(root, bdir)
+    base = bdir / "E1T1DMD1_BASELINE-80Hz.h5"
+    found = (base, s.movie(0, 0), s.alignment(0, 0))
+    with pytest.warns(UserWarning, match="record no discard rule"):
+        assert silo_baseline.check_baseline_record(*found, focus) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert silo_baseline.check_baseline_record(*found, matlab) is None
+    with h5py.File(base, "a") as f:
+        f.attrs["motion_discards"] = "recnegerr"
+        f.attrs["motion_thresh"] = 2.0
+    with pytest.raises(ValueError, match="discarded by"):
+        silo_baseline.check_baseline_record(*found, focus)
+    assert silo_baseline.check_baseline_record(*found, matlab) is None
+    with h5py.File(base, "a") as f:
+        f.attrs["motion_discards"] = "focus"
+        f.attrs["focus_loss_thresh"] = 0.1
+        f.attrs["focus_z_thresh"] = 4.0
+    assert silo_baseline.check_baseline_record(*found, focus) is None
+    with pytest.raises(ValueError, match="discarded by"):
+        silo_baseline.check_baseline_record(*found, replace(focus, focus_z_thresh=5.0))
+    with pytest.raises(ValueError, match="discarded by"):
+        silo_baseline.check_baseline_record(*found, matlab)
+
+    # a record of the focal-shift discards lists the trial's other paths: one
+    # registered again makes the baseline stale; recNegErr's rule ignores them
+    ident = {"name": "c.pt", "size": 1, "sha256": "x"}
+    silo_baseline.write_baseline_record(*found, focus, ident)
+    rec = json.loads(silo_baseline.record_path(base).read_text())
+    assert [p["stem"] for p in rec["pooled_paths"]] == ["E1T1DMD2"]
+    assert silo_baseline.check_baseline_record(*found, focus) is not None
+    other = root / "motion_correction" / "E1T1DMD2_ALIGNMENTDATA.h5"
+    st = other.stat()
+    os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    with pytest.raises(ValueError, match="E1T1DMD2's alignment file changed"):
+        silo_baseline.check_baseline_record(*found, focus)
+    silo_baseline.write_baseline_record(*found, matlab, ident)
+    assert "pooled_paths" not in json.loads(silo_baseline.record_path(base).read_text())
+    assert silo_baseline.check_baseline_record(*found, matlab) is not None
+
+
 def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> None:
     """baseline_source enters the plan and prepare hashes (when it is not MATLAB's).
 
     Changing it alone redoes those stages rather than reusing files that the next stage would
     refuse.
     """
+    # the network's defaults set one by one (the calibrated penalty with
+    # the noise law since 2026-12-05)
     alt = SiloParams(
         baseline_source="median",
+        photon_scale="auto",
         localization_baseline="network",
         localization_surround=False,
         localization_null="bootstrap",
         peak_th=3.0,
         baseline_mode="gain",
         min_kinetic_score=0.0,
-        min_source_event_rate=2.0,
+        min_source_event_rate=0.0,
+        localization_censor="both",
+        localization_censor_scope="recording",
+        localization_censor_elongation=True,
+        peak_method="precision_map",
+        lam_z=1.5,
+        lam_level="law",
+        variance_model="law",
+        lam_per_frame=True,
+        lam_center="quiet",
+        lam_skew="campbell",
+        lam_corr_mode="footprint",
+        gain_prior_sd=0.25,
+        gain_fit_mode="qp",
+        skip_activity_floor=True,
+        gain_full_activity=True,
+        consistent_init=True,
+        ls_mode="wls",
+        debias_support="positive",
+        ch2_baseline_mode="bspline",
+        ch2_fit_shaft=True,
+        ch2_shared_drift=True,
     )
     for stage in ("localize", "solve", "collect"):
         assert alt.stage_settings(stage) == NET.stage_settings(stage)
@@ -690,19 +976,28 @@ def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> 
 def test_earlier_network_defaults_are_localized_again(tmp_path: Path, fake: None) -> None:
     """Files made with the network's defaults before 2026-11-28 are localized again.
 
-    Those defaults are peak_th 8 and no evidence test. The files are localized again with the
-    current ones (peak_th is also the per-trial peaks' threshold, and every later stage checks
-    the hash of the one before), so a run never mixes the two; the earlier defaults given as
-    options keep the files.
+    Those defaults are peak_th 8, no evidence test, the Gaussian seeding and no censor. The
+    files are localized again with the current ones (peak_th is also the per-trial peaks'
+    threshold, the censor records the maxima the precision map seeds from, and every later
+    stage checks the hash of the one before), so a run never mixes the two; the earlier
+    defaults given as options keep the files.
     """
-    old = replace(NET, peak_th=8.0, min_source_event_rate=0.0)
+    old = replace(
+        NET,
+        peak_th=8.0,
+        min_source_event_rate=0.0,
+        peak_method="getactimpeaks",
+        localization_censor="none",
+        localization_censor_scope="trial",
+        localization_censor_elongation=False,
+    )
     s = SiloSession.open(make_session(tmp_path / "s"))
     bdir = write_baselines(tmp_path / "s", tmp_path / "b")
     silo.localize(s, old, EX, baseline_dir=bdir)
     assert silo.localize_jobs(s, old, baseline_dir=bdir) == []
     every = silo.localize_jobs(s, NET, baseline_dir=bdir, overwrite=True)
     assert len(silo.localize_jobs(s, NET, baseline_dir=bdir)) == len(every)
-    assert old.stage_settings("collect") != NET.stage_settings("collect")
+    assert old.stage_settings("plan") != NET.stage_settings("plan")
     assert old.stage_settings("solve") == NET.stage_settings("solve")
 
 
@@ -726,26 +1021,6 @@ def test_collect_refuses_another_seed_threshold(tmp_path: Path, fake: None) -> N
     assert record is not None
     with h5py.File(s.out_dir / "experiment_summary.h5", "r") as f:
         assert float(np.ravel(f["params/peakth"][()])[0]) == 8.0
-
-
-def test_collect_refuses_another_seed_acceptance(tmp_path: Path, fake: None) -> None:
-    """A standalone collect of a plan seeded with the null threshold is refused.
-
-    It is refused under the image threshold (whose evidence test would exempt strong seeds that
-    the null mode judges); its own settings collect it.
-    """
-    null = replace(NET, seed_acceptance="null_sd", localization_keep_null=True)
-    assert null.evidence_judge_below is None
-    s = SiloSession.open(make_session(tmp_path / "s"))
-    bdir = write_baselines(tmp_path / "s", tmp_path / "b")
-    silo.localize(s, null, EX, baseline_dir=bdir)
-    silo.plan(s, null, EX, seeds=_seeds(s, tmp_path))
-    silo.prepare(s, null, EX, baseline_dir=bdir)
-    for job in silo_solve.dispatch(s, null, 3, EX):
-        silo_solve.solve_job(job, execution=EX)
-    with pytest.raises(ValueError, match="seed_acceptance='null_sd'"):
-        silo_collect.collect(s, NET, EX, baseline_dir=bdir)
-    assert silo_collect.collect(s, null, EX, baseline_dir=bdir) is not None
 
 
 def test_unrecorded_network_localization_is_redone(tmp_path: Path, fake: None) -> None:
@@ -1220,7 +1495,10 @@ def test_solver_sd_is_off_by_default() -> None:
     assert "solver_sd" not in p.stage_settings("prepare")
     assert "solverSd" not in p.to_matlab(2, 80.0)
     assert "solverSd" not in SiloParams().to_matlab(2, 80.0)
-    on = SiloParams(baseline_source="network", solver_sd=True)
+    # the network's default penalty (the noise law) assumes finv unscaled
+    with pytest.raises(ValueError, match="solver_sd"):
+        SiloParams(baseline_source="network", solver_sd=True)
+    on = SiloParams(baseline_source="network", solver_sd=True, lam_z=0.0)
     settings = on.stage_settings("prepare")
     assert settings["solver_sd"] is True
     assert settings["motion_thresh"] == on.motion_thresh

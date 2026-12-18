@@ -187,6 +187,12 @@ def test_settings_hash_ignores_key_order_only() -> None:
             "activity_channel": np.int64(1),
             "analyze_hz": 200.0,
             "variance_mode": "freshness",
+            "unmixing_matrix": None,
+            "roi_extract": False,
+            "roi_baseline_window_s": 15.0,
+            "roi_tau_s": 0.024,
+            "roi_tau2_s": 0.15,
+            "roi_lam_z": 2.0,
         },
         "lambda": 0.9,
     }

@@ -698,6 +698,25 @@ def _write_path(
     gf = np.full((n_global, total), np.nan) if n_global else None
     rf = np.full((n_rois, num_channels, total), np.nan)
     rfs = np.full((n_rois, num_channels, total), np.nan)
+    roi_ext_fields = (
+        ("F_wls", "f_wls"),
+        ("F0", "f0"),
+        ("dF", "df"),
+        ("dFF", "dff"),
+        ("dF_denoised", "df_denoised"),
+        ("events", "events"),
+        ("sigma", "sigma"),
+    )
+    roi_ext_ds: dict[str, h5py.Dataset] = {}
+    roi_ext_snr: np.ndarray | None = None
+    roi_ext_f0_trial: np.ndarray | None = None
+    roi_mask_counts = (
+        np.array(
+            [max(int(np.asarray(m, dtype=bool).sum()), 1) for m in result.roi_masks], np.float64
+        )
+        if n_rois
+        else np.zeros(0, np.float64)
+    )
     temporal = {}
     if write_sources and total and n_analyzed:
         # F0_core (not in MATLAB's schema): when the trials' results have
@@ -711,6 +730,7 @@ def _write_path(
             )
     analyzed = ordered[:n_analyzed]
     snr = np.full((n_kept, n_trials), np.nan)
+    snr_ch2 = np.full((n_kept, n_trials), np.nan)
     profile_sum = np.zeros((sel_rows.size, n_kept))
     n_profile = 0
     per_trial_fp: dict = {}
@@ -753,6 +773,42 @@ def _write_path(
                 rf[:, ordered[: rec.roi_f.shape[1]], idx] = rec.roi_f
             if rec.roi_fsvd.size:
                 rfs[:, ordered[: rec.roi_fsvd.shape[1]], idx] = rec.roi_fsvd
+            rext = getattr(rec, "roi_extracted", None)
+            if rext is not None and rext.f_wls.size and total:
+                if not roi_ext_ds:
+                    for h5k, _ in roi_ext_fields:
+                        ds_k = ew.create(
+                            f"{name}/user_rois/{h5k}",
+                            (n_rois, num_channels, total),
+                            np.float64,
+                        )
+                        if off > 0:
+                            ds_k[:off] = np.nan
+                        roi_ext_ds[h5k] = ds_k
+                    roi_ext_snr = np.full((n_rois, num_channels, n_trials), np.nan)
+                    roi_ext_f0_trial = np.full((n_rois, num_channels, n_trials), np.nan)
+                ch_ord = ordered[: rext.f_wls.shape[1]]
+                for h5k, attr_name in roi_ext_fields:
+                    slab = np.full((n_rois, num_channels, n), np.nan, dtype=np.float64)
+                    slab[:, ch_ord, :] = getattr(rext, attr_name)
+                    roi_ext_ds[h5k][idx] = slab.transpose(2, 1, 0)
+                if roi_ext_snr is not None and rext.snr.size:
+                    roi_ext_snr[:, ch_ord, t] = rext.snr
+                if roi_ext_f0_trial is not None and rext.f0.size:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        # Normalize ROI-summed F0 by observed pixel support to match _user_roi_f0
+                        npx = getattr(rext, "n_pixels", None)
+                        denom = (
+                            np.where(npx > 0.0, npx, roi_mask_counts[:, None])
+                            if (npx is not None and npx.shape == rext.f0.shape[:2])
+                            else roi_mask_counts[:, None]
+                        )
+                        roi_ext_f0_trial[:, ch_ord, t] = np.nanmean(rext.f0, axis=2) / denom
+            elif roi_ext_ds:
+                nan_slab = np.full((n, num_channels, n_rois), np.nan, dtype=np.float64)
+                for ds_k in roi_ext_ds.values():
+                    ds_k[idx] = nan_slab
         act = out.activity
         if act is not None and act.f0_image is not None:
             f0_trials[t] = act.f0_image
@@ -779,6 +835,8 @@ def _write_path(
                     temporal[key][idx] = slab
             if np.size(act.snr) == n_src_all:
                 snr[:, t] = np.asarray(act.snr, dtype=np.float64)[kept]
+            if act.snr_ch2 is not None and np.size(act.snr_ch2) == n_src_all:
+                snr_ch2[:, t] = np.asarray(act.snr_ch2, dtype=np.float64)[kept]
             fp = np.asarray(act.footprints)[:, kept]
             fp32 = np.where(np.isnan(fp), 0, fp).astype(np.float32)
             profile_sum += fp32
@@ -868,6 +926,11 @@ def _write_path(
         if total:
             ew.put(f"{name}/user_rois/F", rf)
             ew.put(f"{name}/user_rois/Fsvd", rfs)
+            if roi_ext_snr is not None:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    snr_mean = np.nanmean(roi_ext_snr, axis=2)
+                ew.put(f"{name}/user_rois/SNR", np.nan_to_num(snr_mean, nan=0.0))
 
     if write_sources:
         mean_fp = (profile_sum / n_profile).astype(np.float32)
@@ -886,6 +949,12 @@ def _write_path(
             some = ok.any(axis=1)
             mean_snr[some] = np.where(ok, snr, 0).sum(1)[some] / ok.sum(1)[some]
             ew.put(f"{name}/sources/temporal/SNR", mean_snr.reshape(-1, 1))
+        if (~np.isnan(snr_ch2)).any():
+            ok2 = ~np.isnan(snr_ch2)
+            mean_snr2 = np.full(n_kept, np.nan)
+            some2 = ok2.any(axis=1)
+            mean_snr2[some2] = np.where(ok2, snr_ch2, 0).sum(1)[some2] / ok2.sum(1)[some2]
+            ew.put(f"{name}/sources/temporal/SNR_ch2", mean_snr2.reshape(-1, 1))
         if kin is not None and kin.score.size == n_src_all:
             ew.put(
                 f"{name}/sources/temporal/kinetic_score",
@@ -907,6 +976,8 @@ def _write_path(
         write_sources,
         f0_vals,
         int(ordered[0]),
+        snr_ch2=snr_ch2,
+        roi_ext_f0_trial=roi_ext_f0_trial,
     )
 
 
@@ -1040,12 +1111,16 @@ def _write_f0(
     pixels: tuple[np.ndarray, np.ndarray],
     shape: tuple[int, int],
     activity: int,
+    roi_ext_f0_trial: np.ndarray | None = None,
 ) -> None:
     """Write the per-trial summary's F0 images, in blocks of columns.
 
-    Also the user ROIs' F0 (nothing without F0 images).
+    Also writes the user ROIs' per-trial F0, filling any missing solver-pixel
+    entries (e.g. unseeded somata) from ``roi_ext_f0_trial`` when available.
     """
     if f0_vals is None:
+        if masks and roi_ext_f0_trial is not None:
+            pw.put(f"{name}/user_rois/per_trial_F0", roi_ext_f0_trial)
         return
     n_trials, n_ch, _ = f0_vals.shape
     rows, cols = pixels
@@ -1072,6 +1147,9 @@ def _write_f0(
     _profile_blocks(ds, block)
     if masks:
         roi_f0, coverage = _user_roi_f0(masks, f0_vals, pixels, shape, activity)
+        if roi_ext_f0_trial is not None and roi_ext_f0_trial.shape == roi_f0.shape:
+            # Fill unseeded ROIs (e.g. somata with 0 solver pixels) from ROI-own F0
+            roi_f0 = np.where(np.isfinite(roi_f0), roi_f0, roi_ext_f0_trial)
         pw.put(f"{name}/user_rois/per_trial_F0", roi_f0)
         pw.put(f"{name}/user_rois/per_trial_F0_coverage", coverage)
 
@@ -1087,6 +1165,8 @@ def _write_per_trial(
     write_sources: bool,
     f0_vals: np.ndarray | None = None,
     activity_index: int = 0,
+    snr_ch2: np.ndarray | None = None,
+    roi_ext_f0_trial: np.ndarray | None = None,
 ) -> None:
     """Write one path's group of the per-trial summary.
 
@@ -1117,6 +1197,7 @@ def _write_per_trial(
         plan.selected_pixels(),
         (h, w),
         activity_index,
+        roi_ext_f0_trial=roi_ext_f0_trial,
     )
     peaks = plan.trial_peaks if result.trial_peaks is None else result.trial_peaks
     if any(p is not None for p in peaks):
@@ -1147,6 +1228,8 @@ def _write_per_trial(
     _write_trial_profiles(pw, name, per_trial_fp, rows, cols, (h, w), n_trials, n_kept)
     pw.put(f"{name}/sources/spatial/per_trial_coords", coords)
     pw.put(f"{name}/sources/temporal/per_trial_SNR", snr.T.copy())
+    if snr_ch2 is not None and (~np.isnan(snr_ch2)).any():
+        pw.put(f"{name}/sources/temporal/per_trial_SNR_ch2", snr_ch2.T.copy())
 
 
 def _write_trial_profiles(

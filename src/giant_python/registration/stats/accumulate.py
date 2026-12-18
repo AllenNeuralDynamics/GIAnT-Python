@@ -72,6 +72,27 @@ SHARED = ("G0", "R0", "N0", "QA2", "QA3a", "QA3b", "M0")
 """Per-frame photon-noise sums shared by the channels (see geometry)."""
 
 
+def _device_geo_chunk(device: torch.device) -> int:
+    """Select the geometry chunk size for ``device``.
+
+    Parameters
+    ----------
+    device : torch.device
+        Device on which photon-noise geometry sums are formed.
+
+    Returns
+    -------
+    int
+        32 on CPU or CUDA devices below 20 GiB, else ``GEO_CHUNK["cuda"]`` (64).
+    """
+    device = torch.device(device)
+    if device.type != "cuda":
+        return 32
+    if torch.cuda.get_device_properties(device).total_memory < 20 * 2**30:
+        return 32
+    return GEO_CHUNK["cuda"]
+
+
 def _capacity(n: int, cap: int) -> int:
     """Pixel capacity for n pixels (grown by half when exceeded).
 
@@ -266,10 +287,17 @@ class TrialStatsAccumulator:
         Photon-noise gains per channel.
     n_channels : int
         Channels per frame.
+    geo_chunk : int, optional
+        Frames whose photon-noise sums are formed at a time (default:
+        64 on CUDA devices with at least 20 GiB, 32 otherwise).
     """
 
     def __init__(
-        self, geometry: FrameGeometry, gains: Sequence[GainCurve], n_channels: int
+        self,
+        geometry: FrameGeometry,
+        gains: Sequence[GainCurve],
+        n_channels: int,
+        geo_chunk: int | None = None,
     ) -> None:
         """Empty sums for geometry.ds.size frames."""
         self.geo = geometry
@@ -286,8 +314,9 @@ class TrialStatsAccumulator:
         self.in_index = torch.zeros(h * w, dtype=torch.bool, device=dev)
         self.index = torch.zeros(0, dtype=torch.long, device=dev)
         self.acc = _Accumulators(self.c, dev)
-        kind = torch.device(self.device).type
-        self.geo_chunk = GEO_CHUNK.get(kind, GEO_CHUNK["cpu"])
+        self.geo_chunk = (
+            _device_geo_chunk(torch.device(self.device)) if geo_chunk is None else int(geo_chunk)
+        )
         # frames from a pending block's first window frame to the newest
         # (geometry lags by up to geo_chunk + n_lags frames), with margin
         self.ring = _Ring(BLOCK + 2 * FAST_HALF + self.geo_chunk + self.n_lags + 8)

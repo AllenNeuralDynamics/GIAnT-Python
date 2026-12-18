@@ -35,6 +35,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Optional, Union
 
 import h5py
 import numpy as np
@@ -42,7 +43,12 @@ import numpy.typing as npt
 import torch
 from scipy.interpolate import PchipInterpolator
 
-from ...io.slap2_raster import RasterLayout, raster_layout, read_raster_samples
+from ...io.slap2_raster import (
+    INVALID_SAMPLE,
+    RasterLayout,
+    raster_layout,
+    read_raster_samples,
+)
 from ...registration.compensation import LineOffsets, line_offsets
 from ...registration.frames import PixelFormer
 from ...registration.multiroi import matlab_colon
@@ -67,8 +73,10 @@ class TrialLoadParams:
     activity_channel : int
         One-based channel of the activity signal (activityChannel); it
         becomes channel 0 of the data.
-    photon_scale : float
-        Raw counts per unit of the data (photonScale; 25 for SLAP2).
+    photon_scale : float or None
+        Raw counts per unit of the data (``photonScale``; 25 for SLAP2).
+        ``None`` measures the trial's physical single-photon pulse gain
+        ``g2 = E[A^2] / E[A]`` on the activity channel.
     baseline_window_s : float
         Window of the moving mean that fills missing samples
         (baselineWindow_Glu_s; baselineWindow_samps frames).
@@ -82,18 +90,44 @@ class TrialLoadParams:
         weights 1 / sum(c * F1) ('freshness'), or the
         pooling-conserved exponential-kernel variance factor
         kappa_dt * sum(c * F2) / sum(c * F1)^2 ('kernel').
+    unmixing_matrix : tuple of ((float, float), (float, float)), optional
+        2x2 forward spectral mixing matrix in analysis order. When set,
+        paired user-ROI pixel traces are dynamically unmixed before SVD
+        denoising so ``roi_fsvd`` denoises the true unmixed channels.
+    roi_extract : bool
+        When True, run principled user-ROI extraction (non-negative spatial
+        footprint + ``finv`` WLS, asymmetric B-spline baseline with Z-motion
+        regression, fixed-time ``Fsvd`` baseline, and OASIS AR(1)
+        deconvolution).
+    roi_baseline_window_s : float
+        Physical baseline window in seconds for user-ROI B-spline and ``Fsvd``
+        detrending when ``roi_extract`` is True (default 15.0).
+    roi_tau_s : float
+        Activity-channel decay constant in seconds for user-ROI AR(1)
+        deconvolution (default 0.03).
+    roi_tau2_s : float
+        Secondary-channel decay constant in seconds for user-ROI AR(1)
+        deconvolution (default 0.35).
+    roi_lam_z : float
+        OASIS L1 event penalty multiplier in noise-SD units (default 2.0).
     """
 
     analyze_hz: float = 200.0
     activity_channel: int = 1
-    photon_scale: float = 25.0
+    photon_scale: Optional[float] = 25.0
     baseline_window_s: float = 4.0
     nan_thresh: float = 0.33
     block_frames: int = 600
     variance_mode: str = "freshness"
+    unmixing_matrix: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
+    roi_extract: bool = False
+    roi_baseline_window_s: float = 15.0
+    roi_tau_s: float = 0.024
+    roi_tau2_s: float = 0.15
+    roi_lam_z: float = 2.0
 
     def __post_init__(self) -> None:
-        """Validate variance_mode.
+        """Validate variance_mode and photon_scale.
 
         Raises
         ------
@@ -104,6 +138,16 @@ class TrialLoadParams:
             raise ValueError(
                 f"variance_mode must be 'freshness' or 'kernel', not {self.variance_mode!r}"
             )
+        if self.photon_scale is not None:
+            if isinstance(self.photon_scale, bool):
+                raise ValueError(
+                    f"photon_scale must be positive and finite, not {self.photon_scale!r}"
+                )
+            ps = float(self.photon_scale)
+            if not (math.isfinite(ps) and ps > 0):
+                raise ValueError(
+                    f"photon_scale must be positive and finite, not {self.photon_scale!r}"
+                )
 
     @property
     def baseline_window_samps(self) -> float:
@@ -253,6 +297,7 @@ class TrialAlignment:
     trim_rows: np.ndarray
     trim_cols: np.ndarray
     compensation: dict | None = None
+    motion_z: np.ndarray | None = None
 
     @property
     def view_shape(self) -> tuple:
@@ -326,6 +371,13 @@ def read_alignment(path: str | Path) -> TrialAlignment:
     with h5py.File(path, "r") as f:
         row_major = "row_major" in f and bool(np.asarray(f["row_major"]).any())
         s2 = f["slap2"]
+        mz = None
+        if "onlineMotionZshift" in s2:
+            mz = np.asarray(s2["onlineMotionZshift"], np.float64).ravel()
+        elif "motionDSz" in f:
+            mz = np.asarray(f["motionDSz"], np.float64).ravel()
+        elif "onlineZshift" in f:
+            mz = np.asarray(f["onlineZshift"], np.float64).ravel()
         return TrialAlignment(
             ds_frames=np.asarray(f["DSframes"], np.float64).ravel(),
             motion_r=np.asarray(f["motionDSr"], np.float64).ravel(),
@@ -336,6 +388,7 @@ def read_alignment(path: str | Path) -> TrialAlignment:
             trim_rows=np.asarray(s2["trimRows"]).ravel().astype(np.int64),
             trim_cols=np.asarray(s2["trimCols"]).ravel().astype(np.int64),
             compensation=_compensation_record(s2, row_major),
+            motion_z=mz,
         )
 
 
@@ -1547,13 +1600,17 @@ def _fill_rows(
     passes: int,
     window: float,
     fill_finv: float,
+    filled_out: Optional[np.ndarray] = None,
 ) -> None:
     """Fill a block of rows' missing samples, in place.
 
-    finv_part (the rows' variance multiplier, or None for channels
-    other than the activity channel) gets fill_finv where missing.
+    ``finv_part`` (the rows' variance multiplier, or None for channels
+    other than the activity channel) gets ``fill_finv`` where missing;
+    ``filled_out``, when given, records the missing-sample mask.
     """
     nans = np.isnan(part)
+    if filled_out is not None:
+        filled_out[...] = nans
     if finv_part is not None:
         finv_part[nans] = fill_finv
     if not nans.any():
@@ -1565,12 +1622,31 @@ def _fill_rows(
     part[nans] = v[nans]
 
 
+def _compute_fill_finv(finv: np.ndarray, rows: int = 512) -> Optional[float]:
+    """Compute ``1000 * mean(finv)`` over valid samples, summed in row blocks.
+
+    Returns
+    -------
+    float or None
+        The value, or None when ``finv`` has no valid sample.
+    """
+    n_px = finv.shape[0]
+    total, count = 0.0, 0
+    for a in range(0, n_px, rows):
+        part = finv[a : a + rows]
+        total += float(np.nansum(part, dtype=np.float64))
+        count += int((~np.isnan(part)).sum())
+    return None if count == 0 else 1000.0 * total / count
+
+
 def finish_pixels(
     y: np.ndarray,
     finv: np.ndarray,
     discard: np.ndarray,
     window: float,
     rows: int = 512,
+    *,
+    extra_filled: Optional[np.ndarray] = None,
 ) -> None:
     """Finish loadTrial in place: discards, outliers, gap filling.
 
@@ -1593,6 +1669,9 @@ def finish_pixels(
         Length of the moving mean in frames.
     rows : int
         Pixels processed at a time.
+    extra_filled : ndarray of bool, shape (n_ch - 1, pixels, frames), optional
+        Receives the missing-sample mask (after discards and outlier drops,
+        before filling) of each non-activity channel ``ch >= 1``.
 
     Raises
     ------
@@ -1601,7 +1680,12 @@ def finish_pixels(
         variance multiplier), or if the window is too short to fill the
         gaps (MATLAB's loop would not end).
     """
-    n_ch, n_px, _ = y.shape
+    n_ch, n_px, n_f = y.shape
+    if extra_filled is not None and n_ch > 1:
+        if extra_filled.shape != (n_ch - 1, n_px, n_f):
+            raise ValueError(
+                f"extra_filled must have shape {(n_ch - 1, n_px, n_f)}, not {extra_filled.shape}"
+            )
     y[:, :, discard] = np.nan
     if n_px == 0:
         return
@@ -1609,14 +1693,9 @@ def finish_pixels(
     # most pixels miss only the discarded frames: count their passes once
     common = _start_at_zero(~np.asarray(discard, dtype=bool)[None, :])
     common_passes = _fill_passes(common, window)
-    total, count = 0.0, 0
-    for a in range(0, n_px, rows):
-        part = finv[a : a + rows]
-        total += float(np.nansum(part, dtype=np.float64))
-        count += int((~np.isnan(part)).sum())
-    if count == 0:
+    fill_finv = _compute_fill_finv(finv, rows)
+    if fill_finv is None:
         raise ValueError("none of the selected pixels has a sample")
-    fill_finv = 1000.0 * total / count
     with ThreadPoolExecutor(_threads()) as pool:
         found = list(
             pool.map(
@@ -1635,6 +1714,11 @@ def finish_pixels(
                     passes,
                     window,
                     fill_finv,
+                    (
+                        extra_filled[b[0] - 1, b[1]]
+                        if extra_filled is not None and b[0] >= 1
+                        else None
+                    ),
                 ),
                 blocks,
             )
@@ -1700,7 +1784,13 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
 
 
 def nansvd(
-    d: np.ndarray, num_comps: int = 3, max_iter: int = 20, nan_frac: float = 0.3
+    d: np.ndarray,
+    num_comps: int = 3,
+    max_iter: int = 20,
+    nan_frac: float = 0.3,
+    *,
+    exclude_cols: np.ndarray | None = None,
+    baseline_window_frames: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Compute the truncated SVD of data with gaps (nansvd.m).
 
@@ -1721,6 +1811,13 @@ def nansvd(
         Most gap-filling iterations.
     nan_frac : float
         Share of missing values at which a row or column is left out.
+    exclude_cols : ndarray of bool, optional
+        Columns (frames) excluded from both missing-data counts, the moving
+        mean, and the SVD fit while preserving the original frame grid.
+    baseline_window_frames : int, optional
+        When set, subtract a fixed-time rolling 20th-percentile baseline of
+        this width in frames (instead of the trial-length-dependent ``T / 5``
+        moving mean) so slow calcium bursts are not absorbed into ``bg``.
 
     Returns
     -------
@@ -1737,14 +1834,17 @@ def nansvd(
     """
     d = np.asarray(d, dtype=np.float64)
     missing = np.isnan(d)
+    excl = None if exclude_cols is None else np.asarray(exclude_cols, dtype=bool)
     rows = np.ones(d.shape[0], dtype=bool)
-    cols = np.ones(d.shape[1], dtype=bool)
+    cols = np.ones(d.shape[1], dtype=bool) if excl is None else ~excl
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # empty means
         for _ in range(sum(d.shape) + 2):  # ends, even if the choice cycles
             kept = (rows, cols)
             rows = missing[:, cols].mean(1) < nan_frac
             cols = missing[rows, :].mean(0) < nan_frac
+            if excl is not None:
+                cols = cols & (~excl)
             if np.array_equal(rows, kept[0]) and np.array_equal(cols, kept[1]):
                 break
     u = np.full((d.shape[0], num_comps), np.nan)
@@ -1754,7 +1854,23 @@ def nansvd(
     x = d[np.ix_(rows, cols)]
     if x.size == 0:
         return u, s, v, bg
-    bg_x = movmean(x, d.shape[1] / 5)
+    if baseline_window_frames is not None and int(baseline_window_frames) > 0:
+        from ...calibration.estimate import slow_baseline_1d
+
+        win = int(baseline_window_frames)
+        d_rows = d[rows].copy()
+        d_rows[:, ~cols] = np.nan
+        bg_full = np.stack(
+            [slow_baseline_1d(row, win, 0.2) for row in d_rows],
+            axis=0,
+        )
+        bg_x = bg_full[:, cols]
+    elif excl is not None and np.any(excl):
+        d_rows = d[rows].copy()
+        d_rows[:, ~cols] = np.nan
+        bg_x = movmean(d_rows, d.shape[1] / 5)[:, cols]
+    else:
+        bg_x = movmean(x, d.shape[1] / 5)
     x = x - bg_x
     gaps = np.isnan(x)
     with warnings.catch_warnings():
@@ -1778,7 +1894,13 @@ def nansvd(
     return u, s, v, bg
 
 
-def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
+def roi_svd_trace(
+    d: np.ndarray,
+    nan_thresh: float,
+    *,
+    exclude_cols: np.ndarray | None = None,
+    baseline_window_frames: int | None = None,
+) -> np.ndarray:
     """Return a user ROI's trace denoised with the SVD, as loadTrial does.
 
     Of the three leading components of the ROI's pixels, the one that
@@ -1791,6 +1913,10 @@ def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
         (pixels, frames) data of the ROI's pixels, NaN where missing.
     nan_thresh : float
         nanThresh.
+    exclude_cols : ndarray of bool, optional
+        Frames excluded from the moving mean, missing-data counts, and SVD.
+    baseline_window_frames : int, optional
+        Fixed-time rolling 20th-percentile baseline window in frames.
 
     Returns
     -------
@@ -1800,7 +1926,14 @@ def roi_svd_trace(d: np.ndarray, nan_thresh: float) -> np.ndarray:
     out = np.full(d.shape[1], np.nan)
     if d.size == 0 or np.isnan(d).all():
         return out
-    u, s, v, bg = nansvd(d, SVD_COMPONENTS, SVD_ITERATIONS, nan_thresh)
+    u, s, v, bg = nansvd(
+        d,
+        SVD_COMPONENTS,
+        SVD_ITERATIONS,
+        nan_thresh,
+        exclude_cols=exclude_cols,
+        baseline_window_frames=baseline_window_frames,
+    )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)  # padded components
         likeness = np.abs(np.nanmean(u, 0)) / np.sqrt(np.nanmean(u**2, 0)) * s
@@ -1846,6 +1979,19 @@ class TrialData:
         Wall time in seconds of each phase (setup, frames,
         roi_svd, finish; layout, the part of setup spent
         reading the recording's layout).
+    q_spatial : ndarray, optional
+        Mean 2-D bilinear variance attenuation per pixel.
+    kernel_scale : float
+        Temporal kernel variance calibration factor.
+    pulse_skew : float
+        Dimensionless pulse-height skewness ``g3 / g2^2`` clipped to
+        ``[1.0, 3.0]``.
+    dt_lines : float, optional
+        Extraction frame spacing / kernel time constant in lines.
+    lines_per_cycle : int, optional
+        Raster lines per cycle of the recording.
+    ch2_filled : ndarray of bool, optional
+        ``(pixels, frames)`` mask of filled samples on channel 2.
     """
 
     y: np.ndarray
@@ -1863,6 +2009,12 @@ class TrialData:
     timings: dict = field(default_factory=dict)
     q_spatial: np.ndarray | None = None
     kernel_scale: float = 1.0
+    pulse_skew: float = 1.35
+    dt_lines: Optional[float] = None
+    lines_per_cycle: Optional[int] = None
+    ch2_filled: Optional[np.ndarray] = None
+    roi_extracted: Optional[object] = None
+    _fill_finv: Optional[float] = field(default=None, repr=False)
 
 
 class _Traces:
@@ -1877,6 +2029,7 @@ class _Traces:
         n_frames: int,
         qpos: np.ndarray,
         dev: torch.device,
+        keep_finv: bool = False,
     ) -> None:
         """Index the labeled and ROI pixels among the sampled points.
 
@@ -1911,8 +2064,11 @@ class _Traces:
         self.global_f = np.full((n_ch, n_frames), np.nan)
         self.roi_f = np.full((len(masks), n_ch, n_frames), np.nan)
         self.roi_px = [np.full((n_ch, q.numel(), n_frames), np.nan) for q in self.q_roi]
+        self.roi_finv = (
+            [np.full((q.numel(), n_frames), np.nan) for q in self.q_roi] if keep_finv else None
+        )
 
-    def add(self, frames: slice, y: torch.Tensor) -> None:
+    def add(self, frames: slice, y: torch.Tensor, finv: torch.Tensor | None = None) -> None:
         """Add the frames of one part: y is (channels, points, frames)."""
         for k in range(y.shape[0]):
             g = _ratio(y[k].index_select(0, self.q_lab), self.m_lab[:, k], False)
@@ -1923,24 +2079,184 @@ class _Traces:
                 self.roi_px[r][k][:, frames] = t.cpu().numpy()
                 with np.errstate(invalid="ignore"):
                     self.roi_f[r, k, frames] = f * self.sum_roi[r][k]
+        if finv is not None and self.roi_finv is not None:
+            for r, q in enumerate(self.q_roi):
+                self.roi_finv[r][:, frames] = finv.index_select(0, q).cpu().numpy()
 
-    def roi_fsvd(self, nan_thresh: float) -> np.ndarray:
+    def unmix_roi_pixels(
+        self,
+        unmixing_matrix: tuple[tuple[float, float], tuple[float, float]],
+        *,
+        discard: np.ndarray | None = None,
+        analyze_hz: float = 200.0,
+        block_frames: int = 600,
+    ) -> bool:
+        """Dynamically unmix paired user-ROI pixel traces in place and recompute ``roi_f``.
+
+        Unmixing paired pixels before missing-pixel rescaling (``_ratio``) and
+        SVD denoising avoids channel-dependent scale distortion when pixels are
+        missing and avoids introducing negative bleedthrough copies in
+        ``roi_fsvd``. Processes 64 pixel rows at a time and recomputes ``roi_f``
+        in ``block_frames`` slices to bound CPU and GPU memory.
+
+        Parameters
+        ----------
+        unmixing_matrix : tuple of ((float, float), (float, float))
+            2x2 forward mixing matrix in analysis order.
+        discard : np.ndarray, optional
+            Boolean mask of discarded frames excluded from baseline estimation.
+        analyze_hz : float
+            Analysis frame rate in Hz (used to size the 5 s rolling baseline).
+        block_frames : int
+            Frame block size used when recomputing ``roi_f`` on the loader device.
+
+        Returns
+        -------
+        bool
+            True if at least one 2-channel ROI was unmixed, False otherwise.
+
+        Raises
+        ------
+        ValueError
+            If ``discard`` is provided and does not match the frame count.
+        """
+        m = np.asarray(unmixing_matrix, dtype=np.float64)
+        if np.array_equal(m, np.eye(2)):
+            return False
+        n_frames = self.roi_f.shape[2]
+        if discard is not None:
+            bad_arr = np.asarray(discard, dtype=bool)
+            if bad_arr.shape != (n_frames,):
+                raise ValueError(f"discard mask must have shape ({n_frames},), got {bad_arr.shape}")
+        from ...numerics.unmixing import invert_mixing_matrix, unmix_traces_1d
+
+        w_inv = invert_mixing_matrix(m)
+        eye2 = np.eye(2)
+        changed_ch = tuple(k for k in (0, 1) if not np.array_equal(w_inv[k], eye2[k]))
+        hz = float(analyze_hz) if np.isfinite(analyze_hz) and analyze_hz > 0 else 200.0
+        win = max(1, int(round(5.0 * hz)))
+        step = max(1, int(block_frames))
+        batch_rows = 64
+        unmixed_any = False
+        for r, px in enumerate(self.roi_px):
+            if px.shape[0] < 2 or px.shape[1] == 0 or px.shape[2] == 0:
+                continue
+            unmixed_any = True
+            n_px = px.shape[1]
+            for i0 in range(0, n_px, batch_rows):
+                i1 = min(i0 + batch_rows, n_px)
+                u0, u1 = unmix_traces_1d(
+                    px[0, i0:i1],
+                    px[1, i0:i1],
+                    m,
+                    baseline_window_frames=win,
+                    quantile=0.2,
+                    bad=discard,
+                )
+                if 0 in changed_ch:
+                    px[0, i0:i1] = u0
+                if 1 in changed_ch:
+                    px[1, i0:i1] = u1
+            kept_frames = None if discard is None else ~np.asarray(discard, dtype=bool)
+            for k in changed_ch:
+                m_ref = self.m_roi[r][:, k]
+                m_ref_np = m_ref.cpu().numpy()
+                valid_ref = np.isfinite(m_ref_np)
+                m_unmix = np.full(n_px, np.nan, dtype=np.float64)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    for i0 in range(0, n_px, batch_rows):
+                        i1 = min(i0 + batch_rows, n_px)
+                        blk = px[k, i0:i1] if kept_frames is None else px[k][i0:i1][:, kept_frames]
+                        if blk.shape[1] > 0:
+                            m_unmix[i0:i1] = np.nanpercentile(blk, 20, axis=1)
+                m_unmix = np.where(
+                    valid_ref, np.where(np.isfinite(m_unmix), m_unmix, m_ref_np), np.nan
+                )
+                sum_unmix = float(np.nansum(m_unmix))
+                if not np.isfinite(sum_unmix) or sum_unmix == 0.0:
+                    m_unmix = np.where(valid_ref, m_ref_np, np.nan)
+                    sum_unmix = float(np.nansum(m_unmix))
+                if not np.isfinite(sum_unmix) or sum_unmix == 0.0:
+                    m_unmix = np.where(valid_ref, 1.0, np.nan)
+                    sum_unmix = float(np.nansum(m_unmix))
+                m_k = torch.from_numpy(np.ascontiguousarray(m_unmix)).to(
+                    device=m_ref.device, dtype=m_ref.dtype
+                )
+                n_valid_ref = int(valid_ref.sum())
+                for f0 in range(0, n_frames, step):
+                    f1 = min(f0 + step, n_frames)
+                    blk_k = px[k, :, f0:f1]
+                    t_k = torch.from_numpy(np.ascontiguousarray(blk_k)).to(m_k.device)
+                    f = _ratio(t_k, m_k, True).cpu().numpy()
+                    with np.errstate(invalid="ignore"):
+                        res = f * sum_unmix
+                    if n_valid_ref > 0:
+                        complete = np.all(np.isfinite(blk_k[valid_ref]), axis=0)
+                        if np.any(complete):
+                            res[complete] = np.sum(blk_k[valid_ref][:, complete], axis=0)
+                    self.roi_f[r, k, f0:f1] = res
+        return unmixed_any
+
+    def roi_fsvd(
+        self,
+        nan_thresh: float,
+        *,
+        discard: np.ndarray | None = None,
+        exclude_discard_ch01: bool = False,
+        baseline_window_frames: int | None = None,
+    ) -> np.ndarray:
         """Return the ROI traces denoised by the SVD of their pixels.
 
         Parameters
         ----------
         nan_thresh : float
             nanThresh.
+        discard : np.ndarray, optional
+            Boolean mask of discarded frames.
+        exclude_discard_ch01 : bool
+            When True and an ROI has at least two channels, fit SVD only on
+            kept (non-discarded) frames for channels 0 and 1 so unmixed
+            discarded-frame motion spikes cannot distort kept frames.
+        baseline_window_frames : int, optional
+            Fixed-time rolling 20th-percentile baseline window in frames.
 
         Returns
         -------
         np.ndarray
             (rois, channels, frames) denoised ROI traces.
+
+        Raises
+        ------
+        ValueError
+            If ``discard`` is provided and does not match the frame count.
         """
+        excl = None
+        if exclude_discard_ch01 and discard is not None:
+            bad_arr = np.asarray(discard, dtype=bool)
+            if bad_arr.shape != (self.roi_f.shape[2],):
+                raise ValueError(
+                    f"discard mask must have shape ({self.roi_f.shape[2]},), got {bad_arr.shape}"
+                )
+            if np.any(bad_arr):
+                excl = bad_arr
         out = np.full(self.roi_f.shape, np.nan)
         for r, px in enumerate(self.roi_px):
+            use_excl = excl is not None and px.shape[0] >= 2
             for k in range(px.shape[0]):
-                out[r, k] = roi_svd_trace(px[k], nan_thresh)
+                if use_excl and k < 2:
+                    out[r, k] = roi_svd_trace(
+                        px[k],
+                        nan_thresh,
+                        exclude_cols=excl,
+                        baseline_window_frames=baseline_window_frames,
+                    )
+                else:
+                    out[r, k] = roi_svd_trace(
+                        px[k],
+                        nan_thresh,
+                        baseline_window_frames=baseline_window_frames,
+                    )
         return out
 
 
@@ -2188,6 +2504,377 @@ def _check_layout(layout: RasterLayout) -> None:
         raise ValueError("only single-plane acquisitions are supported")
 
 
+def _regstats_candidates(
+    alignment_path: Optional[Union[str, Path]],
+) -> list[Path]:
+    """Return the ordered candidate ``*_REGSTATS*.h5`` files for ``alignment_path``.
+
+    Returns
+    -------
+    list of Path
+        The existing candidate files, in order of preference.
+    """
+    if alignment_path is None or not isinstance(alignment_path, (str, Path)):
+        return []
+    ap = Path(alignment_path)
+    if ap.name.endswith("_ALIGNMENTDATA.h5"):
+        stem = ap.name[: -len("_ALIGNMENTDATA.h5")]
+        cands: list[Path] = []
+        cand80 = ap.with_name(f"{stem}_REGSTATS-80Hz.h5")
+        if cand80.is_file():
+            cands.append(cand80)
+        if ap.parent.is_dir():
+            for m in sorted(ap.parent.glob(f"{stem}_REGSTATS-*.h5")):
+                if m not in cands and m.is_file():
+                    cands.append(m)
+        plain = ap.with_name(f"{stem}_REGSTATS.h5")
+        if plain.is_file():
+            cands.append(plain)
+        return cands
+    if ap.is_file() and "_REGSTATS" in ap.name and ap.suffix == ".h5":
+        return [ap]
+    from ...registration.stats.io import stats_path
+
+    sp = stats_path(ap)
+    return [sp] if sp.is_file() else []
+
+
+def _verify_regstats_digest(sf: h5py.File, alignment_path: Path) -> bool:
+    """Verify ``sf``'s ``alignment_digest`` attribute against alignment.
+
+    Returns
+    -------
+    bool
+        True when the digest matches the alignment file.
+    """
+    if "alignment_digest" not in sf.attrs:
+        return False
+    if not alignment_path.is_file():
+        return False
+    if alignment_path.resolve() == Path(sf.filename).resolve():
+        return True
+    got = sf.attrs["alignment_digest"]
+    if isinstance(got, bytes):
+        got = got.decode("utf-8", "replace")
+    from ...registration.stats.io import alignment_digest
+
+    with h5py.File(alignment_path, "r") as af:
+        ds = np.asarray(af["DSframes"], np.float64).ravel()
+        mr = np.asarray(af["motionDSr"], np.float64).ravel()
+        mc = np.asarray(af["motionDSc"], np.float64).ravel()
+    return str(got) == alignment_digest(ds, mr, mc)
+
+
+def _channel_curve(ds: h5py.Dataset, channel: int) -> Optional[np.ndarray]:
+    """Read 1-D gain curve for ``channel`` from a 1-D or 2-D dataset.
+
+    Returns
+    -------
+    np.ndarray or None
+        The channel's curve, or None when the dataset has none for ``channel``.
+    """
+    arr = np.asarray(ds[()], dtype=np.float64)
+    if arr.ndim == 1:
+        return arr if channel == 0 else None
+    if arr.ndim == 2 and 0 <= channel < arr.shape[0]:
+        return arr[channel]
+    return None
+
+
+def _weighted_mid_gain(
+    g2_c: np.ndarray, g3_c: np.ndarray, ns_c: np.ndarray
+) -> Optional[tuple[float, float]]:
+    """Compute the weighted mean ``(g2, pulse_skew)`` over the middle 50% of groups.
+
+    Returns
+    -------
+    tuple of (float, float) or None
+        The gain ``g2`` and the pulse skew, or None when no group is usable.
+    """
+    has_slots = np.isfinite(ns_c) & (ns_c > 0)
+    g2_c, g3_c, ns_c = g2_c[has_slots], g3_c[has_slots], ns_c[has_slots]
+    n = g2_c.size
+    if n == 0:
+        return None
+    lo, hi = n // 4, max(n // 4 + 1, (3 * n) // 4)
+    g2_m, g3_m, ns_m = g2_c[lo:hi], g3_c[lo:hi], ns_c[lo:hi]
+    ok = np.isfinite(g2_m) & (g2_m > 0) & (ns_m > 0)
+    if not ok.any():
+        return None
+    w = ns_m[ok]
+    g2_val = float((w * g2_m[ok]).sum() / w.sum())
+    if not (math.isfinite(g2_val) and g2_val > 0):
+        return None
+    ok3 = ok & np.isfinite(g3_m)
+    g3_val = float((ns_m[ok3] * g3_m[ok3]).sum() / ns_m[ok3].sum()) if ok3.any() else float("nan")
+    skew = (
+        float(np.clip(g3_val / (g2_val * g2_val), 1.0, 3.0))
+        if math.isfinite(g3_val) and g3_val > 0
+        else 1.35
+    )
+    return g2_val, skew
+
+
+def _gain_from_regstats_file(sf: h5py.File, channel: int) -> Optional[tuple[float, float]]:
+    """Extract ``(g2, pulse_skew)`` for ``channel`` from open regstats.
+
+    Returns
+    -------
+    tuple of (float, float) or None
+        The gain ``g2`` and the pulse skew, or None when unavailable.
+    """
+    grp = sf["gain"]
+    g2_c = _channel_curve(grp["g2"], channel)
+    g3_c = _channel_curve(grp["g3"], channel)
+    ns_c = _channel_curve(grp["n_slots"], channel)
+    if g2_c is None or g3_c is None or ns_c is None:
+        return None
+    return _weighted_mid_gain(g2_c, g3_c, ns_c)
+
+
+def _select_regstats_gain(
+    alignment_path: Optional[Union[str, Path]], channel: int = 0
+) -> tuple[Optional[Path], Optional[tuple[float, float]]]:
+    """Return the first sidecar verified for ``alignment_path`` and ``channel``.
+
+    Returns
+    -------
+    tuple of (Path or None, tuple of (float, float) or None)
+        The sidecar and its ``(g2, pulse_skew)``, or ``(None, None)`` when none verifies.
+    """
+    if alignment_path is None or not isinstance(alignment_path, (str, Path)):
+        return None, None
+    ap = Path(alignment_path)
+    for sp in _regstats_candidates(ap):
+        try:
+            with h5py.File(sp, "r") as sf:
+                if not _verify_regstats_digest(sf, ap):
+                    continue
+                gain = _gain_from_regstats_file(sf, channel)
+                if gain is not None:
+                    return sp, gain
+        except (OSError, KeyError, ValueError):
+            continue
+    return None, None
+
+
+def regstats_sidecar(
+    alignment_path: Optional[Union[str, Path]], channel: int = 0
+) -> Optional[Path]:
+    """Return the verified ``*_REGSTATS*.h5`` sidecar used for ``channel``, or None.
+
+    Returns
+    -------
+    Path or None
+        The sidecar, or None when none verifies.
+    """
+    return _select_regstats_gain(alignment_path, channel)[0]
+
+
+def _read_regstats_gain(
+    alignment_path: Optional[Union[str, Path]], channel: int
+) -> Optional[tuple[float, float]]:
+    """Read ``(g2, pulse_skew)`` for ``channel`` from verified regstats.
+
+    Returns
+    -------
+    tuple of (float, float) or None
+        The gain ``g2`` and the pulse skew, or None when no sidecar verifies.
+    """
+    return _select_regstats_gain(alignment_path, channel)[1]
+
+
+def _raw_cycle_range(
+    layout: RasterLayout,
+    first_line: Optional[float],
+    last_line: Optional[float],
+    max_cycles: int,
+) -> tuple[int, int]:
+    """Return the fully illuminated cycle range ``[c0, c1)`` for raw gain measurement.
+
+    Returns
+    -------
+    tuple of (int, int)
+        The first cycle and the cycle after the last.
+    """
+    p_cyc = max(1, int(layout.lines_per_cycle))
+    c0 = max(0, int(math.ceil((float(first_line) - 1.0) / p_cyc))) if first_line is not None else 0
+    c_lim = layout.num_cycles
+    if last_line is not None:
+        c_end = int(float(last_line) // p_cyc)
+        c_lim = min(c_lim, max(0, c_end))
+    c1 = min(c_lim, c0 + int(max_cycles))
+    if c1 - c0 < 3:
+        # Fallback for short synthetic test layouts spanning partial cycles
+        c0_fb = max(0, int((float(first_line) - 1.0) // p_cyc)) if first_line is not None else 0
+        c1_fb = min(layout.num_cycles, c0_fb + int(max_cycles))
+        if last_line is not None:
+            c_fb_end = int((float(last_line) - 1.0) // p_cyc) + 1
+            c1_fb = min(c1_fb, max(0, c_fb_end))
+        return c0_fb, c1_fb
+    return c0, c1
+
+
+def _lit_cycles_mask(raw: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Return a boolean mask over cycles excluding shutter/illumination drop-outs.
+
+    Returns
+    -------
+    np.ndarray
+        The mask of the cycles that are lit and have valid samples.
+    """
+    n_v = valid.sum(axis=0)
+    has_v = n_v > 0
+    if not has_v.any():
+        return has_v
+    means = np.zeros(raw.shape[1], dtype=np.float64)
+    means[has_v] = np.where(valid, raw.astype(np.float64), 0.0)[:, has_v].sum(axis=0) / n_v[has_v]
+    pos = means[has_v & (means > 0)]
+    if pos.size == 0:
+        return has_v
+    return has_v & (means >= 0.5 * float(np.median(pos)))
+
+
+def _measure_raw_photon_scale(
+    layout: RasterLayout,
+    channel: int,
+    first_line: Optional[float],
+    last_line: Optional[float],
+    max_cycles: int,
+) -> Optional[tuple[float, float]]:
+    """Measure ``(g2, pulse_skew)`` from raw raster second differences.
+
+    Returns
+    -------
+    tuple of (float, float) or None
+        The gain ``g2`` and the pulse skew, or None when they cannot be measured.
+    """
+    n_slots = layout.slot_line.size
+    if (
+        n_slots == 0
+        or layout.lines_per_cycle <= 0
+        or not (0 <= channel < layout.num_channels)
+        or max_cycles < 3
+    ):
+        return None
+    c0, c1 = _raw_cycle_range(layout, first_line, last_line, max_cycles)
+    if c1 - c0 < 3:
+        return None
+    cnt = np.zeros(n_slots, dtype=np.int64)
+    s1 = np.zeros(n_slots, dtype=np.float64)
+    d2_s = np.zeros(n_slots, dtype=np.float64)
+    d3_s = np.zeros(n_slots, dtype=np.float64)
+    for a in range(0, n_slots, 8192):
+        b = min(n_slots, a + 8192)
+        raw = read_raster_samples(layout, (c0, c1), slots=np.arange(a, b))[channel]
+        valid = raw != INVALID_SAMPLE
+        lit = _lit_cycles_mask(raw, valid)
+        valid = valid & lit[None, :]
+        ok3 = valid[:, 2:] & valid[:, 1:-1] & valid[:, :-2]
+        x = raw.astype(np.float64)
+        d = np.where(ok3, 2.0 * x[:, 1:-1] - x[:, :-2] - x[:, 2:], 0.0)
+        cnt[a:b] = ok3.sum(axis=1)
+        s1[a:b] = np.where(ok3, x[:, 1:-1], 0.0).sum(axis=1)
+        d2_s[a:b] = (d * d).sum(axis=1)
+        d3_s[a:b] = (d * d * d).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(cnt >= 10, s1 / cnt, np.nan)
+    usable = (cnt >= 10) & np.isfinite(mean) & (mean > 0)
+    if not usable.any():
+        return None
+    lo, hi = np.percentile(mean[usable], [25.0, 75.0])
+    mid = usable & (mean >= lo) & (mean <= hi)
+    denom = 6.0 * float(s1[mid].sum())
+    if not (denom > 0):
+        return None
+    g2 = float(d2_s[mid].sum()) / denom
+    g3 = float(d3_s[mid].sum()) / denom
+    if not (np.isfinite(g2) and g2 > 0):
+        return None
+    skew = float(np.clip(g3 / (g2 * g2), 1.0, 3.0)) if np.isfinite(g3) and g3 > 0 else 1.35
+    return float(g2), skew
+
+
+def measure_trial_photon_scale(
+    layout: RasterLayout,
+    alignment_path: Optional[Union[str, Path]] = None,
+    channel: int = 0,
+    first_line: Optional[float] = None,
+    last_line: Optional[float] = None,
+    max_cycles: int = 500,
+) -> tuple[float, float]:
+    """Measure physical single-photon pulse gain and skewness for a trial.
+
+    Reads from the sibling ``*_REGSTATS-80Hz.h5`` file when present and
+    digest-verified, else measures directly from drift-immune second
+    differences across cycles of ``layout``'s raw raster samples.
+
+    Parameters
+    ----------
+    layout : RasterLayout
+        The recording's layout.
+    alignment_path : str or Path, optional
+        The trial's ``*_ALIGNMENTDATA.h5`` (used to find and verify the
+        sibling ``*_REGSTATS*.h5`` file).
+    channel : int
+        Zero-based file channel to measure.
+    first_line, last_line : float, optional
+        One-based line range of the trial.
+    max_cycles : int
+        Maximum cycles read when measuring directly from raw samples.
+
+    Returns
+    -------
+    photon_scale : float
+        ``g2 = E[A^2] / E[A]`` in raw counts per noise-equivalent photon
+        (``NaN`` when unavailable).
+    pulse_skew : float
+        Dimensionless ``g3 / g2^2`` clipped to ``[1.0, 3.0]`` (``1.35``
+        when unavailable).
+    """
+    reg = _read_regstats_gain(alignment_path, int(channel))
+    if reg is not None:
+        return reg
+    try:
+        raw = _measure_raw_photon_scale(layout, int(channel), first_line, last_line, max_cycles)
+    except OSError:
+        raw = None
+    if raw is not None:
+        return raw
+    return float("nan"), 1.35
+
+
+def _resolve_trial_photon_scale(
+    params: TrialLoadParams,
+    layout: RasterLayout,
+    align_path: Optional[Path],
+    channel: int,
+    first_line: float,
+    last_line: float,
+    y: np.ndarray,
+    finv: np.ndarray,
+    q_sp: np.ndarray,
+    k_scale: float,
+) -> tuple[float, float]:
+    """Resolve ``(photon_scale, pulse_skew)`` for :func:`load_trial`.
+
+    Returns
+    -------
+    tuple of (float, float)
+        The photon scale and the pulse skew.
+    """
+    if params.photon_scale is not None:
+        return float(params.photon_scale), 1.35
+    scale, skew = measure_trial_photon_scale(layout, align_path, channel, first_line, last_line)
+    if not (np.isfinite(scale) and scale > 0) and y.shape[1] > 0:
+        from .solver import estimate_photon_scale
+
+        scale = estimate_photon_scale(y[0], finv, q_sp, kernel_scale=k_scale, deattenuate=True)
+    if not (np.isfinite(scale) and scale > 0):
+        scale = 25.0
+    return float(scale), float(skew)
+
+
 def load_trial(
     dat_path: str | Path,
     first_line: float,
@@ -2256,8 +2943,9 @@ def load_trial(
     layout = recording_layout(dat_path)
     timings["layout"] = time.perf_counter() - t0
     _check_layout(layout)
+    align_path = Path(alignment) if isinstance(alignment, (str, Path)) else None
     if not isinstance(alignment, TrialAlignment):
-        alignment = read_alignment(Path(alignment))
+        alignment = read_alignment(align_path)
     n_ch = layout.num_channels
     order = p.ordered_channels(n_ch)
     mean_image = np.asarray(mean_image, dtype=np.float64)
@@ -2304,6 +2992,7 @@ def load_trial(
         n_f,
         qpos[: shape[0], : shape[1]],
         dev,
+        keep_finv=bool(p.roi_extract),
     )
     q_sel = torch.from_numpy(qpos[rows_s, cols_s]).to(dev)
     as_stored = torch.from_numpy(np.empty(0, dtype)).dtype
@@ -2332,25 +3021,85 @@ def load_trial(
             fr = slice(fb[part][0], fb[part][-1] + 1)
             y[:, :, fr] = yq.index_select(1, q_sel).to(as_stored).cpu().numpy()
             finv[:, fr] = fq.index_select(0, q_sel).to(as_stored).cpu().numpy()
-            traces.add(fr, yq)
+            traces.add(fr, yq, fq if p.roi_extract else None)
     timings["frames"] = time.perf_counter() - t0
 
+    discard = upsample_discard(discard_frames, n_f)
     t0 = time.perf_counter()
-    roi_fsvd = traces.roi_fsvd(p.nan_thresh)
+    unmixed_rois = False
+    if p.unmixing_matrix is not None:
+        unmixed_rois = traces.unmix_roi_pixels(
+            p.unmixing_matrix,
+            discard=discard,
+            analyze_hz=p.analyze_hz,
+            block_frames=p.block_frames,
+        )
+    fsvd_win = max(1, int(round(p.roi_baseline_window_s * p.analyze_hz))) if p.roi_extract else None
+    roi_fsvd = traces.roi_fsvd(
+        p.nan_thresh,
+        discard=discard,
+        exclude_discard_ch01=unmixed_rois,
+        baseline_window_frames=fsvd_win,
+    )
     timings["roi_svd"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    discard = upsample_discard(discard_frames, n_f)
-    finish_pixels(y, finv, discard, p.baseline_window_samps)
-    y /= p.photon_scale
-    for a in (traces.global_f, traces.roi_f, roi_fsvd):
-        a[..., discard] = np.nan
-    timings["finish"] = time.perf_counter() - t0
-
     pixel_rc = np.stack([rows_s, cols_s], 1)
     r_t, c_t = warp(rows_s.astype(np.float64), cols_s.astype(np.float64))
     q_idx = qpos[rows_s, cols_s]
     q_sp = _mean_bilinear_q(r_d[q_idx], c_d[q_idx], motion_r, motion_c, ~discard)
+    k_scale = (
+        _kernel_scale(dtk, layout.lines_per_cycle, exclusive=True)
+        if p.variance_mode == "kernel"
+        else _freshness_scale(dtk, layout.lines_per_cycle, exclusive=True)
+    )
+    extra_filled = np.zeros((n_ch - 1, rows_s.size, n_f), dtype=bool) if n_ch > 1 else None
+    fill_finv = _compute_fill_finv(finv)
+    finish_pixels(y, finv, discard, p.baseline_window_samps, extra_filled=extra_filled)
+    scale, pulse_skew = _resolve_trial_photon_scale(
+        p,
+        layout,
+        align_path,
+        order[0],
+        first_line,
+        last_line,
+        y,
+        finv,
+        q_sp,
+        k_scale,
+    )
+    y /= scale
+    roi_extracted = None
+    if p.roi_extract and len(traces.roi_px) > 0:
+        from .roi_extract import extract_user_rois
+
+        mot_z = (
+            upsample_motion(ds, alignment.motion_z, lines)
+            if alignment.motion_z is not None and alignment.motion_z.size == ds.size
+            else None
+        )
+        roi_finv_phys = (
+            [f / float(k_scale) for f in traces.roi_finv]
+            if (traces.roi_finv is not None and k_scale > 0.0)
+            else traces.roi_finv
+        )
+        roi_extracted = extract_user_rois(
+            traces.roi_px,
+            roi_finv_phys,
+            discard=discard,
+            analyze_hz=p.analyze_hz,
+            tau_s=p.roi_tau_s,
+            tau2_s=p.roi_tau2_s,
+            baseline_window_s=p.roi_baseline_window_s,
+            unmixing_matrix=p.unmixing_matrix,
+            photon_scale=float(scale),
+            motion_z=mot_z,
+            lam_z=p.roi_lam_z,
+        )
+    for a in (traces.global_f, traces.roi_f, roi_fsvd):
+        a[..., discard] = np.nan
+    timings["finish"] = time.perf_counter() - t0
+
     return TrialData(
         y=y,
         finv=finv,
@@ -2363,12 +3112,14 @@ def load_trial(
         roi_fsvd=roi_fsvd,
         pixel_rc=pixel_rc,
         trial_rc=np.stack([np.asarray(r_t), np.asarray(c_t)], 1),
-        photon_scale=float(p.photon_scale),
+        photon_scale=float(scale),
         timings=timings,
         q_spatial=q_sp,
-        kernel_scale=(
-            _kernel_scale(dtk, layout.lines_per_cycle, exclusive=True)
-            if p.variance_mode == "kernel"
-            else _freshness_scale(dtk, layout.lines_per_cycle, exclusive=True)
-        ),
+        kernel_scale=k_scale,
+        pulse_skew=float(pulse_skew),
+        dt_lines=float(dt),
+        lines_per_cycle=int(layout.lines_per_cycle),
+        ch2_filled=extra_filled[0] if extra_filled is not None else None,
+        roi_extracted=roi_extracted,
+        _fill_finv=fill_finv,
     )

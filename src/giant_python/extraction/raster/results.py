@@ -18,7 +18,12 @@ File layout (HDF5, row-major, zero-based indices)::
                             container_hash, path,
                             trial (both one-based), n_subproblems (of the
                             container), n_pixels, n_sources, photon_scale,
-                            extracted (0 for a trial too short to extract)
+                            extracted (0 for a trial too short to extract),
+                            lam_level (the SD the sources' event penalty
+                            used: 'law', 'measured' or 'none') and
+                            noise_slope (the trial's slope of the network's
+                            noise law, NaN without one), in files written
+                            since they existed
     /trial/frame_lines      (frames,) one-based lines
     /trial/discard          (frames,) uint8
     /trial/global_f         (channels, frames), file channel order
@@ -89,6 +94,7 @@ class TrialRecord:
     global_f: np.ndarray
     roi_f: np.ndarray
     roi_fsvd: np.ndarray
+    roi_extracted: object | None = None
 
     @property
     def n_frames(self) -> int:
@@ -113,6 +119,7 @@ class TrialRecord:
             global_f=np.asarray(trial.global_f),
             roi_f=np.asarray(trial.roi_f),
             roi_fsvd=np.asarray(trial.roi_fsvd),
+            roi_extracted=getattr(trial, "roi_extracted", None),
         )
 
 
@@ -217,6 +224,9 @@ def write_results(
             t["global_f"] = np.asarray(record.global_f, np.float64)
             t["roi_f"] = np.asarray(record.roi_f, np.float64)
             t["roi_fsvd"] = np.asarray(record.roi_fsvd, np.float64)
+            from .roi_extract import write_roi_extracted
+
+            write_roi_extracted(t, getattr(record, "roi_extracted", None))
             s = f.create_group("subproblems")
             index = np.array(sorted(results), dtype=np.int64)
             s["index"] = index
@@ -234,6 +244,12 @@ def write_results(
                     g["f0_image"] = np.asarray(r.f0_image, np.float64)
                 if r.f0_core is not None:
                     g["f0_core"] = np.asarray(r.f0_core)
+                if r.snr_ch2 is not None:
+                    g["snr_ch2"] = np.asarray(r.snr_ch2)
+                if r.shaft_events_ch2 is not None:
+                    g["shaft_events_ch2"] = np.asarray(r.shaft_events_ch2)
+                if r.shaft_ls_ch2 is not None:
+                    g["shaft_ls_ch2"] = np.asarray(r.shaft_ls_ch2)
                 g.attrs["info"] = json.dumps(r.info, sort_keys=True, default=_json_default)
         os.replace(tmp, path)
     except BaseException:
@@ -303,12 +319,15 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
         _check_format(path, f)
         attrs = {k: _attr(v) for k, v in f.attrs.items()}
         t = f["trial"]
+        from .roi_extract import read_roi_extracted
+
         record = TrialRecord(
             frame_lines=t["frame_lines"][()],
             discard=t["discard"][()].astype(bool),
             global_f=t["global_f"][()],
             roi_f=t["roi_f"][()],
             roi_fsvd=t["roi_fsvd"][()],
+            roi_extracted=read_roi_extracted(t),
         )
         results = {}
         for k in f["subproblems/index"][()]:
@@ -328,6 +347,11 @@ def read_results(path: str | Path, data: bool = True) -> ResultsFile:
                     info=json.loads(g.attrs["info"]),
                     f0_image=(g["f0_image"][()] if "f0_image" in g else None),
                     f0_core=(g["f0_core"][()] if "f0_core" in g else None),
+                    snr_ch2=(g["snr_ch2"][()] if "snr_ch2" in g else None),
+                    shaft_events_ch2=(
+                        g["shaft_events_ch2"][()] if "shaft_events_ch2" in g else None
+                    ),
+                    shaft_ls_ch2=(g["shaft_ls_ch2"][()] if "shaft_ls_ch2" in g else None),
                 ),
             )
         return ResultsFile(record=record, results=results, attrs=attrs)
