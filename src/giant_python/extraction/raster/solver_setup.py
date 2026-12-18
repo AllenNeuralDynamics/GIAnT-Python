@@ -583,12 +583,14 @@ class SolverParams:
     skip_activity_floor : bool
         Skip subtracting ``compute_floor`` before footprint/baseline steps.
     gain_full_activity : bool
-        The gain step of ``baseline_mode`` 'gain' and 'gain_shared' fits the
-        sources' whole fitted activity beside the external baseline. False
-        (fitB's way) passes only the activity above the floor and one noise
-        SD per frame, so the rest of every event's mass is taken into the
-        gain and the baseline sits above the data's quiet level. The
-        footprint step keeps the thresholded activity either way.
+        With ``baseline_mode`` 'gain' or 'gain_shared', the gain step and the
+        footprint step fit the sources' whole fitted activity. False (fitB's
+        way) passes both only the activity above the floor and one noise SD
+        per frame, so the rest of every event's mass is taken into the gain
+        and the baseline sits above the data's quiet level. The footprint
+        step follows the gain step: once the gain sits at the quiet level,
+        the data carry every event's whole mass, and footprints fitted
+        against thresholded activity inflate the activity's rescale.
     consistent_init : bool
         Initialize footprints with subpixel cross and discrete ``g @ hs``.
     ls_mode : {'ols', 'wls'}

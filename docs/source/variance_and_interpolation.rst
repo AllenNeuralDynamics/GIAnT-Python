@@ -465,13 +465,15 @@ F0 network's affine noise law:
      initialized directly through ``G @ hs``; ``skip_activity_floor=True``
      omits MATLAB's 4-s ``computeFloor`` subtraction when using the network
      baseline; ``gain_prior_sd=0.25`` places a mild Gaussian prior around unit
-     pixel gain; ``gain_full_activity=True`` fits that gain beside the sources'
-     whole fitted activity (``fitB`` passes only the activity above one noise
-     SD per frame, so the gain takes in the rest of every event and the
-     baseline sits above the data's quiet level: 1.3--1.6% on simulated
-     photon-counting data with activity 3.5% of the baseline, 0.5--0.8% with
-     the whole activity; the footprint step keeps the thresholded
-     activity); ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
+     pixel gain; ``gain_full_activity=True`` fits that gain, and the
+     footprints, beside the sources' whole fitted activity (``fitB`` passes
+     both only the activity above one noise SD per frame, so the gain takes
+     in the rest of every event and the baseline sits above the data's quiet
+     level: 1.3--1.6% on simulated photon-counting data with activity 3.5% of
+     the baseline, 0.5--0.8% with the whole activity; with the gain at the
+     quiet level, footprints fitted against thresholded activity inflate the
+     activity's rescale by 20--35% and lose real events at bright sources);
+     ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
      WLS (reused by ``snr_mode='projected'``); ``debias_support='positive'``
      thresholds active-set support in physical photons (~0.02 photons); and
      channel-2 outlier fills are tracked in ``finv_ch2`` with discarded frames

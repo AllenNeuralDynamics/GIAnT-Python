@@ -2190,8 +2190,9 @@ BASELINE_SOURCE_DEFAULTS = {
         "gain_prior_sd": 0.25,
         "gain_fit_mode": "qp",
         "skip_activity_floor": True,
-        # the gain step fits the whole activity (2026-12-17): with the activity
-        # above one noise SD only, the gain took in the rest of every event
+        # the gain and footprint steps fit the whole activity (2026-12-17):
+        # with the activity above one noise SD only, the gain took in the rest
+        # of every event
         "gain_full_activity": True,
         "consistent_init": True,
         "ls_mode": "wls",

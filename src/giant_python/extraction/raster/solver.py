@@ -2003,22 +2003,23 @@ def _solve_batch(
                 p.snr_mode,
                 pixel_var=pvar_i,
             )
-            if p.skip_activity_floor:
+            # gain_full_activity: the gain step and the footprint step both
+            # fit the whole activity. Once the gain sits at the quiet level,
+            # y - b carries every event's whole mass, so footprints fitted
+            # against thresholded activity inflate the activity's rescale
+            # below (20-35% on a 2026 iGluSnFR4f recording) and the steps
+            # disagree on the events' scale
+            if p.gain_full_activity and p.baseline_mode in ("gain", "gain_shared"):
+                xt = np.fmax(0, xi)
+            elif p.skip_activity_floor:
                 xt = np.fmax(0, xi - noise[:, None])
             else:
                 floor = compute_floor(xi, p.denoise_window, p.baseline_window)
                 xt = np.fmax(0, xi - floor - noise[:, None])
-            # gain_full_activity: the gain regression (and its variance) sees
-            # the whole fitted activity; the footprint fit keeps xt
-            xb = (
-                np.fmax(0, xi)
-                if p.gain_full_activity and p.baseline_mode in ("gain", "gain_shared")
-                else xt
-            )
             s0_var_i = (
                 finv[i]
                 * np.maximum(
-                    bt.var_a_np[i] * np.maximum(b_np[i] + hi @ xb, 0.0) + bt.var_c_np[i],
+                    bt.var_a_np[i] * np.maximum(b_np[i] + hi @ xt, 0.0) + bt.var_c_np[i],
                     1e-8 * bt.var_a_np[i] * bt.var_a_np[i],
                 )
                 if p.variance_model == "law"
@@ -2027,7 +2028,7 @@ def _solve_batch(
             b_np[i] = _baseline_step(
                 b_np[i],
                 None if b_ext is None else b_ext[i],
-                (y1[i], xb, hi, finv[i]),
+                (y1[i], xt, hi, finv[i]),
                 subs[i].sel,
                 p,
                 operators[i],

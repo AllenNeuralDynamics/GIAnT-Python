@@ -403,10 +403,13 @@ def test_gain_step_with_the_whole_activity_keeps_the_baseline_level() -> None:
         assert levels[True] < levels[False] - 0.004
 
 
-def test_gain_full_activity_leaves_the_footprint_step_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Only the gain step sees the whole activity; footprints keep fitB's."""
+def test_footprint_step_fits_the_gain_steps_activity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The footprint step fits the same activity as the gain step.
+
+    With ``gain_full_activity`` both get the whole activity: footprints fitted
+    against thresholded activity, while the gain leaves every event's whole
+    mass in the data, inflate the activity's rescale.
+    """
     from giant_python.extraction.raster import solver as solver_mod
 
     common = dict(
@@ -424,16 +427,16 @@ def test_gain_full_activity_leaves_the_footprint_step_alone(
     sb, _, b1 = _photon_counting_pair(11)
     one = Subproblem(y=sb.y[:1], finv=sb.finv, sel=sb.sel, sources_rc=sb.sources_rc, baseline=b1)
     real_fit = solver_mod.fit_footprints
-    first = {}
-
+    real_step = solver_mod._baseline_step
+    mass = {}
     for full in (False, True):
-        seen = []
+        fp_seen, gain_seen = [], []
 
-        def spy(
+        def fp_spy(
             z: torch.Tensor,
             x_t: torch.Tensor,
             *args: object,
-            _seen: list = seen,
+            _seen: list = fp_seen,
             **kw: object,
         ) -> object:
             """Record the activity the footprint step is given.
@@ -443,16 +446,28 @@ def test_gain_full_activity_leaves_the_footprint_step_alone(
             object
                 ``fit_footprints``'s result.
             """
-            _seen.append(x_t.detach().clone())
+            _seen.append(x_t.detach().cpu().numpy().copy())
             return real_fit(z, x_t, *args, **kw)
 
-        monkeypatch.setattr(solver_mod, "fit_footprints", spy)
+        def step_spy(*args: object, _seen: list = gain_seen, **kw: object) -> object:
+            """Record the activity the gain step is given.
+
+            Returns
+            -------
+            object
+                ``_baseline_step``'s result.
+            """
+            _seen.append(np.array(args[2][1], copy=True))
+            return real_step(*args, **kw)
+
+        monkeypatch.setattr(solver_mod, "fit_footprints", fp_spy)
+        monkeypatch.setattr(solver_mod, "_baseline_step", step_spy)
         solve_subproblems([one], SolverParams(**common, gain_full_activity=full), opt)
-        first[full] = seen[0]
-    # the first outer iteration's activity fit is the same in both runs, so
-    # its footprint step must see the same (thresholded) activity
-    assert float(first[False].sum()) > 0.0
-    torch.testing.assert_close(first[True], first[False])
+        xg = gain_seen[0]
+        xf = fp_seen[0][0, : xg.shape[0], : xg.shape[1]]
+        np.testing.assert_allclose(xf, xg, rtol=1e-12, atol=1e-12)
+        mass[full] = float(xg.sum())
+    assert mass[True] > mass[False] > 0.0
 
 
 def test_unmixing_baseline_keeps_the_level_and_leaves_out_transients() -> None:
