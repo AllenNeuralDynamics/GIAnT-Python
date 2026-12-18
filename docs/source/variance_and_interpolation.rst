@@ -470,7 +470,8 @@ F0 network's affine noise law:
      SD per frame, so the gain takes in the rest of every event and the
      baseline sits above the data's quiet level: 1.3--1.6% on simulated
      photon-counting data with activity 3.5% of the baseline, 0.5--0.8% with
-     the whole activity); ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
+     the whole activity; the footprint step keeps the thresholded
+     activity); ``ls_mode='wls'`` computes ``dF_ls`` by synthetic-sample-masked
      WLS (reused by ``snr_mode='projected'``); ``debias_support='positive'``
      thresholds active-set support in physical photons (~0.02 photons); and
      channel-2 outlier fills are tracked in ``finv_ch2`` with discarded frames

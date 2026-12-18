@@ -587,7 +587,8 @@ class SolverParams:
         sources' whole fitted activity beside the external baseline. False
         (fitB's way) passes only the activity above the floor and one noise
         SD per frame, so the rest of every event's mass is taken into the
-        gain and the baseline sits above the data's quiet level.
+        gain and the baseline sits above the data's quiet level. The
+        footprint step keeps the thresholded activity either way.
     consistent_init : bool
         Initialize footprints with subpixel cross and discrete ``g @ hs``.
     ls_mode : {'ols', 'wls'}

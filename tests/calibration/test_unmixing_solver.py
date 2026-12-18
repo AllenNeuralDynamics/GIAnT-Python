@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import torch
 
 from giant_python.extraction.raster.solver import SolverOptions, solve_subproblems
 from giant_python.extraction.raster.solver_baseline import (
@@ -400,6 +401,58 @@ def test_gain_step_with_the_whole_activity_keeps_the_baseline_level() -> None:
             levels[full] = float(np.nanmean(res.baseline[0]) / np.mean(b1))
         assert levels[True] < 1.01
         assert levels[True] < levels[False] - 0.004
+
+
+def test_gain_full_activity_leaves_the_footprint_step_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the gain step sees the whole activity; footprints keep fitB's."""
+    from giant_python.extraction.raster import solver as solver_mod
+
+    common = dict(
+        analyze_hz=200.0,
+        tau_s=0.024,
+        baseline_mode="gain",
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        lam_z=1.5,
+        gain_prior_sd=0.25,
+        skip_activity_floor=True,
+    )
+    opt = SolverOptions(device="cpu", dtype="float64", keep_baseline=True)
+    sb, _, b1 = _photon_counting_pair(11)
+    one = Subproblem(y=sb.y[:1], finv=sb.finv, sel=sb.sel, sources_rc=sb.sources_rc, baseline=b1)
+    real_fit = solver_mod.fit_footprints
+    first = {}
+
+    for full in (False, True):
+        seen = []
+
+        def spy(
+            z: torch.Tensor,
+            x_t: torch.Tensor,
+            *args: object,
+            _seen: list = seen,
+            **kw: object,
+        ) -> object:
+            """Record the activity the footprint step is given.
+
+            Returns
+            -------
+            object
+                ``fit_footprints``'s result.
+            """
+            _seen.append(x_t.detach().clone())
+            return real_fit(z, x_t, *args, **kw)
+
+        monkeypatch.setattr(solver_mod, "fit_footprints", spy)
+        solve_subproblems([one], SolverParams(**common, gain_full_activity=full), opt)
+        first[full] = seen[0]
+    # the first outer iteration's activity fit is the same in both runs, so
+    # its footprint step must see the same (thresholded) activity
+    assert float(first[False].sum()) > 0.0
+    torch.testing.assert_close(first[True], first[False])
 
 
 def test_unmixing_baseline_keeps_the_level_and_leaves_out_transients() -> None:
