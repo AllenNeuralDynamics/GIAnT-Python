@@ -192,7 +192,13 @@ def test_prominence_share_decides_which_maxima_are_prominent() -> None:
     yy, xx = np.mgrid[0:40, 0:60].astype(float)
 
     def bump(c: float, height: float) -> np.ndarray:
-        """Return a Gaussian bump of SD 2 px centred at row 20 and column ``c``."""
+        """Return a Gaussian bump of SD 2 px centred at row 20 and column ``c``.
+
+        Returns
+        -------
+        ndarray
+            The bump on the 40 x 60 grid.
+        """
         return height * np.exp(-((yy - 20.0) ** 2 + (xx - c) ** 2) / 8.0)
 
     L = bump(25.0, 10.0) + bump(31.0, 8.0) + 0.06
