@@ -1860,13 +1860,21 @@ def _solve_batch(
                     a2_i = float(est2)
             mb2_pre = _trial_min_baseline(p, a2_i)
             if not legacy_pre and p.ch2_baseline_mode == "bspline":
-                # One penalized WLS pass, no asymmetric reweighting: channel 1's level is
-                # preserved only if y2 - b2_pre has no static part, and at photon-counting
-                # levels the reweighting takes single photons for transients and fits
-                # far below channel 2's level (2-4x on SLAP2 recordings).
+                # Transients found in residuals summed over channel 2's event time:
+                # channel 1's level is preserved only if y2 - b2_pre has no static
+                # part. Tested sample by sample (1.5 SDs of the negative residuals),
+                # photon-counting data lose every single photon as a transient (b2_pre
+                # 2-4x below channel 2's level on SLAP2 recordings); without
+                # reweighting, channel 2's transients would raise b2_pre and stay in
+                # channel 1.
                 drift_pre = shared_relative_drift(b1_i) if p.ch2_shared_drift else None
                 b2_pre = fit_ch2_bspline_baseline(
-                    y2_i, f2_i, p, min_baseline=mb2_pre, shared_drift=drift_pre, n_irls=1
+                    y2_i,
+                    f2_i,
+                    p,
+                    min_baseline=mb2_pre,
+                    shared_drift=drift_pre,
+                    transient_pool=max(1, int(round(p.tau2_s * p.analyze_hz))),
                 )
             else:
                 b2_pre = initial_baseline(y2_i, p, min_baseline=mb2_pre)

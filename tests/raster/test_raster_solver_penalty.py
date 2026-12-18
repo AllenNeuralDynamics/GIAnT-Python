@@ -942,3 +942,31 @@ def test_jobs_written_before_the_penalty_settings_keep_lam() -> None:
     # a job that holds them keeps its own
     kept = job_params({"params": {**old, "snr_mode": "projected"}})
     assert kept.snr_mode == "projected"
+
+
+def test_the_solver_revision_enters_the_runs_it_concerns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs with the calibrated penalty or unmixing are solved again after a solver revision.
+
+    Their results files and collect checks carry the revision; runs with the
+    fixed penalty and no unmixing keep their hashes.
+    """
+    from giant_python.pipeline import silo_solve
+
+    opt = SolverOptions()
+    net = SiloParams(baseline_source="network")
+    med = SiloParams(baseline_source="median")
+    unmixed = SiloParams(
+        baseline_source="network",
+        lam_z=0.0,
+        unmixing_matrix=((1.0, 0.2), (0.1, 1.0)),
+        activity_variance="fixed",
+        footprint_variance="fixed",
+        debias_variance="fixed",
+    )
+    for p in (net, unmixed):
+        assert silo_solve._solve_record(p, opt)["solver_revision"] == silo_solve.SOLVER_REVISION
+    assert "solver_revision" not in silo_solve._solve_record(med, opt)
+    before = {k: silo_solve.solve_science(p) for k, p in (("net", net), ("med", med))}
+    monkeypatch.setattr(silo_solve, "SOLVER_REVISION", silo_solve.SOLVER_REVISION + 1)
+    assert silo_solve.solve_science(net) != before["net"]
+    assert silo_solve.solve_science(med) == before["med"]

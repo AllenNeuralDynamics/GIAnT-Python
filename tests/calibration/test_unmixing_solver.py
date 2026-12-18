@@ -273,12 +273,29 @@ def _photon_frames(rng: np.random.Generator, lam: np.ndarray, kern: np.ndarray) 
     return out
 
 
-def _photon_counting_pair(seed: int) -> tuple[Subproblem, np.ndarray, np.ndarray]:
+def _donor_transients(rng: np.random.Generator, n_t: int, mean: float) -> np.ndarray:
+    """Return channel-2 transients (0.5 per s, decay 30 frames) of the given mean.
+
+    Returns
+    -------
+    np.ndarray
+        The transients, one value per frame.
+    """
+    x = np.zeros(n_t)
+    x[rng.random(n_t) < 0.5 / 200.0] = 1.0
+    x = np.convolve(x, np.exp(-np.arange(400) / 30.0))[:n_t]
+    return x / max(x.mean(), 1e-12) * mean
+
+
+def _photon_counting_pair(
+    seed: int, donor_activity: float = 0.0
+) -> tuple[Subproblem, np.ndarray, np.ndarray]:
     """Return a two-channel subproblem at photon-counting levels and its true events.
 
     One source in channel 1 (0.4 photons per pixel and frame, events of
-    about 8 photons), a static channel 2 of 0.15 photons per pixel and
-    frame that bleeds into channel 1 by 0.3.
+    about 8 photons), channel 2 at 0.15 photons per pixel and frame that
+    bleeds into channel 1 by 0.3, with transients shared by all pixels whose
+    mean is ``donor_activity`` times channel 2's level.
 
     Returns
     -------
@@ -300,8 +317,9 @@ def _photon_counting_pair(seed: int) -> tuple[Subproblem, np.ndarray, np.ndarray
     pool = pool / pool.sum()
     b2 = np.full((n_px, n_t), 0.15)
     b1 = np.full((n_px, n_t), 0.4) + 0.3 * b2
-    y1 = _photon_frames(rng, b1 + h[:, None] * x[None, :], pool)
-    y2 = _photon_frames(rng, b2, pool)
+    a2 = _donor_transients(rng, n_t, donor_activity * 0.15)[None, :] if donor_activity else 0.0
+    y1 = _photon_frames(rng, b1 + h[:, None] * x[None, :] + 0.3 * a2, pool)
+    y2 = _photon_frames(rng, b2 + a2, pool)
     finv = np.full((n_px, n_t), float(pool @ pool))
     sb = Subproblem(
         y=np.stack([y1, y2]),
@@ -382,3 +400,58 @@ def test_gain_step_with_the_whole_activity_keeps_the_baseline_level() -> None:
             levels[full] = float(np.nanmean(res.baseline[0]) / np.mean(b1))
         assert levels[True] < 1.01
         assert levels[True] < levels[False] - 0.004
+
+
+def test_unmixing_baseline_keeps_the_level_and_leaves_out_transients() -> None:
+    """Channel 2's baseline for the unmixing sits at its quiet level.
+
+    Single photons are no transients (the sample-wise reweighting fitted
+    photon-counting data far below their level) and transients shared by
+    the pixels stay out of it (an unweighted fit takes in their mean, which
+    the unmixing would leave in channel 1).
+    """
+    rng = np.random.default_rng(3)
+    p = SolverParams(analyze_hz=200.0)
+    pool = np.exp(-np.abs(np.arange(-4, 5)))
+    pool = pool / pool.sum()
+    n_px, n_t = 20, 6000
+    finv = np.full((n_px, n_t), float(pool @ pool))
+    n_pool = int(round(p.tau2_s * p.analyze_hz))
+    for level, act in ((0.03, 0.0), (0.15, 0.0), (5.0, 0.3)):
+        lam = np.full((n_px, n_t), level) + _donor_transients(rng, n_t, act * level)[None, :]
+        y = _photon_frames(rng, lam, pool)
+        b = fit_ch2_bspline_baseline(y, finv, p, min_baseline=1e-6, transient_pool=n_pool)
+        assert abs(b.mean() / level - 1.0) < 0.03
+        if act == 0.0:
+            sample_wise = fit_ch2_bspline_baseline(y, finv, p, min_baseline=1e-6)
+            assert sample_wise.mean() / level < 0.8
+        else:
+            unweighted = fit_ch2_bspline_baseline(y, finv, p, min_baseline=1e-6, n_irls=1)
+            assert unweighted.mean() / level > 1.25
+
+
+def test_unmixing_an_active_donor_keeps_channel_1s_level() -> None:
+    """Transients of channel 2 do not move channel 1's fitted level through the unmixing."""
+    common = dict(
+        analyze_hz=200.0,
+        tau_s=0.024,
+        baseline_mode="gain",
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        lam_z=1.5,
+        gain_prior_sd=0.25,
+        skip_activity_floor=True,
+        gain_full_activity=True,
+        ch2_baseline_mode="bspline",
+        ch2_fit_shaft=False,
+        ch2_shared_drift=False,
+        unmixing_matrix=((1.0, 0.3), (0.0, 1.0)),
+    )
+    opt = SolverOptions(device="cpu", dtype="float64", keep_baseline=True)
+    levels = {}
+    for act in (0.0, 0.3):
+        sb, _, b1 = _photon_counting_pair(11, donor_activity=act)
+        res = solve_subproblems([sb], SolverParams(**common), opt)[0]
+        levels[act] = float(np.nanmean(res.baseline[0]) / np.mean(b1))
+    assert abs(levels[0.3] / levels[0.0] - 1.0) < 0.01

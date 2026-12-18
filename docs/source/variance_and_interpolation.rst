@@ -488,7 +488,13 @@ F0 network's affine noise law:
      neighbours' (200 Hz frames share samples), since a variance that rises
      with the data down-weights upward excursions and shrinks the fitted
      events (2.3x on a 2026 iGluSnFR4f recording). :math:`B_2` for this step
-     is one penalized WLS pass without the asymmetric reweighting, which at
-     photon-counting levels takes single photons for transients and sits far
-     below channel 2's level; any static part of :math:`Y_2 - B_2` would move
-     channel 1's level by :math:`W_{01}` times it.
+     must sit at channel 2's quiet level, since any static part of
+     :math:`Y_2 - B_2` moves channel 1's level by :math:`W_{01}` times it. Its
+     reweighting finds transients in the residual summed over ``tau2_s``,
+     per pixel and over the subproblem's pixels, against the SD of those
+     sums below their median: tested sample by sample (1.5 SDs of the
+     negative residuals), photon-counting data lose every single photon as a
+     transient and the fit sits far below channel 2's level (2--4x on SLAP2
+     recordings, which lowered channel 1 by 8%), and without reweighting the
+     fit takes in the mean of channel 2's transients. Weak transients
+     confined to a few dim pixels are only partly left out.
