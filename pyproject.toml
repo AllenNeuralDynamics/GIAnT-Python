@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "giant-python"
-version = "0.1.14"
+version = "0.1.15"
 description = "Python translation of the GIAnT-MATLAB analysis package."
 license = "MIT"
 requires-python = ">=3.10"
