@@ -470,6 +470,44 @@ def test_footprint_step_fits_the_gain_steps_activity(monkeypatch: pytest.MonkeyP
     assert mass[True] > mass[False] > 0.0
 
 
+def test_batched_unmixing_with_a_zero_diagonal_matches_solo_fits() -> None:
+    """Padded pixels keep a positive variance when the inverse's diagonal is 0.
+
+    With a channel-swapping matrix, ``W00`` and ``W11`` are 0; zero-filled
+    variance addends gave padded pixels 0/0 weights, and the smaller member of
+    a batch lost every event.
+    """
+    sb, _, b1 = _photon_counting_pair(11)
+    side = 7
+    idx = np.array([c * side + r for c in range(1, 6) for r in range(1, 6)])
+    small = Subproblem(
+        y=sb.y[:, idx],
+        finv=sb.finv[idx],
+        sel=np.ones((5, 5), dtype=bool),
+        sources_rc=np.array([[2, 2]]),
+        baseline=b1[idx],
+    )
+    params = SolverParams(
+        analyze_hz=200.0,
+        tau_s=0.024,
+        baseline_mode="gain",
+        variance_model="law",
+        ls_mode="wls",
+        activity_variance="fixed",
+        lam_z=1.5,
+        ch2_baseline_mode="bspline",
+        ch2_fit_shaft=False,
+        ch2_shared_drift=False,
+        unmixing_matrix=((0.0, 1.0), (1.0, 0.0)),
+    )
+    solo = solve_subproblems([small], params, SolverOptions(device="cpu", dtype="float64"))[0]
+    batched = solve_subproblems(
+        [sb, small], params, SolverOptions(device="cpu", dtype="float64", batch_bytes=1e10)
+    )[1]
+    assert np.asarray(solo.events).sum() > 0.0
+    np.testing.assert_allclose(batched.events, solo.events, rtol=1e-6, atol=1e-8)
+
+
 def test_unmixing_baseline_keeps_the_level_and_leaves_out_transients() -> None:
     """Channel 2's baseline for the unmixing sits at its quiet level.
 

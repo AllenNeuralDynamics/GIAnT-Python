@@ -1496,7 +1496,8 @@ def _fit_channel2(
             else:
                 s0_1_raw = t1_b + 1.0
             extra.append(w10_sq * ratio_f * s0_1_raw)
-        s0_ch2_extra = bt.pixels_frames(extra, 0.0)
+        # positive filler for padded pixels, as for channel 1's addend
+        s0_ch2_extra = bt.pixels_frames(extra, 1.0)
 
     def s0_ch2_fn(tp: torch.Tensor) -> torch.Tensor:
         """Return the variance denominator for channel 2 (with raw-channel unmixing propagation).
@@ -1891,7 +1892,9 @@ def _solve_batch(
             ratio_f = np.where(f1_i > 0.0, f2_i / np.maximum(f1_i, 1e-12), 1.0)
             s0_extra_ch1.append(w01_sq * ratio_f * s0_2_raw)
         bt.unmix_w00_sq = w00_sq
-        bt.unmix_s0_extra = bt.pixels_frames(s0_extra_ch1, 0.0)
+        # a positive filler: padded pixels (weight 0) keep a positive
+        # denominator even when W00 is 0, e.g. a channel-swapping matrix
+        bt.unmix_s0_extra = bt.pixels_frames(s0_extra_ch1, 1.0)
         if couple_2_to_1:
             bt.w = bt.pixels_frames(
                 [np.where(_observed_finv_mask(f_eff), 1.0 / f_eff, 0.0) for f_eff in finv1_eff],
