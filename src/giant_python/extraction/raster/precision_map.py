@@ -94,6 +94,18 @@ MERGE_PX = 1.25
 more often (default of ``seed_map_merge_px``)."""
 DEFAULT_THRESHOLD = 1.1
 """Default threshold, events / px² / min at ``REFERENCE_TRIALS`` trials."""
+SEED_TEST_RADIUS_PX = 2.0
+"""The seed tests (:func:`seed_event_tests`) judge each seed by the recorded maxima within this
+distance whose nearest seed it is, px."""
+SEED_TEST_MIN_EVENTS = 5
+"""A seed with fewer kept events than this keeps its place in the strength and width test: too
+few to judge."""
+WEAK_U_QUANTILE = 0.9
+"""The strength test compares this quantile of a seed's kept events' strengths with
+``seed_weak_u``."""
+WIDE_RATIO = 1.03
+"""Default of ``seed_wide_ratio``: the median width of a seed's kept events, as a share of a point
+event's width at their strengths, above which weak seeds are removed."""
 _CHUNK = 4096  # events rendered at once
 
 
@@ -957,6 +969,133 @@ def recorded_events(table: dict, valid: np.ndarray, cut: float) -> dict:
     return {"pos": pos[use], "u": u[use], "trial": trial[use]}
 
 
+def seed_event_stats(
+    rc: np.ndarray,
+    table: dict,
+    valid: np.ndarray,
+    cut: float,
+    point_moment: tuple[np.ndarray, np.ndarray] | None = None,
+) -> dict:
+    """Return statistics of the recorded maxima around each seed.
+
+    Each recorded maximum of the combined trials from the censor's strength cut on, with a
+    consensus centroid, belongs to its nearest seed when it lies within
+    ``SEED_TEST_RADIUS_PX`` of it. The censored ones count only toward the narrow share.
+
+    Parameters
+    ----------
+    rc : ndarray of shape (n, 2)
+        The seeds (row, col).
+    table : dict
+        The recording-scope censor's decisions on the path
+        (:func:`~giant_python.extraction.raster.censor_recording.decide_path`'s table).
+    valid : ndarray of int
+        The trials the plan combines.
+    cut : float
+        The censor's strength cut.
+    point_moment : tuple of ndarray, optional
+        The censor's strength bins' edges and the median major-axis moment of a point event in
+        each (``pooled_thresholds``' ``edges`` and ``m_point``); without them the width ratio
+        is NaN.
+
+    Returns
+    -------
+    dict
+        Per seed: ``n_events`` (kept maxima), ``narrow_share`` (share of all its maxima that
+        the narrow rule censored; NaN without maxima), ``u_q90`` (the ``WEAK_U_QUANTILE``
+        quantile of its kept maxima's strengths) and ``width_ratio`` (the median of their
+        major-axis moments over a point event's at their strengths); NaN without kept maxima.
+    """
+    from .censor import RULE_NARROW, _bin_index
+
+    rc = np.asarray(rc, dtype=np.float64).reshape(-1, 2)
+    n = rc.shape[0]
+    out = {
+        "n_events": np.zeros(n, np.int64),
+        "narrow_share": np.full(n, np.nan),
+        "u_q90": np.full(n, np.nan),
+        "width_ratio": np.full(n, np.nan),
+    }
+    if n == 0 or len(table.get("u", ())) == 0:
+        return out
+    pos = np.column_stack([table["cons_row"], table["cons_col"]]).astype(np.float64)
+    u = np.asarray(table["u"], dtype=np.float64)
+    code = np.asarray(table["censored"])
+    use = np.isin(np.asarray(table["trial"]), np.asarray(valid, dtype=np.int64).ravel())
+    use &= np.isfinite(pos).all(1) & (u >= cut)
+    idx = np.flatnonzero(use)
+    if idx.size == 0:
+        return out
+    d, j = cKDTree(rc).query(pos[idx])
+    near = d <= SEED_TEST_RADIUS_PX
+    idx, j = idx[near], j[near]
+    ratio = np.full(u.size, np.nan)
+    if point_moment is not None and "m_major" in table:
+        edges, m_point = (np.asarray(x, dtype=np.float64) for x in point_moment)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio[idx] = (
+                np.asarray(table["m_major"], np.float64)[idx] / m_point[_bin_index(u[idx], edges)]
+            )
+    for s in np.unique(j):
+        mine = idx[j == s]
+        out["narrow_share"][s] = float(np.mean(code[mine] == RULE_NARROW))
+        kept = mine[code[mine] == 0]
+        out["n_events"][s] = kept.size
+        if kept.size:
+            out["u_q90"][s] = float(np.quantile(u[kept], WEAK_U_QUANTILE))
+            r = ratio[kept]
+            if np.isfinite(r).any():
+                out["width_ratio"][s] = float(np.nanmedian(r))
+    return out
+
+
+def seed_event_tests(
+    stats: dict,
+    max_narrow_share: float = 1.0,
+    weak_u: float = 0.0,
+    wide_ratio: float = WIDE_RATIO,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Judge seeds by the recorded maxima around them (:func:`seed_event_stats`).
+
+    Two opt-in tests, both off by default (prototype, 2026-12-18; GIAnT-Python#148 study of
+    false sources):
+
+    * narrow: a seed is removed when more than ``max_narrow_share`` of its maxima were censored
+      as narrow (sharper and faster-decaying than a point event of the sensor). The seeds that
+      the kinetics test rejects after the solve sit where most maxima are narrow: their kept
+      maxima are the noise maxima that just passed the narrow rule.
+    * weak and wide: a seed with at least ``SEED_TEST_MIN_EVENTS`` kept maxima is removed when
+      their ``WEAK_U_QUANTILE`` strength quantile is below ``weak_u`` and their median width
+      ratio is above ``wide_ratio``: weak, blurred events, as on somata (seeds whose sources'
+      traces later show few transients).
+
+    Parameters
+    ----------
+    stats : dict
+        :func:`seed_event_stats` of the seeds.
+    max_narrow_share : float
+        Largest narrow share of a kept seed (1: the test is off).
+    weak_u : float
+        Strength quantile below which a seed is weak (0: the test is off).
+    wide_ratio : float
+        Width ratio above which a weak seed is removed.
+
+    Returns
+    -------
+    narrow, weak_wide : ndarray of bool
+        The seeds each test removes.
+    """
+    share = np.asarray(stats["narrow_share"], dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        narrow = share > max_narrow_share
+        weak_wide = (
+            (np.asarray(stats["n_events"]) >= SEED_TEST_MIN_EVENTS)
+            & (np.asarray(stats["u_q90"], dtype=np.float64) < weak_u)
+            & (np.asarray(stats["width_ratio"], dtype=np.float64) > wide_ratio)
+        )
+    return narrow, weak_wide & ~narrow
+
+
 def precision_map_seeds(
     table: dict,
     cut: float,
@@ -973,6 +1112,10 @@ def precision_map_seeds(
     shoulder_gain: float = SHOULDER_GAIN,
     merge_px: float = MERGE_PX,
     prominence_share: float = PROMINENCE_SHARE,
+    max_narrow_share: float = 1.0,
+    weak_u: float = 0.0,
+    wide_ratio: float = WIDE_RATIO,
+    point_moment: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
 
@@ -1000,7 +1143,8 @@ def precision_map_seeds(
         Receives the seeding's numbers: ``events``, ``threshold`` (at this session's
         number of trials), ``maxima`` (prominent maxima above it), ``shoulders`` (the other
         maxima above it on a seed's pixel), ``shoulder_seeds`` (shoulders kept by their
-        likelihood test) and ``seeds``.
+        likelihood test), ``narrow_removed`` and ``weak_wide_removed`` (seeds the seed tests
+        removed) and ``seeds``.
     trial_exponent : float
         How the threshold falls with the trials the plan combines (:func:`threshold_at`).
     shoulder_gain : float
@@ -1011,6 +1155,12 @@ def precision_map_seeds(
     prominence_share : float
         The smallest prominence of a seed without a likelihood test, as a share of its height
         (:func:`map_maxima`); the other maxima are shoulders.
+    max_narrow_share, weak_u, wide_ratio : float
+        The seed tests (:func:`seed_event_tests`), applied to the final seeds; off at 1 and 0
+        (the defaults).
+    point_moment : tuple of ndarray, optional
+        The censor's strength bins' edges and point-event moments
+        (:func:`seed_event_stats`); needed when ``weak_u`` is above 0.
 
     Returns
     -------
@@ -1021,8 +1171,11 @@ def precision_map_seeds(
     Raises
     ------
     ValueError
-        If a combined trial's discarded frames are unknown.
+        If a combined trial's discarded frames are unknown, or the strength and width test is
+        on without the point-event moments.
     """
+    if weak_u > 0 and point_moment is None:
+        raise ValueError("the strength and width seed test needs the censor's point-event moments")
     valid = np.asarray(valid, dtype=np.int64).ravel()
     shape = act_im.shape
     if valid.size == 0:
@@ -1058,6 +1211,11 @@ def precision_map_seeds(
     out_rc = np.vstack([p_rc[keep].reshape(-1, 2), s_rc[kept].reshape(-1, 2)])
     order = np.argsort(-out_h, kind="stable")
     seeds = np.column_stack([out_h[order], out_rc[order], np.full(out_h.size, np.nan)])
+    narrow = weak_wide = np.zeros(seeds.shape[0], bool)
+    if max_narrow_share < 1 or weak_u > 0:
+        stats = seed_event_stats(seeds[:, 1:3], table, valid, cut, point_moment)
+        narrow, weak_wide = seed_event_tests(stats, max_narrow_share, weak_u, wide_ratio)
+        seeds = seeds[~(narrow | weak_wide)]
     if info is not None:
         info.update(
             events=int(ev["u"].size),
@@ -1065,6 +1223,8 @@ def precision_map_seeds(
             maxima=n_maxima,
             shoulders=int(s_h.size),
             shoulder_seeds=int(kept.size),
-            seeds=int(out_h.size),
+            narrow_removed=int(narrow.sum()),
+            weak_wide_removed=int(weak_wide.sum()),
+            seeds=int(seeds.shape[0]),
         )
     return seeds.reshape(-1, 4)
