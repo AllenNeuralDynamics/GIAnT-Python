@@ -58,7 +58,8 @@ the accumulator scales them by the pixel's own ratio (see maps).
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -80,12 +81,70 @@ PAIR_ELEMENTS = 20_000_000
 """Largest pair-sum array formed at once (lag quantities x frames x
 pixels; bounds memory)."""
 
+CACHE_BYTES = 2**30
+"""Largest total size of the line matrices kept for reuse (incidence and
+adjacency, (lines, window pixels) float32 each, per displacement group).
+With online compensation every displacement group of a trial has its own,
+and the groups grow with the trial: kept without a bound they took 13 GB on
+a 2,243-frame trial with 67 groups, more than a 16 GB GPU holds. Beyond the
+bound the least recently used are dropped and formed again when needed,
+with the same values."""
+
 CORNERS = ((0, 0), (0, 1), (1, 0), (1, 1))
 """Bilinear neighbours (a, b) in interp_frame's order."""
 
 NEIGHBOURS = tuple((dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr, dc) != (0, 0))
 """Directions from a sample's pixel to the next sample's pixel that two
 corners of one output pixel can have."""
+
+
+class MatrixCache:
+    """Tensors by key; the least recently used are dropped beyond max_bytes.
+
+    The newest tensor is always kept, so a bound below one tensor keeps
+    only the last.
+
+    Parameters
+    ----------
+    max_bytes : int
+        Largest total size of the tensors kept.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        """Empty cache."""
+        self.max_bytes = int(max_bytes)
+        self.bytes = 0
+        self._items: OrderedDict[tuple, torch.Tensor] = OrderedDict()
+
+    def __len__(self) -> int:
+        """Return the number of tensors kept.
+
+        Returns
+        -------
+        int
+            The number of tensors kept.
+        """
+        return len(self._items)
+
+    def get(self, key: tuple, make: Callable[[], torch.Tensor]) -> torch.Tensor:
+        """Return the tensor of key, made with make() when it is not kept.
+
+        Returns
+        -------
+        torch.Tensor
+            The kept tensor of key, or the one make() returned (now kept).
+        """
+        m = self._items.get(key)
+        if m is not None:
+            self._items.move_to_end(key)
+            return m
+        m = make()
+        self._items[key] = m
+        self.bytes += m.numel() * m.element_size()
+        while self.bytes > self.max_bytes and len(self._items) > 1:
+            _, old = self._items.popitem(last=False)
+            self.bytes -= old.numel() * old.element_size()
+        return m
 
 
 def corner_pairs(delta: Sequence[int]) -> list[tuple[int, int]]:
@@ -295,8 +354,7 @@ class FrameGeometry:
         self.refs = None
         if source.compensation is not None:
             self.refs = source.references(self.ds)
-        self._incidence = {}
-        self._adjacent = {}
+        self._matrices = MatrixCache(CACHE_BYTES)  # incidence and adjacency
         self.slot_dirs = self._slot_directions()
         self.pair_share = self._pair_shares()
         self.directions = sorted({tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()})
@@ -370,32 +428,41 @@ class FrameGeometry:
         -------
         torch.Tensor
             The (P, n_win + 1) float32 count of such slots per line and window pixel
-            (cached per (dr, dc, delta)).
+            (kept for reuse within :data:`CACHE_BYTES`).
         """
-        key = (int(dr), int(dc), tuple(delta))
-        if key not in self._adjacent:
-            lay = self.former.layout
-            p = lay.lines_per_cycle
-            m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
-            slots, dirs = self.slot_dirs
-            sel = slots[(dirs == np.asarray(delta)).all(1)]
-            keep, dest = self._destinations(dr, dc)
-            where = np.full(self.former.pixels.size, -1, dtype=np.int64)
-            where[keep.cpu().numpy()] = dest.cpu().numpy()
-            pix = np.searchsorted(self.former.pixels, lay.slot_pixel[sel])
-            to = where[pix]
-            ok = to >= 0
-            lines = torch.from_numpy(lay.slot_line[sel][ok] - 1)
-            m.index_put_(
-                (
-                    lines.to(self.device),
-                    torch.from_numpy(to[ok]).to(self.device),
-                ),
-                torch.ones(int(ok.sum()), device=self.device),
-                accumulate=True,
-            )
-            self._adjacent[key] = m
-        return self._adjacent[key]
+        key = ("adjacency", int(dr), int(dc), tuple(int(v) for v in delta))
+        return self._matrices.get(key, lambda: self._adjacency(int(dr), int(dc), delta))
+
+    def _adjacency(self, dr: int, dc: int, delta: Sequence[int]) -> torch.Tensor:
+        """Form :meth:`adjacency`'s matrix.
+
+        Returns
+        -------
+        torch.Tensor
+            The (P, n_win + 1) float32 count of the slots on each line whose
+            next sample is at pixel + delta, per window pixel.
+        """
+        lay = self.former.layout
+        p = lay.lines_per_cycle
+        m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
+        slots, dirs = self.slot_dirs
+        sel = slots[(dirs == np.asarray(delta)).all(1)]
+        keep, dest = self._destinations(dr, dc)
+        where = np.full(self.former.pixels.size, -1, dtype=np.int64)
+        where[keep.cpu().numpy()] = dest.cpu().numpy()
+        pix = np.searchsorted(self.former.pixels, lay.slot_pixel[sel])
+        to = where[pix]
+        ok = to >= 0
+        lines = torch.from_numpy(lay.slot_line[sel][ok] - 1)
+        m.index_put_(
+            (
+                lines.to(self.device),
+                torch.from_numpy(to[ok]).to(self.device),
+            ),
+            torch.ones(int(ok.sum()), device=self.device),
+            accumulate=True,
+        )
+        return m
 
     def incidence(self, dr: int, dc: int) -> torch.Tensor:
         """(P, n_win + 1) float32: line l has a slot of the window pixel.
@@ -406,23 +473,32 @@ class FrameGeometry:
         -------
         torch.Tensor
             The (P, n_win + 1) float32 count of slots per line and window pixel at
-            displacement (dr, dc) (cached per (dr, dc)).
+            displacement (dr, dc) (kept for reuse within :data:`CACHE_BYTES`).
         """
-        key = (int(dr), int(dc))
-        if key not in self._incidence:
-            p = self.former.layout.lines_per_cycle
-            m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
-            keep, dest = self._destinations(*key)
-            lines = self.pixel_lines[keep]
-            for j in range(lines.shape[1]):
-                ok = lines[:, j] >= 0
-                m.index_put_(
-                    (lines[ok, j], dest[ok]),
-                    torch.ones(int(ok.sum()), device=self.device),
-                    accumulate=True,
-                )
-            self._incidence[key] = m
-        return self._incidence[key]
+        key = ("incidence", int(dr), int(dc))
+        return self._matrices.get(key, lambda: self._incidence(int(dr), int(dc)))
+
+    def _incidence(self, dr: int, dc: int) -> torch.Tensor:
+        """Form :meth:`incidence`'s matrix.
+
+        Returns
+        -------
+        torch.Tensor
+            The (P, n_win + 1) float32 count of slots per line and window
+            pixel at displacement (dr, dc).
+        """
+        p = self.former.layout.lines_per_cycle
+        m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
+        keep, dest = self._destinations(dr, dc)
+        lines = self.pixel_lines[keep]
+        for j in range(lines.shape[1]):
+            ok = lines[:, j] >= 0
+            m.index_put_(
+                (lines[ok, j], dest[ok]),
+                torch.ones(int(ok.sum()), device=self.device),
+                accumulate=True,
+            )
+        return m
 
     def _groups(
         self, f0: int, f_ext: int, lines: np.ndarray, ok: np.ndarray

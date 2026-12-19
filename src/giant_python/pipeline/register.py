@@ -247,6 +247,36 @@ def _retry_alone(jobs: list, results: list, device_errors: bool = False) -> list
     return out
 
 
+def _retry_without_stats(jobs: list, results: list) -> list:
+    """Register again, without statistics, the trials that ran out of device memory.
+
+    Registration itself needs far less device memory than its statistics
+    (about 0.4 GB against up to 15 GB on a 2,243-frame trial before
+    :data:`~giant_python.registration.stats.geometry.CACHE_BYTES`), so a
+    trial whose registration raised an out-of-memory error with statistics
+    is registered again without them; :func:`_backfill_missing_stats`
+    then computes them from the movie, on the CPU if the device is still
+    short. Without this, such a trial was left unregistered, also where
+    no other process shared the device.
+
+    Returns
+    -------
+    list
+        The outcome of each job: the earlier outcome, or that of the
+        registration done again.
+    """
+    out = list(results)
+    for i, (job, res) in enumerate(zip(jobs, results)):
+        if (
+            job.get("stats")
+            and res["error"] is not None
+            and "out of memory" in res["error"].lower()
+        ):
+            log.info("registering %s again, without statistics", Path(job["dat"]).name)
+            out[i] = _register_job({**job, "stats": False, "threads": None, "gpu_fraction": None})
+    return out
+
+
 def _is_oom(exc: BaseException) -> bool:
     """Return whether ``exc`` is an out-of-memory error.
 
@@ -436,7 +466,8 @@ def _register_jobs(
     started (:func:`_shared_device_service`); the service is stopped when
     they are done, also when they fail. Trials that lacked the device
     while it was shared are then registered again alone
-    (:func:`_retry_alone`).
+    (:func:`_retry_alone`), and on CUDA trials still short of device
+    memory again without statistics (:func:`_retry_without_stats`).
 
     Returns
     -------
@@ -470,6 +501,8 @@ def _register_jobs(
             # a fault only once all the processes it served have ended
             _end_idle_workers()
         results = _retry_alone(jobs, results, device_errors=using_mps)
+    if device.type == "cuda":
+        results = _retry_without_stats(jobs, results)
     return results
 
 

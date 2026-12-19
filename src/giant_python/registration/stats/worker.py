@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import torch
@@ -44,7 +45,8 @@ class StatsWorker:
 
     A step that fails is logged and stops the statistics; registration goes
     on without them (:attr:`failed`, and :meth:`finish` gives
-    :data:`FAILED`).
+    :data:`FAILED`). The accumulator is then dropped and its device memory
+    given back.
 
     Parameters
     ----------
@@ -168,14 +170,29 @@ class StatsWorker:
             except Exception:
                 log.exception("summary statistics failed; continuing without")
                 self.failed = True
-                return FAILED
             finally:
                 self.seconds += time.perf_counter() - t0
+            # out of the except block, which kept the failed step's frames
+            self._release()
+            return FAILED
         finally:
             if fn == self._setup:
                 self._setup_done.set()
             if self._pool is not None:
                 self._slots.release()
+
+    def _release(self) -> None:
+        """Drop the accumulator of failed statistics and give back its device memory.
+
+        Kept, the accumulator's tensors made the trial's registration run
+        out of memory too. Once they are freed, their memory stays cached
+        for the statistics' CUDA stream, where registration's allocations
+        (on another stream) cannot use it, until the cache is emptied.
+        """
+        self._acc = None
+        if self._stream is not None:
+            with suppress(Exception):
+                torch.cuda.empty_cache()
 
     def add(
         self,
@@ -215,11 +232,15 @@ class StatsWorker:
         return self._done
 
     def cancel(self) -> None:
-        """Give up: queued steps are dropped.
+        """Give up: queued steps are dropped and a running one is waited for.
 
-        A running one completes on its own.
+        The accumulator is then dropped and its device memory given back
+        (:meth:`_release`), so that a trial registered again at once in
+        this process (after registration ran out of memory) does not meet
+        the cancelled statistics' allocations.
         """
         self.failed = True
         self._setup_done.set()
         if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool.shutdown(wait=True, cancel_futures=True)
+        self._release()
