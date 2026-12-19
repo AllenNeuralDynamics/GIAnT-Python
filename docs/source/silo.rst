@@ -464,6 +464,56 @@ none, and summaries collected from them leave it out; solving such a run
 again adds it (remove its results files, ``<work>/results``, and run it
 again: the stages before the solve are current and are not redone).
 
+The denoised and least-squares traces
+-------------------------------------
+
+Each source has two traces. ``dF_denoised`` is the solver's model of the
+source: its events, which are nonnegative, convolved with the indicator's
+decay. ``dF_ls`` is the least-squares fit of all of the subproblem's
+footprints to the data minus the baseline, frame by frame, with no model of
+the time course and no penalty (weighted with the network baseline,
+``ls_mode='wls'``; unweighted, as in MATLAB, with the moving median).
+
+The events come from an activity fit with an L1 (sparsity) penalty, which
+keeps an event only where the data's evidence for it exceeds a threshold
+(``lam_z`` normal-equivalent SDs above the median of the source's noise
+with the network baseline, ``lam`` otherwise; see "A calibrated event
+penalty" in :doc:`variance_and_interpolation`). The debias refit removes the
+penalty's shrinkage from the events that were kept but does not restore the
+events that were dropped. Events that do not rise clearly above the noise
+are therefore lost systematically, and ``events`` and ``dF_denoised``
+underestimate the activity of a source with many small events. On injected
+ground truth from three recordings (the GFP control recording, 885233 and
+780125, with ``s7_ft`` or ``s8_ft`` baselines; December 2026), the events
+recovered on average 0.67 to 0.82 of the size of injected events of 0.25 to
+1 unit sizes, against 0.91 to 1.00 for events of 1.5 unit sizes and more.
+The small events that are found are on average too large, because noise
+helps them over the threshold (README, "Known limitations and biases").
+
+``dF_ls`` is linear in the data and has no threshold, so an event of any size
+enters it in proportion to its size, given the footprint and the baseline.
+It is noisier than ``dF_denoised``: every frame carries that frame's full
+photon noise, which the activity fit pools over the indicator's decay and
+sets to zero between events. It is also more susceptible to mixing of
+overlapping sources. Where footprints overlap, the least-squares fit tells
+the sources apart only by the shapes of their footprints, so their traces'
+noise grows and becomes anticorrelated, and fluorescence that the model
+does not explain (a source that was not seeded, or an error in a footprint)
+enters the traces of the sources whose footprints it reaches. The
+nonnegativity, the decay kernel and the penalty of the activity fit keep
+part of both out of ``dF_denoised``.
+
+Lowering ``lam_z`` recovers more of the small events, at the cost of more
+false events and a lower F0 (the baseline step after the first activity fit
+then subtracts more activity). With ``lam_z=1`` on the same three sets, the
+events recovered 0.79 to 0.94 of the size of the smallest injected events;
+on the GFP control recording, which has no activity of its own, false events
+rose from 151 to 409 per source per minute and F0 went from 2.9-3.8% to
+6.6-8.2% below the truth, and F0 fell by 5-8% on the other two sets.
+``lam_z=1.33`` gave about a third of the change in false events and F0 and
+half to two thirds of the gain for the smallest events. The default stays
+at 1.5.
+
 The F0 network's baseline
 -------------------------
 

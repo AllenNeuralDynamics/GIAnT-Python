@@ -1038,14 +1038,20 @@ or Z shifts when unavailable.
      - numeric
      - Least-squares fluorescence change (absolute or scaled). BandSILo uses
        baseline re-estimation and processes activity channel zero only; raster
-       SILo also fills the other channels it analyzed.
+       SILo also fills the other channels it analyzed. It has no event
+       threshold, so small events enter it in proportion to their size, but
+       it is noisier than ``dF_denoised`` and more susceptible to mixing of
+       overlapping sources (see "The denoised and least-squares traces" in
+       :doc:`silo`).
    * - ``Path{n}/sources/temporal/dF_denoised``
      - sources x channels x total frames
      - numeric
      - Fitted convolution fluorescence change, saved alongside least squares
        without a second baseline subtraction. BandSILo's trace contains the
        decay of each trial's fitted initial state, which its ``events`` leave
-       out. Missing optional model data serialize as NaN.
+       out. Missing optional model data serialize as NaN. The event penalty
+       drops events near the noise level, so small events are
+       systematically missing from it and from ``events``.
    * - ``Path{n}/sources/temporal/events``
      - sources x channels x total frames
      - numeric
