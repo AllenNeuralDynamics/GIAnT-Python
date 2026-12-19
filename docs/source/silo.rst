@@ -490,8 +490,11 @@ recovered on average 0.67 to 0.82 of the size of injected events of 0.25 to
 The small events that are found are on average too large, because noise
 helps them over the threshold (README, "Known limitations and biases").
 
-``dF_ls`` is linear in the data and has no threshold, so an event of any size
-enters it in proportion to its size, given the footprint and the baseline.
+``dF_ls`` has no threshold: for given footprints, baseline and pixel
+weights it is linear in the data, so an event of any size enters it in
+proportion to its size. (With ``ls_mode='wls'`` the weights, each pixel's
+variance, are estimated from the negative residuals over all of the
+subproblem's frames, so a single event hardly changes them.)
 It is noisier than ``dF_denoised``: every frame carries that frame's full
 photon noise, which the activity fit pools over the indicator's decay and
 sets to zero between events. It is also more susceptible to mixing of
