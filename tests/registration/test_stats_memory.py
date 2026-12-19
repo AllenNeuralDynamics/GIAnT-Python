@@ -167,6 +167,9 @@ def test_failed_statistics_drop_their_accumulator(
     assert worker._acc is not None
     worker.add(0, [torch.zeros(4)], torch.zeros(4), (0.0, 0.0))
     assert worker.finish().result() is FAILED
+    if worker._pool is not None:
+        # finish() resolves as soon as failed is set; wait for the failed step's release
+        worker._pool.shutdown(wait=True)
     assert worker.failed and worker._acc is None
 
 
