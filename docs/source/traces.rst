@@ -43,7 +43,8 @@ The L1 term keeps an event only where the data's evidence for it exceeds
 the penalty. ``trace_debias`` (off by default) refits the kept events without
 the shrinkage but does not restore those that were dropped.
 ``dF_ls`` has no threshold and keeps events of any size in proportion to
-their size, but it is noisier and more susceptible to mixing of overlapping
+their size (relative to its re-estimated baseline, which can take up slow
+activity), but it is noisier and more susceptible to mixing of overlapping
 sources (see "The denoised and least-squares traces" in :doc:`silo`).
 
 Controls and convergence

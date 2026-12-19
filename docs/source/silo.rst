@@ -494,7 +494,15 @@ helps them over the threshold (README, "Known limitations and biases").
 weights it is linear in the data, so an event of any size enters it in
 proportion to its size. (With ``ls_mode='wls'`` the weights, each pixel's
 variance, are estimated from the negative residuals over all of the
-subproblem's frames, so a single event hardly changes them.)
+subproblem's frames, so a single event hardly changes them.) This holds
+relative to the baseline, which both traces share, and activity that the
+baseline takes up is missing from both. The baseline step after the first
+activity fit fits each pixel's gain (or, with the moving median, its
+baseline model) together with the activity found so far, so the events
+that fit dropped raise the baseline slightly (the lower F0 at a lower
+``lam_z``, below, comes from this), and the network's baseline takes up
+part of the activity of sources closer than about 2 px (above, "dF/F and
+the footprint's support").
 It is noisier than ``dF_denoised``: every frame carries that frame's full
 photon noise, which the activity fit pools over the indicator's decay and
 sets to zero between events. It is also more susceptible to mixing of
