@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import NoReturn
 
@@ -116,7 +118,9 @@ def test_bounded_line_matrices_give_the_same_statistics(
         return m
 
     monkeypatch.setattr(MatrixCache, "get", watched)
-    for bound in (geometry.CACHE_BYTES, 0):
+    default = geometry.CACHE_BYTES
+    assert default > 0
+    for bound in (default, 0):
         monkeypatch.setattr(geometry, "CACHE_BYTES", bound)
         d = tmp_path / str(bound)
         d.mkdir()
@@ -130,7 +134,8 @@ def test_bounded_line_matrices_give_the_same_statistics(
         else:
             assert max(largest) > 1
         out[bound] = read_stats(stats_path(d / MOVIE))
-    a, b = out[geometry.CACHE_BYTES], out[0]
+    a, b = out[default], out[0]  # the two stored runs (CACHE_BYTES is 0 by now)
+    assert a is not b
     for grp in ("maps", "svd", "gain"):
         assert a[grp].keys() == b[grp].keys()
         for k in a[grp]:
@@ -162,6 +167,36 @@ def test_failed_statistics_drop_their_accumulator(
     assert worker._acc is not None
     worker.add(0, [torch.zeros(4)], torch.zeros(4), (0.0, 0.0))
     assert worker.finish().result() is FAILED
+    assert worker.failed and worker._acc is None
+
+
+class _Slow:
+    """Accumulator whose add takes a while."""
+
+    def __init__(self, started: threading.Event, done: list) -> None:
+        """Note when add starts and ends."""
+        self.started, self.done = started, done
+
+    def add(self, *args: object) -> None:
+        """Take 0.3 s, then note the end."""
+        self.started.set()
+        time.sleep(0.3)
+        self.done.append("add")
+
+
+def test_cancel_waits_for_the_running_step_and_drops_the_accumulator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After cancel the running step has ended and the accumulator is gone."""
+    monkeypatch.setitem(THREADED, "cpu", True)
+    started, done = threading.Event(), []
+    worker = StatsWorker(lambda: _Slow(started, done), device="cpu")  # type: ignore[arg-type]
+    worker.wait_setup()
+    worker.add(0, [torch.zeros(4)], torch.zeros(4), (0.0, 0.0))
+    worker.add(1, [torch.zeros(4)], torch.zeros(4), (0.0, 0.0))  # queued: dropped
+    assert started.wait(5.0)
+    worker.cancel()
+    assert done == ["add"]
     assert worker.failed and worker._acc is None
 
 

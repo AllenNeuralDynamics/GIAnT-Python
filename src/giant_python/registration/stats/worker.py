@@ -232,11 +232,15 @@ class StatsWorker:
         return self._done
 
     def cancel(self) -> None:
-        """Give up: queued steps are dropped.
+        """Give up: queued steps are dropped and a running one is waited for.
 
-        A running one completes on its own.
+        The accumulator is then dropped and its device memory given back
+        (:meth:`_release`), so that a trial registered again at once in
+        this process (after registration ran out of memory) does not meet
+        the cancelled statistics' allocations.
         """
         self.failed = True
         self._setup_done.set()
         if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool.shutdown(wait=True, cancel_futures=True)
+        self._release()
