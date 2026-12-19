@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
@@ -173,27 +174,38 @@ def test_failed_statistics_drop_their_accumulator(
     assert worker.failed and worker._acc is None
 
 
-class _Slow:
-    """Accumulator whose add takes a while."""
+class _Gated:
+    """Accumulator whose add runs until the worker is cancelled."""
 
-    def __init__(self, started: threading.Event, done: list) -> None:
-        """Note when add starts and ends."""
-        self.started, self.done = started, done
+    def __init__(self, started: threading.Event, done: list, cancelled: Callable[[], bool]) -> None:
+        """Note when add starts and ends; cancelled() tells when to end."""
+        self.started, self.done, self.cancelled = started, done, cancelled
 
     def add(self, *args: object) -> None:
-        """Take 0.3 s, then note the end."""
+        """Run until the worker is cancelled (at most 5 s), then note the end."""
         self.started.set()
-        time.sleep(0.3)
+        t0 = time.perf_counter()
+        while not self.cancelled() and time.perf_counter() - t0 < 5.0:
+            time.sleep(0.005)
         self.done.append("add")
 
 
 def test_cancel_waits_for_the_running_step_and_drops_the_accumulator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After cancel the running step has ended and the accumulator is gone."""
+    """After cancel the running step has ended, the queued one never ran, the accumulator is gone.
+
+    The running step ends only once cancel has marked the worker failed, so
+    the queued step either is dropped or finds the worker failed: no timing
+    decides the outcome.
+    """
     monkeypatch.setitem(THREADED, "cpu", True)
-    started, done = threading.Event(), []
-    worker = StatsWorker(lambda: _Slow(started, done), device="cpu")  # type: ignore[arg-type]
+    started, done, box = threading.Event(), [], {}
+    worker = StatsWorker(
+        lambda: _Gated(started, done, lambda: box["worker"].failed),  # type: ignore[arg-type]
+        device="cpu",
+    )
+    box["worker"] = worker
     worker.wait_setup()
     worker.add(0, [torch.zeros(4)], torch.zeros(4), (0.0, 0.0))
     worker.add(1, [torch.zeros(4)], torch.zeros(4), (0.0, 0.0))  # queued: dropped
