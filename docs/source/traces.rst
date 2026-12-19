@@ -37,6 +37,16 @@ model. ``dF_denoised`` is the fitted convolution trace itself, with no second
 baseline subtraction. ``events`` excludes the initial state at each trial's
 first frame and stores NaN for discarded frames.
 
+The L1 term keeps an event only where the data's evidence for it exceeds
+:math:`\beta`, so events near the noise level are lost systematically from
+``events`` and ``dF_denoised``, and the events that are kept are shrunk by
+the penalty. ``trace_debias`` (off by default) refits the kept events without
+the shrinkage but does not restore those that were dropped.
+``dF_ls`` has no threshold and keeps events of any size in proportion to
+their size (relative to its re-estimated baseline, which can take up slow
+activity), but it is noisier and more susceptible to mixing of overlapping
+sources (see "The denoised and least-squares traces" in :doc:`silo`).
+
 Controls and convergence
 ------------------------
 

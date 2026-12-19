@@ -293,6 +293,15 @@ With MATLAB's baseline, ``giant silo ... --set lam_z=1.5`` switches it on
 channel 2 only. ``lam_z`` may be at most 37, the largest number of normal SDs
 whose tail probability is representable.
 
+At any level the penalty drops the events below its threshold, and the
+debias refit, which removes the shrinkage of the events that were kept, does
+not bring them back. Small events are therefore lost systematically from
+``events`` and ``dF_denoised``. The least-squares trace ``dF_ls`` has no
+threshold and keeps them in proportion to their size, but it is noisier and
+more susceptible to mixing of overlapping sources. See "The denoised and
+least-squares traces" in :doc:`silo`, which also gives the effect of a lower
+``lam_z``.
+
 The SD from the network's noise law (``lam_level='law'``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
