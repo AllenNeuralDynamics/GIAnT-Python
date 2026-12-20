@@ -153,7 +153,9 @@ independent but for consecutive pairs,
                QA3b = sum a_ts a_tn^2
 
 Frames ``t`` and ``t + l`` share samples for ``l <= n_lags`` (6 at 80 Hz
-for rasters of up to 402 lines per cycle). These sums are computed exactly,
+for rasters of up to 402 lines per cycle, then about 2 x lines per cycle /
+133: 12 at 801 lines, 18 at 1201, the longest cycle supported). These sums
+are computed exactly,
 frame by frame, from the raster's layout, the frame times and each frame's
 motion, assuming every sample in reach is valid; they are rescaled by the
 actual ``D_t(p)`` from ``varFacDS`` (where samples were invalid the
@@ -246,8 +248,11 @@ edges, under sub-pixel motion, it is off by the difference between the
 coefficients' and their squares' weighting (and real motion at edges adds
 true slow and fast variance). With online compensation, a sample that two
 frames share is placed by the earlier frame's displacement (they differ only
-around an x/y switch). Rasters whose frames share samples over more than 7
-frames (cycles longer than about 530 lines at 80 Hz) are not supported.
+around an x/y switch). Rasters whose frames share samples over more than 18
+frames (cycles longer than 1201 lines at 80 Hz) are not supported. When
+frames share samples over more than 8 frames, a pair of frames can reach over
+a whole 8-frame bin (one frame before it, the other after it); the bins'
+variances correct for such pairs and stay exact.
 The fast moments are central (the mean of ``z`` over the centres is taken
 out, which matters at edge pixels whose valid windows are uneven), but
 their expectations are the means of the centres' own ``z`` moments: they

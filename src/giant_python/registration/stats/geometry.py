@@ -21,7 +21,8 @@ cross-cumulant is g3 mu A3(t, t, u), where
 
 Frames t and t + l share samples only for l <= n_lags (both
 kernels must reach the sample: l * spacing <= 2 max(3 dt, P); 6 at
-80 Hz on SLAP2). This module computes these sums exactly from the raster's
+80 Hz on SLAP2 up to 402 lines per cycle, 12 at 801, at most
+:data:`MAX_LAGS`). This module computes these sums exactly from the raster's
 layout and the frame times, assuming every sample in reach is valid, and
 rescales them with the actual D_t(p) from varFacDS: where samples
 were invalid, the sums of the remaining ones are taken as proportional
@@ -71,11 +72,15 @@ from ..compensation import line_shifts
 if TYPE_CHECKING:
     from ..sources import CompensatedFrames, PlainFrames
 
-MAX_LAGS = 7
-"""Largest lag supported: below the SVD's 8-frame bins, so that a pair of
-frames that share samples never spans a whole bin (SLAP2 rasters reach it
-at about 530 lines per cycle; 80 Hz frames share samples over 6 frames
-up to 402 lines)."""
+MAX_LAGS = 18
+"""Largest lag supported. 80 Hz frames on SLAP2 (133-134 lines apart) share
+samples over 6 frames up to 402 lines per cycle, then over about 2 x cycle /
+133 frames: 12 at 801 lines and 18 at 1201, the longest cycle supported.
+Beyond 8 frames a pair can reach over a whole 8-frame bin of the shared
+modes, which the accumulator then adds back (:data:`.accumulate.SPAN`);
+its running-mean sums stay exact up to 32 frames (half the window). The
+bound keeps the pair tables' memory and time known (both grow with the
+lags)."""
 
 PAIR_ELEMENTS = 20_000_000
 """Largest pair-sum array formed at once (lag quantities x frames x
