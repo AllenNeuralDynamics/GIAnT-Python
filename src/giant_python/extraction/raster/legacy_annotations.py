@@ -27,7 +27,9 @@ then be seeded on somata:
 from __future__ import annotations
 
 import json
+import os
 import re
+import uuid
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -162,9 +164,10 @@ def read_legacy(path: str | Path) -> list[PathAnnotations]:
 def _movie_mean(path: Path, mask_shape: tuple, n_frames: int = MEAN_FRAMES) -> np.ndarray:
     """Average the first frames of a registered movie, all channels.
 
-    A TIFF holds one page per frame and channel; an .h5 holds ``data`` as
-    MATLAB stores it (frames and channels first in h5py). Pages stored as
-    (cols, rows) are turned to the masks' orientation.
+    A TIFF holds one page per frame and channel, each (cols, rows) as
+    MATLAB writes it; an .h5 holds ``data`` as MATLAB stores it (frames and
+    channels first in h5py, then cols, rows). Both are turned to (rows,
+    cols); a pixel's mean leaves out the frames where it is NaN.
 
     Parameters
     ----------
@@ -186,13 +189,15 @@ def _movie_mean(path: Path, mask_shape: tuple, n_frames: int = MEAN_FRAMES) -> n
         with tifffile.TiffFile(path) as t:
             n = min(len(t.pages), 2 * n_frames)
             pages = [t.pages[i].asarray().astype(np.float64) for i in range(n)]
-        img = np.mean(pages, axis=0)
+        frames = np.stack(pages)
     else:
         with h5py.File(path, "r") as f:
             frames = np.asarray(f["data"][: 2 * n_frames], np.float64)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # pixels NaN in every frame
         img = np.nanmean(frames, axis=0).T
     if img.shape != tuple(mask_shape) and img.shape == tuple(mask_shape)[::-1]:
-        img = img.T
+        img = img.T  # a movie written as (rows, cols)
     return img
 
 
@@ -326,6 +331,33 @@ def write_annotations_h5(
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     sdt = h5py.string_dtype(encoding="utf-8")
+    # written beside it and moved into place when complete, so that a command
+    # reading the annotations never sees a partial file
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.partial")
+    try:
+        _write_entries(tmp, entries, attrs, sdt)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+
+def _write_entries(
+    path: Path, entries: Sequence[PathAnnotations], attrs: dict | None, sdt: object
+) -> None:
+    """Write the annotation entries to path (see :func:`write_annotations_h5`).
+
+    Parameters
+    ----------
+    path : Path
+        The file to write.
+    entries : sequence of PathAnnotations
+        One per path, in order.
+    attrs : dict or None
+        File attributes (non-scalars as JSON).
+    sdt : object
+        The HDF5 string dtype.
+    """
     with h5py.File(path, "w") as f:
         f["row_major"] = np.uint8(0)
         f["coords_zero_indexed"] = np.uint8(1)
@@ -343,7 +375,6 @@ def write_annotations_h5(
                 # MATLAB's column-major storage: read_annotations transposes back
                 mask = np.ascontiguousarray(roi.mask.astype(np.uint8).T)
                 r.create_dataset("mask", data=mask, compression="gzip", shuffle=True)
-    return path
 
 
 def _old_movie(legacy: Path, fn: str) -> Path | None:
@@ -570,12 +601,13 @@ def acquisition_soma_paths(datadr: str | Path, filename: np.ndarray) -> dict[int
     """
     out = {}
     for d in range(filename.shape[0]):
-        names = [n for n in filename[d] if n]
-        rec = _acquisition_record(Path(datadr), names[0]) if names else None
-        if not rec:
-            continue
-        planes = list(rec.get("soma_planes_raster") or [])
-        planes += list(rec.get("soma_planes_integration") or [])
+        stems = {re.sub(r"-TRIAL\d+$", "", Path(str(n)).stem): n for n in filename[d] if n}
+        planes = []
+        for name in stems.values():  # every acquisition on the path
+            rec = _acquisition_record(Path(datadr), name)
+            if rec:
+                planes += list(rec.get("soma_planes_raster") or [])
+                planes += list(rec.get("soma_planes_integration") or [])
         if planes:
             out[d] = planes
     return out
@@ -616,7 +648,11 @@ def check_soma_rois(
     flagged = acquisition_soma_paths(datadr, filename)
     soma = []
     if annotations is not None and Path(annotations).is_file():
-        soma = [e.path for e in read_annotations(annotations) if any(r.is_soma for r in e.rois)]
+        soma = [
+            e.path
+            for e in read_annotations(annotations)
+            if any(r.is_soma and np.any(r.mask) for r in e.rois)
+        ]
     info = {"flagged": sorted(d + 1 for d in flagged), "soma_rois": sorted(soma)}
     if not flagged:
         return info

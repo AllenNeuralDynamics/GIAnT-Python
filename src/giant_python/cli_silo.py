@@ -937,15 +937,19 @@ def _publish_auto_unmixing(
         tmp.unlink(missing_ok=True)
 
 
-def _session(args: argparse.Namespace) -> SiloSession:
+def _session(args: argparse.Namespace, params: SiloParams) -> SiloSession:
     """Open the session of the command's trial table and folders.
 
-    Dispatch and collect need neither registered movies nor raw data.
+    Dispatch and collect need neither registered movies nor raw data. A
+    recorded soma needs a soma ROI only when the run uses user ROIs
+    (``params.user_rois``), as in :func:`~giant_python.pipeline.silo.run_silo`.
 
     Parameters
     ----------
     args : argparse.Namespace
         Parsed command line.
+    params : SiloParams
+        The run's scientific settings.
 
     Returns
     -------
@@ -964,7 +968,7 @@ def _session(args: argparse.Namespace) -> SiloSession:
         args.annotations,
         inputs=inputs,
         legacy_annotations=args.legacy_annotations,
-        require_soma_rois=not args.allow_missing_soma_rois,
+        require_soma_rois=params.user_rois and not args.allow_missing_soma_rois,
     )
 
 
@@ -1043,7 +1047,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
         )
         _publish_auto_unmixing(args, params)
         return 0
-    session = _session(args)
+    session = _session(args, params)
     if args.command == "silo-localize":
         units = _selected_units(session, args)
         report = {}

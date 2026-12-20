@@ -23,6 +23,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import json
 import os
+import uuid
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -424,6 +425,27 @@ def _grid(value: npt.ArrayLike, shape: tuple[int, int]) -> np.ndarray:
     raise ValueError(f"a trial-table grid has {a.size} entries, not {shape}")
 
 
+def _writable(folder: Path) -> bool:
+    """Tell whether files can be written in folder (made if missing).
+
+    An existing folder on a read-only mount passes ``mkdir``; a probe file
+    tells.
+
+    Returns
+    -------
+    bool
+        True if a file could be created (and removed) in folder.
+    """
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        probe = folder / f".write-test-{os.getpid()}-{uuid.uuid4().hex}"
+        probe.touch()
+        probe.unlink()
+    except OSError:
+        return False
+    return True
+
+
 @dataclass
 class SiloSession:
     """One SLAP2 session as SILo's stages see it.
@@ -646,11 +668,10 @@ class SiloSession:
                     stacklevel=2,
                 )
             elif found is not None:
-                out = self.savedr / "annotations" / "annotations.h5"
-                try:
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                except OSError:
-                    out = self.work_dir / "annotations" / "annotations.h5"
+                folder = self.savedr / "annotations"
+                if not _writable(folder):
+                    folder = self.work_dir / "annotations"
+                out = folder / "annotations.h5"
                 path, records = import_legacy(
                     found, self.fn_reg_ds, self.fn_adata, self.moco_dir, out
                 )

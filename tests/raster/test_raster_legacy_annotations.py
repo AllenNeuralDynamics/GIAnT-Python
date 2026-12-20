@@ -1,5 +1,6 @@
 """Users' ROIs from an ANNOTATIONS.mat of earlier SILo versions, and the soma check."""
 
+import argparse
 import json
 from pathlib import Path
 
@@ -8,6 +9,8 @@ import numpy as np
 import pytest
 import scipy.io as sio
 
+from giant_python import cli_silo
+from giant_python.extraction.raster import legacy_annotations
 from giant_python.extraction.raster.annotations import PathAnnotations, UserRoi, read_annotations
 from giant_python.extraction.raster.legacy_annotations import (
     LegacyAnnotationError,
@@ -20,7 +23,8 @@ from giant_python.extraction.raster.legacy_annotations import (
     read_legacy,
     write_annotations_h5,
 )
-from giant_python.pipeline.silo_session import SiloSession
+from giant_python.models.params import SiloParams
+from giant_python.pipeline.silo_session import SiloSession, _writable
 
 from .test_raster_silo_stages import make_session
 
@@ -246,3 +250,108 @@ def test_session_imports_legacy_and_checks_somata(tmp_path: Path) -> None:
     assert s.annotations == tmp_path / "annotations" / "annotations.h5"
     assert read_annotations(s.annotations)[0].rois[0].is_soma
     assert SiloSession.open(table).annotations == s.annotations  # read, not imported again
+
+
+def test_soma_check_reads_every_acquisition_and_needs_soma_pixels(tmp_path: Path) -> None:
+    """A later acquisition on a path that records a soma counts; an empty soma ROI does not."""
+    names = np.array([["x_DMD1-TRIAL000001.dat", "y_DMD1-TRIAL000001.dat"]], dtype=object)
+    _acquisition(tmp_path, 1, [])
+    rec = {"neuron_id": 1, "soma_planes_raster": [2], "soma_planes_integration": []}
+    (tmp_path / "y_DMD1.annotation.json").write_text(json.dumps(rec))
+    assert acquisition_soma_paths(tmp_path, names) == {0: [2]}
+    empty = UserRoi("soma", "polygon", np.zeros((5, 5), bool))
+    ann = write_annotations_h5(tmp_path / "a.h5", [PathAnnotations(fn="f", rois=[empty])])
+    with pytest.raises(MissingSomaRoisError, match="has none"):
+        check_soma_rois(tmp_path, names, ann)
+
+
+def test_annotations_file_appears_only_when_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed write leaves the earlier file as it was and no partial file."""
+    mask = np.zeros((5, 5), bool)
+    mask[1:3, 1:3] = True
+    entries = [PathAnnotations(fn="f", rois=[UserRoi("soma", "polygon", mask)])]
+    out = write_annotations_h5(tmp_path / "a.h5", entries)
+    before = out.read_bytes()
+
+    def fail_midway(path: Path, *args: object) -> None:
+        """Write part of a file, then fail.
+
+        Raises
+        ------
+        OSError
+            Always.
+        """
+        Path(path).write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(legacy_annotations, "_write_entries", fail_midway)
+    with pytest.raises(OSError, match="disk full"):
+        write_annotations_h5(out, entries)
+    assert out.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["a.h5"]
+
+
+def test_tiff_pages_are_turned_even_when_square(tmp_path: Path) -> None:
+    """A TIFF movie's (cols, rows) pages give a (rows, cols) mean; NaN frames are skipped."""
+    import tifffile
+
+    img = np.arange(36, dtype=np.float32).reshape(6, 6)
+    pages = np.repeat(img.T[None], 4, axis=0)
+    pages[0, 1, 2] = np.nan
+    tifffile.imwrite(tmp_path / "m.tif", pages, photometric="minisblack")
+    got = legacy_annotations._movie_mean(tmp_path / "m.tif", (6, 6), n_frames=2)
+    np.testing.assert_allclose(got, img)
+
+
+def test_import_falls_back_when_savedr_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing folder that refuses files is not used for the imported annotations."""
+    folder = tmp_path / "annotations"
+    assert _writable(folder) and list(folder.iterdir()) == []
+
+    def refuse(self: Path, *args: object, **kwargs: object) -> None:
+        """Refuse to create a file (a read-only mount).
+
+        Raises
+        ------
+        PermissionError
+            Always.
+        """
+        raise PermissionError(f"{self}: read-only")
+
+    monkeypatch.setattr(Path, "touch", refuse)
+    assert not _writable(folder)
+
+
+def test_staged_commands_need_soma_rois_only_with_user_rois(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--set user_rois=false lifts the soma check in the staged commands, as in giant silo."""
+    seen = {}
+
+    def fake_open(cls: type, *args: object, **kwargs: object) -> None:
+        """Record the options the session is opened with."""
+        seen.update(kwargs)
+
+    monkeypatch.setattr(SiloSession, "open", classmethod(fake_open))
+    args = argparse.Namespace(
+        command="silo-localize",
+        trial_table="trial_table.h5",
+        moco_dir=None,
+        data_dir=None,
+        out_dir=None,
+        work_dir=None,
+        annotations=None,
+        legacy_annotations="import",
+        allow_missing_soma_rois=False,
+    )
+    cli_silo._session(args, SiloParams(user_rois=False))
+    assert seen["require_soma_rois"] is False
+    cli_silo._session(args, SiloParams())
+    assert seen["require_soma_rois"] is True
+    args.allow_missing_soma_rois = True
+    cli_silo._session(args, SiloParams())
+    assert seen["require_soma_rois"] is False
