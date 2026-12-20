@@ -273,6 +273,10 @@ def test_session_reuses_an_import_in_the_work_folder(
     again = SiloSession.open(table)
     assert again.annotations == s.annotations
     assert s.annotations.stat().st_mtime_ns == stamp
+    # a new registration (alignment file rewritten): imported again onto it
+    write_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5", new * 1.5)
+    SiloSession.open(table)
+    assert s.annotations.stat().st_mtime_ns != stamp
 
 
 def test_soma_check_handles_cycle_files_and_other_paths(tmp_path: Path) -> None:
@@ -280,6 +284,8 @@ def test_soma_check_handles_cycle_files_and_other_paths(tmp_path: Path) -> None:
     assert acquisition_stem("acq_DMD1-TRIAL000001-CYCLE-000000.dat") == "acq_DMD1"
     assert acquisition_stem("acq_DMD1-CYCLE-000003.dat") == "acq_DMD1"
     assert acquisition_stem("acq_DMD1-TRIAL000002.dat") == "acq_DMD1"
+    assert acquisition_stem("acq_DMD1-CYCLE000003.dat") == "acq_DMD1"
+    assert acquisition_stem("acq_DMD1-trial000001-cycle000000.dat") == "acq_DMD1"
     names = np.array([["acq_DMD1-CYCLE-000000.dat"], ["acq_DMD2-CYCLE-000000.dat"]], dtype=object)
     rec = {"neuron_id": 1, "soma_planes_raster": [1], "soma_planes_integration": []}
     (tmp_path / "acq_DMD1.annotation.json").write_text(json.dumps(rec))

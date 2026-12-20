@@ -182,20 +182,41 @@ def _movie_mean(path: Path, mask_shape: tuple, n_frames: int = MEAN_FRAMES) -> n
     -------
     np.ndarray
         The mean image, (rows, cols).
+
+    Raises
+    ------
+    LegacyAnnotationError
+        If the movie has no frames.
     """
+    total = count = None
+
+    def add(frame: np.ndarray) -> None:
+        """Add one page to the per-pixel sums and counts of finite values."""
+        nonlocal total, count
+        ok = np.isfinite(frame)
+        if total is None:
+            total, count = np.zeros(frame.shape), np.zeros(frame.shape)
+        total += np.where(ok, frame, 0.0)
+        count += ok
+
+    # one page at a time: the mean of up to 2 n_frames pages without holding them
     if path.suffix.lower() in (".tif", ".tiff"):
         import tifffile
 
         with tifffile.TiffFile(path) as t:
-            n = min(len(t.pages), 2 * n_frames)
-            pages = [t.pages[i].asarray().astype(np.float64) for i in range(n)]
-        frames = np.stack(pages)
+            for i in range(min(len(t.pages), 2 * n_frames)):
+                add(t.pages[i].asarray().astype(np.float64))
     else:
         with h5py.File(path, "r") as f:
-            frames = np.asarray(f["data"][: 2 * n_frames], np.float64)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # pixels NaN in every frame
-        img = np.nanmean(frames, axis=0).T
+            data = f["data"]
+            n = min(data.shape[0], 2 * n_frames)
+            for a in range(0, n, 16):
+                for page in np.asarray(data[a : min(n, a + 16)], np.float64):
+                    add(page)
+    if total is None:
+        raise LegacyAnnotationError(f"{path} has no frames")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        img = np.where(count > 0, total / np.maximum(count, 1), np.nan).T
     if img.shape != tuple(mask_shape) and img.shape == tuple(mask_shape)[::-1]:
         img = img.T  # a movie written as (rows, cols)
     return img
@@ -551,7 +572,52 @@ def import_legacy(
         )
     attrs = {"source": str(legacy), "imported_by": "giant_python import_legacy"}
     attrs["placement"] = records
+    attrs["target"] = import_target(legacy, fn_reg_ds, fn_adata, moco_dir)
     return write_annotations_h5(out, placed, attrs), records
+
+
+def import_target(
+    legacy: str | Path, fn_reg_ds: np.ndarray, fn_adata: np.ndarray, moco_dir: str | Path
+) -> str:
+    """Describe the registration an import of legacy is placed on.
+
+    Per path with ROIs: the registered movie of the trial they were drawn on,
+    and the size and modification time of its alignment file (whose mean
+    image places them). An earlier import is reused only when this is the
+    same.
+
+    Parameters
+    ----------
+    legacy : str or Path
+        The ANNOTATIONS.mat.
+    fn_reg_ds, fn_adata : np.ndarray
+        The trial table's registered movies and alignment files (paths, trials).
+    moco_dir : str or Path
+        Where they are.
+
+    Returns
+    -------
+    str
+        JSON of the motion-correction folder and, per path, the movie, the
+        alignment file and its size and modification time (None where missing).
+    """
+    paths = []
+    for e in read_legacy(legacy):
+        if not e.rois:
+            continue
+        d = e.path - 1
+        trial = annotation_trial(e.fn, list(fn_reg_ds[d])) if d < fn_reg_ds.shape[0] else None
+        if trial is None:
+            paths.append([e.path, None])
+            continue
+        adata = Path(moco_dir) / str(fn_adata[d, trial])
+        try:
+            st = adata.stat()
+            stamp = [st.st_size, st.st_mtime_ns]
+        except OSError:
+            stamp = None
+        paths.append([e.path, str(fn_reg_ds[d, trial]), adata.name, stamp])
+    return json.dumps({"moco_dir": str(Path(moco_dir)), "paths": paths})
 
 
 def acquisition_stem(raw_name: str | Path) -> str:
@@ -559,7 +625,8 @@ def acquisition_stem(raw_name: str | Path) -> str:
 
     ``acq_DMD1-TRIAL000001.dat``, ``acq_DMD1-CYCLE-000000.dat`` and
     ``acq_DMD1-TRIAL000001-CYCLE-000000.dat`` all belong to ``acq_DMD1``,
-    whose record is ``acq_DMD1.annotation.json``.
+    whose record is ``acq_DMD1.annotation.json``. As SLAP2's file readers,
+    the hyphen after CYCLE is optional and case is ignored.
 
     Parameters
     ----------
@@ -571,7 +638,7 @@ def acquisition_stem(raw_name: str | Path) -> str:
     str
         The acquisition's stem.
     """
-    return re.sub(r"(-TRIAL\d+)?(-CYCLE-\d+)?$", "", Path(str(raw_name)).stem)
+    return re.sub(r"(-TRIAL\d+)?(-CYCLE-?\d+)?$", "", Path(str(raw_name)).stem, flags=re.IGNORECASE)
 
 
 def _acquisition_record(datadr: Path, raw_name: str) -> dict | None:

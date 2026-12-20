@@ -446,24 +446,45 @@ def _writable(folder: Path) -> bool:
     return True
 
 
-def _imported_from(out: Path, legacy: Path) -> bool:
-    """Tell whether out holds an import of legacy made after legacy last changed.
+def _imported_from(out: Path, legacy: Path, target: str) -> bool:
+    """Tell whether out holds an import of legacy, made since it last changed, onto target.
+
+    Parameters
+    ----------
+    out : Path
+        The annotations.h5 an earlier import may have written.
+    legacy : Path
+        The ANNOTATIONS.mat.
+    target : str
+        The registration the import would be placed on
+        (:func:`~giant_python.extraction.raster.legacy_annotations.import_target`).
 
     Returns
     -------
     bool
-        True if out exists, records legacy as its source and is not older
-        than it.
+        True if out exists, records legacy as its source and target as its
+        target, and is not older than legacy.
     """
     if not out.is_file():
         return False
+
+    def text(v: object) -> str:
+        """Return an attribute as text.
+
+        Returns
+        -------
+        str
+            The attribute, decoded if bytes.
+        """
+        return v.decode() if isinstance(v, bytes) else str(v)
+
     try:
         with h5py.File(out, "r") as f:
-            source = f.attrs.get("source", "")
-        source = source.decode() if isinstance(source, bytes) else str(source)
-        return source == str(legacy) and out.stat().st_mtime >= legacy.stat().st_mtime
+            source, made_on = text(f.attrs.get("source", "")), text(f.attrs.get("target", ""))
+        newer = out.stat().st_mtime >= legacy.stat().st_mtime
     except OSError:
         return False
+    return source == str(legacy) and made_on == target and newer
 
 
 @dataclass
@@ -674,6 +695,7 @@ class SiloSession:
             check_soma_rois,
             find_legacy,
             import_legacy,
+            import_target,
         )
 
         if legacy not in ("import", "ignore"):
@@ -692,10 +714,11 @@ class SiloSession:
                 if not _writable(folder):
                     folder = self.work_dir / "annotations"
                 out = folder / "annotations.h5"
-                if _imported_from(out, found):
-                    # an earlier run's import (a read-only savedr leaves it in
-                    # work_dir, where the session does not look): kept as it is,
-                    # so plans that hash it stay valid
+                target = import_target(found, self.fn_reg_ds, self.fn_adata, self.moco_dir)
+                if _imported_from(out, found, target):
+                    # an earlier run's import onto the same registration (a
+                    # read-only savedr leaves it in work_dir, where the session
+                    # does not look): kept as it is, so plans that hash it stay valid
                     path, records = out, []
                     print(f"user ROIs: {out}, imported from {found.name} earlier")
                 else:
