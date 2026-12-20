@@ -244,11 +244,18 @@ def test_no_split_when_every_part_holds_all_sources() -> None:
         sources_rc=np.array(centres),
         baseline=np.full((n_px, 50), 2.0),
     )
-    assert split.split_subproblem(sub, replace(PARAMS, split_max_sources=8)) is None
     assert (
         split.split_subproblem(sub, replace(PARAMS, split_max_sources=8, split_halo_px=2.0))
         is not None
     )
+    calls = []
+    real = split.part_subproblem
+    split.part_subproblem = lambda *a: calls.append(1) or real(*a)
+    try:
+        assert split.split_subproblem(sub, replace(PARAMS, split_max_sources=8)) is None
+    finally:
+        split.part_subproblem = real
+    assert not calls  # decided before any part is made
 
 
 def test_a_cancelled_part_ends_its_subproblem() -> None:

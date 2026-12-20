@@ -122,6 +122,33 @@ def split_cores(
     return parts
 
 
+def _part_pixels(
+    sub: Subproblem, src: np.ndarray, sel_radius: int
+) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """Return the pixels of some of sub's sources (no data copied).
+
+    Returns
+    -------
+    pix : ndarray of int
+        The pixels as increasing indices into sub's.
+    crop : ndarray of bool
+        Their mask within the crop.
+    r0, c0 : int
+        The crop's origin within sub's crop.
+    """
+    rc = sub.sources_rc[src]
+    mask = np.zeros(sub.sel.shape, dtype=bool)
+    mask[rc[:, 0], rc[:, 1]] = True
+    mask = ndimage.binary_dilation(mask, structure=disk_strel(int(sel_radius))) & sub.sel
+    index = np.full(sub.sel.shape, -1, dtype=np.int64)
+    index.T[sub.sel.T] = np.arange(sub.n_pixels)
+    rows = np.flatnonzero(mask.any(axis=1))
+    cols = np.flatnonzero(mask.any(axis=0))
+    r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    crop = mask[r0:r1, c0:c1]
+    return index[r0:r1, c0:c1].T[crop.T], crop, int(r0), int(c0)
+
+
 def part_subproblem(
     sub: Subproblem, src: np.ndarray, sel_radius: int
 ) -> tuple[Subproblem, np.ndarray]:
@@ -147,17 +174,7 @@ def part_subproblem(
     pix : ndarray of int
         Its pixels as increasing indices into sub's.
     """
-    rc = sub.sources_rc[src]
-    mask = np.zeros(sub.sel.shape, dtype=bool)
-    mask[rc[:, 0], rc[:, 1]] = True
-    mask = ndimage.binary_dilation(mask, structure=disk_strel(int(sel_radius))) & sub.sel
-    index = np.full(sub.sel.shape, -1, dtype=np.int64)
-    index.T[sub.sel.T] = np.arange(sub.n_pixels)
-    rows = np.flatnonzero(mask.any(axis=1))
-    cols = np.flatnonzero(mask.any(axis=0))
-    r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
-    crop = mask[r0:r1, c0:c1]
-    pix = index[r0:r1, c0:c1].T[crop.T]
+    pix, crop, r0, c0 = _part_pixels(sub, src, sel_radius)
 
     def take(a: np.ndarray | None, axis: int = 0) -> np.ndarray | None:
         """Take the part's pixels of a along axis.
@@ -203,17 +220,22 @@ def split_subproblem(sub: Subproblem, params: SolverParams) -> list[SplitPart] |
     k = int(params.split_max_sources)
     if k <= 0 or sub.n_sources <= k:
         return None
-    parts = []
+    cores = split_cores(sub, k, params.split_halo_px)
+    # a subproblem whose parts would each hold all of its sources (no smaller
+    # task) is solved whole; so is one whose pixels reach beyond its sources'
+    # disks (not one the plan made): no part would fit those pixels. Both are
+    # decided before any data are copied.
+    if max(len(src) for src, _ in cores) >= sub.n_sources:
+        return None
     covered = np.zeros(sub.n_pixels, dtype=bool)
-    for src, owned in split_cores(sub, k, params.split_halo_px):
+    for src, _ in cores:
+        covered[_part_pixels(sub, src, params.sel_radius)[0]] = True
+    if not covered.all():
+        return None
+    parts = []
+    for src, owned in cores:
         part, pix = part_subproblem(sub, src, params.sel_radius)
         parts.append(SplitPart(part, src, pix, owned))
-        covered[pix] = True
-    # a subproblem whose pixels reach beyond its sources' disks (not one the
-    # plan made) is solved whole: no part would fit those pixels; so is one
-    # whose parts would each hold all of its sources (no smaller task)
-    if not covered.all() or max(p.sub.n_sources for p in parts) >= sub.n_sources:
-        return None
     return parts
 
 
