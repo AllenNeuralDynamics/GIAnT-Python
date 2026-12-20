@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -556,10 +556,25 @@ class FrameGeometry:
             sum w^2, sum w^3; pair: (3 n_lags, f1 - f0, P)
             H_l, T_l, U_l for l = 1 .. n_lags (lag-major).
         """
+        return list(self._group_tables(f0, f1, f_ext))
+
+    def _group_tables(
+        self, f0: int, f1: int, f_ext: int
+    ) -> Iterator[tuple[tuple[int, int], np.ndarray, np.ndarray]]:
+        """Yield :meth:`line_tables`' entries one displacement group at a time.
+
+        Only one group's float64 tables exist at a time: with online
+        compensation a block can hold tens of groups, each (3 n_lags,
+        frames, P) (265 MB per 512 frames at 18 lags and 1,201 lines).
+
+        Yields
+        ------
+        tuple
+            ((dr, dc), single, pair) as in :meth:`line_tables`.
+        """
         local, w, lines, ok = self.former._tables(self.ds[f0:f_ext], self.dt)
         cmin = local[:, :, 0]
         n_first = f1 - f0
-        out = []
         for key, mask in self._groups(f0, f_ext, lines, ok):
             wg = np.where(mask, w, 0.0)
             single = np.stack([mask.sum(2), wg.sum(2), (wg**2).sum(2), (wg**3).sum(2)]).astype(
@@ -570,8 +585,7 @@ class FrameGeometry:
                 # a shared sample is placed by the earlier frame's group
                 prod = _pair_products(wg, w, cmin, lag, n_first)
                 pair[3 * (lag - 1) : 3 * lag] = prod.sum(3)
-            out.append((key, single, pair))
-        return out
+            yield key, single, pair
 
     def _precompute(self) -> dict:
         """Line tables of every frame, by displacement group, on the device.
@@ -631,7 +645,7 @@ class FrameGeometry:
         b = min(n, a + TABLE_FRAMES)
         e = min(n, b + self.n_lags)
         out = {}
-        for key, single, pair in self.line_tables(a, b, e):
+        for key, single, pair in self._group_tables(a, b, e):  # one group in memory at a time
             has = single[0, : b - a].sum(1) > 0
             rows = np.full(b - a, -1, dtype=np.int64)
             rows[has] = np.arange(int(has.sum()))

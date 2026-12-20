@@ -44,7 +44,13 @@ from giant_python.registration.stats.geometry import (
 from giant_python.registration.stats.session import combine_trials
 from giant_python.registration.stats.svd import _stack_bins
 
-from .synthetic import HEADER_WORDS, LINE_HEADER_BYTES, make_layout, write_recording
+from .synthetic import (
+    HEADER_WORDS,
+    LINE_HEADER_BYTES,
+    make_layout,
+    online_offsets,
+    write_recording,
+)
 
 MOVIE = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
 ADATA = "E1T1DMD1_ALIGNMENTDATA.h5"
@@ -720,6 +726,32 @@ def test_long_cycle_tables_are_formed_per_block(
     geo.tables = geo._precompute()
     for which, x in zip((1, 2), per_block):
         assert torch.equal(geo._raw(which, a, b), x)
+
+
+def test_long_cycle_blocks_with_online_compensation(tmp_path: Path) -> None:
+    """Per-block tables give the whole trial's sums when displacement groups come and go.
+
+    Online compensation splits samples into displacement groups, which a
+    block may lack; the sums differ only by the order in which groups are
+    added.
+    """
+    layout = make_layout(tmp_path / "online_DMD1-TRIAL000001.dat", n_cycles=70, p=LONG_P, seed=5)
+    write_recording(layout, seed=6, online=online_offsets(layout.total_lines))
+    samples = read_raster_samples(layout, (0, layout.num_cycles))
+    former = FrameFormer(layout, samples, 0)
+    dt = (1 / layout.line_period_s) / 80
+    init, ds = frame_times(1.0, 12000.0, dt, 40)
+    source = make_source(layout, former, 1.0, 12000.0, init, ds, int(np.ceil(dt)), True)
+    geo = FrameGeometry(source, ds, 6)
+    assert geo.tables is None and geo.refs is not None and ds.size > TABLE_FRAMES + 40
+    a, b = TABLE_FRAMES - 30, TABLE_FRAMES + 30
+    per_block = [geo._raw(which, a, b) for which in (1, 2)]
+    groups = [set(geo._block_tables(k)) for k in (0, 1)]
+    assert len(groups[0] | groups[1]) > 2 and groups[0] != groups[1], groups
+    geo.tables = geo._precompute()
+    for which, x in zip((1, 2), per_block):
+        whole = geo._raw(which, a, b)
+        torch.testing.assert_close(whole, x, rtol=1e-6, atol=1e-6 * float(x.abs().max()))
 
 
 def test_long_cycle_photon_noise_maps_read_zero(
