@@ -36,6 +36,8 @@ from giant_python.registration.stats.gain import (
     slot_sums,
 )
 from giant_python.registration.stats.geometry import (
+    TABLE_BLOCKS,
+    TABLE_FRAMES,
     FrameGeometry,
     bilinear_corners,
 )
@@ -700,6 +702,24 @@ def test_long_cycle_geometry_matches_definition(
                 assert abs(got - g) <= 1e-4 * g + 1e-8 * g0, (lag, got, g, g0)
                 largest[lag] = max(largest[lag], g / g0)
     assert (largest[8:12] > 1e-4).all(), largest
+
+
+def test_long_cycle_tables_are_formed_per_block(
+    long_cycle: tuple[RasterLayout, np.ndarray],
+) -> None:
+    """Beyond 8 lags the kernel tables are formed per block when needed, with the same sums."""
+    layout, samples = long_cycle
+    source, ds = _source(layout, samples, last=22000.0)
+    geo = FrameGeometry(source, ds, 6)
+    assert geo.tables is None and ds.size > TABLE_FRAMES + 40
+    a, b = TABLE_FRAMES - 20, TABLE_FRAMES + 20  # across a block boundary
+    per_block = [geo._raw(which, a, b) for which in (1, 2)]
+    assert per_block[1].shape[:2] == (3 * geo.n_lags, b - a)
+    geo._raw(1, 2 * TABLE_FRAMES, 2 * TABLE_FRAMES + 8)
+    assert len(geo._blocks) == TABLE_BLOCKS
+    geo.tables = geo._precompute()
+    for which, x in zip((1, 2), per_block):
+        assert torch.equal(geo._raw(which, a, b), x)
 
 
 def test_long_cycle_photon_noise_maps_read_zero(

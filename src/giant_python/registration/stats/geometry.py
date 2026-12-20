@@ -83,6 +83,21 @@ its running-mean sums stay exact up to 32 frames (half the window). The
 bound keeps the pair tables' memory and time known (both grow with the
 lags)."""
 
+TABLE_FRAMES = 512
+"""Frames whose kernel tables are formed at a time."""
+
+PRECOMPUTE_MAX_LAGS = 8
+"""Up to this many lags every frame's kernel tables are formed up front and
+kept for the trial (as before longer cycles were supported). Beyond it they
+are formed per block of :data:`TABLE_FRAMES` frames when first needed, and
+only the last :data:`TABLE_BLOCKS` blocks are kept: at 18 lags and 1,201
+lines per cycle the whole trial's tables would take about 0.6 GB per 28 s
+and 12 GB for a 10-minute trial."""
+
+TABLE_BLOCKS = 2
+"""Blocks of kernel tables kept when they are formed per block (a chunk of
+frames and its partners spans at most two)."""
+
 PAIR_ELEMENTS = 20_000_000
 """Largest pair-sum array formed at once (lag quantities x frames x
 pixels; bounds memory)."""
@@ -364,7 +379,8 @@ class FrameGeometry:
         self.slot_dirs = self._slot_directions()
         self.pair_share = self._pair_shares()
         self.directions = sorted({tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()})
-        self.tables = self._precompute()
+        self._blocks: OrderedDict[int, dict] = OrderedDict()
+        self.tables = self._precompute() if self.n_lags <= PRECOMPUTE_MAX_LAGS else None
 
     # ------------------------------------------------------------ raw sums
 
@@ -570,8 +586,8 @@ class FrameGeometry:
         """
         n = self.ds.size
         parts = {}
-        for a in range(0, n, 512):
-            b = min(n, a + 512)
+        for a in range(0, n, TABLE_FRAMES):
+            b = min(n, a + TABLE_FRAMES)
             e = min(n, b + self.n_lags)
             for key, single, pair in self.line_tables(a, b, e):
                 has = single[0, : b - a].sum(1) > 0
@@ -591,12 +607,65 @@ class FrameGeometry:
             out[key] = (rows, tabs[0], tabs[1])
         return out
 
+    def _block_tables(self, k: int) -> dict:
+        """Line tables of block k of :data:`TABLE_FRAMES` frames, formed when first needed.
+
+        The block's frames are formed as :meth:`_precompute` forms them; the
+        last :data:`TABLE_BLOCKS` blocks are kept.
+
+        Returns
+        -------
+        dict
+            (dr, dc) -> (rows, single, pair) as :meth:`_precompute` returns,
+            with rows counted from the block's first frame.
+        """
+        if k in self._blocks:
+            self._blocks.move_to_end(k)
+            return self._blocks[k]
+        n = self.ds.size
+        a = k * TABLE_FRAMES
+        b = min(n, a + TABLE_FRAMES)
+        e = min(n, b + self.n_lags)
+        out = {}
+        for key, single, pair in self.line_tables(a, b, e):
+            has = single[0, : b - a].sum(1) > 0
+            rows = np.full(b - a, -1, dtype=np.int64)
+            rows[has] = np.arange(int(has.sum()))
+            tabs = [
+                torch.from_numpy(t.astype(np.float32)).to(self.device)
+                for t in (single[:, : b - a][:, has], pair[:, has])
+            ]
+            out[key] = (rows, tabs[0], tabs[1])
+        self._blocks[k] = out
+        while len(self._blocks) > TABLE_BLOCKS:
+            self._blocks.popitem(last=False)
+        return out
+
     def _raw(self, which: int, a: int, b: int) -> torch.Tensor:
         """Line tables of frames [a, b) summed over window pixels and displacement groups.
 
         Summed over each window pixel's lines and the displacement groups:
         (quantities, b - a, n_win + 1) float32 (which 1: single-frame
-        sums, 2: pair sums), 0 in the last column.
+        sums, 2: pair sums), 0 in the last column. Without tables formed up
+        front (:data:`PRECOMPUTE_MAX_LAGS`) each block's part is summed from
+        that block's tables.
+
+        Returns
+        -------
+        torch.Tensor
+            The (quantities, b - a, n_win + 1) float32 sums.
+        """
+        if self.tables is not None or b <= a:
+            return self._raw_from(self.tables or {}, which, a, b)
+        parts = []
+        for k in range(a // TABLE_FRAMES, (b - 1) // TABLE_FRAMES + 1):
+            lo = max(a, k * TABLE_FRAMES) - k * TABLE_FRAMES
+            hi = min(b, (k + 1) * TABLE_FRAMES) - k * TABLE_FRAMES
+            parts.append(self._raw_from(self._block_tables(k), which, lo, hi))
+        return parts[0] if len(parts) == 1 else torch.cat(parts, 1)
+
+    def _raw_from(self, tables: dict, which: int, a: int, b: int) -> torch.Tensor:
+        """Sum frames [a, b) of tables over window pixels and displacement groups (see _raw).
 
         Returns
         -------
@@ -604,7 +673,7 @@ class FrameGeometry:
             The (quantities, b - a, n_win + 1) float32 sums.
         """
         total = None
-        for key, (rows, single, pair) in self.tables.items():
+        for key, (rows, single, pair) in tables.items():
             r = rows[a:b]
             sel = np.flatnonzero(r >= 0)
             if sel.size == 0:
