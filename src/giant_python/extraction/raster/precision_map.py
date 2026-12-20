@@ -446,7 +446,72 @@ def _window_cells(centres: np.ndarray, imaged: np.ndarray) -> np.ndarray:
     cc = np.arange(lo[1], hi[1], _CELL) + _CELL / 2
     grid = np.stack(np.meshgrid(rr, cc, indexing="ij"), -1).reshape(-1, 2)
     keep = cKDTree(centres).query(grid)[0] <= SHOULDER_RADIUS_PX
-    return grid[keep & _on_imaged(grid, imaged)]
+    keep &= _on_imaged(grid, imaged)
+    return _Window.of(grid[keep], rr, cc, keep.reshape(rr.size, cc.size))
+
+
+class _Window(np.ndarray):
+    """A test window's cells (an (m, 2) array of their centres) with the grid they lie on.
+
+    ``rows`` and ``cols`` are the grid's cell centres along each axis and ``keep`` the
+    (rows, cols) mask of the cells in the window, in the order of the array's rows. A
+    Gaussian's mass on the window then factors into one sum along each axis
+    (:func:`_window_mass`).
+    """
+
+    rows: np.ndarray
+    cols: np.ndarray
+    keep: np.ndarray
+
+    @classmethod
+    def of(
+        cls, points: np.ndarray, rows: np.ndarray, cols: np.ndarray, keep: np.ndarray
+    ) -> "_Window":
+        """Return the cells as a window with their grid.
+
+        Returns
+        -------
+        _Window
+            The (m, 2) cells, with rows, cols and keep set.
+        """
+        w = np.asarray(points, dtype=np.float64).view(cls)
+        w.rows, w.cols, w.keep = rows, cols, keep.astype(np.float64)
+        return w
+
+
+def _window_mass(
+    mu: np.ndarray, V: np.ndarray, cells: np.ndarray, weight_axis: int | None = None
+) -> np.ndarray:
+    """Return the sum over a window's cells of an isotropic Gaussian's unnormalized density.
+
+    ``sum_cells exp(-|cell - mu|^2 / (2 V))`` for each variance in V (any shape), and with
+    weight_axis 0 or 1 the same sum weighted by the cell's offset from mu along that axis.
+    On a :class:`_Window` the sum factors into row and column terms; on plain cells it is
+    taken cell by cell.
+
+    Returns
+    -------
+    ndarray
+        The sums, of the shape of V.
+    """
+    V = np.asarray(V, dtype=np.float64)
+    v = V.reshape(-1, 1)
+    keep = getattr(cells, "keep", None)
+    if keep is None:
+        diff = np.asarray(cells, dtype=np.float64) - mu
+        e = np.exp(-(diff**2).sum(1)[None, :] / (2.0 * v))
+        if weight_axis is not None:
+            e = e * diff[None, :, weight_axis]
+        return e.sum(1).reshape(V.shape)
+    dr = cells.rows - mu[0]
+    dc = cells.cols - mu[1]
+    a = np.exp(-(dr * dr)[None, :] / (2.0 * v))  # (n, rows)
+    c = np.exp(-(dc * dc)[None, :] / (2.0 * v))  # (n, cols)
+    if weight_axis == 0:
+        a = a * dr[None, :]
+    elif weight_axis == 1:
+        c = c * dc[None, :]
+    return ((a @ keep) * c).sum(1).reshape(V.shape)
 
 
 def _on_imaged(x: np.ndarray, imaged: np.ndarray) -> np.ndarray:
@@ -502,9 +567,8 @@ def _log_mass(mu: np.ndarray, s2: np.ndarray, vb: np.ndarray, cells: np.ndarray)
     ndarray of shape (t, b)
         log of the integral over the window of the Gaussian of variance ``s2 + vb``.
     """
-    d2 = ((cells - mu) ** 2).sum(1)
     V = np.asarray(s2, dtype=np.float64).reshape(-1, 1) + vb[None, :]  # (t, b)
-    mass = np.exp(_log_gauss(d2[:, None, None], V[None, :, :])).sum(0) * _CELL**2
+    mass = _window_mass(mu, V, cells) / (2.0 * np.pi * V) * _CELL**2
     return np.log(np.maximum(mass, 1e-300))
 
 
@@ -527,12 +591,14 @@ def _log_mass_grad(mu: np.ndarray, s2: float, vb: np.ndarray, cells: np.ndarray)
     ndarray of shape (b, 2)
         d log(mass) / d centre: the mass-weighted mean of ``(cell - mu) / V`` on the window.
     """
-    diff = cells - mu  # (m, 2)
-    d2 = (diff**2).sum(1)
     V = s2 + vb  # (b,)
-    g = np.exp(_log_gauss(d2[:, None], V[None, :]))  # (m, b)
-    mass = np.maximum(g.sum(0), 1e-300)
-    return (g.T @ diff) / mass[:, None] / V[:, None]
+    # the Gaussian's normalization cancels in the mass-weighted mean
+    mass = np.maximum(_window_mass(mu, V, cells) / (2.0 * np.pi * V), 1e-300)
+    first = (
+        np.stack([_window_mass(mu, V, cells, axis) for axis in (0, 1)], 1)
+        / (2.0 * np.pi * V)[:, None]
+    )
+    return first / mass[:, None] / V[:, None]
 
 
 def _source_objective(
