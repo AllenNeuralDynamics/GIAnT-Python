@@ -23,6 +23,7 @@ from __future__ import annotations
 import concurrent.futures as cf
 import json
 import os
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -492,6 +493,8 @@ class SiloSession:
         work_dir: str | Path | None = None,
         annotations: str | Path | None = None,
         inputs: str = "all",
+        legacy_annotations: str = "import",
+        require_soma_rois: bool = True,
     ) -> "SiloSession":
         """Read a trial table and verify the session's files.
 
@@ -508,6 +511,17 @@ class SiloSession:
             <savedr>/annotations/annotations.h5 if it exists).
         inputs : {'all', 'collect'}
             Which inputs a trial needs to be kept (see :meth:`verify`).
+        legacy_annotations : {'import', 'ignore'}
+            Without an annotations.h5, an ANNOTATIONS.mat of earlier SILo
+            versions in savedr, the trial table's folder or datadr is
+            placed in this registration and saved as
+            <savedr>/annotations/annotations.h5 ('import'), or passed over
+            with a warning ('ignore'); see :meth:`resolve_user_rois`.
+            Only with inputs 'all'.
+        require_soma_rois : bool
+            Stop (MissingSomaRoisError) if the acquisition records a soma
+            (the raw files' *.annotation.json) but the annotations hold no
+            soma ROI; False only warns. Only with inputs 'all'.
 
         Returns
         -------
@@ -577,7 +591,80 @@ class SiloSession:
             align_hz=0.0,
         )
         session.verify(inputs)
+        if inputs == "all":
+            session.resolve_user_rois(legacy_annotations, require_soma_rois)
         return session
+
+    def resolve_user_rois(self, legacy: str = "import", require_soma_rois: bool = True) -> dict:
+        """Find ROIs that are not in an annotations.h5, and check that a recorded soma has one.
+
+        Without an annotations.h5, an ANNOTATIONS.mat of earlier SILo versions
+        (in savedr, the trial table's folder or datadr) is imported: its ROIs
+        are placed in this registration and written to
+        <savedr>/annotations/annotations.h5 (<work_dir>/annotations if savedr
+        cannot be written), which this session then uses. Then, if the raw
+        files' acquisition record (*.annotation.json) lists soma planes, the
+        annotations must hold a soma ROI.
+
+        Parameters
+        ----------
+        legacy : {'import', 'ignore'}
+            What to do with an ANNOTATIONS.mat.
+        require_soma_rois : bool
+            Raise if a recorded soma has no ROI (else warn).
+
+        The import raises LegacyAnnotationError if the ANNOTATIONS.mat cannot
+        be read or placed, and the check MissingSomaRoisError (see
+        require_soma_rois).
+
+        Returns
+        -------
+        dict
+            ``legacy`` (the file found, or None), ``placement`` (per path, when
+            imported) and the soma check's ``flagged`` and ``soma_rois`` paths.
+
+        Raises
+        ------
+        ValueError
+            If legacy is not 'import' or 'ignore'.
+        """
+        from ..extraction.raster.legacy_annotations import (
+            check_soma_rois,
+            find_legacy,
+            import_legacy,
+        )
+
+        if legacy not in ("import", "ignore"):
+            raise ValueError(f"legacy must be 'import' or 'ignore', not {legacy!r}")
+        info: dict = {"legacy": None, "placement": []}
+        if self.annotations is None:
+            found = find_legacy([self.savedr, self.table_path.parent, self.datadr])
+            info["legacy"] = str(found) if found else None
+            if found is not None and legacy == "ignore":
+                warnings.warn(
+                    f"{found} is not used (--legacy-annotations ignore): no user ROIs",
+                    stacklevel=2,
+                )
+            elif found is not None:
+                out = self.savedr / "annotations" / "annotations.h5"
+                try:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    out = self.work_dir / "annotations" / "annotations.h5"
+                path, records = import_legacy(
+                    found, self.fn_reg_ds, self.fn_adata, self.moco_dir, out
+                )
+                for r in records:
+                    print(
+                        f"path {r['path']}: {len(r['rois'])} ROI(s) from {found.name} "
+                        f"({', '.join(r['rois'])}), offset {r['offset']} px, {r['how']}"
+                    )
+                self.annotations = path
+                info["placement"] = records
+        info.update(
+            check_soma_rois(self.datadr, self.filename, self.annotations, require_soma_rois)
+        )
+        return info
 
     def movie(self, d: int, t: int) -> Optional[Path]:
         """Return trial-path (d, t)'s registered movie, if it exists.

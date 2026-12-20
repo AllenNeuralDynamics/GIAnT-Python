@@ -1084,7 +1084,19 @@ Differences from MATLAB
   patches the fit agrees with MATLAB's to rounding (1e-12 px on 780125).
 * Not ported: recordings other
   than SLAP2, the ROI-drawing GUI and the import of post-acquisition
-  annotations (an existing ``annotations.h5`` is read).
+  annotations (an existing ``annotations.h5`` is read). Added: without an
+  ``annotations.h5``, an ``ANNOTATIONS.mat`` of earlier SILo versions (in
+  savedr, the table's folder or datadr) is imported. Its ROIs are in the
+  frame of the registration they were drawn on, which may keep a margin
+  around the frame; each path's ROIs are placed by matching the mean image
+  of that registered movie (``<fn>.tif`` or ``.h5`` beside the file) to
+  this registration's ``meanIM`` of the same trial (log-image correlation
+  of at least 0.9 over offsets from either frame edge), and saved as
+  ``annotations.h5`` (``--legacy-annotations ignore`` skips the file). And a
+  run stops if the acquisition's record (``<raw stem>.annotation.json``)
+  lists soma planes but the annotations hold no soma ROI
+  (``--allow-missing-soma-rois`` runs anyway; a soma ROI on another path
+  than the record's only warns, as the record is the operator's entry).
 
 Viewing a run
 -------------

@@ -291,6 +291,20 @@ def _add_session(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="annotations.h5 (default <savedr>/annotations/annotations.h5).",
     )
+    g.add_argument(
+        "--legacy-annotations",
+        choices=("import", "ignore"),
+        default="import",
+        help="Without an annotations.h5, an ANNOTATIONS.mat of earlier SILo versions in savedr, "
+        "the table's folder or datadr is placed in this registration and saved as "
+        "<savedr>/annotations/annotations.h5 (import, the default), or not used (ignore).",
+    )
+    g.add_argument(
+        "--allow-missing-soma-rois",
+        action="store_true",
+        help="Run even if the acquisition records a soma (the raw files' *.annotation.json) but "
+        "the annotations hold no soma ROI; sources may then be seeded on the soma.",
+    )
 
 
 def _add_baseline_files(parser: argparse.ArgumentParser, predict: bool) -> None:
@@ -949,6 +963,8 @@ def _session(args: argparse.Namespace) -> SiloSession:
         args.work_dir,
         args.annotations,
         inputs=inputs,
+        legacy_annotations=args.legacy_annotations,
+        require_soma_rois=not args.allow_missing_soma_rois,
     )
 
 
@@ -1021,6 +1037,8 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 f0_device=args.f0_device,
                 f0_command=args.f0_command,
                 f0_out_frames=args.f0_out_frames,
+                legacy_annotations=args.legacy_annotations,
+                require_soma_rois=not args.allow_missing_soma_rois,
             )
         )
         _publish_auto_unmixing(args, params)
