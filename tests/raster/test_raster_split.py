@@ -5,17 +5,28 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from giant_python.extraction.raster import split
-from giant_python.extraction.raster.solver import solve_subproblem, solve_subproblems
+from giant_python.extraction.raster.seeding import disk_strel
+from giant_python.extraction.raster.solver import (
+    SubproblemResult,
+    solve_subproblem,
+    solve_subproblems,
+)
 from giant_python.extraction.raster.solver_setup import SolverParams, Subproblem, sel_coords
 from giant_python.models.params import SiloParams
 
 PARAMS = SolverParams(baseline_mode="fixed")
 
 
-def _chain(n_src: int = 6, spacing: int = 5, n_t: int = 600, seed: int = 0) -> Subproblem:
+def _chain(
+    n_src: int = 6, spacing: int = 5, n_t: int = 600, seed: int = 0, rect: bool = False
+) -> Subproblem:
     """Simulate a row of point sources `spacing` px apart on a flat baseline (Poisson data).
+
+    The selected pixels are the disks of radius 6 around the sources (as the plan's groups), or the
+    whole rectangle with rect.
 
     Returns
     -------
@@ -24,9 +35,12 @@ def _chain(n_src: int = 6, spacing: int = 5, n_t: int = 600, seed: int = 0) -> S
     """
     rng = np.random.default_rng(seed)
     width = spacing * (n_src - 1) + 13
-    sel = np.ones((13, width), dtype=bool)
-    rows, cols = sel_coords(sel)
     centres = [(6, 6 + spacing * j) for j in range(n_src)]
+    sel = np.zeros((13, width), dtype=bool)
+    for r, c in centres:
+        sel[r, c] = True
+    sel = ndimage.binary_dilation(sel, structure=disk_strel(6)) | rect
+    rows, cols = sel_coords(sel)
     h = np.stack(
         [np.exp(-((rows - r) ** 2 + (cols - c) ** 2) / (2 * 1.5**2)) for r, c in centres], 1
     )
@@ -44,6 +58,31 @@ def _chain(n_src: int = 6, spacing: int = 5, n_t: int = 600, seed: int = 0) -> S
         sources=np.arange(n_src) + 10,
         baseline=b,
     )
+
+
+def _fake_results(parts: list, n_ch: int = 2, n_t: int = 5) -> list:
+    """Return results of the parts' shapes: footprints 1 / pixels, events = the parent source index.
+
+    Returns
+    -------
+    list of SubproblemResult
+        One per part.
+    """
+    out = []
+    for p in parts:
+        n_px, n_s = p.sub.n_pixels, p.sub.n_sources
+        ev = np.broadcast_to(p.src[None, :, None].astype(float), (n_ch, n_s, n_t)).copy()
+        out.append(
+            SubproblemResult(
+                footprints=np.full((n_px, n_s), 1.0 / n_px),
+                events=ev,
+                ls=ev.copy(),
+                f0=np.ones((n_ch, n_s, n_t)),
+                snr=np.full(n_s, np.nan),
+                f0_image=np.ones((n_ch, n_px)),
+            )
+        )
+    return out
 
 
 def test_cores_cover_every_source_once_with_their_halos() -> None:
@@ -158,3 +197,61 @@ def test_settings_enter_the_solve_hash_only_when_on() -> None:
         SiloParams(split_max_sources=-1)
     with pytest.raises(ValueError):
         SolverParams(split_halo_px=float("nan"))
+
+
+def test_pixels_beyond_the_disks_are_solved_whole() -> None:
+    """A subproblem with pixels outside every part (not a plan group) is not split."""
+    p = replace(PARAMS, split_max_sources=2)
+    assert split.split_subproblem(_chain(n_src=6), p) is not None
+    assert split.split_subproblem(_chain(n_src=6, rect=True), p) is None
+
+
+def test_fusion_places_owned_sources_even_with_nan_snr() -> None:
+    """Each source comes from its own core; a NaN SNR (no noise estimate) is kept, not an error."""
+    sub = _chain(n_src=6)
+    parts = split.split_subproblem(sub, replace(PARAMS, split_max_sources=2))
+    fused = split.fuse_results(sub, parts, _fake_results(parts))
+    np.testing.assert_array_equal(fused.events[0, :, 0], np.arange(sub.n_sources))
+    assert np.isnan(fused.snr).all()
+    np.testing.assert_allclose(fused.f0_image, 1.0)
+
+
+def test_shaft_traces_keep_the_parents_amplitude() -> None:
+    """Parts' shaft traces of a(t) x their total channel-2 level fuse to a(t) x the parent's."""
+    sub = _chain(n_src=6)
+    parts = split.split_subproblem(sub, replace(PARAMS, split_max_sources=2))
+    results = _fake_results(parts)
+    level = np.linspace(1.0, 3.0, sub.n_pixels)
+    a = np.array([0.0, 1.0, 2.0, 0.5, 0.0])
+    for p, r in zip(parts, results):
+        r.f0_image = np.stack([np.ones(p.sub.n_pixels), level[p.pix]])
+        r.shaft_events_ch2 = a * level[p.pix].sum()
+        r.shaft_ls_ch2 = a * level[p.pix].sum()
+    fused = split.fuse_results(sub, parts, results)
+    np.testing.assert_allclose(fused.shaft_events_ch2, a * level.sum())
+    np.testing.assert_allclose(fused.shaft_ls_ch2, a * level.sum())
+
+
+def test_a_cancelled_part_ends_its_subproblem() -> None:
+    """A part cancelled in the queue (pool shut down) cancels its subproblem's result."""
+    import threading
+
+    gate = threading.Event()
+
+    def solve(sub: Subproblem, params: SolverParams) -> object:
+        """Block until the gate opens.
+
+        Returns
+        -------
+        object
+            None.
+        """
+        gate.wait(10)
+        return None
+
+    pool = cf.ThreadPoolExecutor(1)
+    (f,) = split.submit_split(pool, [_chain(n_src=6)], replace(PARAMS, split_max_sources=2), solve)
+    pool.shutdown(wait=False, cancel_futures=True)
+    gate.set()
+    with pytest.raises(cf.CancelledError):
+        f.result(timeout=10)

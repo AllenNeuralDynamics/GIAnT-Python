@@ -195,16 +195,22 @@ def split_subproblem(sub: Subproblem, params: SolverParams) -> list[SplitPart] |
     -------
     list of SplitPart or None
         The parts (:func:`split_cores`, :func:`part_subproblem`); None when
-        params.split_max_sources is 0 or the subproblem is not larger.
+        params.split_max_sources is 0, the subproblem is not larger, or some
+        of its pixels lie outside every part (beyond the sel_radius disks of
+        its sources, which the plan's groups never have).
     """
     k = int(params.split_max_sources)
     if k <= 0 or sub.n_sources <= k:
         return None
     parts = []
+    covered = np.zeros(sub.n_pixels, dtype=bool)
     for src, owned in split_cores(sub, k, params.split_halo_px):
         part, pix = part_subproblem(sub, src, params.sel_radius)
         parts.append(SplitPart(part, src, pix, owned))
-    return parts
+        covered[pix] = True
+    # a subproblem whose pixels reach beyond its sources' disks (not one the
+    # plan made) is solved whole: no part would fit those pixels
+    return parts if covered.all() else None
 
 
 def _pixel_mean(
@@ -268,9 +274,11 @@ def fuse_results(sub: Subproblem, parts: Sequence[SplitPart], results: Sequence)
     f0_core = np.full((n_ch, n_src, n_t), np.nan) if with_core else None
     snr2 = np.full(n_src, np.nan) if with_snr2 else None
     lam = np.full(n_src, np.nan) if all("lam" in r.info for r in results) else None
+    placed = np.zeros(n_src, dtype=bool)
     for part, r in zip(parts, results):
         own = np.flatnonzero(part.owned)
         dst = part.src[own]
+        placed[dst] = True
         h[np.ix_(part.pix, dst)] = r.footprints[:, own]
         ev[:, dst], ls[:, dst], f0[:, dst] = r.events[:, own], r.ls[:, own], r.f0[:, own]
         snr[dst] = np.asarray(r.snr)[own]
@@ -280,7 +288,7 @@ def fuse_results(sub: Subproblem, parts: Sequence[SplitPart], results: Sequence)
             snr2[dst] = np.asarray(r.snr_ch2)[own]
         if lam is not None:
             lam[dst] = np.asarray(r.info["lam"], dtype=np.float64)[own]
-    if np.isnan(snr).any():
+    if not placed.all():
         raise ValueError("a source of a split subproblem is in no part's core")
     info: dict = {
         "split": [
@@ -304,24 +312,8 @@ def fuse_results(sub: Subproblem, parts: Sequence[SplitPart], results: Sequence)
     gain = _pixel_mean(parts, gains, n_px, 0)
     if gain is not None:
         info["baseline_step"] = {"gain": gain}
-    shafts = [r.shaft_events_ch2 for r in results]
-    shaft_ls = [r.shaft_ls_ch2 for r in results]
-    weights = np.array([p.owned.sum() for p in parts], dtype=np.float64)
-
-    def weighted(arrays: list) -> np.ndarray | None:
-        """Average the parts' traces, weighted by the sources they own.
-
-        Returns
-        -------
-        ndarray or None
-            The weighted mean; None if a part has none.
-        """
-        if any(a is None for a in arrays):
-            return None
-        return np.tensordot(
-            weights / weights.sum(), np.stack([np.asarray(a, np.float64) for a in arrays]), 1
-        )
-
+    f0_image = _pixel_mean(parts, [r.f0_image for r in results], n_px, 1)
+    level = _channel2_level(sub, f0_image)
     return SubproblemResult(
         footprints=h,
         events=ev,
@@ -330,12 +322,56 @@ def fuse_results(sub: Subproblem, parts: Sequence[SplitPart], results: Sequence)
         snr=snr,
         baseline=_pixel_mean(parts, [r.baseline for r in results], n_px, 1),
         info=info,
-        f0_image=_pixel_mean(parts, [r.f0_image for r in results], n_px, 1),
+        f0_image=f0_image,
         f0_core=f0_core,
         snr_ch2=snr2,
-        shaft_events_ch2=weighted(shafts),
-        shaft_ls_ch2=weighted(shaft_ls),
+        shaft_events_ch2=_fused_shaft(parts, [r.shaft_events_ch2 for r in results], level),
+        shaft_ls_ch2=_fused_shaft(parts, [r.shaft_ls_ch2 for r in results], level),
     )
+
+
+def _channel2_level(sub: Subproblem, f0_image: np.ndarray | None) -> np.ndarray:
+    """Return each pixel's channel-2 level, the weight of the solver's shaft column.
+
+    The fused F0 image's channel 2 (each pixel's final baseline over the
+    trial), or else the pixel's mean channel-2 data; floored at a small
+    positive value.
+
+    Returns
+    -------
+    np.ndarray
+        One level per pixel of sub.
+    """
+    if f0_image is not None and f0_image.shape[0] > 1 and np.isfinite(f0_image[1]).all():
+        level = np.asarray(f0_image[1], dtype=np.float64)
+    else:
+        y = sub.y[1] if sub.y.shape[0] > 1 else sub.y[0]
+        level = np.nanmean(np.asarray(y, dtype=np.float64), axis=1)
+    return np.fmax(np.nan_to_num(level, nan=0.0), 1e-6)
+
+
+def _fused_shaft(
+    parts: Sequence[SplitPart], traces: Sequence[np.ndarray | None], level: np.ndarray
+) -> np.ndarray | None:
+    """Fuse the parts' shaft traces into the parent's.
+
+    The solver's shaft column is the pixels' channel-2 level normalized to
+    sum to one over the subproblem, so a shaft whose activity per pixel
+    follows that level has, in a part, the trace a(t) times the part's total
+    level. The parent's trace is a(t), estimated from the parts that fitted a
+    shaft (their traces over their total levels, pooled), times the parent's
+    total level.
+
+    Returns
+    -------
+    np.ndarray or None
+        The parent's trace; None if no part fitted a shaft.
+    """
+    have = [(p, np.asarray(t, dtype=np.float64)) for p, t in zip(parts, traces) if t is not None]
+    if not have:
+        return None
+    total = sum(float(level[p.pix].sum()) for p, _ in have)
+    return sum(t for _, t in have) * (float(level.sum()) / total)
 
 
 def whole_params(params: SolverParams) -> SolverParams:
@@ -466,8 +502,8 @@ class _Fusion:
         self.future: cf.Future = cf.Future()
 
     def part_done(self, pos: int, f: cf.Future) -> None:
-        """Keep a part's result; fuse when it is the last (or pass on its error)."""
-        exc = f.exception()
+        """Keep a part's result; fuse when it is the last (or pass on its error or cancellation)."""
+        exc = cf.CancelledError() if f.cancelled() else f.exception()
         with self.lock:
             if self.future.done():
                 return
