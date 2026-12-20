@@ -554,6 +554,26 @@ def import_legacy(
     return write_annotations_h5(out, placed, attrs), records
 
 
+def acquisition_stem(raw_name: str | Path) -> str:
+    """Name a raw file's acquisition: its stem without ``-TRIAL<n>`` and ``-CYCLE-<n>``.
+
+    ``acq_DMD1-TRIAL000001.dat``, ``acq_DMD1-CYCLE-000000.dat`` and
+    ``acq_DMD1-TRIAL000001-CYCLE-000000.dat`` all belong to ``acq_DMD1``,
+    whose record is ``acq_DMD1.annotation.json``.
+
+    Parameters
+    ----------
+    raw_name : str or Path
+        A raw file's name (trial table).
+
+    Returns
+    -------
+    str
+        The acquisition's stem.
+    """
+    return re.sub(r"(-TRIAL\d+)?(-CYCLE-\d+)?$", "", Path(str(raw_name)).stem)
+
+
 def _acquisition_record(datadr: Path, raw_name: str) -> dict | None:
     """Read the acquisition's record of a raw file.
 
@@ -572,7 +592,7 @@ def _acquisition_record(datadr: Path, raw_name: str) -> dict | None:
     dict or None
         The record, or None if there is none.
     """
-    stem = re.sub(r"-TRIAL\d+$", "", Path(str(raw_name)).stem)
+    stem = acquisition_stem(raw_name)
     path = Path(datadr) / f"{stem}.annotation.json"
     if not path.is_file():
         return None
@@ -601,7 +621,7 @@ def acquisition_soma_paths(datadr: str | Path, filename: np.ndarray) -> dict[int
     """
     out = {}
     for d in range(filename.shape[0]):
-        stems = {re.sub(r"-TRIAL\d+$", "", Path(str(n)).stem): n for n in filename[d] if n}
+        stems = {acquisition_stem(n): n for n in filename[d] if n}
         planes = []
         for name in stems.values():  # every acquisition on the path
             rec = _acquisition_record(Path(datadr), name)
@@ -648,10 +668,13 @@ def check_soma_rois(
     flagged = acquisition_soma_paths(datadr, filename)
     soma = []
     if annotations is not None and Path(annotations).is_file():
+        # paths of this session only (the session's annotations drop the others)
         soma = [
             e.path
             for e in read_annotations(annotations)
-            if any(r.is_soma and np.any(r.mask) for r in e.rois)
+            if e.path is not None
+            and 1 <= e.path <= filename.shape[0]
+            and any(r.is_soma and np.any(r.mask) for r in e.rois)
         ]
     info = {"flagged": sorted(d + 1 for d in flagged), "soma_rois": sorted(soma)}
     if not flagged:

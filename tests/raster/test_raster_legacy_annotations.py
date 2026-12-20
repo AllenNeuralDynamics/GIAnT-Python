@@ -16,6 +16,7 @@ from giant_python.extraction.raster.legacy_annotations import (
     LegacyAnnotationError,
     MissingSomaRoisError,
     acquisition_soma_paths,
+    acquisition_stem,
     check_soma_rois,
     find_legacy,
     import_legacy,
@@ -24,6 +25,7 @@ from giant_python.extraction.raster.legacy_annotations import (
     write_annotations_h5,
 )
 from giant_python.models.params import SiloParams
+from giant_python.pipeline import silo_session
 from giant_python.pipeline.silo_session import SiloSession, _writable
 
 from .test_raster_silo_stages import make_session
@@ -250,6 +252,46 @@ def test_session_imports_legacy_and_checks_somata(tmp_path: Path) -> None:
     assert s.annotations == tmp_path / "annotations" / "annotations.h5"
     assert read_annotations(s.annotations)[0].rois[0].is_soma
     assert SiloSession.open(table).annotations == s.annotations  # read, not imported again
+
+
+def test_session_reuses_an_import_in_the_work_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With savedr read-only the import goes to the work folder and is reused, not rewritten."""
+    table = make_session(tmp_path)
+    raw, moco = tmp_path / "raw", tmp_path / "motion_correction"
+    _acquisition(raw, 1, [1])
+    old, new = _images()
+    write_legacy(tmp_path, _mask())
+    write_old_movie(tmp_path, old)
+    write_alignment(moco / "E1T1DMD1_ALIGNMENTDATA.h5", new)
+    read_only = tmp_path / "annotations"
+    monkeypatch.setattr(silo_session, "_writable", lambda folder: folder != read_only)
+    s = SiloSession.open(table)
+    assert s.annotations == s.work_dir / "annotations" / "annotations.h5"
+    stamp = s.annotations.stat().st_mtime_ns
+    again = SiloSession.open(table)
+    assert again.annotations == s.annotations
+    assert s.annotations.stat().st_mtime_ns == stamp
+
+
+def test_soma_check_handles_cycle_files_and_other_paths(tmp_path: Path) -> None:
+    """CYCLE-split files find their record; soma ROIs on paths the session lacks do not count."""
+    assert acquisition_stem("acq_DMD1-TRIAL000001-CYCLE-000000.dat") == "acq_DMD1"
+    assert acquisition_stem("acq_DMD1-CYCLE-000003.dat") == "acq_DMD1"
+    assert acquisition_stem("acq_DMD1-TRIAL000002.dat") == "acq_DMD1"
+    names = np.array([["acq_DMD1-CYCLE-000000.dat"], ["acq_DMD2-CYCLE-000000.dat"]], dtype=object)
+    rec = {"neuron_id": 1, "soma_planes_raster": [1], "soma_planes_integration": []}
+    (tmp_path / "acq_DMD1.annotation.json").write_text(json.dumps(rec))
+    assert acquisition_soma_paths(tmp_path, names) == {0: [1]}
+    mask = np.zeros((5, 5), bool)
+    mask[1:3, 1:3] = True
+    soma = UserRoi("soma", "polygon", mask)
+    entries = [PathAnnotations(path=1), PathAnnotations(path=2)]
+    entries.append(PathAnnotations(fn="f", rois=[soma], path=3))
+    elsewhere = write_annotations_h5(tmp_path / "a.h5", entries)
+    with pytest.raises(MissingSomaRoisError, match="has none"):
+        check_soma_rois(tmp_path, names, elsewhere)
 
 
 def test_soma_check_reads_every_acquisition_and_needs_soma_pixels(tmp_path: Path) -> None:
