@@ -27,6 +27,7 @@ from giant_python.registration.stats import (
     read_stats,
     stats_path,
 )
+from giant_python.registration.stats.accumulate import BIN_T, BLOCK, SPAN
 from giant_python.registration.stats.gain import (
     curve_from_sums,
     next_slots,
@@ -35,12 +36,21 @@ from giant_python.registration.stats.gain import (
     slot_sums,
 )
 from giant_python.registration.stats.geometry import (
+    TABLE_BLOCKS,
+    TABLE_FRAMES,
     FrameGeometry,
     bilinear_corners,
 )
 from giant_python.registration.stats.session import combine_trials
+from giant_python.registration.stats.svd import _stack_bins
 
-from .synthetic import HEADER_WORDS, LINE_HEADER_BYTES, make_layout, write_recording
+from .synthetic import (
+    HEADER_WORDS,
+    LINE_HEADER_BYTES,
+    make_layout,
+    online_offsets,
+    write_recording,
+)
 
 MOVIE = "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.h5"
 ADATA = "E1T1DMD1_ALIGNMENTDATA.h5"
@@ -532,6 +542,255 @@ def test_events_raise_fast_skewness(uniform: tuple[RasterLayout, np.ndarray, np.
     away = np.nanmedian(sk[m : m + 5])  # DMD rows 8-12
     assert at > 1.0 and abs(away) < 0.2
     assert fr[17 - 8 + m, 24 - 10 + m] > 1.0
+
+
+# ------------------------------------------------------------- long cycles
+
+LONG_P = 180
+"""Lines per cycle of the long-cycle raster: 9 frame periods of the synthetic
+layouts' 80 Hz frames (20 lines apart), so that frames share samples over
+18 frames, as SLAP2's 80 Hz frames do at 1201 lines per cycle."""
+
+
+@pytest.fixture(scope="module")
+def long_cycle(tmp_path_factory: pytest.TempPathFactory) -> tuple[RasterLayout, np.ndarray]:
+    """Simulate a uniform scene on a raster with a long cycle.
+
+    0.05 and 2 photons per sample in the two channels, 128 cycles (23,040
+    lines, 1,150 frames); no file needed.
+
+    Returns
+    -------
+    layout : RasterLayout
+        The layout of the simulated recording.
+    samples : np.ndarray
+        The compound-Poisson samples of both channels.
+    """
+    path = tmp_path_factory.mktemp("long") / "long_DMD1-TRIAL000001.dat"
+    layout = make_layout(path, n_cycles=128, p=LONG_P)
+    shape = (layout.slot_line.size, layout.num_cycles)
+    rate = np.stack([np.full(shape, 0.05), np.full(shape, 2.0)])
+    return layout, _compound_poisson(rate, np.random.default_rng(11))
+
+
+def _accumulate(
+    layout: RasterLayout, samples: np.ndarray, last: float
+) -> tuple[object, dict, np.ndarray, torch.Tensor, torch.Tensor]:
+    """Statistics of samples, with the inputs that their definitions need.
+
+    Returns
+    -------
+    acc : TrialStatsAccumulator
+        The finished accumulator.
+    res : dict
+        Its statistics.
+    motion : np.ndarray
+        (frames, 2) motion of the registered frames.
+    varfac : torch.Tensor
+        (frames, pixels) variance factor of each registered frame.
+    valid : torch.Tensor
+        (channels, frames, pixels) valid pixels of each registered frame.
+    """
+    source, ds = _source(layout, samples, last=last)
+    acc = new_accumulator(source, ds, 6, layout.num_channels)
+    motion = _motion(ds.size)
+    vfs, valid = [], []
+    for k, (regs, vf) in enumerate(_registered(source, ds, motion, 6)):
+        acc.add(k, regs, vf, tuple(motion[k]))
+        vfs.append(vf.reshape(-1))
+        valid.append(torch.stack([~torch.isnan(r.reshape(-1)) for r in regs]))
+    res = acc.finish()
+    return acc, res, motion, torch.stack(vfs), torch.stack(valid, 1)
+
+
+def _bin_variances(
+    acc: object, motion: np.ndarray, varfac: torch.Tensor, valid: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Photon variances of the 8-frame bin means by their definition.
+
+    Sums over the accumulator's bins (the full bins of each block) of
+    sum_{t, u in bin} A2(t, u) / n^2 over the pixel's n valid frames, from
+    the per-lag sums of every frame formed at once; and the same sum over the
+    pairs that start before a bin and end after it.
+
+    Returns
+    -------
+    v8 : torch.Tensor
+        (channels, pixels) float64 sums of the bins' variances.
+    over : torch.Tensor
+        (channels, pixels) float64 sums of the pairs that reach over a bin.
+    """
+    geo, n, idx = acc.geo, acc.n_frames, acc.index
+    res = geo.registered(0, n, n, idx, motion, np.ones(n, bool), varfac[:, idx])
+    g = res["G"].double()
+    lags = g.shape[0] - 1
+    starts = [
+        b0 + BIN_T * i
+        for b0 in range(0, n, BLOCK)
+        for i in range((min(n, b0 + BLOCK) - b0) // BIN_T)
+    ]
+    v8 = torch.zeros((acc.c, idx.numel()), dtype=torch.float64)
+    over = torch.zeros_like(v8)
+    for ch in range(acc.c):
+        v = valid[ch][:, idx].double()
+        for a in starts:
+            e = a + BIN_T
+            cnt = v[a:e].sum(0)
+            within = (g[0, a:e] * v[a:e]).sum(0)
+            for t in range(a, e):
+                for u in range(t + 1, min(e, t + lags + 1)):
+                    within += 2 * g[u - t, t] * v[t] * v[u]
+            reach = torch.zeros_like(within)
+            for t in range(max(0, e - lags), a):
+                for u in range(e, min(n, t + lags + 1)):
+                    reach += 2 * g[u - t, t] * v[t] * v[u]
+            ok = cnt >= 6
+            v8[ch] += torch.where(ok, within / cnt**2, 0.0)
+            over[ch] += torch.where(ok, reach / cnt**2, 0.0)
+    return v8, over
+
+
+@pytest.mark.parametrize("scene", ["uniform", "long_cycle"])
+def test_bin_variances_match_definition(scene: str, request: pytest.FixtureRequest) -> None:
+    """The 8-frame bins' photon variances equal their definition.
+
+    On the long cycle frames share samples over 18 frames, so pairs reach over
+    whole bins; leaving them out would be off by far more than the tolerance.
+    """
+    layout, samples = request.getfixturevalue(scene)[:2]
+    acc, _, motion, varfac, valid = _accumulate(layout, samples, 11000.0)
+    v8, over = _bin_variances(acc, motion, varfac, valid)
+    got = acc.acc["v8"].cpu()
+    use = v8 > 0
+    assert int(use.sum()) > 300
+    assert float(((got - v8).abs() / v8)[use].max()) < 1e-6
+    reach = (over / v8)[use]
+    if scene == "long_cycle":
+        assert acc.n_lags == 18 and SPAN in acc.per_channel
+        assert float(reach.max()) > 1e-4
+    else:
+        assert acc.n_lags == 6 and SPAN not in acc.per_channel
+        assert float(reach.max()) == 0.0
+
+
+def test_long_cycle_geometry_matches_definition(
+    long_cycle: tuple[RasterLayout, np.ndarray],
+) -> None:
+    """Photon-noise sums equal their definition when frames share samples over 18 frames.
+
+    Every lag is compared with a relative tolerance. The covariance falls
+    from about 0.4 of the variance at lag 1 to 0 at lag 18 (whose kernels
+    meet on one line), so lags 8-11, beyond the old limit of 7, must carry
+    some for the check to bite.
+    """
+    layout, samples = long_cycle
+    source, ds = _source(layout, samples, last=11000.0)
+    m = 6
+    motion = _motion(ds.size, jump=22)
+    geo = FrameGeometry(source, ds, m)
+    assert geo.n_lags == 18
+    vfs = torch.stack([vf.reshape(-1) for _, vf in _registered(source, ds, motion, m)])
+    ok = torch.nonzero(torch.isfinite(vfs[:60]).all(0)).ravel()
+    pix = ok[:: max(1, ok.numel() // 6)][:6]
+    f0, f1 = 20, 24
+    e = f1 + geo.n_lags
+    res = geo.registered(f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix])
+    largest = np.zeros(geo.n_lags + 1)
+    for j, p in enumerate(pix.tolist()):
+        for t in range(f0, f1):
+            at = _coefficients(layout, source, ds, motion, m, t, p)
+            g0 = sum(v * v for v in at.values())
+            assert res["G"][0, t - f0, j] == pytest.approx(g0, rel=1e-5)
+            for lag in range(1, geo.n_lags + 1):
+                au = _coefficients(layout, source, ds, motion, m, t + lag, p)
+                g = sum(v * au.get(k, 0) for k, v in at.items())
+                got = float(res["G"][lag, t - f0, j])
+                assert abs(got - g) <= 1e-4 * g + 1e-8 * g0, (lag, got, g, g0)
+                largest[lag] = max(largest[lag], g / g0)
+    assert (largest[8:12] > 1e-4).all(), largest
+
+
+def test_long_cycle_tables_are_formed_per_block(
+    long_cycle: tuple[RasterLayout, np.ndarray],
+) -> None:
+    """Beyond 8 lags the kernel tables are formed per block when needed, with the same sums."""
+    layout, samples = long_cycle
+    source, ds = _source(layout, samples, last=22000.0)
+    geo = FrameGeometry(source, ds, 6)
+    assert geo.tables is None and ds.size > TABLE_FRAMES + 40
+    a, b = TABLE_FRAMES - 20, TABLE_FRAMES + 20  # across a block boundary
+    per_block = [geo._raw(which, a, b) for which in (1, 2)]
+    assert per_block[1].shape[:2] == (3 * geo.n_lags, b - a)
+    geo._raw(1, 2 * TABLE_FRAMES, 2 * TABLE_FRAMES + 8)
+    assert len(geo._blocks) == TABLE_BLOCKS
+    geo.tables = geo._precompute()
+    for which, x in zip((1, 2), per_block):
+        assert torch.equal(geo._raw(which, a, b), x)
+
+
+def test_long_cycle_blocks_with_online_compensation(tmp_path: Path) -> None:
+    """Per-block tables give the whole trial's sums when displacement groups come and go.
+
+    Online compensation splits samples into displacement groups, which a
+    block may lack; the sums differ only by the order in which groups are
+    added.
+    """
+    layout = make_layout(tmp_path / "online_DMD1-TRIAL000001.dat", n_cycles=70, p=LONG_P, seed=5)
+    write_recording(layout, seed=6, online=online_offsets(layout.total_lines))
+    samples = read_raster_samples(layout, (0, layout.num_cycles))
+    former = FrameFormer(layout, samples, 0)
+    dt = (1 / layout.line_period_s) / 80
+    init, ds = frame_times(1.0, 12000.0, dt, 40)
+    source = make_source(layout, former, 1.0, 12000.0, init, ds, int(np.ceil(dt)), True)
+    geo = FrameGeometry(source, ds, 6)
+    assert geo.tables is None and geo.refs is not None and ds.size > TABLE_FRAMES + 40
+    a, b = TABLE_FRAMES - 30, TABLE_FRAMES + 30
+    per_block = [geo._raw(which, a, b) for which in (1, 2)]
+    groups = [set(geo._block_tables(k)) for k in (0, 1)]
+    assert len(groups[0] | groups[1]) > 2 and groups[0] != groups[1], groups
+    geo.tables = geo._precompute()
+    for which, x in zip((1, 2), per_block):
+        whole = geo._raw(which, a, b)
+        torch.testing.assert_close(whole, x, rtol=1e-6, atol=1e-6 * float(x.abs().max()))
+
+
+def test_long_cycle_photon_noise_maps_read_zero(
+    long_cycle: tuple[RasterLayout, np.ndarray],
+) -> None:
+    """Under photon noise the maps read 0 when frames share samples over 18 frames.
+
+    The bin means' spread matches sigma8_ph (the shared modes' noise). The dim
+    channel's third moment is left out: a pixel has only 128 samples of
+    0.05 photons, too few for it.
+    """
+    layout, samples = long_cycle
+    acc, res, *_ = _accumulate(layout, samples, 22000.0)
+    assert acc.n_lags == 18
+    maps = res["maps"]
+    use = _interior(maps)
+    assert use.sum() > 300
+    tol = {"var_rel": 0.03, "fast_rel": 0.03, "slow_rel": 0.1, "zero_excess": 0.005}
+    for ch in range(2):
+        for name, t in dict(tol, **({"fast_skew_rel": 0.06} if ch else {})).items():
+            mean = np.mean(maps[name][ch][use])
+            assert abs(mean) < t, (ch, name, mean)
+    bins = _stack_bins(acc.bins, acc.index.numel())
+    s8 = maps["sigma8_ph"].reshape(acc.c, -1)[:, acc.index.cpu().numpy()]
+    for ch in range(2):
+        full = np.isfinite(bins[ch]).all(0) & np.isfinite(s8[ch])
+        assert full.sum() > 300
+        ratio = np.var(bins[ch][:, full], 0, ddof=1) / s8[ch][full] ** 2
+        assert abs(np.mean(ratio) - 1) < 0.05, (ch, np.mean(ratio))
+
+
+def test_cycles_beyond_the_limit_are_refused(tmp_path: Path) -> None:
+    """Frames that share samples over more than MAX_LAGS frames are refused."""
+    layout = make_layout(tmp_path / "x_DMD1-TRIAL000001.dat", n_cycles=40, p=200)
+    shape = (layout.slot_line.size, layout.num_cycles)
+    samples = _compound_poisson(np.full((2,) + shape, 1.0), np.random.default_rng(0))
+    source, ds = _source(layout, samples, last=7000.0)
+    with pytest.raises(ValueError, match="share samples over 20 frames"):
+        FrameGeometry(source, ds, 6)
 
 
 # ------------------------------------------------- registration and command

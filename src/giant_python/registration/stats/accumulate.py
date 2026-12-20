@@ -11,10 +11,16 @@ registration writes them, or as giant reg-stats reads them back). Every
 * C(t): the sum over pairs (u, u') with u <= t < u' (pairs that
   cross the end of frame t),
 * K(t) = sum_u A3(t, t, u) over ``|u - t| <= n_lags``,
+* S(t), only when frames share samples over more than :data:`BIN_T` frames
+  (raster cycles longer than about 530 lines at 80 Hz): the sum over pairs
+  (u, u') with u < t and u' >= t + BIN_T (pairs that reach over the whole
+  time bin starting at frame t),
 
 each over pairs of frames that are both valid at the pixel in that channel.
-Sums of A2 over any run of frames follow from these exactly: the pairs
-within frames a .. b are sum_{a..b} F - C(b). Every
+Sums of A2 over a run of frames follow from these exactly: the pairs
+within frames a .. b are sum_{a..b} F - C(b) when no pair reaches over the
+whole run (n_lags <= b - a + 1), and for an 8-frame bin starting at a
+otherwise sum_{a..b} F - C(b) + S(a). Every
 :data:`BLOCK` frames (once FAST_HALF frames past the block have their
 sums) the block is added to the per-pixel sums. Frames are kept in ring
 buffers of :data:`RING` frames.
@@ -68,6 +74,9 @@ GEO_CHUNK = {"cuda": 64, "cpu": 32}
 as fast). The chunk changes only float32 rounding (about 1e-8 relative)."""
 PER_CHANNEL = ("F", "B", "C", "K")
 """Per-frame photon-noise sums kept per channel (see the module text)."""
+SPAN = "S"
+"""Per-frame, per-channel sum of the pairs that reach over a whole time bin
+(kept only when frames share samples over more than :data:`BIN_T` frames)."""
 SHARED = ("G0", "R0", "N0", "QA2", "QA3a", "QA3b", "M0")
 """Per-frame photon-noise sums shared by the channels (see geometry)."""
 
@@ -306,6 +315,8 @@ class TrialStatsAccumulator:
         self.c = int(n_channels)
         self.n_frames = int(geometry.ds.size)
         self.n_lags = geometry.n_lags
+        # per-channel sums kept per frame; S only where a pair can reach over a bin
+        self.per_channel = PER_CHANNEL + ((SPAN,) if self.n_lags > BIN_T else ())
         h, w = geometry.out_shape
         self.shape = (h, w)
         dev = self.device
@@ -460,7 +471,7 @@ class TrialStatsAccumulator:
         for name in SHARED[1:]:
             self.ring.put(name, frames, out[name][None], 0.0)
         per = self._per_channel(g0, g1, f_ext, out)
-        for name in PER_CHANNEL:
+        for name in self.per_channel:
             self.ring.put(name, frames, per[name], 0.0)
 
     def _lag_history(self, out: dict, g0: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -489,14 +500,15 @@ class TrialStatsAccumulator:
         return g_all, rp_all
 
     def _per_channel(self, g0: int, g1: int, f_ext: int, out: dict) -> dict:
-        """F, B, C and K of frames [g0, g1) per channel.
+        """F, B, C and K (and S) of frames [g0, g1) per channel.
 
         Each is (channels, g1 - g0, n_idx) (see the module text).
 
         Returns
         -------
         dict
-            F, B, C and K tensors, keyed by those names.
+            F, B, C and K tensors, keyed by those names, and S when frames share
+            samples over more than :data:`BIN_T` frames.
         """
         lag, n = self.n_lags, g1 - g0
         n_idx = self.index.numel()
@@ -516,7 +528,7 @@ class TrialStatsAccumulator:
             k = out["R0"][None] * v[:, :n]
             return {"F": zero, "B": zero, "C": zero, "K": k}
         g_all, rp_all = self._lag_history(out, g0)
-        res = {name: v.new_zeros((self.c, n, n_idx)) for name in PER_CHANNEL}
+        res = {name: v.new_zeros((self.c, n, n_idx)) for name in self.per_channel}
         res["K"] = res["K"] + out["R0"][None]
         rows = torch.arange(n, device=self.device) + lag  # frames t
         for ell in range(1, lag + 1):
@@ -526,6 +538,10 @@ class TrialStatsAccumulator:
             res["B"] += gm[:, rows - ell]
             for i in range(ell):
                 res["C"] += gm[:, rows - i]
+            # pairs (t - i, t - i + ell) with t - i < t and t - i + ell >= t + BIN_T
+            # (rows - i as a slice: a view, not a copy)
+            for i in range(1, ell - BIN_T + 1):
+                res[SPAN] += gm[:, lag - i : lag - i + n]
             res["K"] += v[:, rows + ell] * out["R"][ell - 1][None]
             res["K"] += v[:, rows - ell] * rp_all[ell - 1][rows - ell][None]
         res["K"] = res["K"] * v[:, rows]
@@ -551,7 +567,8 @@ class TrialStatsAccumulator:
         s0 = max(0, b0 - FAST_HALF)
         s1 = min(self.n_frames, b1 + FAST_HALF)
         span = range(s0, s1)
-        rows = {name: self.ring.rows(name, span) for name in ("x", "v") + SHARED + PER_CHANNEL}
+        names = ("x", "v") + SHARED + self.per_channel
+        rows = {name: self.ring.rows(name, span) for name in names}
         bins = []
         for ch in range(self.c):
             blk = _BlockChannel(self, ch, rows, (s0, b0, b1))
@@ -616,6 +633,7 @@ class _BlockChannel:
         self.qa3 = (rows["QA3a"][0] * vf, rows["QA3b"][0] * vf)
         self.m0 = rows["M0"][0]
         self.f, self.b, self.cr, self.k = (rows[n][ch] for n in PER_CHANNEL)
+        self.span = rows[SPAN][ch] if SPAN in rows else None
         self.rows = slice(self.b0 - self.s0, self.b1 - self.s0)
         self.bin_means = None
 
@@ -687,7 +705,11 @@ class _BlockChannel:
         """Means of the full 8-frame bins of the block; adds their photon-noise variances.
 
         A bin's mean is NaN where fewer than :data:`BIN_T_MIN` frames are
-        valid.
+        valid. The pairs within a bin are the pairs that start in it (sum F)
+        less those that cross its end (C at its last frame); when frames share
+        samples over more than :data:`BIN_T` frames, C also holds pairs that
+        start before the bin and end after it, which S at its first frame adds
+        back.
 
         Returns
         -------
@@ -706,7 +728,11 @@ class _BlockChannel:
         g = self.g0[rows].reshape(nb, BIN_T, n).sum(1)
         f = self.f[rows].reshape(nb, BIN_T, n).sum(1)
         ends = self.cr[a + BIN_T - 1 : a + nb * BIN_T : BIN_T]
-        lag = (2 * f - 2 * ends).double()
+        if self.span is None:
+            lag = (2 * f - 2 * ends).double()
+        else:
+            starts = self.span[a : a + nb * BIN_T : BIN_T]
+            lag = (2 * f - 2 * ends + 2 * starts).double()
         qa = self.qa2[rows].reshape(nb, BIN_T, n).sum(1).double()
         n2 = cnt.clamp(min=1) ** 2
         for name, w in (("v8", g.double() + lag), ("v8l", lag), ("v8q", qa)):

@@ -153,7 +153,9 @@ independent but for consecutive pairs,
                QA3b = sum a_ts a_tn^2
 
 Frames ``t`` and ``t + l`` share samples for ``l <= n_lags`` (6 at 80 Hz
-for rasters of up to 402 lines per cycle). These sums are computed exactly,
+for rasters of up to 402 lines per cycle, then about 2 x lines per cycle /
+133: 12 at 801 lines, 18 at 1201; at most 18 are supported). These sums
+are computed exactly,
 frame by frame, from the raster's layout, the frame times and each frame's
 motion, assuming every sample in reach is valid; they are rescaled by the
 actual ``D_t(p)`` from ``varFacDS`` (where samples were invalid the
@@ -246,8 +248,12 @@ edges, under sub-pixel motion, it is off by the difference between the
 coefficients' and their squares' weighting (and real motion at edges adds
 true slow and fast variance). With online compensation, a sample that two
 frames share is placed by the earlier frame's displacement (they differ only
-around an x/y switch). Rasters whose frames share samples over more than 7
-frames (cycles longer than about 530 lines at 80 Hz) are not supported.
+around an x/y switch). Rasters whose frames share samples over more than 18
+frames are not supported (at 80 Hz on SLAP2, frames 133 lines apart, cycles
+up to about 1,260 lines pass, 1,201 among them). When
+frames share samples over more than 8 frames, a pair of frames can reach over
+a whole 8-frame bin (one frame before it, the other after it); the bins'
+variances correct for such pairs and stay exact.
 The fast moments are central (the mean of ``z`` over the centres is taken
 out, which matters at edge pixels whose valid windows are uneven), but
 their expectations are the means of the centres' own ``z`` moments: they
@@ -348,6 +354,9 @@ for a 10-minute one; their decomposition uses the smaller of the time-bin
 and spatial-bin Gram matrices), and the frame geometry keeps its kernel
 tables for every frame ((4 + 3 x lags) x frames x lines per cycle x 4
 bytes per displacement group: 25 MB here, about 0.5 GB for 10 minutes).
+Where frames share samples over more than 8 frames (cycles longer than about
+530 lines), whose tables grow with the lags and the cycle, they are formed
+per block of 512 frames when needed and only two blocks are kept.
 The trial's raw samples, which the gain curves read, are registration's
 own (its frame former holds them in any case). The rest is held for a few
 blocks of frames at a time.

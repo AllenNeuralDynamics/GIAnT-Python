@@ -21,7 +21,8 @@ cross-cumulant is g3 mu A3(t, t, u), where
 
 Frames t and t + l share samples only for l <= n_lags (both
 kernels must reach the sample: l * spacing <= 2 max(3 dt, P); 6 at
-80 Hz on SLAP2). This module computes these sums exactly from the raster's
+80 Hz on SLAP2 up to 402 lines per cycle, 12 at 801, at most
+:data:`MAX_LAGS`). This module computes these sums exactly from the raster's
 layout and the frame times, assuming every sample in reach is valid, and
 rescales them with the actual D_t(p) from varFacDS: where samples
 were invalid, the sums of the remaining ones are taken as proportional
@@ -59,7 +60,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -71,11 +72,31 @@ from ..compensation import line_shifts
 if TYPE_CHECKING:
     from ..sources import CompensatedFrames, PlainFrames
 
-MAX_LAGS = 7
-"""Largest lag supported: below the SVD's 8-frame bins, so that a pair of
-frames that share samples never spans a whole bin (SLAP2 rasters reach it
-at about 530 lines per cycle; 80 Hz frames share samples over 6 frames
-up to 402 lines)."""
+MAX_LAGS = 18
+"""Largest lag supported (the guard is on the lags, not the cycle). 80 Hz
+frames on SLAP2 (133-134 lines apart) share samples over 6 frames up to 402
+lines per cycle, then over floor(2 x cycle / spacing) frames: 12 at 801
+lines and 18 at 1201, so cycles up to about 1,260 lines pass.
+Beyond 8 frames a pair can reach over a whole 8-frame bin of the shared
+modes, which the accumulator then adds back (:data:`.accumulate.SPAN`);
+its running-mean sums stay exact up to 32 frames (half the window). The
+bound keeps the pair tables' memory and time known (both grow with the
+lags)."""
+
+TABLE_FRAMES = 512
+"""Frames whose kernel tables are formed at a time."""
+
+PRECOMPUTE_MAX_LAGS = 8
+"""Up to this many lags every frame's kernel tables are formed up front and
+kept for the trial (as before longer cycles were supported). Beyond it they
+are formed per block of :data:`TABLE_FRAMES` frames when first needed, and
+only the last :data:`TABLE_BLOCKS` blocks are kept: at 18 lags and 1,201
+lines per cycle the whole trial's tables would take about 0.6 GB per 28 s
+and 12 GB for a 10-minute trial."""
+
+TABLE_BLOCKS = 2
+"""Blocks of kernel tables kept when they are formed per block (a chunk of
+frames and its partners spans at most two)."""
 
 PAIR_ELEMENTS = 20_000_000
 """Largest pair-sum array formed at once (lag quantities x frames x
@@ -358,7 +379,8 @@ class FrameGeometry:
         self.slot_dirs = self._slot_directions()
         self.pair_share = self._pair_shares()
         self.directions = sorted({tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()})
-        self.tables = self._precompute()
+        self._blocks: OrderedDict[int, dict] = OrderedDict()
+        self.tables = self._precompute() if self.n_lags <= PRECOMPUTE_MAX_LAGS else None
 
     # ------------------------------------------------------------ raw sums
 
@@ -534,10 +556,25 @@ class FrameGeometry:
             sum w^2, sum w^3; pair: (3 n_lags, f1 - f0, P)
             H_l, T_l, U_l for l = 1 .. n_lags (lag-major).
         """
+        return list(self._group_tables(f0, f1, f_ext))
+
+    def _group_tables(
+        self, f0: int, f1: int, f_ext: int
+    ) -> Iterator[tuple[tuple[int, int], np.ndarray, np.ndarray]]:
+        """Yield :meth:`line_tables`' entries one displacement group at a time.
+
+        Only one group's float64 tables exist at a time: with online
+        compensation a block can hold tens of groups, each (3 n_lags,
+        frames, P) (265 MB per 512 frames at 18 lags and 1,201 lines).
+
+        Yields
+        ------
+        tuple
+            ((dr, dc), single, pair) as in :meth:`line_tables`.
+        """
         local, w, lines, ok = self.former._tables(self.ds[f0:f_ext], self.dt)
         cmin = local[:, :, 0]
         n_first = f1 - f0
-        out = []
         for key, mask in self._groups(f0, f_ext, lines, ok):
             wg = np.where(mask, w, 0.0)
             single = np.stack([mask.sum(2), wg.sum(2), (wg**2).sum(2), (wg**3).sum(2)]).astype(
@@ -548,8 +585,7 @@ class FrameGeometry:
                 # a shared sample is placed by the earlier frame's group
                 prod = _pair_products(wg, w, cmin, lag, n_first)
                 pair[3 * (lag - 1) : 3 * lag] = prod.sum(3)
-            out.append((key, single, pair))
-        return out
+            yield key, single, pair
 
     def _precompute(self) -> dict:
         """Line tables of every frame, by displacement group, on the device.
@@ -564,8 +600,8 @@ class FrameGeometry:
         """
         n = self.ds.size
         parts = {}
-        for a in range(0, n, 512):
-            b = min(n, a + 512)
+        for a in range(0, n, TABLE_FRAMES):
+            b = min(n, a + TABLE_FRAMES)
             e = min(n, b + self.n_lags)
             for key, single, pair in self.line_tables(a, b, e):
                 has = single[0, : b - a].sum(1) > 0
@@ -585,12 +621,67 @@ class FrameGeometry:
             out[key] = (rows, tabs[0], tabs[1])
         return out
 
+    def _block_tables(self, k: int) -> dict:
+        """Line tables of block k of :data:`TABLE_FRAMES` frames, formed when first needed.
+
+        The block's frames are formed as :meth:`_precompute` forms them; the
+        last :data:`TABLE_BLOCKS` blocks are kept.
+
+        Returns
+        -------
+        dict
+            (dr, dc) -> (rows, single, pair) as :meth:`_precompute` returns,
+            with rows counted from the block's first frame.
+        """
+        if k in self._blocks:
+            self._blocks.move_to_end(k)
+            return self._blocks[k]
+        # the oldest block goes before the new one is formed (at most
+        # TABLE_BLOCKS on the device at any time)
+        while len(self._blocks) >= TABLE_BLOCKS:
+            self._blocks.popitem(last=False)
+        n = self.ds.size
+        a = k * TABLE_FRAMES
+        b = min(n, a + TABLE_FRAMES)
+        e = min(n, b + self.n_lags)
+        out = {}
+        for key, single, pair in self._group_tables(a, b, e):  # one group in memory at a time
+            has = single[0, : b - a].sum(1) > 0
+            rows = np.full(b - a, -1, dtype=np.int64)
+            rows[has] = np.arange(int(has.sum()))
+            tabs = [
+                torch.from_numpy(t.astype(np.float32)).to(self.device)
+                for t in (single[:, : b - a][:, has], pair[:, has])
+            ]
+            out[key] = (rows, tabs[0], tabs[1])
+        self._blocks[k] = out
+        return out
+
     def _raw(self, which: int, a: int, b: int) -> torch.Tensor:
         """Line tables of frames [a, b) summed over window pixels and displacement groups.
 
         Summed over each window pixel's lines and the displacement groups:
         (quantities, b - a, n_win + 1) float32 (which 1: single-frame
-        sums, 2: pair sums), 0 in the last column.
+        sums, 2: pair sums), 0 in the last column. Without tables formed up
+        front (:data:`PRECOMPUTE_MAX_LAGS`) each block's part is summed from
+        that block's tables.
+
+        Returns
+        -------
+        torch.Tensor
+            The (quantities, b - a, n_win + 1) float32 sums.
+        """
+        if self.tables is not None or b <= a:
+            return self._raw_from(self.tables or {}, which, a, b)
+        parts = []
+        for k in range(a // TABLE_FRAMES, (b - 1) // TABLE_FRAMES + 1):
+            lo = max(a, k * TABLE_FRAMES) - k * TABLE_FRAMES
+            hi = min(b, (k + 1) * TABLE_FRAMES) - k * TABLE_FRAMES
+            parts.append(self._raw_from(self._block_tables(k), which, lo, hi))
+        return parts[0] if len(parts) == 1 else torch.cat(parts, 1)
+
+    def _raw_from(self, tables: dict, which: int, a: int, b: int) -> torch.Tensor:
+        """Sum frames [a, b) of tables over window pixels and displacement groups (see _raw).
 
         Returns
         -------
@@ -598,7 +689,7 @@ class FrameGeometry:
             The (quantities, b - a, n_win + 1) float32 sums.
         """
         total = None
-        for key, (rows, single, pair) in self.tables.items():
+        for key, (rows, single, pair) in tables.items():
             r = rows[a:b]
             sel = np.flatnonzero(r >= 0)
             if sel.size == 0:
