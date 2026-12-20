@@ -936,6 +936,22 @@ how the work was split (with the same threads per process, precision and
 device). ``--containers`` and ``--results`` say where the containers are and
 where the results go.
 
+**Large subproblems in parts** (``--set split_max_sources=K``, off by
+default). Sources whose zones touch form one subproblem, so a dense stretch
+of dendrite becomes one subproblem of tens of sources; its solve grows faster
+than its size, and a trial is done only when its largest subproblem is. With
+``split_max_sources`` K above 0, a subproblem with more than K sources is
+solved as overlapping parts and fused
+(:mod:`~giant_python.extraction.raster.split`): its sources are cut into
+cores of at most K by recursive median bisection, each core is solved with the
+subproblem's sources within ``split_halo_px`` (default 6 px, centre to
+centre) as a halo on the selected pixels around all of them, and each source
+takes its result from its own core; per-pixel outputs are averaged over the
+parts that hold the pixel. The parts go to the solver pool as tasks of their
+own. The fused result is not the joint solve's (a source's neighbours beyond
+the halo are not modelled, and each part has its own noise and penalty
+estimates); results files and summaries have the same form either way.
+
 **collect**: the kinetics test (``rejectFastSources``) is run on each
 trial's activity-channel least-squares traces, read from its results files
 without assembling the trial (placed, scaled and blanked as the assembly
