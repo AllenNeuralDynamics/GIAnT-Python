@@ -1168,10 +1168,10 @@ def _mask_key(finv: object) -> tuple | None:
     Returns
     -------
     tuple or None
-        Shape, type and a BLAKE2b digest of the bytes of a floating-point
-        numpy array; None for anything else.
+        Shape, type and a BLAKE2b digest of the bytes of a non-empty
+        floating-point numpy array; None for anything else.
     """
-    if not isinstance(finv, np.ndarray) or finv.dtype.kind != "f":
+    if not isinstance(finv, np.ndarray) or finv.dtype.kind != "f" or finv.size == 0:
         return None
     data = np.ascontiguousarray(finv)
     digest = hashlib.blake2b(memoryview(data).cast("B"), digest_size=16).digest()
@@ -1896,6 +1896,8 @@ def _pooled_transient_scale(
 # longer recordings solve each pixel's banded system on its own
 _SPLINE_BATCH_MAX_COLS = 64
 _SPLINE_CHUNK_ENTRIES = 1 << 22
+# the ridge added to the spline's normal equations (both paths)
+_SPLINE_RIDGE = 1e-6
 
 
 def _spline_fit_batched(
@@ -1931,7 +1933,7 @@ def _spline_fit_batched(
 def _spline_fit_sparse(
     x: sparse.csr_matrix,
     pen: sparse.csr_matrix,
-    ridge: np.ndarray,
+    ridge: sparse.csr_matrix,
     w: np.ndarray,
     y: np.ndarray,
     n_t: int,
@@ -1946,11 +1948,10 @@ def _spline_fit_sparse(
     from scipy.sparse.linalg import spsolve
 
     x_t = x.T.tocsr()
-    ridge_sp = sparse.csr_matrix(ridge)
     out = np.empty(y.shape, dtype=np.float64)
     for p in range(y.shape[0]):
         wp = w[p]
-        gram = (x_t @ x.multiply(wp[:, None]) + (wp.sum() / float(n_t)) * pen + ridge_sp).tocsc()
+        gram = (x_t @ x.multiply(wp[:, None]) + (wp.sum() / float(n_t)) * pen + ridge).tocsc()
         out[p] = np.asarray(x @ spsolve(gram, x_t @ (wp * y[p])), dtype=np.float64).ravel()
     return out
 
@@ -2035,8 +2036,6 @@ def fit_ch2_bspline_baseline(
     else:
         x_sp = basis_sp
         pen_csr = pen_sp_csr
-    pen = pen_csr.toarray()
-    ridge = np.eye(n_cols) * 1e-6
 
     obs = _observed_finv_mask(finv) & np.isfinite(y_arr)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -2057,10 +2056,12 @@ def fit_ch2_bspline_baseline(
         # pixel in one product, then one batched solve (in chunks of pixels);
         # the same equations as one sparse solve per pixel
         outer_t = _row_outer_products(x_sp).T.tocsr()
+        pen, ridge = pen_csr.toarray(), np.eye(n_cols) * _SPLINE_RIDGE
         solve = functools.partial(_spline_fit_batched, outer_t, x_sp.T.tocsr(), x_sp, pen, ridge)
     else:
         # long recordings: the banded sparse solve of each pixel's equations
-        solve = functools.partial(_spline_fit_sparse, x_sp, pen_csr, ridge)
+        ridge_sp = sparse.eye(n_cols, format="csr", dtype=np.float64) * _SPLINE_RIDGE
+        solve = functools.partial(_spline_fit_sparse, x_sp, pen_csr, ridge_sp)
     for it in range(passes):
         w_sum = w_cur.sum(1)
         live = w_sum > 0.0

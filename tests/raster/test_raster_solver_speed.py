@@ -161,6 +161,9 @@ def test_observed_mask_is_cached_by_contents() -> None:
     b = sb._observed_finv_mask(f)
     np.testing.assert_array_equal(b, sb._compute_observed_finv_mask(f))
     assert b[row, i] and not b[row, j]
+    # empty arrays are not cached (and give an empty mask)
+    assert sb._observed_finv_mask(np.ones((0, 5))).shape == (0, 5)
+    assert sb._observed_finv_mask(np.ones((3, 0))).shape == (3, 0)
 
 
 def test_spline_long_recordings_and_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
