@@ -354,6 +354,9 @@ for a 10-minute one; their decomposition uses the smaller of the time-bin
 and spatial-bin Gram matrices), and the frame geometry keeps its kernel
 tables for every frame ((4 + 3 x lags) x frames x lines per cycle x 4
 bytes per displacement group: 25 MB here, about 0.5 GB for 10 minutes).
+Where frames share samples over more than 8 frames (cycles longer than about
+530 lines), whose tables grow with the lags and the cycle, they are formed
+per block of 512 frames when needed and only two blocks are kept.
 The trial's raw samples, which the gain curves read, are registration's
 own (its frame former holds them in any case). The rest is held for a few
 blocks of frames at a time.
