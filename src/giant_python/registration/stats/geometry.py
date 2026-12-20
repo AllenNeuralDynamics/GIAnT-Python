@@ -622,6 +622,10 @@ class FrameGeometry:
         if k in self._blocks:
             self._blocks.move_to_end(k)
             return self._blocks[k]
+        # the oldest block goes before the new one is formed (at most
+        # TABLE_BLOCKS on the device at any time)
+        while len(self._blocks) >= TABLE_BLOCKS:
+            self._blocks.popitem(last=False)
         n = self.ds.size
         a = k * TABLE_FRAMES
         b = min(n, a + TABLE_FRAMES)
@@ -637,8 +641,6 @@ class FrameGeometry:
             ]
             out[key] = (rows, tabs[0], tabs[1])
         self._blocks[k] = out
-        while len(self._blocks) > TABLE_BLOCKS:
-            self._blocks.popitem(last=False)
         return out
 
     def _raw(self, which: int, a: int, b: int) -> torch.Tensor:
