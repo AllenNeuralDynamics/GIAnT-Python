@@ -142,6 +142,14 @@ def test_masked_row_stat_is_numpys(stat: str) -> None:
         )
     got = sb.masked_row_stat(v, mask, stat, 10)
     np.testing.assert_array_equal(got, want)
+    # one row of values for every row of the mask, as numpy's where broadcasts it
+    row = v[:1]
+    with np.errstate(all="ignore"), pytest.warns(RuntimeWarning):
+        ref = np.where(mask, row, np.nan)
+        want_b = (
+            np.nanmedian(ref, axis=1) if stat == "median" else np.nanpercentile(ref, 10, axis=1)
+        )
+    np.testing.assert_array_equal(sb.masked_row_stat(row, mask, stat, 10), want_b)
 
 
 def test_observed_mask_is_cached_by_contents() -> None:

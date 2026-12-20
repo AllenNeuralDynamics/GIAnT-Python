@@ -301,9 +301,10 @@ def masked_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float = 
     Parameters
     ----------
     values : np.ndarray
-        (rows, columns).
+        (rows, columns), or broadcastable to the mask's shape.
     mask : np.ndarray of bool
-        The same shape: which values count.
+        Which values count; the result has one value per row of the
+        broadcast shape.
     stat : {'median', 'percentile'}
         The statistic.
     q : float
@@ -314,8 +315,11 @@ def masked_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float = 
     np.ndarray
         One value per row.
     """
-    values = np.asarray(values, dtype=np.float64)
-    mask = np.asarray(mask, dtype=bool) & ~np.isnan(values)
+    # values may broadcast against the mask (e.g. one variance row for every pixel)
+    values, mask = np.broadcast_arrays(
+        np.asarray(values, dtype=np.float64), np.asarray(mask, dtype=bool)
+    )
+    mask = mask & ~np.isnan(values)
     full = mask.all(axis=1)
     out = np.empty(values.shape[0], dtype=np.float64)
     if full.any():
