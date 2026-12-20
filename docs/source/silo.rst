@@ -950,7 +950,10 @@ takes its result from its own core; per-pixel outputs are averaged over the
 parts that hold the pixel. The parts go to the solver pool as tasks of their
 own. The fused result is not the joint solve's (a source's neighbours beyond
 the halo are not modelled, and each part has its own noise and penalty
-estimates); results files and summaries have the same form either way.
+estimates); results files and summaries have the same form either way, except
+that a split subproblem's results keep no channel-2 shaft traces (each part
+normalizes its own shaft column). A subproblem whose parts would each hold
+all of its sources is solved whole.
 
 **collect**: the kinetics test (``rejectFastSources``) is run on each
 trial's activity-channel least-squares traces, read from its results files

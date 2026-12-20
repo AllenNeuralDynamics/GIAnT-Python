@@ -216,20 +216,39 @@ def test_fusion_places_owned_sources_even_with_nan_snr() -> None:
     np.testing.assert_allclose(fused.f0_image, 1.0)
 
 
-def test_shaft_traces_keep_the_parents_amplitude() -> None:
-    """Parts' shaft traces of a(t) x their total channel-2 level fuse to a(t) x the parent's."""
+def test_split_subproblems_keep_no_shaft_traces() -> None:
+    """The parts' shaft traces are not fused (each part normalizes its own shaft column)."""
     sub = _chain(n_src=6)
     parts = split.split_subproblem(sub, replace(PARAMS, split_max_sources=2))
     results = _fake_results(parts)
-    level = np.linspace(1.0, 3.0, sub.n_pixels)
-    a = np.array([0.0, 1.0, 2.0, 0.5, 0.0])
-    for p, r in zip(parts, results):
-        r.f0_image = np.stack([np.ones(p.sub.n_pixels), level[p.pix]])
-        r.shaft_events_ch2 = a * level[p.pix].sum()
-        r.shaft_ls_ch2 = a * level[p.pix].sum()
+    for r in results:
+        r.shaft_events_ch2 = np.ones(5)
+        r.shaft_ls_ch2 = np.ones(5)
     fused = split.fuse_results(sub, parts, results)
-    np.testing.assert_allclose(fused.shaft_events_ch2, a * level.sum())
-    np.testing.assert_allclose(fused.shaft_ls_ch2, a * level.sum())
+    assert fused.shaft_events_ch2 is None and fused.shaft_ls_ch2 is None
+
+
+def test_no_split_when_every_part_holds_all_sources() -> None:
+    """Nine sources 3 px apart: every core's halo holds them all, so it is solved whole."""
+    rng = np.random.default_rng(8)
+    centres = [(6 + 3 * i, 6 + 3 * j) for i in range(3) for j in range(3)]
+    sel = np.zeros((19, 19), dtype=bool)
+    for r, c in centres:
+        sel[r, c] = True
+    sel = ndimage.binary_dilation(sel, structure=disk_strel(6))
+    n_px = int(sel.sum())
+    sub = Subproblem(
+        y=rng.poisson(2.0, (1, n_px, 50)).astype(np.float64),
+        finv=np.ones((n_px, 50)),
+        sel=sel,
+        sources_rc=np.array(centres),
+        baseline=np.full((n_px, 50), 2.0),
+    )
+    assert split.split_subproblem(sub, replace(PARAMS, split_max_sources=8)) is None
+    assert (
+        split.split_subproblem(sub, replace(PARAMS, split_max_sources=8, split_halo_px=2.0))
+        is not None
+    )
 
 
 def test_a_cancelled_part_ends_its_subproblem() -> None:
