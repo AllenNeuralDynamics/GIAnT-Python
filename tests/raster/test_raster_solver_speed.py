@@ -144,22 +144,39 @@ def test_masked_row_stat_is_numpys(stat: str) -> None:
     np.testing.assert_array_equal(got, want)
 
 
-def test_observed_mask_is_cached_per_array() -> None:
-    """The same array gives the same (read-only) mask; a changed array is recomputed."""
+def test_observed_mask_is_cached_by_contents() -> None:
+    """The same contents give the same (read-only) mask; changed contents are recomputed."""
     rng = np.random.default_rng(5)
     f = _finv(rng)
     a = sb._observed_finv_mask(f)
     np.testing.assert_array_equal(a, sb._compute_observed_finv_mask(f))
     assert sb._observed_finv_mask(f) is a
+    assert sb._observed_finv_mask(f.copy()) is a  # equal contents
     assert not a.flags.writeable
-    f[0, :] = 1e6  # the same object, other contents
+    # a change that keeps the sum: swap a filled and an observed sample of one row
+    row = int(np.flatnonzero((f > 100).any(1))[0])
+    i = int(np.flatnonzero(f[row] > 100)[0])
+    j = int(np.flatnonzero(f[row] < 100)[0])
+    f[row, i], f[row, j] = f[row, j], f[row, i]
     b = sb._observed_finv_mask(f)
     np.testing.assert_array_equal(b, sb._compute_observed_finv_mask(f))
-    assert not b[0].any()
-    # a copy is another array: computed again, the same values
-    c = sb._observed_finv_mask(f.copy())
-    assert c is not b
-    np.testing.assert_array_equal(c, b)
+    assert b[row, i] and not b[row, j]
+
+
+def test_spline_long_recordings_and_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The per-pixel sparse path (many basis columns) and pixel chunks give the same baseline."""
+    rng = np.random.default_rng(7)
+    finv = _finv(rng)
+    y = rng.poisson(3.0, finv.shape).astype(np.float64)
+    want = _spline_reference(y, finv, P, 0.01)
+    monkeypatch.setattr(sb, "_SPLINE_CHUNK_ENTRIES", 100)
+    np.testing.assert_allclose(
+        sb.fit_ch2_bspline_baseline(y, finv, P, min_baseline=0.01), want, rtol=1e-10, atol=1e-12
+    )
+    monkeypatch.setattr(sb, "_SPLINE_BATCH_MAX_COLS", 0)
+    np.testing.assert_allclose(
+        sb.fit_ch2_bspline_baseline(y, finv, P, min_baseline=0.01), want, rtol=1e-10, atol=1e-12
+    )
 
 
 def _wls_reference(yb: np.ndarray, finv: np.ndarray, h: np.ndarray, resid_var: np.ndarray) -> tuple:

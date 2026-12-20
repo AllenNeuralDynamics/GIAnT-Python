@@ -10,11 +10,12 @@ float64.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import math
 import os
 import threading
 import warnings
-import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -1153,32 +1154,35 @@ FILLED_FACTOR = 100.0
 # _observed_finv_mask of the last arrays it was given: the solver asks for the
 # mask of the same few arrays (a subproblem's finv, channel 2's, the unmixed
 # channel's) about twenty times per subproblem, and the per-row percentile
-# costs as much as a few of the fits
+# costs as much as a few of the fits. Entries are keyed by the arrays'
+# contents (a hash of their bytes costs about 40% of the mask), so an array
+# changed in place, or a copy, gets the mask of what it holds.
 _MASK_CACHE: list = []
 _MASK_CACHE_SIZE = 8
 _MASK_LOCK = threading.Lock()
 
 
 def _mask_key(finv: object) -> tuple | None:
-    """Return what identifies an array's contents for the mask cache, or None.
+    """Return the cache key of an array's contents, or None.
 
     Returns
     -------
     tuple or None
-        Address, shape, strides, type and sum of a numpy array; None for
-        anything else.
+        Shape, type and a BLAKE2b digest of the bytes of a floating-point
+        numpy array; None for anything else.
     """
     if not isinstance(finv, np.ndarray) or finv.dtype.kind != "f":
         return None
-    info = finv.__array_interface__
-    return (info["data"][0], finv.shape, finv.strides, finv.dtype.str, float(finv.sum()))
+    data = np.ascontiguousarray(finv)
+    digest = hashlib.blake2b(memoryview(data).cast("B"), digest_size=16).digest()
+    return (finv.shape, finv.dtype.str, digest)
 
 
 def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
     """Return the samples whose ``finv`` is not a filled-frame placeholder.
 
-    The result for an array is kept (read-only) and given again while the
-    same array object, with the same address, layout and sum, is passed.
+    The masks of the last arrays are kept (read-only) by their contents and
+    given again for an array with the same contents.
 
     Returns
     -------
@@ -1188,16 +1192,14 @@ def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
     key = _mask_key(finv)
     if key is not None:
         with _MASK_LOCK:
-            for ref, k, mask in _MASK_CACHE:
-                if ref() is finv and k == key:
+            for k, mask in _MASK_CACHE:
+                if k == key:
                     return mask
     mask = _compute_observed_finv_mask(finv)
     if key is not None:
         mask.setflags(write=False)
         with _MASK_LOCK:
-            live = [e for e in _MASK_CACHE if e[0]() is not None]
-            _MASK_CACHE[:] = live[-(_MASK_CACHE_SIZE - 1) :]
-            _MASK_CACHE.append((weakref.ref(finv), key, mask))
+            _MASK_CACHE[:] = _MASK_CACHE[-(_MASK_CACHE_SIZE - 1) :] + [(key, mask)]
     return mask
 
 
@@ -1888,6 +1890,71 @@ def _pooled_transient_scale(
     return out
 
 
+# the channel-2 spline's batched normal equations: up to this many basis
+# columns (about 7 minutes of a trial at the default knot spacing), in chunks
+# of pixels whose Gram matrices hold at most _SPLINE_CHUNK_ENTRIES numbers;
+# longer recordings solve each pixel's banded system on its own
+_SPLINE_BATCH_MAX_COLS = 64
+_SPLINE_CHUNK_ENTRIES = 1 << 22
+
+
+def _spline_fit_batched(
+    outer_t: sparse.csr_matrix,
+    x_t: sparse.csr_matrix,
+    x: sparse.csr_matrix,
+    pen: np.ndarray,
+    ridge: np.ndarray,
+    w: np.ndarray,
+    y: np.ndarray,
+    n_t: int,
+) -> np.ndarray:
+    """Fit the penalized spline of every pixel (rows of w and y) by batched normal equations.
+
+    Returns
+    -------
+    np.ndarray
+        The fitted curves, (pixels, frames).
+    """
+    n_cols = x.shape[1]
+    out = np.empty(y.shape, dtype=np.float64)
+    step = max(1, _SPLINE_CHUNK_ENTRIES // (n_cols * n_cols))
+    for a in range(0, y.shape[0], step):
+        wl, yl = w[a : a + step], y[a : a + step]
+        gram = np.asarray(outer_t @ wl.T).T.reshape(-1, n_cols, n_cols)
+        gram += (wl.sum(1) / float(n_t))[:, None, None] * pen + ridge
+        rhs = np.asarray(x_t @ (wl * yl).T).T
+        coef = np.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
+        out[a : a + step] = np.asarray(x @ coef.T).T
+    return out
+
+
+def _spline_fit_sparse(
+    x: sparse.csr_matrix,
+    pen: sparse.csr_matrix,
+    ridge: np.ndarray,
+    w: np.ndarray,
+    y: np.ndarray,
+    n_t: int,
+) -> np.ndarray:
+    """Fit the penalized spline of every pixel by its own sparse solve.
+
+    Returns
+    -------
+    np.ndarray
+        The fitted curves, (pixels, frames).
+    """
+    from scipy.sparse.linalg import spsolve
+
+    x_t = x.T.tocsr()
+    ridge_sp = sparse.csr_matrix(ridge)
+    out = np.empty(y.shape, dtype=np.float64)
+    for p in range(y.shape[0]):
+        wp = w[p]
+        gram = (x_t @ x.multiply(wp[:, None]) + (wp.sum() / float(n_t)) * pen + ridge_sp).tocsc()
+        out[p] = np.asarray(x @ spsolve(gram, x_t @ (wp * y[p])), dtype=np.float64).ravel()
+    return out
+
+
 def fit_ch2_bspline_baseline(
     y: np.ndarray,
     finv: np.ndarray,
@@ -1983,24 +2050,23 @@ def fit_ch2_bspline_baseline(
         w_cur = w_base.copy()
         passes = max(1, int(n_irls))
 
-    # every pixel's weighted normal equations at once: the frames' outer
-    # products of the basis rows (sparse, frames x columns^2) weighted per
-    # pixel in one product, then one batched solve; the same equations as one
-    # sparse solve per pixel
-    outer_t = _row_outer_products(x_sp).T.tocsr()
-    x_t = x_sp.T.tocsr()
     out = np.empty((n_px, n_t), dtype=np.float64)
+    if n_cols <= _SPLINE_BATCH_MAX_COLS:
+        # every pixel's weighted normal equations at once: the frames' outer
+        # products of the basis rows (sparse, frames x columns^2) weighted per
+        # pixel in one product, then one batched solve (in chunks of pixels);
+        # the same equations as one sparse solve per pixel
+        outer_t = _row_outer_products(x_sp).T.tocsr()
+        solve = functools.partial(_spline_fit_batched, outer_t, x_sp.T.tocsr(), x_sp, pen, ridge)
+    else:
+        # long recordings: the banded sparse solve of each pixel's equations
+        solve = functools.partial(_spline_fit_sparse, x_sp, pen_csr, ridge)
     for it in range(passes):
         w_sum = w_cur.sum(1)
         live = w_sum > 0.0
         out[~live] = mb
         if live.any():
-            wl = w_cur[live]
-            gram = np.asarray(outer_t @ wl.T).T.reshape(-1, n_cols, n_cols)
-            gram += (w_sum[live] / float(n_t))[:, None, None] * pen + ridge
-            rhs = np.asarray(x_t @ (wl * y_clean[live]).T).T
-            coef = np.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
-            out[live] = np.asarray(x_sp @ coef.T).T
+            out[live] = solve(w_cur[live], y_clean[live], n_t)
 
         if active_mask is None and it + 1 < passes and transient_pool is not None:
             w_cur = w_base * _pooled_transient_scale(y_clean - out, obs, transient_pool)
