@@ -668,7 +668,13 @@ def test_bin_variances_match_definition(scene: str, request: pytest.FixtureReque
 def test_long_cycle_geometry_matches_definition(
     long_cycle: tuple[RasterLayout, np.ndarray],
 ) -> None:
-    """Photon-noise sums equal their definition when frames share samples over 18 frames."""
+    """Photon-noise sums equal their definition when frames share samples over 18 frames.
+
+    Every lag is compared with a relative tolerance. The covariance falls
+    from about 0.4 of the variance at lag 1 to 0 at lag 18 (whose kernels
+    meet on one line), so lags 8-11, beyond the old limit of 7, must carry
+    some for the check to bite.
+    """
     layout, samples = long_cycle
     source, ds = _source(layout, samples, last=11000.0)
     m = 6
@@ -681,15 +687,19 @@ def test_long_cycle_geometry_matches_definition(
     f0, f1 = 20, 24
     e = f1 + geo.n_lags
     res = geo.registered(f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix])
+    largest = np.zeros(geo.n_lags + 1)
     for j, p in enumerate(pix.tolist()):
         for t in range(f0, f1):
             at = _coefficients(layout, source, ds, motion, m, t, p)
             g0 = sum(v * v for v in at.values())
             assert res["G"][0, t - f0, j] == pytest.approx(g0, rel=1e-5)
-            for lag in (1, 9, 13, 18):
+            for lag in range(1, geo.n_lags + 1):
                 au = _coefficients(layout, source, ds, motion, m, t + lag, p)
                 g = sum(v * au.get(k, 0) for k, v in at.items())
-                assert abs(res["G"][lag, t - f0, j] - g) <= 1e-5 * g0
+                got = float(res["G"][lag, t - f0, j])
+                assert abs(got - g) <= 1e-4 * g + 1e-8 * g0, (lag, got, g, g0)
+                largest[lag] = max(largest[lag], g / g0)
+    assert (largest[8:12] > 1e-4).all(), largest
 
 
 def test_long_cycle_photon_noise_maps_read_zero(

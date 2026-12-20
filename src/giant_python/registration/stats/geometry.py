@@ -73,9 +73,10 @@ if TYPE_CHECKING:
     from ..sources import CompensatedFrames, PlainFrames
 
 MAX_LAGS = 18
-"""Largest lag supported. 80 Hz frames on SLAP2 (133-134 lines apart) share
-samples over 6 frames up to 402 lines per cycle, then over about 2 x cycle /
-133 frames: 12 at 801 lines and 18 at 1201, the longest cycle supported.
+"""Largest lag supported (the guard is on the lags, not the cycle). 80 Hz
+frames on SLAP2 (133-134 lines apart) share samples over 6 frames up to 402
+lines per cycle, then over floor(2 x cycle / spacing) frames: 12 at 801
+lines and 18 at 1201, so cycles up to about 1,260 lines pass.
 Beyond 8 frames a pair can reach over a whole 8-frame bin of the shared
 modes, which the accumulator then adds back (:data:`.accumulate.SPAN`);
 its running-mean sums stay exact up to 32 frames (half the window). The

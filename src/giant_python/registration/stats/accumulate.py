@@ -539,8 +539,9 @@ class TrialStatsAccumulator:
             for i in range(ell):
                 res["C"] += gm[:, rows - i]
             # pairs (t - i, t - i + ell) with t - i < t and t - i + ell >= t + BIN_T
+            # (rows - i as a slice: a view, not a copy)
             for i in range(1, ell - BIN_T + 1):
-                res[SPAN] += gm[:, rows - i]
+                res[SPAN] += gm[:, lag - i : lag - i + n]
             res["K"] += v[:, rows + ell] * out["R"][ell - 1][None]
             res["K"] += v[:, rows - ell] * rp_all[ell - 1][rows - ell][None]
         res["K"] = res["K"] * v[:, rows]
