@@ -222,3 +222,42 @@ def test_per_frame_wls_equals_the_einsum_sums() -> None:
     np.testing.assert_allclose(z, zr.T, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(cov, cr.T, rtol=1e-10, atol=1e-12)
     np.testing.assert_array_equal(obs, orf.T)
+
+
+def test_huber_reweighting_edge_cases_match_the_loop() -> None:
+    """The vectorized asymmetric Huber rule equals the per-row loop it replaced.
+
+    Rows: ordinary; fewer than 8 observed samples (weights kept); all residuals zero (SD 0, kept);
+    fewer than 4 residuals at or below zero (the MAD fallback).
+    """
+    rng = np.random.default_rng(9)
+    n_t = 60
+    resid = rng.normal(size=(5, n_t))
+    obs = np.ones(resid.shape, dtype=bool)
+    obs[1, 7:] = False  # 7 observed samples
+    resid[2] = 0.0  # SD 0
+    resid[3] = np.abs(resid[3]) + 0.1
+    resid[3, :3] = -0.5  # 3 negatives: the MAD fallback
+    resid[4, ::7] = 5.0  # transients
+    w_prev = rng.uniform(0.5, 1.0, resid.shape)
+    w_base = rng.uniform(0.5, 1.0, resid.shape)
+    want = w_prev.copy()
+    for p in range(resid.shape[0]):
+        ok = obs[p]
+        if ok.sum() < 8:
+            continue
+        r = resid[p, ok]
+        neg = r[r <= 0.0]
+        sd = (
+            math.sqrt(np.mean(neg * neg))
+            if neg.size >= 4
+            else 1.4826 * float(np.median(np.abs(r - np.median(r))))
+        )
+        if not (math.isfinite(sd) and sd > 0.0):
+            continue
+        th = 1.5 * sd
+        want[p] = w_base[p] * np.where(resid[p] > th, th / np.maximum(resid[p], th), 1.0)
+    scale, use = sb._asymmetric_huber_scale(resid, obs)
+    got = np.where(use[:, None], w_base * scale, w_prev)
+    np.testing.assert_allclose(got, want, rtol=1e-13)
+    assert use.tolist() == [True, False, False, True, True]
