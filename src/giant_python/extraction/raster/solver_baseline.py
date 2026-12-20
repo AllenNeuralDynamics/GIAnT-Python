@@ -1916,22 +1916,20 @@ def _spline_fit_batched(
 ) -> np.ndarray:
     """Fit the penalized spline of every pixel (rows of w and y) by batched normal equations.
 
+    The caller passes chunks of pixels whose Gram matrices fit in
+    ``_SPLINE_CHUNK_ENTRIES`` numbers.
+
     Returns
     -------
     np.ndarray
         The fitted curves, (pixels, frames).
     """
     n_cols = x.shape[1]
-    out = np.empty(y.shape, dtype=np.float64)
-    step = max(1, _SPLINE_CHUNK_ENTRIES // (n_cols * n_cols))
-    for a in range(0, y.shape[0], step):
-        wl, yl = w[a : a + step], y[a : a + step]
-        gram = np.asarray(outer_t @ wl.T).T.reshape(-1, n_cols, n_cols)
-        gram += (wl.sum(1) / float(n_t))[:, None, None] * pen + ridge
-        rhs = np.asarray(x_t @ (wl * yl).T).T
-        coef = np.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
-        out[a : a + step] = np.asarray(x @ coef.T).T
-    return out
+    gram = np.asarray(outer_t @ w.T).T.reshape(-1, n_cols, n_cols)
+    gram += (w.sum(1) / float(n_t))[:, None, None] * pen + ridge
+    rhs = np.asarray(x_t @ (w * y).T).T
+    coef = np.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
+    return np.asarray(x @ coef.T).T
 
 
 def _spline_fit_sparse(
@@ -2062,16 +2060,22 @@ def fit_ch2_bspline_baseline(
         outer_t = _row_outer_products(x_sp).T.tocsr()
         pen, ridge = pen_csr.toarray(), np.eye(n_cols) * _SPLINE_RIDGE
         solve = functools.partial(_spline_fit_batched, outer_t, x_sp.T.tocsr(), x_sp, pen, ridge)
+        # pixels per call: their Gram matrices hold at most _SPLINE_CHUNK_ENTRIES numbers
+        step = max(1, _SPLINE_CHUNK_ENTRIES // (n_cols * n_cols))
     else:
         # long recordings: the banded sparse solve of each pixel's equations
         ridge_sp = sparse.eye(n_cols, format="csr", dtype=np.float64) * _SPLINE_RIDGE
         solve = functools.partial(_spline_fit_sparse, x_sp, pen_csr, ridge_sp)
+        step = 16  # pixels per call (each solved on its own)
+    # only a chunk's rows are copied at a time, and written into out
     for it in range(passes):
         w_sum = w_cur.sum(1)
         live = w_sum > 0.0
         out[~live] = mb
-        if live.any():
-            out[live] = solve(w_cur[live], y_clean[live], n_t)
+        live_idx = np.flatnonzero(live)
+        for a in range(0, live_idx.size, step):
+            rows = live_idx[a : a + step]
+            out[rows] = solve(w_cur[rows], y_clean[rows], n_t)
 
         if active_mask is None and it + 1 < passes and transient_pool is not None:
             w_cur = w_base * _pooled_transient_scale(y_clean - out, obs, transient_pool)
