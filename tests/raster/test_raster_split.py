@@ -199,11 +199,15 @@ def test_settings_enter_the_solve_hash_only_when_on() -> None:
         SolverParams(split_halo_px=float("nan"))
 
 
-def test_pixels_beyond_the_disks_are_solved_whole() -> None:
-    """A subproblem with pixels outside every part (not a plan group) is not split."""
+def test_pixels_beyond_the_disks_are_solved_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subproblem with pixels outside every part (not a plan group) is not split, nor copied."""
     p = replace(PARAMS, split_max_sources=2)
     assert split.split_subproblem(_chain(n_src=6), p) is not None
+    calls = []
+    real = split.part_subproblem
+    monkeypatch.setattr(split, "part_subproblem", lambda *a: calls.append(1) or real(*a))
     assert split.split_subproblem(_chain(n_src=6, rect=True), p) is None
+    assert not calls  # decided before any part is made
 
 
 def test_fusion_places_owned_sources_even_with_nan_snr() -> None:
