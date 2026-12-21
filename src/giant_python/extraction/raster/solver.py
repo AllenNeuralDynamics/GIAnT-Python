@@ -87,7 +87,6 @@ import functools
 import math
 import re
 import time
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -106,6 +105,7 @@ from .solver_baseline import (
     fit_ch2_bspline_baseline,
     fit_network_gain,
     initial_baseline,
+    masked_row_stat,
     shared_relative_drift,
     source_core_f0,
     source_f0,
@@ -1128,9 +1128,7 @@ def _pixel_prior_var(finv: np.ndarray, b: np.ndarray, a_val: float, c_val: float
         The prior variance of each pixel.
     """
     obs = _observed_finv_mask(finv)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        obs_med = np.nanmedian(np.where(obs, finv, np.nan), axis=1)
+    obs_med = masked_row_stat(finv, obs, "median")
     ref = np.where(obs.any(1), obs_med, np.median(finv, axis=1))
     ref = np.where(np.isfinite(ref) & (ref > 0), ref, 1.0)
     b_mean = np.maximum(np.mean(b, axis=1), 0.0)
