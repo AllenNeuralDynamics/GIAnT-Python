@@ -8,6 +8,19 @@ import pytest
 from giant_python.calibration.estimate import slow_baseline_1d, slow_baseline_rows
 from giant_python.extraction.raster import trial_data as td
 
+REAL_BUDGET = td.warm_svd_budget
+
+
+@pytest.fixture(autouse=True)
+def no_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the subspace iteration run on these small test matrices.
+
+    On its own it leaves matrices below about a thousand pixels and frames to the Gram SVD
+    (cheaper there); the budget tests restore it.
+    """
+    monkeypatch.setattr(td, "WARM_SVD_MIN_ITER", 0)
+    monkeypatch.setattr(td, "warm_svd_budget", lambda m, n, width: td.WARM_SVD_MAX_ITER)
+
 
 @pytest.mark.parametrize("window, q", [(1000, 0.2), (37, 0.15), (5, 0.5), (4000, 0.2)])
 def test_row_baselines_equal_the_per_row_function(window: int, q: float) -> None:
@@ -167,6 +180,54 @@ def test_warm_svd_components_are_accurate_at_close_interior_gaps(rel: float, war
 
     gram = sines(td.leading_svd(x, k)[2])
     assert np.all(sines(vt) <= np.maximum(10 * gram, 1e-10))
+
+
+def test_the_budget_leaves_small_rois_to_the_gram_svd() -> None:
+    """Few iterations cost as much as a Gram SVD of a small ROI, hundreds for a soma ROI."""
+    assert REAL_BUDGET(64, 4830, 16) < 30 <= REAL_BUDGET(1024, 4830, 16)
+    assert REAL_BUDGET(6053, 4830, 16) == td.WARM_SVD_MAX_ITER
+    sizes = [64, 128, 256, 512, 1024, 2048]
+    budgets = [REAL_BUDGET(m, 4830, 16) for m in sizes]
+    assert budgets == sorted(budgets)
+    assert REAL_BUDGET(300, 4830, 8) >= REAL_BUDGET(300, 4830, 16)  # a narrower block is cheaper
+
+
+def test_small_rois_go_to_the_gram_svd_and_slow_ones_stop_at_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the real budget, small data skip the iteration; slow convergence stops at the budget."""
+    monkeypatch.setattr(td, "WARM_SVD_MIN_ITER", 30)
+    monkeypatch.setattr(td, "warm_svd_budget", REAL_BUDGET)
+    rng = np.random.default_rng(5)
+    products = []
+    real_qr = np.linalg.qr
+
+    def qr(a: np.ndarray, *args: object, **kwargs: object) -> tuple:
+        """Count the iterations by their QR factorizations.
+
+        Returns
+        -------
+        tuple
+            The real factorization.
+        """
+        products.append(a.shape)
+        return real_qr(a, *args, **kwargs)
+
+    x = _low_rank(rng, 300, 220)  # 19 iterations cost a Gram SVD: not worth starting
+    monkeypatch.setattr(np.linalg, "qr", qr)
+    u, s, vt, start = td.warm_leading_svd(x, 3)
+    assert start is None and not products
+    np.testing.assert_array_equal(s, td.leading_svd(x, 3)[1])
+    # converging at a rate of 1 - 1e-6 per iteration: the budget, then the Gram SVD
+    m, n = 1100, 900
+    u_true, _ = real_qr(rng.standard_normal((m, n)))
+    v_true, _ = real_qr(rng.standard_normal((n, n)))
+    sv = np.concatenate([[10.0, 9.0, 8.0], 8.0 * (1 - 1e-6) - np.linspace(0.0, 7.0, n - 3)])
+    x = (u_true * sv) @ v_true.T
+    budget = REAL_BUDGET(m, n, 8)
+    assert 30 <= budget < td.WARM_SVD_MAX_ITER
+    *_, start = td.warm_leading_svd(x, 3)
+    assert start is None and len(products) == budget + 1  # the start block, then one per iteration
 
 
 @pytest.mark.parametrize("rank", [0, 2])

@@ -1848,10 +1848,46 @@ WARM_SVD_OVERSAMPLE = 5
 WARM_SVD_MAX_ITER = 200
 """Most subspace iterations of :func:`warm_leading_svd` before it falls back to
 :func:`leading_svd`."""
+WARM_SVD_MIN_ITER = 30
+"""Fewest subspace iterations of :func:`warm_leading_svd` that must cost no more than one
+:func:`leading_svd` for it to iterate at all (estimated from operation counts,
+:func:`warm_svd_budget`); smaller data go to :func:`leading_svd` at once."""
+WARM_SVD_EIGH_WEIGHT = 4.0
+"""Cost of one operation of the Gram matrix's eigendecomposition in matrix-product operations
+(the eigendecomposition runs at a fraction of a matrix product's speed), for
+:func:`warm_svd_budget`."""
 WARM_SVD_TOL = 1e-10
 """Accuracy of :func:`warm_leading_svd`: the largest residual of the k leading components over
 the gap to the next singular value, a Davis-Kahan bound on the sine of the largest angle between
 the k leading singular subspaces and the exact ones."""
+
+
+def warm_svd_budget(m: int, n: int, width: int) -> int:
+    """Return how many subspace iterations on an (m, n) matrix cost no more than one Gram SVD.
+
+    :func:`leading_svd` forms the Gram matrix of the smaller side r (2 m n r operations) and
+    eigendecomposes it (about 4/3 r^3, weighted by ``WARM_SVD_EIGH_WEIGHT``); an iteration of
+    :func:`warm_leading_svd` with a block of width columns takes two products with x (4 m n
+    width) and small factorizations. The Gram SVD's cost grows with r, an iteration's does not:
+    for a few hundred pixels or frames a handful of iterations cost as much as the Gram SVD,
+    for thousands (a soma ROI) hundreds do.
+
+    Parameters
+    ----------
+    m, n : int
+        The matrix's shape.
+    width : int
+        Columns of the block.
+
+    Returns
+    -------
+    int
+        The number of iterations, at most ``WARM_SVD_MAX_ITER``.
+    """
+    r = min(m, n)
+    gram = 2.0 * m * n * r + WARM_SVD_EIGH_WEIGHT * 4.0 / 3.0 * r**3
+    per = 4.0 * m * n * width + 2.0 * max(m, n) * width**2
+    return int(min(WARM_SVD_MAX_ITER, gram // per))
 
 
 def warm_leading_svd(
@@ -1885,11 +1921,13 @@ def warm_leading_svd(
     close singular values (their signs may differ, which the callers do not depend on).
 
     Where :func:`leading_svd` would not use its Gram matrix (small, low-precision or
-    rank-deficient data), two of the k + 1 leading Ritz values agree to 1e-7 of the largest (their
-    split is not determined) or one is at the rounding level, on any iteration (zero or
-    rank-deficient data thus fall back after one product, not after ``WARM_SVD_MAX_ITER``), or the
-    bound is not met within ``WARM_SVD_MAX_ITER`` iterations (close singular values),
-    :func:`leading_svd` is used.
+    rank-deficient data) or is cheaper (fewer than ``WARM_SVD_MIN_ITER`` iterations cost as much
+    as it: below roughly a thousand pixels and frames, :func:`warm_svd_budget`), two of the k + 1
+    leading Ritz values agree to 1e-7 of the largest (their split is not determined) or one is at
+    the rounding level, on any iteration (zero or rank-deficient data thus fall back after one
+    product), or the bound is not met within the iterations that cost one :func:`leading_svd`
+    (at most ``WARM_SVD_MAX_ITER``; close singular values), :func:`leading_svd` is used, so a
+    call costs at most about twice what :func:`leading_svd` alone would.
 
     Parameters
     ----------
@@ -1912,7 +1950,13 @@ def warm_leading_svd(
     """
     m, n = x.shape
     b = min(k + WARM_SVD_OVERSAMPLE, min(m, n) - 1)
-    if k < 1 or b <= k or min(m, n) < 64 or np.asarray(x).dtype != np.float64:
+    if (
+        k < 1
+        or b <= k
+        or min(m, n) < 64
+        or np.asarray(x).dtype != np.float64
+        or warm_svd_budget(m, n, 2 * b) < WARM_SVD_MIN_ITER  # cheaper as a Gram SVD
+    ):
         u, s, vt = leading_svd(x, k)
         return u, s, vt, None
     # seeded: the same components on every run
@@ -1921,7 +1965,8 @@ def warm_leading_svd(
         q = np.hstack([start, q])
     q, _ = np.linalg.qr(q)
     y = x @ q
-    for _ in range(WARM_SVD_MAX_ITER):
+    # at most the iterations that cost one Gram SVD: with the fallback, at most twice its cost
+    for _ in range(warm_svd_budget(m, n, q.shape[1])):
         z, _ = np.linalg.qr(y)
         ub, s_all, vt_all = np.linalg.svd(z.T @ x, full_matrices=False)
         s_more = s_all[: k + 1]
