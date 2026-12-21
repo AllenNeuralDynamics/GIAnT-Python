@@ -2423,6 +2423,22 @@ class SiloExecution:
         (the default): one trial at a time, its subproblems spread over
         solver_workers processes. Each process holds one trial's
         container.
+    trials_in_solver : int
+        Trials whose subproblems the streamed run has in the solver at
+        once (default 2: each trial goes to the solver while the previous
+        one is solved, as MATLAB's processAllTrials_Async). The solver
+        processes take the subproblems in the order they were submitted, so
+        with more, the workers that finish a trial's other subproblems
+        while its largest is still solved take the next trials' instead of
+        waiting. Each trial in the solver holds its subproblems' data until
+        its results are written.
+    solve_memory_gb : float or None
+        With trials_in_solver above 2: a third or later trial stays in the
+        solver beside the others only while the data they hold (as
+        load_memory_gb counts it) is below this many GB; otherwise the run
+        waits for the earliest. None (the default): a quarter of the memory
+        this process may use (its container's limit or the machine's
+        memory; no limit where neither can be read).
 
     giant silo runs the stages on this machine instead of streaming
     when prepare_workers or trial_workers is above 0 (the one left
@@ -2448,6 +2464,8 @@ class SiloExecution:
     load_memory_gb: float | None = None
     prepare_workers: int = 0
     trial_workers: int = 0
+    trials_in_solver: int = 2
+    solve_memory_gb: float | None = None
 
     def __post_init__(self) -> None:
         """Validate the options.
@@ -2462,14 +2480,16 @@ class SiloExecution:
             "solver_workers",
             "solver_threads",
             "load_workers",
+            "trials_in_solver",
         ):
             _positive(name, getattr(self, name), integer=True)
         for name in ("prepare_workers", "trial_workers"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
                 raise ValueError(f"{name} must be a nonnegative integer")
-        if self.load_memory_gb is not None:
-            _positive("load_memory_gb", self.load_memory_gb)
+        for name in ("load_memory_gb", "solve_memory_gb"):
+            if getattr(self, name) is not None:
+                _positive(name, getattr(self, name))
         for name in ("device", "loader_device"):
             value = getattr(self, name)
             if not isinstance(value, str) or not _DEVICE.fullmatch(value):

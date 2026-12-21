@@ -2066,6 +2066,18 @@ class _Pending:
     out: Path
     submitted: float = 0.0
     done: _Done | None = None
+    held: int = 0
+    seconds: list | None = None
+
+    def solved(self) -> bool:
+        """Return whether all its subproblems are solved (always, when solved here).
+
+        Returns
+        -------
+        bool
+            True when no future is still running.
+        """
+        return all(f.done() for f in self.futures)
 
 
 class _Done:
@@ -2108,7 +2120,12 @@ def _finish(p: _Pending) -> float:
     from ..extraction.raster.results import write_results
 
     t0 = time.perf_counter()
-    results = p.results or [f.result() for f in p.futures]
+    if p.results or not p.futures:
+        results = p.results
+    else:
+        timed = [f.result() for f in p.futures]
+        results = [r for r, _ in timed]
+        p.seconds = [float(sec) for _, sec in timed]
     solved = {k: (pix, src, r) for k, ((pix, src), r) in enumerate(zip(p.placements, results))}
     write_results(p.out, p.record, solved, p.attrs)
     return time.perf_counter() - t0
@@ -2175,12 +2192,14 @@ def _submit(
     Returns
     -------
     futures : list
-        The futures of the subproblems, in their order; empty when they were solved here.
+        The futures of the subproblems, in their order (each gives the result
+        and the seconds its solver process spent); empty when they were solved
+        here.
     results : list
         The results solved here; empty when the subproblems went to the pool.
     """
     from ..extraction.raster.solver import solve_subproblems
-    from .silo_solve import _solve_one, effective_batch
+    from .silo_solve import _solve_timed, effective_batch
 
     done = done if done is not None else _Done()
     if not subs:
@@ -2197,7 +2216,7 @@ def _submit(
     done.n = len(subs)
     by_index = {}
     for i in order:
-        f = pool.submit(_solve_one, subs[i], sp, options)
+        f = pool.submit(_solve_timed, subs[i], sp, options)
         f.add_done_callback(done.add)
         by_index[int(i)] = f
     return [by_index[i] for i in range(len(subs))], []
@@ -2408,6 +2427,111 @@ def _loaded_ahead(
         pool.shutdown(wait=True)
 
 
+SOLVE_MEMORY_SHARE = 0.25
+"""Share of the usable memory the trials in the solver may hold by default (solve_memory_gb)."""
+
+_CGROUP_LIMITS = (
+    "/sys/fs/cgroup/memory.max",  # cgroup v2
+    "/sys/fs/cgroup/memory/memory.limit_in_bytes",  # cgroup v1
+)
+
+
+def _usable_memory_bytes() -> float | None:
+    """Return the memory this process may use: its container's limit or the machine's memory.
+
+    The smaller of a cgroup's memory limit (Linux containers, such as Code
+    Ocean's) and the physical memory.
+
+    Returns
+    -------
+    float or None
+        Bytes; None where neither can be read.
+    """
+    found = []
+    for name in _CGROUP_LIMITS:
+        try:
+            text = Path(name).read_text().strip()
+        except OSError:
+            continue
+        if text.isdigit() and int(text) < 2**60:  # "max" or a huge value: no limit
+            found.append(float(text))
+    try:
+        found.append(float(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")))
+    except (AttributeError, OSError, ValueError):
+        total = _windows_memory_bytes()
+        if total:
+            found.append(total)
+    return min(found) if found else None
+
+
+def _windows_memory_bytes() -> float | None:
+    """Return the physical memory on Windows (GlobalMemoryStatusEx).
+
+    Returns
+    -------
+    float or None
+        Bytes; None elsewhere or on failure.
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    class _Status(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+
+    status = _Status()
+    status.dwLength = ctypes.sizeof(_Status)
+    try:
+        ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+    except (AttributeError, OSError):
+        return None
+    return float(status.ullTotalPhys) if ok else None
+
+
+def _solve_memory_limit(execution: SiloExecution) -> float | None:
+    """Return the bytes the trials in the solver may hold beyond two (solve_memory_gb).
+
+    Returns
+    -------
+    float or None
+        The limit in bytes; None for no limit.
+    """
+    if execution.solve_memory_gb is not None:
+        return execution.solve_memory_gb * 1e9
+    usable = _usable_memory_bytes()
+    return None if usable is None else SOLVE_MEMORY_SHARE * usable
+
+
+def _keep_waiting(pending: Sequence[_Pending], depth: int, limit: float | None) -> bool:
+    """Return whether the streamed run finishes its earliest trial before taking the next.
+
+    It does when depth trials are in the solver (the next would be one
+    more), when a third or later trial would take the data they hold above
+    limit (bytes), and when the earliest is solved anyway (its results
+    are written at once, freeing its data).
+
+    Returns
+    -------
+    bool
+        True to finish the earliest trial now.
+    """
+    if not pending:
+        return False
+    if len(pending) >= depth or pending[0].solved():
+        return True
+    return limit is not None and len(pending) >= 2 and sum(p.held for p in pending) > limit
+
+
 def stream(
     session: SiloSession,
     params: SiloParams,
@@ -2418,12 +2542,15 @@ def stream(
     clock0: float | None = None,
     baseline_dir: str | Path | None = None,
 ) -> list:
-    """Load the paths' valid trials one ahead of the solver.
+    """Load the paths' valid trials ahead of the solver.
 
     As MATLAB's processAllTrials_Async: while one trial's subproblems
     are solved in pool, the next trial is loaded here (also across
     paths: a path's first trial is loaded while the previous path's last
-    trial is solved). Each trial's results go to the results file that the
+    trial is solved). With execution.trials_in_solver above 2, more trials
+    are in the solver at once (within execution.solve_memory_gb), so that
+    workers left idle by a trial's largest subproblem take the next
+    trials'. Each trial's results go to the results file that the
     staged run writes (results/path<d>_trial<tttt>.h5, with the same
     settings hash), so that :func:`~.silo_collect.collect` makes the
     summaries either way. Containers are written only to
@@ -2446,14 +2573,16 @@ def stream(
     -------
     list of dict
         Per trial: unit, load and wait seconds (the wait is
-        for the previous trial's solve), load_phases (the loader's
+        for earlier trials' solves, before the next trial could go to the
+        solver, and their results files), load_phases (the loader's
         wall seconds per phase: setup, frames, roi_svd,
         finish, and layout, the part of setup spent reading the
         recording's layout), submitted and solved
         (seconds since clock0 when its subproblems went to the solver
         and when the last was solved; a trial solved in this process, with
-        one solver process or batches, is solved when that returns), or
-        skipped.
+        one solver process or batches, is solved when that returns), busy
+        and largest (with solver processes: the seconds they spent on its
+        subproblems, summed and the longest), or skipped.
     """
     clock0 = time.perf_counter() if clock0 is None else clock0
     solve_times = {}
@@ -2464,7 +2593,25 @@ def stream(
     sp = params.solver_params()
     options = execution.solver_options()
     report = []
-    pending: _Pending | None = None
+    from collections import deque
+
+    pending: deque[_Pending] = deque()  # in the solver, in the order submitted
+    depth = execution.trials_in_solver
+    limit = _solve_memory_limit(execution) if depth > 2 else None
+
+    def finish_first() -> float:
+        """Write the earliest trial's results once solved (waiting for it).
+
+        Returns
+        -------
+        float
+            Seconds the wait and the write took.
+        """
+        p = pending.popleft()
+        wait = _finish(p)
+        solve_times[(p.d, p.t)] = (*_solve_span(p, clock0), p.seconds)
+        return wait
+
     if paths is None:
         paths = range(session.n_paths)
     try:
@@ -2620,24 +2767,25 @@ def stream(
                 done = _Done()
                 futures, results = _submit(subs, sp, options, pool, done)
                 del subs
-                if pending is not None:
-                    wait_s = _finish(pending)
-                    solve_times[(pending.d, pending.t)] = _solve_span(pending, clock0)
-                else:
-                    wait_s = 0.0
                 u.out.parent.mkdir(parents=True, exist_ok=True)
-                pending = _Pending(
-                    u.d,
-                    u.t,
-                    item["record"],
-                    item["placements"],
-                    futures,
-                    results,
-                    item["attrs"],
-                    u.out,
-                    submitted,
-                    done,
+                pending.append(
+                    _Pending(
+                        u.d,
+                        u.t,
+                        item["record"],
+                        item["placements"],
+                        futures,
+                        results,
+                        item["attrs"],
+                        u.out,
+                        submitted,
+                        done,
+                        item.get("nbytes", 0),
+                    )
                 )
+                wait_s = 0.0
+                while _keep_waiting(pending, depth, limit):
+                    wait_s += finish_first()
                 load_s = item["load"]
                 report.append({
                     "unit": (u.d, u.t),
@@ -2648,23 +2796,25 @@ def stream(
                 if execution.verbose:
                     print(
                         f"SILo path {u.d + 1} trial {u.t + 1}: loaded in "
-                        f"{load_s:.1f} s (waited {wait_s:.1f} s for the "
-                        "previous trial)",
+                        f"{load_s:.1f} s (waited {wait_s:.1f} s for "
+                        "earlier trials)",
                         flush=True,
                     )
     except Exception:
         # write what was solved before the error (a later trial's check
-        # or load failed): the trial waiting for its results file
-        if pending is not None:
+        # or load failed): the trials waiting for their results files
+        while pending:
             with contextlib.suppress(Exception):
-                _finish(pending)
+                _finish(pending.popleft())
         raise
-    if pending is not None:
-        report.append({"unit": (pending.d, pending.t), "wait": _finish(pending)})
-        solve_times[(pending.d, pending.t)] = _solve_span(pending, clock0)
+    while pending:
+        unit = (pending[0].d, pending[0].t)
+        report.append({"unit": unit, "wait": finish_first()})
     for entry in report:
         if "load" in entry and entry["unit"] in solve_times:
-            entry["submitted"], entry["solved"] = solve_times[entry["unit"]]
+            entry["submitted"], entry["solved"], seconds = solve_times[entry["unit"]]
+            if seconds:
+                entry["busy"], entry["largest"] = sum(seconds), max(seconds)
     return report
 
 

@@ -262,7 +262,12 @@ def test_options_are_checked() -> None:
     assert names[9:11] == ["load_workers", "load_memory_gb"]
     assert names[7:9] == ["overwrite", "verbose"]
     # options added later follow them
-    assert names[11:] == ["prepare_workers", "trial_workers"]
+    assert names[11:] == [
+        "prepare_workers",
+        "trial_workers",
+        "trials_in_solver",
+        "solve_memory_gb",
+    ]
     ex = SiloExecution(6, 3, 4, "cpu", "float64", None, "cpu", True, True)
     assert ex.overwrite and ex.verbose and ex.load_workers == 4
 

@@ -294,6 +294,32 @@ def _solve_one(sub: Subproblem, params: SolverParams, options: SolverOptions) ->
     return solve_subproblem(sub, params, options)
 
 
+def _solve_timed(
+    sub: Subproblem, params: SolverParams, options: SolverOptions
+) -> tuple[SubproblemResult, float]:
+    """Solve one subproblem and time it (a pool task of the streamed run).
+
+    Parameters
+    ----------
+    sub : Subproblem
+        The subproblem.
+    params : SolverParams
+        The solver's parameters.
+    options : SolverOptions
+        How the fits run.
+
+    Returns
+    -------
+    result : SubproblemResult
+        The subproblem's solution.
+    seconds : float
+        Wall seconds the solver process spent on it.
+    """
+    t0 = time.perf_counter()
+    result = _solve_one(sub, params, options)
+    return result, time.perf_counter() - t0
+
+
 def solve_subproblem_list(
     subs: Sequence[Subproblem],
     params: SolverParams,

@@ -455,6 +455,22 @@ def _add_execution(
         "(default: no limit).",
     )
     g.add_argument(
+        "--trials-in-solver",
+        type=int,
+        default=d.trials_in_solver,
+        help="Trials the streamed run (giant silo) has in the solver at once "
+        "(default 2: each trial is submitted while the previous one is "
+        "solved).",
+    )
+    g.add_argument(
+        "--solve-memory-gb",
+        type=float,
+        default=d.solve_memory_gb,
+        help="With --trials-in-solver above 2: keep a third or later trial in "
+        "the solver only while the trials there hold less than this many GB "
+        "(default: a quarter of the memory this process may use).",
+    )
+    g.add_argument(
         "--overwrite",
         action="store_true",
         help="Redo units made with the same settings.",
@@ -771,6 +787,8 @@ def execution_from_args(args: argparse.Namespace) -> SiloExecution:
         "load_memory_gb",
         "prepare_workers",
         "trial_workers",
+        "trials_in_solver",
+        "solve_memory_gb",
     ):
         if hasattr(args, name):
             values[name] = getattr(args, name)
