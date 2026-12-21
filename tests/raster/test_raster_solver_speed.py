@@ -298,3 +298,29 @@ def test_masked_row_stat_partial_rows_equal_numpy(stat: str, q: float) -> None:
             warnings.simplefilter("ignore", RuntimeWarning)
             ref = np.nanmedian(w, axis=1) if stat == "median" else np.nanpercentile(w, q, axis=1)
         np.testing.assert_array_equal(got, ref)
+
+
+def test_row_statistics_and_reweighting_in_chunks_are_the_same(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tiny row chunks (long recordings) give the same row statistics and spline baselines."""
+    rng = np.random.default_rng(4)
+    v = rng.normal(0.0, 1.0, (23, 301))
+    m = rng.random(v.shape) < 0.7
+    m[:5] = True  # full rows too
+    want = [sb.masked_row_stat(v, m, "median"), sb.masked_row_stat(v, m, "percentile", 10.0)]
+    monkeypatch.setattr(sb, "ROW_CHUNK_BYTES", 3 * 301 * 8)  # three rows at a time
+    assert sb._rows_per_chunk(301) == 3
+    np.testing.assert_array_equal(sb.masked_row_stat(v, m, "median"), want[0])
+    np.testing.assert_array_equal(sb.masked_row_stat(v, m, "percentile", 10.0), want[1])
+
+
+def test_spline_reweighting_in_chunks_is_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Huber reweighting in chunks of pixels gives the same baseline bit for bit."""
+    rng = np.random.default_rng(1)
+    finv = _finv(rng)
+    y = rng.poisson(3.0 + np.sin(np.arange(900) / 90.0)[None], finv.shape).astype(np.float64)
+    y[:, 400:420] += 30.0
+    want = sb.fit_ch2_bspline_baseline(y, finv, P, min_baseline=0.01)
+    monkeypatch.setattr(sb, "ROW_CHUNK_BYTES", 2 * 900 * 8)  # two pixels at a time
+    np.testing.assert_array_equal(sb.fit_ch2_bspline_baseline(y, finv, P, min_baseline=0.01), want)

@@ -322,12 +322,33 @@ def masked_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float = 
     mask = mask & ~np.isnan(values)
     full = mask.all(axis=1)
     out = np.empty(values.shape[0], dtype=np.float64)
-    if full.any():
-        rows = values[full]
-        out[full] = np.median(rows, axis=1) if stat == "median" else np.percentile(rows, q, axis=1)
-    if (~full).any():
-        out[~full] = _sorted_row_stat(values[~full], mask[~full], stat, q)
+    step = _rows_per_chunk(values.shape[1])
+    whole = np.flatnonzero(full)
+    for a in range(0, whole.size, step):  # rows are independent: a chunk's rows copied at a time
+        rows = whole[a : a + step]
+        v = values[rows]
+        out[rows] = np.median(v, axis=1) if stat == "median" else np.percentile(v, q, axis=1)
+    part = np.flatnonzero(~full)
+    for a in range(0, part.size, step):
+        rows = part[a : a + step]
+        out[rows] = _sorted_row_stat(values[rows], mask[rows], stat, q)
     return out
+
+
+ROW_CHUNK_BYTES = 128 * 2**20
+"""Size of the row-wise temporaries (float64, all columns) that the solver's per-pixel steps form at
+once on long recordings (masked row statistics, the spline fit's reweighting)."""
+
+
+def _rows_per_chunk(n_cols: int) -> int:
+    """Return how many rows of n_cols float64 values fit ``ROW_CHUNK_BYTES`` (at least 1).
+
+    Returns
+    -------
+    int
+        Rows per chunk.
+    """
+    return max(1, ROW_CHUNK_BYTES // (8 * max(int(n_cols), 1)))
 
 
 def _sorted_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float) -> np.ndarray:
@@ -352,6 +373,12 @@ def _sorted_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float) 
     np.ndarray
         One value per row (NaN for a row without a masked value).
     """
+    step = _rows_per_chunk(values.shape[1])
+    if values.shape[0] > step:  # rows are independent: bounded temporaries on long recordings
+        return np.concatenate([
+            _sorted_row_stat(values[a : a + step], mask[a : a + step], stat, q)
+            for a in range(0, values.shape[0], step)
+        ])
     n = mask.sum(axis=1)
     a = np.where(mask, values, np.inf)
     a.sort(axis=1)
@@ -2140,8 +2167,12 @@ def fit_ch2_bspline_baseline(
         if active_mask is None and it + 1 < passes and transient_pool is not None:
             w_cur = w_base * _pooled_transient_scale(y_clean - out, obs, transient_pool)
         elif active_mask is None and it + 1 < passes:
-            scale, use = _asymmetric_huber_scale(y_clean - out, obs)
-            w_cur = np.where(use[:, None], w_base * scale, w_cur)
+            # each pixel's factor depends on its own residuals only: in chunks of pixels, so that
+            # the temporaries stay a chunk's size on long recordings
+            for a in range(0, n_px, _rows_per_chunk(n_t)):
+                sl = slice(a, a + _rows_per_chunk(n_t))
+                scale, use = _asymmetric_huber_scale(y_clean[sl] - out[sl], obs[sl])
+                w_cur[sl] = np.where(use[:, None], w_base[sl] * scale, w_cur[sl])
 
     return np.fmax(mb, out)
 
