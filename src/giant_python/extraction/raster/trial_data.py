@@ -1843,6 +1843,151 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     return (other.T, s, vec.T) if m > n else (vec, s, other)
 
 
+WARM_SVD_OVERSAMPLE = 5
+"""Extra columns of :func:`warm_leading_svd`'s subspace beyond the components asked for."""
+WARM_SVD_MAX_ITER = 200
+"""Most subspace iterations of :func:`warm_leading_svd` before it falls back to
+:func:`leading_svd`."""
+WARM_SVD_MIN_ITER = 30
+"""Fewest subspace iterations of :func:`warm_leading_svd` that must cost no more than one
+:func:`leading_svd` for it to iterate at all (estimated from operation counts,
+:func:`warm_svd_budget`); smaller data go to :func:`leading_svd` at once."""
+WARM_SVD_EIGH_WEIGHT = 4.0
+"""Cost of one operation of the Gram matrix's eigendecomposition in matrix-product operations
+(the eigendecomposition runs at a fraction of a matrix product's speed), for
+:func:`warm_svd_budget`."""
+WARM_SVD_TOL = 1e-10
+"""Accuracy of :func:`warm_leading_svd`: the largest residual of the k leading components over
+the gap to the next singular value, a Davis-Kahan bound on the sine of the largest angle between
+the k leading singular subspaces and the exact ones."""
+
+
+def warm_svd_budget(m: int, n: int, width: int) -> int:
+    """Return how many subspace iterations on an (m, n) matrix cost no more than one Gram SVD.
+
+    :func:`leading_svd` forms the Gram matrix of the smaller side r (2 m n r operations) and
+    eigendecomposes it (about 4/3 r^3, weighted by ``WARM_SVD_EIGH_WEIGHT``); an iteration of
+    :func:`warm_leading_svd` with a block of width columns takes two products with x (4 m n
+    width) and small factorizations. The Gram SVD's cost grows with r, an iteration's does not:
+    for a few hundred pixels or frames a handful of iterations cost as much as the Gram SVD,
+    for thousands (a soma ROI) hundreds do.
+
+    Parameters
+    ----------
+    m, n : int
+        The matrix's shape.
+    width : int
+        Columns of the block.
+
+    Returns
+    -------
+    int
+        The number of iterations, at most ``WARM_SVD_MAX_ITER``.
+    """
+    r = min(m, n)
+    gram = 2.0 * m * n * r + WARM_SVD_EIGH_WEIGHT * 4.0 / 3.0 * r**3
+    per = 4.0 * m * n * width + 2.0 * max(m, n) * width**2
+    return int(min(WARM_SVD_MAX_ITER, gram // per))
+
+
+def warm_leading_svd(
+    x: np.ndarray, k: int, start: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Return the k leading singular triplets of x by subspace iteration from a starting subspace.
+
+    :func:`nansvd` refills its gaps and takes the leading components again, up to ten times, while
+    only the gap values change; :func:`leading_svd` eigendecomposes the whole Gram matrix each time
+    (thousands of frames for a soma ROI: seconds per call). Block subspace iteration with a
+    Rayleigh-Ritz step converges in a few dozen products with x instead. Its block holds the
+    previous call's subspace, which is close to the answer, and b seeded Gaussian columns: a warm
+    block alone can miss a leading direction entirely (it then converges to the wrong components
+    without noticing), while Gaussian columns hold every direction with overwhelming probability
+    (Halko, Martinsson and Tropp 2011). The iteration stops on accuracy, not on progress: when the
+    largest residual of the k leading components, ``||x v_i - s_i u_i||`` (``x' u_i = s_i v_i``
+    holds exactly after the Rayleigh-Ritz step), is at most ``WARM_SVD_TOL`` times the gap between
+    the k-th singular value and an estimate of the next one from above (its Ritz value plus its
+    residual). That ratio bounds the sine of the largest angle between the computed and exact
+    subspaces (Davis-Kahan, for the symmetric matrix [[0, x], [x', 0]]), given that the block
+    holds each of the k + 1 leading directions: its Gaussian columns ensure that with probability
+    one, and to any useful degree with overwhelming probability (Halko, Martinsson and Tropp,
+    section 10); an upper bound on the next singular value that needs no such condition takes a
+    norm of all of x outside the k components, and the cheap one (Frobenius) is far too loose
+    for noisy ROI data ever to be met. A slowly converging iteration whose subspace barely moves
+    is not taken for converged. Within the subspace, the Rayleigh-Ritz step separates the
+    individual components exactly: their coupling to the rest (the residuals, at most 1e-10 of
+    the gap) is far below any gap between them that is not taken for a tie (1e-7 of the
+    largest), so each component is as accurate as the subspace (Saad, Numerical Methods for
+    Large Eigenvalue Problems, theorem 4.6), within the Gram matrix's own rounding error even at
+    close singular values (their signs may differ, which the callers do not depend on).
+
+    Where :func:`leading_svd` would not use its Gram matrix (small, low-precision or
+    rank-deficient data) or is cheaper (fewer than ``WARM_SVD_MIN_ITER`` iterations cost as much
+    as it: below roughly a thousand pixels and frames, :func:`warm_svd_budget`), two of the k + 1
+    leading Ritz values agree to 1e-7 of the largest (their split is not determined) or one is at
+    the rounding level, on any iteration (zero or rank-deficient data thus fall back after one
+    product), or the bound is not met within the iterations that cost one :func:`leading_svd`
+    (at most ``WARM_SVD_MAX_ITER``; close singular values), :func:`leading_svd` is used, so a
+    call costs at most about twice what :func:`leading_svd` alone would.
+
+    Parameters
+    ----------
+    x : ndarray of shape (m, n)
+        Finite data.
+    k : int
+        Components.
+    start : ndarray of shape (n, b), optional
+        Orthonormal starting subspace (the previous call's fourth result), used beside the b
+        Gaussian columns; ignored when of the wrong shape.
+
+    Returns
+    -------
+    u : ndarray of shape (m, k)
+    s : ndarray of shape (k,)
+        Descending.
+    vt : ndarray of shape (k, n)
+    subspace : ndarray of shape (n, b) or None
+        The subspace to start the next call from (None after a fallback).
+    """
+    m, n = x.shape
+    b = min(k + WARM_SVD_OVERSAMPLE, min(m, n) - 1)
+    if (
+        k < 1
+        or b <= k
+        or min(m, n) < 64
+        or np.asarray(x).dtype != np.float64
+        or warm_svd_budget(m, n, 2 * b) < WARM_SVD_MIN_ITER  # cheaper as a Gram SVD
+    ):
+        u, s, vt = leading_svd(x, k)
+        return u, s, vt, None
+    # seeded: the same components on every run
+    q = np.random.default_rng(0).standard_normal((n, b))
+    if start is not None and start.shape == (n, b):
+        q = np.hstack([start, q])
+    q, _ = np.linalg.qr(q)
+    y = x @ q
+    # at most the iterations that cost one Gram SVD: with the fallback, at most twice its cost
+    for _ in range(warm_svd_budget(m, n, q.shape[1])):
+        z, _ = np.linalg.qr(y)
+        ub, s_all, vt_all = np.linalg.svd(z.T @ x, full_matrices=False)
+        s_more = s_all[: k + 1]
+        if not np.all(s_more[:k] > s_more[0] * 1e-7) or np.any(
+            s_more[:-1] - s_more[1:] <= s_more[0] * 1e-7
+        ):
+            # as leading_svd: a component at the rounding level, or a split that the data do not
+            # determine (two nearly equal singular values). Tested on every iteration, not only on
+            # the last: the residual bound can never be met for zero, rank-deficient or tied data
+            break
+        u_all = z @ ub
+        # the next iteration's product, and the residuals of these components
+        y = x @ vt_all.T
+        res = y[:, : k + 1] - u_all[:, : k + 1] * s_more
+        gap = s_all[k - 1] - s_all[k] - np.linalg.norm(res[:, k])
+        if gap > 0 and np.linalg.norm(res[:, :k], 2) <= WARM_SVD_TOL * gap:
+            return u_all[:, :k], s_all[:k], vt_all[:k], np.ascontiguousarray(vt_all[:b].T)
+    u, s, vt = leading_svd(x, k)
+    return u, s, vt, None
+
+
 def nansvd(
     d: np.ndarray,
     num_comps: int = 3,
@@ -1915,15 +2060,12 @@ def nansvd(
     if x.size == 0:
         return u, s, v, bg
     if baseline_window_frames is not None and int(baseline_window_frames) > 0:
-        from ...calibration.estimate import slow_baseline_1d
+        from ...calibration.estimate import slow_baseline_rows
 
         win = int(baseline_window_frames)
         d_rows = d[rows].copy()
         d_rows[:, ~cols] = np.nan
-        bg_full = np.stack(
-            [slow_baseline_1d(row, win, 0.2) for row in d_rows],
-            axis=0,
-        )
+        bg_full = slow_baseline_rows(d_rows, win, 0.2)
         bg_x = bg_full[:, cols]
     elif excl is not None and np.any(excl):
         d_rows = d[rows].copy()
@@ -1937,9 +2079,10 @@ def nansvd(
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN rows
         estimate = np.repeat(np.nanmean(x, 1)[:, None], x.shape[1], 1)
     k = min(num_comps, min(x.shape))
+    start = None  # the previous iteration's right subspace: only the gaps change between them
     for _ in range(max_iter):
         x[gaps] = estimate[gaps]
-        uu, ss, vt = leading_svd(x, k)
+        uu, ss, vt, start = warm_leading_svd(x, k, start)
         if not gaps.any():
             break  # nothing to fill: further iterations change nothing
         estimate = (uu * ss) @ vt

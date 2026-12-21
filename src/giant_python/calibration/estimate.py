@@ -544,6 +544,104 @@ def slow_baseline_1d(
     return np.interp(np.arange(n, dtype=np.float64), knots[ok].astype(np.float64), vals[ok])
 
 
+def _masked_row_quantile(values: np.ndarray, ok: np.ndarray, quantile: float) -> np.ndarray:
+    """Return numpy's (linear) quantile of each row's values where ok, all rows at once.
+
+    Each row's values are sorted with the others last (+inf); the order statistics are then
+    combined as ``numpy.quantile`` combines them (virtual index ``(n - 1) * quantile``, its
+    ``_lerp``), so each result is the same bits as ``np.quantile(row[ok_row], quantile)``.
+
+    Parameters
+    ----------
+    values, ok : np.ndarray
+        (rows, columns); every row has at least one True in ok.
+    quantile : float
+        Quantile level in [0, 1].
+
+    Returns
+    -------
+    np.ndarray
+        One value per row.
+    """
+    n = ok.sum(axis=1)
+    a = np.where(ok, values, np.inf)
+    a.sort(axis=1)
+    v = (n - 1) * np.asanyarray(quantile, dtype=np.float64)
+    prev = np.floor(v).astype(np.intp)
+    above = v >= n - 1
+    prev_g = np.where(above, -1, prev)  # numpy takes index -1 there, and its gamma from it
+    prev = np.where(above, n - 1, prev)
+    nxt = np.where(above, n - 1, np.minimum(prev + 1, n - 1))
+    gamma = v - prev_g
+    lo = np.take_along_axis(a, prev[:, None], axis=1)[:, 0]
+    hi = np.take_along_axis(a, nxt[:, None], axis=1)[:, 0]
+    with np.errstate(invalid="ignore"):
+        diff = hi - lo
+        res = lo + diff * gamma
+        return np.where(gamma >= 0.5, hi - diff * (1 - gamma), res)
+
+
+def slow_baseline_rows(x: np.ndarray, window_frames: int, quantile: float = 0.15) -> np.ndarray:
+    """Return :func:`slow_baseline_1d` of every row of x (the same bits), all rows at once.
+
+    Each knot's rolling quantile is formed for every row in one call instead of one call per row
+    and knot (a soma ROI has thousands of pixel rows and ~40 knots each).
+
+    Parameters
+    ----------
+    x : np.ndarray
+        (rows, frames) float array (NaNs allowed).
+    window_frames : int
+        Full window width in frames.
+    quantile : float
+        Quantile level in ``(0, 1)``.
+
+    Returns
+    -------
+    np.ndarray
+        Baselines of the same shape as ``x``.
+
+    Raises
+    ------
+    ValueError
+        If x is not 2-D.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if x.ndim != 2:
+        raise ValueError(f"x must be (rows, frames), not {x.shape}")
+    n_rows, n = x.shape
+    if n == 0 or n_rows == 0:
+        return x.copy()
+    w = max(5, min(int(window_frames), n))
+    half = w // 2
+    step = max(1, w // 8)
+    knots = np.unique(np.concatenate([np.arange(0, n, step), [n - 1]]))
+    finite = np.isfinite(x)
+    vals = np.full((n_rows, knots.size), np.nan, dtype=np.float64)
+    for i, k in enumerate(knots):
+        lo = max(0, int(k) - half)
+        hi = min(n, int(k) + half + 1)
+        ok = finite[:, lo:hi]
+        count = ok.sum(axis=1)
+        whole = count == hi - lo
+        if whole.any():  # rows without missing values: numpy's quantile along the rows
+            vals[whole, i] = np.quantile(x[whole, lo:hi], quantile, axis=1)
+        part = ~whole & (count >= 3)
+        if part.any():
+            vals[part, i] = _masked_row_quantile(x[part, lo:hi], ok[part], quantile)
+    out = np.empty_like(x)
+    grid = np.arange(n, dtype=np.float64)
+    kf = knots.astype(np.float64)
+    for r in range(n_rows):
+        good = np.isfinite(vals[r])
+        if good.any():
+            out[r] = np.interp(grid, kf[good], vals[r, good])
+        else:
+            vals_r = x[r][finite[r]]
+            out[r] = float(np.quantile(vals_r, quantile)) if vals_r.size else 0.0
+    return out
+
+
 def motion_bad_frames(
     discard: np.ndarray,
     motion_r: np.ndarray | None = None,
