@@ -1095,6 +1095,9 @@ class _TestsAhead:
             for i, task in zip(which, tasks):
                 self.futures[i] = self.pool.submit(_shoulder_task, task)
         except BaseException:  # an interrupt too: stop the workers, then raise
+            # cancelled here: the pool cancels its waiting tasks only while it is kept
+            for f in self.futures.values():
+                f.cancel()
             stop_pool(self.pool)
             self.pool = None
             raise
@@ -1402,8 +1405,12 @@ def precision_map_seeds(
     Raises
     ------
     ValueError
-        If a combined trial's discarded frames are unknown.
+        If a combined trial's discarded frames are unknown, or workers is not a positive
+        integer.
     """
+    from ...parallel import check_workers
+
+    workers = check_workers(workers)  # whether or not the shoulders are tested
     valid = np.asarray(valid, dtype=np.int64).ravel()
     shape = act_im.shape
     if valid.size == 0:

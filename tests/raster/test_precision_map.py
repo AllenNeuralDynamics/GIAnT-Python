@@ -969,11 +969,24 @@ def test_a_shoulder_task_returns_its_warnings_and_error() -> None:
 
 
 def test_workers_must_be_a_positive_integer() -> None:
-    """keep_shoulders checks its workers as plan_path does, whatever the number of shoulders."""
+    """keep_shoulders and precision_map_seeds check their workers whatever the data."""
     seeds, shoulders, pos, var, imaged = _shoulder_field()
+    table, _, shape, act_aligned, discard = _seed_test_case()
     for bad in (0, 2.5, True):
         with pytest.raises(ValueError):
             pm.keep_shoulders(seeds, shoulders[:1], pos, var, imaged, workers=bad)
+        with pytest.raises(ValueError):  # no combined trial: nothing to seed, still checked
+            pm.precision_map_seeds(
+                table,
+                6.0,
+                act_aligned,
+                np.array([], int),
+                discard,
+                80.0,
+                np.zeros(shape),
+                None,
+                workers=bad,
+            )
 
 
 def test_a_test_from_the_workers_replays_its_warnings_then_its_error(
