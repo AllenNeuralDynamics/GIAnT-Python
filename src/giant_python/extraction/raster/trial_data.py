@@ -605,6 +605,36 @@ class RasterPixelFrames:
         inside = (r >= 0) & (r < n_rows) & (c >= 0) & (c < n_cols)
         return self._lut[np.where(inside, r * n_cols + c + 1, 0)]
 
+    def _group_index(
+        self, dr: int, dc: int, sel: np.ndarray, n_frames: int, dev: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Where a displacement group's sums go in the (pixels, frames) totals.
+
+        Parameters
+        ----------
+        dr, dc : int
+            The group's displacement.
+        sel : ndarray of int
+            The frames with samples in the group.
+        n_frames : int
+            Frames in the totals.
+        dev : torch.device
+            Where the sums are formed.
+
+        Returns
+        -------
+        flat : torch.Tensor of int64
+            (kept pixels * len(sel),) flat index into a (n_ids + 1, n_frames)
+            total of each kept pixel's sums in the group's frames, row-major.
+        keep : torch.Tensor of int64 or None
+            The former's pixels that land on a wanted pixel, None when all do.
+        """
+        dest = self._landing(self.former.rows, self.former.cols, dr, dc)
+        landed = dest >= 0
+        flat = (dest[landed][:, None] * n_frames + np.asarray(sel, np.int64)[None, :]).ravel()
+        keep = None if landed.all() else torch.from_numpy(np.flatnonzero(landed)).to(dev)
+        return torch.from_numpy(flat).to(dev), keep
+
     def _accum_shifted_w2(
         self, times: np.ndarray, size: tuple[int, int, int], dev: torch.device
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -637,26 +667,10 @@ class RasterPixelFrames:
         for (dr, dc), sel, s_num, s_den, s_d2 in self.former.pixel_sums(
             times, self.dt, self.channels, self.comp.displacement, True
         ):
-            dest = self._landing(self.former.rows, self.former.cols, dr, dc)
-            keep = torch.from_numpy(np.flatnonzero(dest >= 0)).to(dev)
-            rows = torch.from_numpy(dest[dest >= 0]).to(dev)
-            cols = torch.from_numpy(sel).to(dev)
-            for total, part, ax in (
-                (num, s_num, 1),
-                (den, s_den, 1),
-                (den2, s_d2, 0),
-            ):
-                if keep.numel() < part.shape[ax]:
-                    part = part.index_select(ax, keep)
-                if sel.size < times.size:
-                    t_ax = ax + 1
-                    wide = torch.zeros(
-                        part.shape[:t_ax] + (times.size,),
-                        dtype=torch.float64,
-                        device=dev,
-                    )
-                    part = wide.index_copy_(t_ax, cols, part)
-                total.index_add_(ax, rows, part)
+            flat, keep = self._group_index(dr, dc, sel, times.size, dev)
+            _add_group(num, s_num, flat, keep)
+            _add_group(den, s_den, flat, keep)
+            _add_group(den2[None], s_d2[None], flat, keep)
         values = num.div_(den)
         weight = den[0]
         values[:, self.n_ids] = float("nan")
@@ -715,26 +729,37 @@ class RasterPixelFrames:
         for (dr, dc), sel, s_num, s_den in f.pixel_sums(
             times, self.dt, self.channels, self.comp.displacement
         ):
-            dest = self._landing(f.rows, f.cols, dr, dc)
-            keep = torch.from_numpy(np.flatnonzero(dest >= 0)).to(dev)
-            rows = torch.from_numpy(dest[dest >= 0]).to(dev)
-            cols = torch.from_numpy(sel).to(dev)
-            for total, part in ((num, s_num), (den, s_den)):
-                if keep.numel() < part.shape[1]:
-                    part = part.index_select(1, keep)
-                if sel.size < times.size:  # frames without this shift: 0
-                    wide = torch.zeros(
-                        part.shape[:2] + (times.size,),
-                        dtype=torch.float64,
-                        device=dev,
-                    )
-                    part = wide.index_copy_(2, cols, part)
-                total.index_add_(1, rows, part)
+            flat, keep = self._group_index(dr, dc, sel, times.size, dev)
+            _add_group(num, s_num, flat, keep)
+            _add_group(den, s_den, flat, keep)
         values = num.div_(den)
         weight = den[0]
         values[:, self.n_ids] = float("nan")
         weight[self.n_ids] = float("nan")
         return values, weight
+
+
+def _add_group(
+    total: torch.Tensor, part: torch.Tensor, flat: torch.Tensor, keep: torch.Tensor | None
+) -> None:
+    """Add a displacement group's sums into the totals (in place).
+
+    Each kept pixel lands on its own wanted pixel and each of the group's frames once, so every
+    element of the totals receives at most one addition: the result equals adding the group's sums
+    widened to all frames with zeros, without forming them.
+
+    Parameters
+    ----------
+    total : torch.Tensor
+        (channels, n_ids + 1, frames) totals, contiguous; updated.
+    part : torch.Tensor
+        (channels, pixels, len(sel)) the group's sums at the former's pixels.
+    flat, keep : torch.Tensor
+        From :meth:`RasterPixelFrames._group_index`.
+    """
+    if keep is not None:
+        part = part.index_select(1, keep)
+    total.view(total.shape[0], -1).index_add_(1, flat, part.reshape(part.shape[0], -1))
 
 
 def _kernel_scale(dt: int, lines_per_cycle: int, exclusive: bool = True) -> float:
