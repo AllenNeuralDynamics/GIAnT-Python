@@ -19,8 +19,11 @@ import h5py
 import numpy as np
 from numpy.typing import ArrayLike
 
-STATS_VERSION = 1
-"""Version of the statistics' definitions and file layout."""
+STATS_VERSION = 2
+"""Version of the statistics' definitions and file layout. 2: the photon-noise
+covariances of compensated frames follow a shared sample between frames whose
+reference offsets differ (version 1 kept it in place; slow and bin statistics
+of compensated trials were biased), so ``giant reg-stats`` recomputes version 1."""
 
 LAYOUT = (
     "maps/<name>: HDF5 (channels, cols, rows), MATLAB h5read rows x cols x "

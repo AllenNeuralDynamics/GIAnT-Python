@@ -246,9 +246,12 @@ apart.
 its mean and the same for the 2 x 2 raw pixels it interpolates: at sharp
 edges, under sub-pixel motion, it is off by the difference between the
 coefficients' and their squares' weighting (and real motion at edges adds
-true slow and fast variance). With online compensation, a sample that two
-frames share is placed by the earlier frame's displacement (they differ only
-around an x/y switch). Rasters whose frames share samples over more than 18
+true slow and fast variance). With online compensation each frame moves its
+samples by their line's offset minus the frame's reference offset, so a
+sample that two frames share sits ref(t) - ref(u) apart in them; the pair
+sums follow it to its place in each frame (references can change often: at
+404 of 2,242 frames on one 2025 recording's raster). Rasters whose frames
+share samples over more than 18
 frames are not supported (at 80 Hz on SLAP2, frames 133 lines apart, cycles
 up to about 1,260 lines pass, 1,201 among them). When
 frames share samples over more than 8 frames, a pair of frames can reach over
