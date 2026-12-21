@@ -179,6 +179,118 @@ class MappedBaseline:
     weight: np.ndarray
 
 
+def _gather_columns(flat: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Read the stack's pixels that a block of positions uses, once.
+
+    Parameters
+    ----------
+    flat : ndarray of shape (frames, pixels)
+        The stack, one row per frame.
+    idx : ndarray of int, shape (n, k)
+        Each position's neighbours (flat pixel indices; -1: none).
+
+    Returns
+    -------
+    xt : ndarray of float64, shape (used pixels, frames)
+        The used pixels' values, one row per pixel.
+    col : ndarray of int, shape (n, k)
+        Each neighbour's row of xt (-1: none).
+    finite : ndarray of bool, shape (used pixels,)
+        Pixels with a value in every frame.
+    """
+    used = idx >= 0
+    uniq, inv = np.unique(idx[used], return_inverse=True)
+    col = np.full(idx.shape, -1, dtype=np.int64)
+    col[used] = inv
+    xt = np.ascontiguousarray(flat[:, uniq].T, dtype=np.float64)
+    finite = np.isfinite(xt).all(1)
+    return xt, col, finite
+
+
+def _weighted_rows(xt: np.ndarray, col: np.ndarray, wts: np.ndarray) -> np.ndarray:
+    """Sum each position's neighbours' rows of xt times their weights, in neighbour order.
+
+    A sparse row of weights per position, in the order of the neighbours, times xt: each
+    output is 0 + w_1 x_1 + w_2 x_2 + ..., added in that order (as the per-neighbour loop
+    that it replaces). Neighbours with col -1 are left out.
+
+    Parameters
+    ----------
+    xt : ndarray of float64, shape (used pixels, frames)
+    col : ndarray of int, shape (n, k)
+    wts : ndarray of float64, shape (n, k)
+
+    Returns
+    -------
+    ndarray of float64, shape (n, frames)
+    """
+    from scipy.sparse import csr_matrix
+
+    keep = col >= 0
+    indptr = np.r_[0, np.cumsum(keep.sum(1))]
+    w = csr_matrix((wts[keep], col[keep], indptr), shape=(col.shape[0], xt.shape[0]))
+    return np.asarray(w @ xt)
+
+
+def _bilinear_block(
+    flat: np.ndarray, idx: np.ndarray, wts: np.ndarray, min_weight: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`sample_bilinear` for a block of positions.
+
+    Positions whose neighbours have a value in every frame take their samples from one sparse
+    product (the same sums in the same order as per frame); the others are sampled frame by frame.
+
+    Parameters
+    ----------
+    flat : ndarray of shape (frames, pixels)
+    idx : ndarray of int, shape (n, 4)
+        The four neighbours' flat indices, -1 for those outside the stack or with no weight.
+    wts : ndarray of float64, shape (n, 4)
+        Their bilinear weights (0 where idx is -1).
+    min_weight : float
+
+    Returns
+    -------
+    values : ndarray of float64, shape (n, frames)
+    weight : ndarray of float64, shape (n,)
+    """
+    n, n_t = idx.shape[0], flat.shape[0]
+    out = np.full((n, n_t), np.nan)
+    weight = np.zeros(n)
+    if n == 0 or not (idx >= 0).any():
+        return out, weight
+    xt, col, finite = _gather_columns(flat, idx)
+    fast = np.all((col < 0) | finite[np.maximum(col, 0)], axis=1)
+    if fast.any():
+        den = np.zeros(int(fast.sum()))
+        for k in range(idx.shape[1]):
+            den += wts[fast, k]
+        num = _weighted_rows(xt, col[fast], wts[fast])
+        good = den >= min_weight - 1e-12
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[fast] = np.where(good[:, None], num / den[:, None], np.nan)
+        weight[fast] = den if n_t else 0.0
+    slow = np.flatnonzero(~fast)
+    if slow.size:
+        num = np.zeros((slow.size, n_t))
+        den = np.zeros((slow.size, n_t))
+        for k in range(idx.shape[1]):
+            c = col[slow, k]
+            inside = c >= 0
+            if not inside.any():
+                continue
+            kk = np.flatnonzero(inside)
+            v = xt[c[kk]]
+            ok = np.isfinite(v)
+            num[kk] += np.where(ok, v, 0.0) * wts[slow[kk], k, None]
+            den[kk] += ok * wts[slow[kk], k, None]
+        good = den >= min_weight - 1e-12
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[slow] = np.where(good, num / den, np.nan)
+        weight[slow] = den.min(1) if n_t else 0.0
+    return out, weight
+
+
 def sample_bilinear(
     stack: np.ndarray,
     rc: np.ndarray,
@@ -239,22 +351,15 @@ def sample_bilinear(
     flat = stack.reshape(n_t, -1)
     for a in range(0, n, block):
         b = min(a + block, n)
-        num = np.zeros((b - a, n_t))
-        den = np.zeros((b - a, n_t))
+        idx, wts = [], []
         for dr, dc, w in corners:
             r, c, w = r0[a:b] + dr, c0[a:b] + dc, w[a:b]
             inside = (r >= 0) & (r < n_r) & (c >= 0) & (c < n_c) & (w > 0)
-            if not inside.any():
-                continue
-            k = np.flatnonzero(inside)
-            v = flat[:, r[k] * n_c + c[k]].T.astype(np.float64)
-            ok = np.isfinite(v)
-            num[k] += np.where(ok, v, 0.0) * w[k, None]
-            den[k] += ok * w[k, None]
-        good = den >= min_weight - 1e-12
-        with np.errstate(invalid="ignore", divide="ignore"):
-            out[a:b] = np.where(good, num / den, np.nan)
-        weight[a:b] = den.min(1) if n_t else 0.0
+            idx.append(np.where(inside, r * n_c + c, -1))
+            wts.append(np.where(inside, w, 0.0))
+        out[a:b], weight[a:b] = _bilinear_block(
+            flat, np.stack(idx, 1), np.stack(wts, 1), min_weight
+        )
     return out, weight
 
 
@@ -321,26 +426,41 @@ def sample_spatial(
     out = lin.copy()
     flat = stack.reshape(n_t, -1)
     clamp = method == "cubic_clamped"
+    offsets = [(dr, dc) for dr in (-1, 0, 1, 2) for dc in (-1, 0, 1, 2)]
+    centre = [k for k, (dr, dc) in enumerate(offsets) if dr in (0, 1) and dc in (0, 1)]
     for a in range(0, idx_in.size, block):
         sel = idx_in[a : a + block]
         ri, ci = r0[sel], c0[sel]
         wr = _keys_weights(rc[sel, 0] - ri)
         wc = _keys_weights(rc[sel, 1] - ci)
-        acc = np.zeros((sel.size, n_t), dtype=np.float64)
-        all_ok = np.ones((sel.size, n_t), dtype=bool)
-        lo2 = np.full((sel.size, n_t), np.inf, dtype=np.float64)
-        for ia, dr in enumerate((-1, 0, 1, 2)):
-            for ib, dc in enumerate((-1, 0, 1, 2)):
-                v = flat[:, (ri + dr) * n_c + (ci + dc)].T.astype(np.float64)
-                fin = np.isfinite(v)
-                all_ok &= fin
-                w_ab = (wr[ia] * wc[ib])[:, None]
-                acc += np.where(fin, v, 0.0) * w_ab
-                if clamp and dr in (0, 1) and dc in (0, 1):
-                    lo2 = np.where(fin, np.minimum(lo2, v), lo2)
+        idx = np.stack([(ri + dr) * n_c + (ci + dc) for dr, dc in offsets], 1)
+        wts = np.stack([wr[ia] * wc[ib] for ia in range(4) for ib in range(4)], 1)
+        xt, col, finite = _gather_columns(flat, idx)
+        fast = finite[col].all(1)
+        if fast.any():
+            acc = _weighted_rows(xt, col[fast], wts[fast])
+            if clamp:
+                lo2 = xt[col[fast, centre[0]]]
+                for k in centre[1:]:
+                    lo2 = np.minimum(lo2, xt[col[fast, k]])
+                acc = np.maximum(acc, np.minimum(0.0, lo2))
+            out[sel[fast]] = acc
+        slow = np.flatnonzero(~fast)
+        if slow.size == 0:
+            continue
+        acc = np.zeros((slow.size, n_t), dtype=np.float64)
+        all_ok = np.ones((slow.size, n_t), dtype=bool)
+        lo2 = np.full((slow.size, n_t), np.inf, dtype=np.float64)
+        for k in range(len(offsets)):
+            v = xt[col[slow, k]]
+            fin = np.isfinite(v)
+            all_ok &= fin
+            acc += np.where(fin, v, 0.0) * wts[slow, k, None]
+            if clamp and k in centre:
+                lo2 = np.where(fin, np.minimum(lo2, v), lo2)
         if clamp:
             acc = np.maximum(acc, np.minimum(0.0, lo2))
-        out[sel] = np.where(all_ok, acc, out[sel])
+        out[sel[slow]] = np.where(all_ok, acc, out[sel[slow]])
     return out, weight
 
 

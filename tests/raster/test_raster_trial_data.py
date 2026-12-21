@@ -1490,3 +1490,59 @@ def test_leading_svd_accuracy_over_conditioning_and_types() -> None:
         np.testing.assert_array_equal(s, s0[:3])
         np.testing.assert_array_equal(vt, vt0[:3])
         assert u.dtype == x.dtype
+
+
+def _widened_sums(raw: trial_data.RasterPixelFrames, times: np.ndarray) -> tuple:
+    """Return the compensated sums as formed before GIAnT-Python's flat index (the reference).
+
+    Each displacement group's sums were widened to all frames with zeros and added along the
+    pixel axis.
+
+    Returns
+    -------
+    tuple
+        (num, den, den2) as (channels, ids + 1, frames), (channels, ids + 1, frames) and
+        (ids + 1, frames) float64 tensors.
+    """
+    size = (len(raw.channels), raw.n_ids + 1, times.size)
+    num, den = torch.zeros(size, dtype=torch.float64), torch.zeros(size, dtype=torch.float64)
+    den2 = torch.zeros(size[1:], dtype=torch.float64)
+    f = raw.former
+    for (dr, dc), sel, s_num, s_den, s_d2 in f.pixel_sums(
+        times, raw.dt, raw.channels, raw.comp.displacement, True
+    ):
+        dest = raw._landing(f.rows, f.cols, dr, dc)
+        keep = torch.from_numpy(np.flatnonzero(dest >= 0))
+        rows = torch.from_numpy(dest[dest >= 0])
+        for total, part, ax in ((num, s_num, 1), (den, s_den, 1), (den2, s_d2, 0)):
+            part = part.index_select(ax, keep)
+            wide = torch.zeros(part.shape[: ax + 1] + (times.size,), dtype=torch.float64)
+            total.index_add_(ax, rows, wide.index_copy_(ax + 1, torch.from_numpy(sel), part))
+    return num, den, den2
+
+
+def test_compensated_frames_add_groups_bit_for_bit(
+    online_recording: tuple[
+        RasterLayout, np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]
+    ],
+) -> None:
+    """Displacement groups added at their own frames give the widened sums exactly."""
+    layout, _, _, _ = online_recording
+    offsets = line_offsets(layout, (1, layout.total_lines))
+    comp = OnlineCompensation(offsets, offsets.median_xy, MAPPING)
+    times, dt = np.arange(3000, 4500, 53), 8
+    comp_b, _ = block_compensation(comp, times)
+    # wanted pixels: every other one of the raster, so some samples land nowhere
+    ids = np.arange(1, layout.n_rows * layout.n_cols + 1, 2)
+    raw = trial_data.RasterPixelFrames(layout, ids, times, dt, [0, 1], comp_b)
+    num, den, den2 = _widened_sums(raw, times)
+    assert len(list(raw.former.pixel_sums(times, dt, [0, 1], comp_b.displacement))) > 1
+    values, weight, weight2 = raw.frames(times, return_w2=True)
+    want = num / den
+    want[:, raw.n_ids] = float("nan")
+    torch.testing.assert_close(values, want, rtol=0, atol=0, equal_nan=True)
+    torch.testing.assert_close(weight[: raw.n_ids], den[0, : raw.n_ids], rtol=0, atol=0)
+    torch.testing.assert_close(weight2[: raw.n_ids], den2[: raw.n_ids], rtol=0, atol=0)
+    values1, weight1 = raw.frames(times)
+    torch.testing.assert_close(values1, values, rtol=0, atol=0, equal_nan=True)
+    torch.testing.assert_close(weight1, weight, rtol=0, atol=0, equal_nan=True)
