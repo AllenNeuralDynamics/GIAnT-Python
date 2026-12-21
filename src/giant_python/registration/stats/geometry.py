@@ -276,10 +276,15 @@ def pair_bin_factor(frac: Sequence[float] | np.ndarray, shares: dict) -> float:
     return total / (4 * q[0] * q[1])
 
 
-def _pair_products(
-    w_first: np.ndarray, w_partner: np.ndarray, cmin: np.ndarray, lag: int, n_first: int
+def _pair_sums(
+    w_first: np.ndarray,
+    w_partner: np.ndarray,
+    cmin: np.ndarray,
+    lag: int,
+    n_first: int,
+    frames: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Kernel products of frames f and f + lag per line.
+    """Kernel products of frames f and f + lag per line, summed over each frame's samples.
 
     Parameters
     ----------
@@ -294,27 +299,31 @@ def _pair_products(
         Frame lag.
     n_first : int
         Frames f (f + lag must be below n).
+    frames : ndarray of int, optional
+        The frames f where w_first has a weight (increasing); the others' sums
+        are 0 and are not formed. Default: all.
 
     Returns
     -------
-    ndarray (3, n_first, P, k)
-        w_f w_g, w_f^2 w_g and w_f w_g^2 at frame f's
-        samples (g = f + lag).
+    ndarray (3, n_first, P)
+        Sums over frame f's samples of w_f w_g, w_f^2 w_g and w_f w_g^2
+        (g = f + lag).
     """
-    n, _, k = w_first.shape
-    out = np.zeros((3, n_first) + w_first.shape[1:])
+    n, p, k = w_first.shape
+    out = np.zeros((3, n_first, p))
     m = max(0, min(n_first, n - lag))
-    if m == 0:
+    fr = np.arange(m) if frames is None else frames[frames < m]
+    if fr.size == 0:
         return out
-    wa = w_first[:m]
-    shift = cmin[lag : lag + m] - cmin[:m]
+    wa = w_first[fr]
+    shift = cmin[fr + lag] - cmin[fr]
     kk = np.arange(k)[None, None, :] - shift[:, :, None]
     inside = (kk >= 0) & (kk < k)
-    wb = np.take_along_axis(w_partner[lag : lag + m], np.clip(kk, 0, k - 1), 2)
+    wb = np.take_along_axis(w_partner[fr + lag], np.clip(kk, 0, k - 1), 2)
     wb = np.where(inside, wb, 0.0)
-    out[0, :m] = wa * wb
-    out[1, :m] = wa * wa * wb
-    out[2, :m] = wa * wb * wb
+    out[0, fr] = (wa * wb).sum(2)
+    out[1, fr] = (wa * wa * wb).sum(2)
+    out[2, fr] = (wa * wb * wb).sum(2)
     return out
 
 
@@ -383,6 +392,7 @@ class FrameGeometry:
         if source.compensation is not None:
             self.refs = source.references(self.ds)
         self._matrices = MatrixCache(CACHE_BYTES)  # incidence and adjacency
+        self._dir_slots: dict = {}  # direction -> its slots' lines and former pixels
         self.slot_dirs = self._slot_directions()
         self.pair_share = self._pair_shares()
         self.directions = sorted({tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()})
@@ -465,33 +475,63 @@ class FrameGeometry:
     def _adjacency(self, dr: int, dc: int, delta: Sequence[int]) -> torch.Tensor:
         """Form :meth:`adjacency`'s matrix.
 
+        The slots of each direction (their lines and former pixels) are found once
+        (:meth:`_direction_slots`); each matrix is then one accumulated write on the device,
+        without reading anything back.
+
         Returns
         -------
         torch.Tensor
             The (P, n_win + 1) float32 count of the slots on each line whose
             next sample is at pixel + delta, per window pixel.
         """
-        lay = self.former.layout
-        p = lay.lines_per_cycle
+        p = self.former.layout.lines_per_cycle
         m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
-        slots, dirs = self.slot_dirs
-        sel = slots[(dirs == np.asarray(delta)).all(1)]
-        keep, dest = self._destinations(dr, dc)
-        where = np.full(self.former.pixels.size, -1, dtype=np.int64)
-        where[keep.cpu().numpy()] = dest.cpu().numpy()
-        pix = np.searchsorted(self.former.pixels, lay.slot_pixel[sel])
-        to = where[pix]
+        lines, pix = self._direction_slots(tuple(int(v) for v in delta))
+        if lines.numel() == 0:
+            return m
+        to = self._pixel_destinations(dr, dc)[pix]
         ok = to >= 0
-        lines = torch.from_numpy(lay.slot_line[sel][ok] - 1)
-        m.index_put_(
-            (
-                lines.to(self.device),
-                torch.from_numpy(to[ok]).to(self.device),
-            ),
-            torch.ones(int(ok.sum()), device=self.device),
-            accumulate=True,
-        )
+        # slots that land nowhere add 0 (counts: the same sums in any order)
+        m.index_put_((lines, to.clamp(min=0)), ok.to(m.dtype), accumulate=True)
         return m
+
+    def _direction_slots(self, delta: tuple[int, int]) -> tuple[torch.Tensor, torch.Tensor]:
+        """Lines and former pixels of the slots whose next sample is at pixel + delta (kept).
+
+        Returns
+        -------
+        lines : torch.Tensor of int64
+            Each slot's zero-based line in the cycle.
+        pix : torch.Tensor of int64
+            Each slot's index into the former's pixels.
+        """
+        cache = self._dir_slots
+        if delta not in cache:
+            lay = self.former.layout
+            slots, dirs = self.slot_dirs
+            sel = slots[(dirs == np.asarray(delta)).all(1)]
+            pix = np.searchsorted(self.former.pixels, lay.slot_pixel[sel])
+            cache[delta] = (
+                torch.from_numpy((lay.slot_line[sel] - 1).astype(np.int64)).to(self.device),
+                torch.from_numpy(pix.astype(np.int64)).to(self.device),
+            )
+        return cache[delta]
+
+    def _pixel_destinations(self, dr: int, dc: int) -> torch.Tensor:
+        """Each former pixel's position in the window list at displacement (dr, dc), -1 if none.
+
+        Returns
+        -------
+        torch.Tensor of int64
+            (former pixels,) on the device.
+        """
+        keep, dest = self._destinations(dr, dc)
+        where = torch.full(
+            (int(self.former.pixels.size),), -1, dtype=torch.long, device=self.device
+        )
+        where[keep] = dest
+        return where
 
     def incidence(self, dr: int, dc: int) -> torch.Tensor:
         """(P, n_win + 1) float32: line l has a slot of the window pixel.
@@ -520,13 +560,16 @@ class FrameGeometry:
         m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
         keep, dest = self._destinations(dr, dc)
         lines = self.pixel_lines[keep]
-        for j in range(lines.shape[1]):
-            ok = lines[:, j] >= 0
-            m.index_put_(
-                (lines[ok, j], dest[ok]),
-                torch.ones(int(ok.sum()), device=self.device),
-                accumulate=True,
-            )
+        if lines.numel() == 0:
+            return m
+        ok = lines >= 0
+        # one accumulated write for every line of every pixel (none read back); the pixels'
+        # unused line places add 0 (counts: the same sums in any order)
+        m.index_put_(
+            (lines.clamp(min=0).reshape(-1), dest[:, None].expand_as(lines).reshape(-1)),
+            ok.reshape(-1).to(m.dtype),
+            accumulate=True,
+        )
         return m
 
     def _groups(
@@ -588,11 +631,13 @@ class FrameGeometry:
                 np.float64
             )
             pair = np.zeros((3 * self.n_lags, n_first, w.shape[1]))
+            # the group's weights are 0 in frames without its samples, and so are their
+            # products: only its own frames are formed (the same sums)
+            frames = np.flatnonzero(mask[:n_first].any(axis=(1, 2)))
             for lag in range(1, self.n_lags + 1):
                 # tabulated where a shared sample sits in the earlier frame;
                 # pair_coefficients follows it to the later frame's corner
-                prod = _pair_products(wg, w, cmin, lag, n_first)
-                pair[3 * (lag - 1) : 3 * lag] = prod.sum(3)
+                pair[3 * (lag - 1) : 3 * lag] = _pair_sums(wg, w, cmin, lag, n_first, frames)
             yield key, single, pair
 
     def _precompute(self) -> dict:
