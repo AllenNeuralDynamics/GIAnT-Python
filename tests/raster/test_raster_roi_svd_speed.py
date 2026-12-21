@@ -111,6 +111,13 @@ def test_warm_svd_falls_back_where_the_split_is_undetermined(
     real = td.leading_svd
 
     def spy(x: np.ndarray, k: int) -> tuple:
+        """Record the shape of each fallback call and run the real one.
+
+        Returns
+        -------
+        tuple
+            The real fallback's components.
+        """
         calls.append(x.shape)
         return real(x, k)
 
@@ -126,6 +133,38 @@ def test_warm_svd_falls_back_where_the_split_is_undetermined(
     assert start is None and calls
 
 
+@pytest.mark.parametrize("rank", [0, 2])
+def test_warm_svd_falls_back_at_once_for_zero_or_rank_deficient_data(
+    monkeypatch: pytest.MonkeyPatch, rank: int
+) -> None:
+    """A blank ROI (all zeros) or one of rank below k falls back after one product, not 200."""
+    rng = np.random.default_rng(rank)
+    x = np.zeros((300, 220))
+    if rank:
+        x = rng.standard_normal((300, rank)) @ rng.standard_normal((rank, 220))
+    products = []
+    real_qr = np.linalg.qr
+
+    def qr(a: np.ndarray, *args: object, **kwargs: object) -> tuple:
+        """Count the iterations by their QR factorizations.
+
+        Returns
+        -------
+        tuple
+            The real factorization.
+        """
+        products.append(a.shape)
+        return real_qr(a, *args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "qr", qr)
+    u, s, vt, start = td.warm_leading_svd(x, 3, np.linalg.qr(rng.standard_normal((220, 8)))[0])
+    monkeypatch.setattr(np.linalg, "qr", real_qr)
+    assert start is None and len(products) <= 3  # the start block, the first block, the first Ritz
+    want = td.leading_svd(x, 3)
+    np.testing.assert_array_equal(s, want[1])
+    np.testing.assert_array_equal(u, want[0])
+
+
 def test_nansvd_with_warm_svds_matches_the_gram_version(monkeypatch: pytest.MonkeyPatch) -> None:
     """The gap-filling iterations give the same components and ROI trace to rounding."""
     rng = np.random.default_rng(3)
@@ -136,6 +175,13 @@ def test_nansvd_with_warm_svds_matches_the_gram_version(monkeypatch: pytest.Monk
     trace = td.roi_svd_trace(d, 0.33)
 
     def gram(x: np.ndarray, k: int, start: np.ndarray | None = None) -> tuple:
+        """Take the components from the Gram matrix, as before the warm SVDs.
+
+        Returns
+        -------
+        tuple
+            The components and no subspace.
+        """
         return (*td.leading_svd(x, k), None)
 
     monkeypatch.setattr(td, "warm_leading_svd", gram)

@@ -1875,10 +1875,11 @@ def warm_leading_svd(
     iteration whose subspace barely moves is not taken for converged. The components then agree
     with the Gram matrix's to rounding (their signs may differ, which the callers do not depend
     on). Where :func:`leading_svd` would not use its Gram matrix (small, low-precision or
-    rank-deficient data), two of the k + 1 leading singular values agree to 1e-7 of the largest
-    (their split is not determined), a component is at the rounding level, or the bound is not
-    met within ``WARM_SVD_MAX_ITER`` iterations (close singular values), :func:`leading_svd` is
-    used.
+    rank-deficient data), two of the k + 1 leading Ritz values agree to 1e-7 of the largest (their
+    split is not determined) or one is at the rounding level, on any iteration (zero or
+    rank-deficient data thus fall back after one product, not after ``WARM_SVD_MAX_ITER``), or the
+    bound is not met within ``WARM_SVD_MAX_ITER`` iterations (close singular values),
+    :func:`leading_svd` is used.
 
     Parameters
     ----------
@@ -1913,25 +1914,23 @@ def warm_leading_svd(
     for _ in range(WARM_SVD_MAX_ITER):
         z, _ = np.linalg.qr(y)
         ub, s_all, vt_all = np.linalg.svd(z.T @ x, full_matrices=False)
+        s_more = s_all[: k + 1]
+        if not np.all(s_more[:k] > s_more[0] * 1e-7) or np.any(
+            s_more[:-1] - s_more[1:] <= s_more[0] * 1e-7
+        ):
+            # as leading_svd: a component at the rounding level, or a split that the data do not
+            # determine (two nearly equal singular values). Tested on every iteration, not only on
+            # the last: the residual bound can never be met for zero, rank-deficient or tied data
+            break
         u_all = z @ ub
         # the next iteration's product, and the residuals of these components
         y = x @ vt_all.T
-        res = y[:, : k + 1] - u_all[:, : k + 1] * s_all[: k + 1]
+        res = y[:, : k + 1] - u_all[:, : k + 1] * s_more
         gap = s_all[k - 1] - s_all[k] - np.linalg.norm(res[:, k])
         if gap > 0 and np.linalg.norm(res[:, :k], 2) <= WARM_SVD_TOL * gap:
-            break
-    else:
-        u, s, vt = leading_svd(x, k)
-        return u, s, vt, None
-    s_more = s_all[: k + 1]
-    if not np.all(s_more[:k] > s_more[0] * 1e-7) or np.any(
-        s_more[:-1] - s_more[1:] <= s_more[0] * 1e-7
-    ):
-        # as leading_svd: a component at the rounding level, or a split that the data do not
-        # determine (two nearly equal singular values)
-        u, s, vt = leading_svd(x, k)
-        return u, s, vt, None
-    return u_all[:, :k], s_all[:k], vt_all[:k], np.ascontiguousarray(vt_all[:b].T)
+            return u_all[:, :k], s_all[:k], vt_all[:k], np.ascontiguousarray(vt_all[:b].T)
+    u, s, vt = leading_svd(x, k)
+    return u, s, vt, None
 
 
 def nansvd(
