@@ -1869,12 +1869,22 @@ def warm_leading_svd(
     (Halko, Martinsson and Tropp 2011). The iteration stops on accuracy, not on progress: when the
     largest residual of the k leading components, ``||x v_i - s_i u_i||`` (``x' u_i = s_i v_i``
     holds exactly after the Rayleigh-Ritz step), is at most ``WARM_SVD_TOL`` times the gap between
-    the k-th singular value and an upper estimate of the next one (its Ritz value plus its
+    the k-th singular value and an estimate of the next one from above (its Ritz value plus its
     residual). That ratio bounds the sine of the largest angle between the computed and exact
-    subspaces (Davis-Kahan, for the symmetric matrix [[0, x], [x', 0]]); a slowly converging
-    iteration whose subspace barely moves is not taken for converged. The components then agree
-    with the Gram matrix's to rounding (their signs may differ, which the callers do not depend
-    on). Where :func:`leading_svd` would not use its Gram matrix (small, low-precision or
+    subspaces (Davis-Kahan, for the symmetric matrix [[0, x], [x', 0]]), given that the block
+    holds each of the k + 1 leading directions: its Gaussian columns ensure that with probability
+    one, and to any useful degree with overwhelming probability (Halko, Martinsson and Tropp,
+    section 10); an upper bound on the next singular value that needs no such condition takes a
+    norm of all of x outside the k components, and the cheap one (Frobenius) is far too loose
+    for noisy ROI data ever to be met. A slowly converging iteration whose subspace barely moves
+    is not taken for converged. Within the subspace, the Rayleigh-Ritz step separates the
+    individual components exactly: their coupling to the rest (the residuals, at most 1e-10 of
+    the gap) is far below any gap between them that is not taken for a tie (1e-7 of the
+    largest), so each component is as accurate as the subspace (Saad, Numerical Methods for
+    Large Eigenvalue Problems, theorem 4.6), within the Gram matrix's own rounding error even at
+    close singular values (their signs may differ, which the callers do not depend on).
+
+    Where :func:`leading_svd` would not use its Gram matrix (small, low-precision or
     rank-deficient data), two of the k + 1 leading Ritz values agree to 1e-7 of the largest (their
     split is not determined) or one is at the rounding level, on any iteration (zero or
     rank-deficient data thus fall back after one product, not after ``WARM_SVD_MAX_ITER``), or the

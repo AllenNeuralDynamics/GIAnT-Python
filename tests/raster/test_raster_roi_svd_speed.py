@@ -133,6 +133,42 @@ def test_warm_svd_falls_back_where_the_split_is_undetermined(
     assert start is None and calls
 
 
+@pytest.mark.parametrize("rel", [1e-2, 1e-4, 1e-6])
+@pytest.mark.parametrize("warm", [False, True])
+def test_warm_svd_components_are_accurate_at_close_interior_gaps(rel: float, warm: bool) -> None:
+    """Two leading singular values 1e-2 to 1e-6 apart: each component as accurate as the Gram's.
+
+    roi_svd_trace keeps one of the components, so each must be right, not only their span.
+    """
+    rng = np.random.default_rng(1)
+    m, n, k = 400, 300, 3
+    u_true, _ = np.linalg.qr(rng.standard_normal((m, n)))
+    v_true, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    sv = np.concatenate([[10.0, 10.0 * (1 - rel), 5.0], np.linspace(1.0, 0.01, n - 3)])
+    x = (u_true * sv) @ v_true.T
+    b = k + td.WARM_SVD_OVERSAMPLE
+    start = None
+    if warm:
+        start, _ = np.linalg.qr(v_true[:, :b] + 1e-3 * rng.standard_normal((n, b)))
+    *_, vt, sub = td.warm_leading_svd(x, k, start)
+    assert sub is not None  # not a fallback
+
+    def sines(rows: np.ndarray) -> np.ndarray:
+        """Return the sine of each row's angle to its exact right singular vector.
+
+        Returns
+        -------
+        ndarray
+            One per component.
+        """
+        return np.array([
+            np.linalg.norm(r - (r @ v_true[:, i]) * v_true[:, i]) for i, r in enumerate(rows)
+        ])
+
+    gram = sines(td.leading_svd(x, k)[2])
+    assert np.all(sines(vt) <= np.maximum(10 * gram, 1e-10))
+
+
 @pytest.mark.parametrize("rank", [0, 2])
 def test_warm_svd_falls_back_at_once_for_zero_or_rank_deficient_data(
     monkeypatch: pytest.MonkeyPatch, rank: int
