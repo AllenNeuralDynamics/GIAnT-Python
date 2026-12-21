@@ -755,3 +755,95 @@ def test_window_masses_factor_into_rows_and_columns() -> None:
             rtol=1e-10,
             atol=1e-14,
         )
+
+
+def _seed_test_case() -> tuple:
+    """Three clusters for the narrow test: mostly narrow maxima, some narrow ones, none.
+
+    Returns
+    -------
+    tuple
+        (table, the clusters' centres, shape, act_aligned, discard).
+    """
+    rng = np.random.default_rng(5)
+    centres = np.array([[8.0, 10.0], [20.0, 30.0], [8.0, 30.0]])
+    parts = []
+    # A: 40 kept events and 60 narrow-censored maxima (narrow share 0.6)
+    parts.append((rng.normal(centres[0], 0.3, (40, 2)), 10.0, 0))
+    parts.append((rng.normal(centres[0], 0.3, (60, 2)), 7.0, 1))
+    # B: 60 kept events and 40 narrow-censored maxima (0.4)
+    parts.append((rng.normal(centres[1], 0.3, (60, 2)), 9.0, 0))
+    parts.append((rng.normal(centres[1], 0.3, (40, 2)), 7.0, 1))
+    # C: 40 kept events
+    parts.append((rng.normal(centres[2], 0.3, (40, 2)), 12.0, 0))
+    pos = np.vstack([p[0] for p in parts])
+    n = pos.shape[0]
+    table = _table(
+        pos,
+        np.concatenate([np.full(len(p[0]), p[1]) for p in parts]),
+        np.arange(n) % 5,
+        np.concatenate([np.full(len(p[0]), p[2]) for p in parts]),
+    )
+    shape = (30, 40)
+    act_aligned = np.zeros((5,) + shape)
+    discard = [np.zeros(4800, bool) for _ in range(5)]  # one minute each at 80 Hz
+    return table, centres, shape, act_aligned, discard
+
+
+def test_seed_event_stats_count_the_narrow_maxima_around_each_seed() -> None:
+    """Narrow share of all maxima near a seed; trials not combined count for nothing."""
+    table, centres, *_ = _seed_test_case()
+    s = pm.seed_event_stats(centres, table, np.arange(5), 6.0)
+    assert s["n_maxima"].tolist() == [100, 100, 40]
+    assert s["n_events"].tolist() == [40, 60, 40]
+    assert s["narrow_share"] == pytest.approx([0.6, 0.4, 0.0])
+    none = pm.seed_event_stats(centres, table, np.array([], int), 6.0)
+    assert none["n_maxima"].tolist() == [0, 0, 0] and np.isnan(none["narrow_share"]).all()
+    # maxima below the strength cut or farther than SEED_TEST_RADIUS_PX belong to no seed
+    assert pm.seed_event_stats(centres, table, np.arange(5), 11.0)["n_maxima"].tolist() == [
+        0,
+        0,
+        40,
+    ]
+    far = pm.seed_event_stats(centres + 3.0, table, np.arange(5), 6.0)
+    assert far["n_maxima"].sum() == 0
+    assert pm.seed_event_stats(np.zeros((0, 2)), table, np.arange(5), 6.0)["n_maxima"].size == 0
+
+
+def test_narrow_seeds_removes_seeds_above_the_share() -> None:
+    """Above the share a seed goes; 1 turns the test off; a seed without maxima stays."""
+    table, centres, *_ = _seed_test_case()
+    s = pm.seed_event_stats(centres, table, np.arange(5), 6.0)
+    assert pm.narrow_seeds(s).tolist() == [True, False, False]
+    assert pm.narrow_seeds(s, 0.3).tolist() == [True, True, False]
+    assert not pm.narrow_seeds(s, 1.0).any()
+    empty = dict(s, narrow_share=np.full(3, np.nan))
+    assert not pm.narrow_seeds(empty).any()
+
+
+def test_narrow_test_removes_seeds_before_the_solve() -> None:
+    """precision_map_seeds applies the narrow test to its final seeds and counts what it removes."""
+    table, centres, shape, act_aligned, discard = _seed_test_case()
+    args = (table, 6.0, act_aligned, np.arange(5), discard, 80.0, np.zeros(shape), None, 1.1)
+    info = {}
+    off = pm.precision_map_seeds(*args, info, max_narrow_share=1.0)
+    assert len(off) == 3 and info["narrow_removed"] == 0
+    info = {}
+    on = pm.precision_map_seeds(*args, info)
+    assert on.shape == (2, 4)
+    assert info["narrow_removed"] == 1 and info["seeds"] == 2
+    assert np.abs(on[:, 1:3] - centres[0]).max(axis=1).min() > 1.0
+
+
+def test_plan_params_check_the_narrow_test() -> None:
+    """The narrow test is on at 0.5 by default, and old plans read with it off."""
+    import json
+
+    from giant_python.extraction.raster.plan import PlanParams, _saved_params
+
+    assert PlanParams(peak_method="precision_map").seed_max_narrow_share == 0.5
+    for bad in (0.0, 1.5, True, "0.5", np.nan):
+        with pytest.raises(ValueError, match="seed_max_narrow_share"):
+            PlanParams(seed_max_narrow_share=bad)
+    saved = PlanParams(**_saved_params(json.dumps({"peak_method": "precision_map"})))
+    assert saved.seed_max_narrow_share == 1.0
