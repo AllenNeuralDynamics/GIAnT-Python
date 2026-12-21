@@ -5,6 +5,7 @@ compares on random data shaped like a subproblem's.
 """
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -269,3 +270,31 @@ def test_huber_reweighting_edge_cases_match_the_loop() -> None:
     got = np.where(use[:, None], w_base * scale, w_prev)
     np.testing.assert_allclose(got, want, rtol=1e-13)
     assert use.tolist() == [True, False, False, True, True]
+
+
+@pytest.mark.parametrize(
+    "stat, q",
+    [
+        ("median", 50.0),
+        ("percentile", 10.0),
+        ("percentile", 0.0),
+        ("percentile", 100.0),
+        ("percentile", 37.3),
+    ],
+)
+def test_masked_row_stat_partial_rows_equal_numpy(stat: str, q: float) -> None:
+    """Rows with masked-out values (sorted all at once) give numpy's NaN functions' bits."""
+    rng = np.random.default_rng(11)
+    for shape, scale in (((9, 7), 1.0), ((13, 640), 1e5), ((5, 1201), 1e-3)):
+        v = rng.normal(0.0, scale, shape)
+        v[2] = np.round(v[2], 1)  # ties
+        m = rng.random(shape) < 0.6
+        m[0] = False  # no value: NaN
+        m[1] = False
+        m[1, 3] = True  # one value
+        got = sb.masked_row_stat(v, m, stat, q)
+        w = np.where(m, v, np.nan)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            ref = np.nanmedian(w, axis=1) if stat == "median" else np.nanpercentile(w, q, axis=1)
+        np.testing.assert_array_equal(got, ref)
