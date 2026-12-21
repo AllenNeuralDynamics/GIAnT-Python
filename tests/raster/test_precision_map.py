@@ -946,8 +946,7 @@ def test_shoulders_are_tested_here_when_workers_would_not_pay_or_errors_call(
     )
     assert not started  # 24 shoulders: fewer than SHOULDER_PARALLEL_MIN
     monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
-    with np.errstate(all="call"):
-        np.seterrcall(lambda *a: None)
+    with np.errstate(all="call", call=lambda *a: None):  # restores the callback too
         assert pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4).size == 6
     assert not started
     pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4)
@@ -967,3 +966,50 @@ def test_a_shoulder_task_returns_its_warnings_and_error() -> None:
         assert result is None and isinstance(error, Exception)
     finally:
         pm._SHOULDER_DATA = None
+
+
+def test_workers_must_be_a_positive_integer() -> None:
+    """keep_shoulders checks its workers as plan_path does, whatever the number of shoulders."""
+    seeds, shoulders, pos, var, imaged = _shoulder_field()
+    for bad in (0, 2.5, True):
+        with pytest.raises(ValueError):
+            pm.keep_shoulders(seeds, shoulders[:1], pos, var, imaged, workers=bad)
+
+
+def test_a_test_from_the_workers_replays_its_warnings_then_its_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A test used from the workers gives its warnings, then its error, where the pass reaches it.
+
+    A test made unusable by a shoulder kept before it gives neither: that shoulder is tested
+    again here. The workers are threads of this process with a stand-in for the task.
+    """
+    import concurrent.futures as cf
+    import warnings
+
+    seeds, shoulders, pos, var, imaged = _shoulder_field()
+
+    def task(args: tuple) -> tuple:
+        """Fail on the first far place and on the first tail; test the others for real.
+
+        Returns
+        -------
+        tuple
+            (result, warnings, error) as the workers' task.
+        """
+        neighbours, c, _ = args
+        if np.array_equal(c, shoulders[18]):  # far from any kept shoulder: used
+            return (0.0, 0.0), [(UserWarning("far test"), __file__, 1)], RuntimeError("far error")
+        if np.array_equal(c, shoulders[6]):  # beside a kept shoulder: tested again
+            return (1e9, 1e9), [(UserWarning("tail test"), __file__, 2)], RuntimeError("tail")
+        return pm.shoulder_gain(pos, var, neighbours, c, imaged), [], None
+
+    monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
+    monkeypatch.setattr(pm, "_start_workers", lambda workers, initargs: cf.ThreadPoolExecutor(2))
+    monkeypatch.setattr(pm, "_shoulder_task", task)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(RuntimeError, match="far error"):
+            pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=2)
+    messages = [str(w.message) for w in caught]
+    assert "far test" in messages and "tail test" not in messages
