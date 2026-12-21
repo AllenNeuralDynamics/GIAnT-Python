@@ -1843,6 +1843,89 @@ def leading_svd(x: np.ndarray, k: int) -> tuple:
     return (other.T, s, vec.T) if m > n else (vec, s, other)
 
 
+WARM_SVD_OVERSAMPLE = 5
+"""Extra columns of :func:`warm_leading_svd`'s subspace beyond the components asked for."""
+WARM_SVD_MAX_ITER = 200
+"""Most subspace iterations of :func:`warm_leading_svd` before it falls back to
+:func:`leading_svd`."""
+WARM_SVD_TOL = 1e-11
+"""Convergence of :func:`warm_leading_svd`: the sine of the largest angle between the k leading
+right singular subspaces of successive iterations (the singular values converge about twice as
+fast, in orders of magnitude, so a test on them alone would stop with less accurate vectors)."""
+
+
+def warm_leading_svd(
+    x: np.ndarray, k: int, start: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Return the k leading singular triplets of x by subspace iteration from a starting subspace.
+
+    :func:`nansvd` refills its gaps and takes the leading components again, up to ten times, while
+    only the gap values change; :func:`leading_svd` eigendecomposes the whole Gram matrix each time
+    (thousands of frames for a soma ROI: seconds per call). Block subspace iteration with a
+    Rayleigh-Ritz step, started from the previous call's subspace, converges in a few products with
+    x instead. It stops when the k leading right singular subspace moves by at most
+    ``WARM_SVD_TOL`` (sine of the largest angle) between iterations; the components then agree
+    with the Gram matrix's to rounding (their signs may differ, which the callers do not depend
+    on). Where :func:`leading_svd` would not use its Gram matrix
+    (small, low-precision or rank-deficient data), two of the k + 1 leading singular values agree to
+    1e-7 of the largest (their split is not determined), a component is at the rounding level, or
+    the iteration does not converge, :func:`leading_svd` is used.
+
+    Parameters
+    ----------
+    x : ndarray of shape (m, n)
+        Finite data.
+    k : int
+        Components.
+    start : ndarray of shape (n, b), optional
+        Orthonormal starting subspace (the previous call's fourth result); random (seeded) when
+        None or of the wrong shape.
+
+    Returns
+    -------
+    u : ndarray of shape (m, k)
+    s : ndarray of shape (k,)
+        Descending.
+    vt : ndarray of shape (k, n)
+    subspace : ndarray of shape (n, b) or None
+        The subspace to start the next call from (None after a fallback).
+    """
+    m, n = x.shape
+    b = min(k + WARM_SVD_OVERSAMPLE, min(m, n) - 1)
+    if k < 1 or b <= k or min(m, n) < 64 or np.asarray(x).dtype != np.float64:
+        u, s, vt = leading_svd(x, k)
+        return u, s, vt, None
+    if start is None or start.shape != (n, b):
+        q = np.random.default_rng(0).standard_normal((n, b))
+    else:
+        q = start
+    q, _ = np.linalg.qr(q)
+    v_prev = None
+    for _ in range(WARM_SVD_MAX_ITER):
+        z, _ = np.linalg.qr(x @ q)
+        ub, s_all, vt_all = np.linalg.svd(z.T @ x, full_matrices=False)
+        q = vt_all.T
+        vk = vt_all[:k]
+        if v_prev is not None:
+            # the new leading subspace outside the previous one: the sines of their angles
+            moved = vk.T - v_prev.T @ (v_prev @ vk.T)
+            if np.linalg.norm(moved, 2) <= WARM_SVD_TOL:
+                break
+        v_prev = vk
+    else:
+        u, s, vt = leading_svd(x, k)
+        return u, s, vt, None
+    s_more = s_all[: k + 1]
+    if not np.all(s_more[:k] > s_more[0] * 1e-7) or np.any(
+        s_more[:-1] - s_more[1:] <= s_more[0] * 1e-7
+    ):
+        # as leading_svd: a component at the rounding level, or a split that the data do not
+        # determine (two nearly equal singular values)
+        u, s, vt = leading_svd(x, k)
+        return u, s, vt, None
+    return (z @ ub)[:, :k], s_all[:k], vt_all[:k], q
+
+
 def nansvd(
     d: np.ndarray,
     num_comps: int = 3,
@@ -1915,15 +1998,12 @@ def nansvd(
     if x.size == 0:
         return u, s, v, bg
     if baseline_window_frames is not None and int(baseline_window_frames) > 0:
-        from ...calibration.estimate import slow_baseline_1d
+        from ...calibration.estimate import slow_baseline_rows
 
         win = int(baseline_window_frames)
         d_rows = d[rows].copy()
         d_rows[:, ~cols] = np.nan
-        bg_full = np.stack(
-            [slow_baseline_1d(row, win, 0.2) for row in d_rows],
-            axis=0,
-        )
+        bg_full = slow_baseline_rows(d_rows, win, 0.2)
         bg_x = bg_full[:, cols]
     elif excl is not None and np.any(excl):
         d_rows = d[rows].copy()
@@ -1937,9 +2017,10 @@ def nansvd(
         warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN rows
         estimate = np.repeat(np.nanmean(x, 1)[:, None], x.shape[1], 1)
     k = min(num_comps, min(x.shape))
+    start = None  # the previous iteration's right subspace: only the gaps change between them
     for _ in range(max_iter):
         x[gaps] = estimate[gaps]
-        uu, ss, vt = leading_svd(x, k)
+        uu, ss, vt, start = warm_leading_svd(x, k, start)
         if not gaps.any():
             break  # nothing to fill: further iterations change nothing
         estimate = (uu * ss) @ vt
