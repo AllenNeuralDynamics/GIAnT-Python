@@ -41,7 +41,8 @@ Configuration
      - Band science only
    * - ``execution``
      - ``ExecutionOptions``
-     - ``max_workers``, ``verbose``, ``max_trials``
+     - ``max_workers``, ``verbose``, ``max_trials``, ``input_dir``,
+       ``output_dir``
    * - ``annotations``
      - ``AnnotationOptions``
      - ``enabled``, ``interactive``
