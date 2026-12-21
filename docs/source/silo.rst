@@ -187,16 +187,19 @@ test; larger splits extended release regions less often). Their defaults
 are the values described above, and plans made before they were settings
 were seeded with them.
 
-Two prototype seed tests (2026-12-18, off by default) judge each final seed by
-the recorded maxima within 2 px whose nearest seed it is, before the solve.
-``seed_max_narrow_share`` (1: off) removes a seed when more than this share of
-its maxima were censored as narrow: the seeds that the kinetics test rejects
-after the solve sit where most maxima are narrow, their kept maxima the noise
-maxima that just passed the rule. ``seed_weak_u`` (0: off) with
-``seed_wide_ratio`` (1.03) removes a seed with at least 5 kept maxima whose
-90th strength percentile is below ``seed_weak_u`` and whose median width is
-above ``seed_wide_ratio`` times a point event's: weak, blurred events, which
-make most of the sources on somata.
+A narrow test (``seed_max_narrow_share``, 0.5; 1 turns it off) then judges
+each final seed by the recorded maxima within 2 px whose nearest seed it is,
+before the solve: a seed is removed when more than half of them were censored
+as narrow, sharper and faster-decaying than a point event of the sensor. The
+seeds that the kinetics test rejects after the solve sit where most maxima are
+narrow, their kept maxima the photon-noise maxima that just passed the rule.
+In eight V1 sessions the test removed 926 of the 1079 seeds that the kinetics
+test rejected (48 of 2918 kept sources, 1.6%), and none of the 1633 injected
+sources' seeds in 19 ground-truth sets (2026-12-20). Besides removing false
+sources, it shrinks the solve groups that noise seeds join: on 776266_0109b
+the largest groups fell from 83 and 109 sources to 35 and 20, and a trial's
+solve from 3598 to 675 CPU seconds. Plans made before the test were seeded
+without it, and they are made again.
 
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since this seeding: the map's threshold is the evidence,
