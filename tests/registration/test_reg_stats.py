@@ -12,6 +12,7 @@ import torch
 from giant_python.io.hdf5 import save_struct_h5
 from giant_python.io.slap2_raster import RasterLayout, read_raster_samples
 from giant_python.registration import multiroi
+from giant_python.registration.compensation import line_shifts
 from giant_python.registration.frames import FrameFormer
 from giant_python.registration.interpolation import interp_frame
 from giant_python.registration.multiroi import frame_times
@@ -36,6 +37,7 @@ from giant_python.registration.stats.gain import (
     slot_sums,
 )
 from giant_python.registration.stats.geometry import (
+    CORNERS,
     TABLE_BLOCKS,
     TABLE_FRAMES,
     FrameGeometry,
@@ -228,6 +230,101 @@ def test_geometry_matches_definition(recording: RasterLayout) -> None:
                 got = res["G"][lag, t - f0, j]
                 assert abs(got - g) <= 1e-5 * g0
                 assert abs(res["R"][lag - 1, t - f0, j] - rr) <= 1e-5 * r0
+
+
+def _coefficients_compensated(
+    layout: RasterLayout,
+    source: CompensatedFrames,
+    ds: np.ndarray,
+    motion: np.ndarray,
+    margin: int,
+    t: int,
+    p: int,
+) -> dict[tuple[int, int], float]:
+    """As :func:`_coefficients` with online compensation, by the definition.
+
+    Every sample in reach of frame t is moved by its line's offset minus the
+    frame's reference offset (CompensatedFrames) before it is matched to
+    the window pixels that output pixel p reads.
+
+    Returns
+    -------
+    dict
+        The coefficient of each (slot, cycle) sample, normalised to sum to 1.
+    """
+    w_out = source.window.shape[1] + 2 * margin
+    r, c = divmod(int(p), w_out)
+    off_r, off_c, coef, _ = bilinear_corners(*motion[t], margin)
+    corner = {(r + off_r + a, c + off_c + b): coef[k] for k, (a, b) in enumerate(CORNERS)}
+    dt = int(source.dt)
+    big_p = layout.lines_per_cycle
+    reach = max(3 * dt, big_p)
+    first = max(0, (int(ds[t]) - reach) // big_p - 1)
+    cycles = np.arange(first, min(layout.num_cycles, (int(ds[t]) + reach) // big_p + 2))
+    lines = cycles[None, :] * big_p + layout.slot_line[:, None]
+    near = np.abs(ds[t] - lines) <= reach
+    dr, dc = line_shifts(source.compensation, lines[None], source.references(ds[t : t + 1]))
+    pix = layout.slot_pixel - 1
+    rows = (pix // layout.n_cols - source._r0)[:, None] + dr[0]
+    cols = (pix % layout.n_cols - source._c0)[:, None] + dc[0]
+    parts, den = {}, 0.0
+    for s, k in zip(*np.nonzero(near)):
+        cf = corner.get((int(rows[s, k]), int(cols[s, k])))
+        if cf:
+            wgt = cf * np.exp(-abs(ds[t] - lines[s, k]) / dt)
+            key = (int(s), int(cycles[k]))
+            parts[key] = parts.get(key, 0.0) + wgt
+            den += wgt
+    return {key: v / den for key, v in parts.items()}
+
+
+def test_compensated_geometry_matches_definition(tmp_path: Path) -> None:
+    """With online compensation the photon-noise sums equal their definition across switches.
+
+    A sample shared by frames t and u is moved by its line's offset minus
+    each frame's reference offset, so it sits ref(t) - ref(u) apart in the
+    two frames; registration, which moves each frame by about its reference,
+    brings it back to one output pixel. Frames 20 lines apart share samples
+    over 6 frames and the correction switches every 37-80 lines, so many
+    pairs of frames that share samples differ in reference.
+    """
+    layout = make_layout(tmp_path / "online_DMD1-TRIAL000001.dat", n_cycles=500, seed=5)
+    write_recording(layout, seed=6, online=online_offsets(layout.total_lines))
+    samples = read_raster_samples(layout, (0, layout.num_cycles))
+    former = FrameFormer(layout, samples, 0)
+    dt = (1 / layout.line_period_s) / 80
+    init, ds = frame_times(1.0, 3000.0, dt, 40)
+    source = make_source(layout, former, 1.0, 3000.0, init, ds, int(np.ceil(dt)), True)
+    refs = source.references(ds)
+    rng = np.random.default_rng(2)
+    motion = 0.3 - (refs[:, ::-1] - refs[0, ::-1]) + rng.normal(0, 0.15, (ds.size, 2))
+    m = 6
+    geo = FrameGeometry(source, ds, m)
+    assert geo.n_lags == 6
+    vfs = torch.stack([vf.reshape(-1) for _, vf in _registered(source, ds, motion, m)])
+    switch = 10 + int(np.flatnonzero((refs[11:] != refs[10:-1]).any(1))[0])
+    f0, f1 = switch - 3, switch + 3
+    e = f1 + geo.n_lags
+    ok = torch.nonzero(torch.isfinite(vfs[f0:e]).all(0)).ravel()
+    pix = ok[:: max(1, ok.numel() // 6)][:6]
+    res = geo.registered(f0, f1, e, pix, motion[f0:e], np.ones(e - f0, bool), vfs[f0:e][:, pix])
+    across = 0
+    for j, p in enumerate(pix.tolist()):
+        for t in range(f0, f1):
+            at = _coefficients_compensated(layout, source, ds, motion, m, t, p)
+            g0 = sum(v * v for v in at.values())
+            r0 = sum(v**3 for v in at.values())
+            assert res["G"][0, t - f0, j] == pytest.approx(g0, rel=1e-5)
+            for lag in range(1, geo.n_lags + 1):
+                au = _coefficients_compensated(layout, source, ds, motion, m, t + lag, p)
+                g = sum(v * au.get(k, 0) for k, v in at.items())
+                rr = sum(v * v * au.get(k, 0) for k, v in at.items())
+                rp = sum(v * au.get(k, 0) ** 2 for k, v in at.items())
+                assert abs(float(res["G"][lag, t - f0, j]) - g) <= 1e-5 * g0, (t, lag, p)
+                assert abs(float(res["R"][lag - 1, t - f0, j]) - rr) <= 1e-5 * r0
+                assert abs(float(res["Rp"][lag - 1, t - f0, j]) - rp) <= 1e-5 * r0
+                across += bool((refs[t] != refs[t + lag]).any() and g > 0.05 * g0)
+    assert across >= 20, across
 
 
 # ------------------------------------------------------------------- gains

@@ -29,9 +29,16 @@ were invalid, the sums of the remaining ones are taken as proportional
 (F_j ~ (D_actual / D_all_valid) F_j), which is exact when none is.
 
 With online compensation (:class:`..sources.CompensatedFrames`) each
-sample is placed by its line's displacement for the frame; a sample shared
-by two frames is placed by the earlier frame's displacement (the two differ
-only for frames whose reference offset differs, around an x/y switch).
+sample is placed by its line's displacement for the frame: its line's
+offset minus the frame's reference offset. A sample shared by frames t and
+u therefore sits ref(t) - ref(u) further in frame u than in frame t (rows
+follow y, columns x), whatever its line. Its kernel products are tabulated
+where it sits in frame t, and :meth:`FrameGeometry.pair_coefficients`
+pairs that raw pixel with the corner of frame u it moved to. Registration
+moves the two frames by about that difference too, so the sample stays at
+the same output pixel; references differ between frames that share samples
+whenever the online correction switches within reach of them (on 0318's
+DMD2 raster without this shift, slow_rel read +0.10 under photon noise).
 
 Per frame the outputs are, at a set of output pixels:
 
@@ -582,7 +589,8 @@ class FrameGeometry:
             )
             pair = np.zeros((3 * self.n_lags, n_first, w.shape[1]))
             for lag in range(1, self.n_lags + 1):
-                # a shared sample is placed by the earlier frame's group
+                # tabulated where a shared sample sits in the earlier frame;
+                # pair_coefficients follows it to the later frame's corner
                 prod = _pair_products(wg, w, cmin, lag, n_first)
                 pair[3 * (lag - 1) : 3 * lag] = prod.sum(3)
             yield key, single, pair
@@ -792,10 +800,30 @@ class FrameGeometry:
             out.append(torch.where(inside, self.lookup[flat], self.n_win))
         return torch.stack(out, 1)
 
-    def pair_coefficients(self, off: np.ndarray, coef: np.ndarray, n_first: int) -> np.ndarray:
+    def pair_coefficients(
+        self,
+        off: np.ndarray,
+        coef: np.ndarray,
+        n_first: int,
+        refs: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Products of the corner coefficients of frames t and t + l.
 
-        At the raw pixels the two share.
+        At the raw pixels the two share: a sample at frame t's corner (a, b)
+        sits at frame u's corner (a, b) + off(t) - off(u) + ref(t) - ref(u),
+        the last term (rows from y, columns from x) only with online
+        compensation (see the module notes).
+
+        Parameters
+        ----------
+        off : ndarray of int64 (n, 2)
+            Bilinear offsets of the frames (:meth:`corners`).
+        coef : ndarray of float64 (n, 4)
+            Their corner coefficients.
+        n_first : int
+            Frames t wanted (the first n_first of those given).
+        refs : ndarray of int (n, 2), optional
+            The frames' reference offsets [x, y] with online compensation.
 
         Returns
         -------
@@ -806,10 +834,13 @@ class FrameGeometry:
         n = off.shape[0]
         out = np.zeros((3 * self.n_lags, n_first, 4))
         ab = np.array(CORNERS)
+        moved = None if refs is None else np.asarray(refs, dtype=np.int64)[:, ::-1]
         for lag in range(1, self.n_lags + 1):
             m = max(0, min(n_first, n - lag))
             t = np.arange(m)
             d = off[t] - off[t + lag]
+            if moved is not None:
+                d = d + moved[t] - moved[t + lag]
             a2 = ab[None, :, 0] + d[:, 0:1]
             b2 = ab[None, :, 1] + d[:, 1:2]
             ok = (a2 >= 0) & (a2 <= 1) & (b2 >= 0) & (b2 <= 1)
@@ -953,7 +984,8 @@ class FrameGeometry:
         lag3 = 3 * self.n_lags
         pairs = zero.new_zeros((lag3, n, zero.shape[1]))
         if self.n_lags:
-            cc = self.pair_coefficients(off, coef, n)
+            refs = None if self.refs is None else self.refs[f0:f_ext]
+            cc = self.pair_coefficients(off, coef, n, refs)
             cc = torch.from_numpy(cc.astype(np.float32)).to(self.device)
             step = max(1, int(PAIR_ELEMENTS // max(1, lag3 * zero.shape[1])))
             for a in range(0, n, step):
