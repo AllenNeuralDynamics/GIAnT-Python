@@ -20,7 +20,7 @@ import math
 import numpy as np
 from scipy.special import ndtri
 
-from ..calibration.estimate import slow_baseline_1d
+from ..calibration.estimate import slow_baseline_rows
 
 
 def invert_mixing_matrix(matrix: np.ndarray) -> np.ndarray:
@@ -183,8 +183,9 @@ def unmix_traces_1d(
             raise ValueError(f"bad mask must have shape ({a1.shape[1]},), got {bad_mask.shape}")
     src1 = np.where(bad_mask[None, :], np.nan, a1) if bad_mask is not None else a1
     src2 = np.where(bad_mask[None, :], np.nan, a2) if bad_mask is not None else a2
-    b1 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in src1], axis=0)
-    b2 = np.stack([slow_baseline_1d(row, baseline_window_frames, quantile) for row in src2], axis=0)
+    # every row at once: the same baselines as slow_baseline_1d row by row
+    b1 = slow_baseline_rows(src1, baseline_window_frames, quantile)
+    b2 = slow_baseline_rows(src2, baseline_window_frames, quantile)
     u1, u2 = unmix_dynamic_pair(a1, a2, b1, b2, matrix)
     return (u1[0], u2[0]) if squeeze else (u1, u2)
 

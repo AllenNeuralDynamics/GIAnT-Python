@@ -366,6 +366,7 @@ def check_plan_seeding(what: str, plan: ExtractionPlan, params: SiloParams) -> N
             "seed_shoulder_gain",
             "seed_map_merge_px",
             "seed_prominence_share",
+            "seed_max_narrow_share",
         )
     if plan.params.peak_method == "wmf":
         fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")
@@ -3054,6 +3055,8 @@ def run_silo(
     f0_device: str = "cuda",
     f0_command: str | None = None,
     f0_out_frames: int | None = None,
+    legacy_annotations: str = "import",
+    require_soma_rois: bool = True,
 ) -> dict:
     """SILo on one machine (giant silo), streaming as MATLAB's.
 
@@ -3113,6 +3116,12 @@ def run_silo(
     f0_out_frames : int, optional
         Frames per tile of the prediction (see
         :func:`~giant_python.pipeline.silo_baseline.predict_baselines`).
+    legacy_annotations : {'import', 'ignore'}
+        An ANNOTATIONS.mat of earlier SILo versions, without an
+        annotations.h5 (see :meth:`SiloSession.resolve_user_rois`).
+    require_soma_rois : bool
+        Stop if the acquisition records a soma but the annotations hold no
+        soma ROI (not checked when params.user_rois is off).
 
     Returns
     -------
@@ -3128,7 +3137,16 @@ def run_silo(
     start = now()
     timer: dict = {"start": start}
     t_all = time.perf_counter()
-    session = SiloSession.open(table, moco_dir, data_dir, out_dir, work_dir, annotations)
+    session = SiloSession.open(
+        table,
+        moco_dir,
+        data_dir,
+        out_dir,
+        work_dir,
+        annotations,
+        legacy_annotations=legacy_annotations,
+        require_soma_rois=require_soma_rois and params.user_rois,
+    )
     seeds = read_seeds(seeds_file, session.n_paths) if seeds_file else None
     bdir = baseline_folder(session, baseline_dir)
     if not params.needs_network_baseline and (baseline_dir or f0_ckpt):

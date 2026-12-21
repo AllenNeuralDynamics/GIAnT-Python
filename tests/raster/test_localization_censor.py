@@ -566,6 +566,13 @@ def test_only_the_data_pass_pools_samples(tmp_path: Path, monkeypatch: pytest.Mo
     real = censor_mod.apply_censor
 
     def spy(sk: np.ndarray, found: list, pool: list[np.ndarray], *args: object) -> np.ndarray:
+        """Record the pool size of each call and apply the real censor.
+
+        Returns
+        -------
+        ndarray
+            The real censor's result.
+        """
         seen.append(len(pool))
         return real(sk, found, pool, *args)
 

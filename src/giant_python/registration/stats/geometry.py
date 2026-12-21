@@ -21,16 +21,24 @@ cross-cumulant is g3 mu A3(t, t, u), where
 
 Frames t and t + l share samples only for l <= n_lags (both
 kernels must reach the sample: l * spacing <= 2 max(3 dt, P); 6 at
-80 Hz on SLAP2). This module computes these sums exactly from the raster's
+80 Hz on SLAP2 up to 402 lines per cycle, 12 at 801, at most
+:data:`MAX_LAGS`). This module computes these sums exactly from the raster's
 layout and the frame times, assuming every sample in reach is valid, and
 rescales them with the actual D_t(p) from varFacDS: where samples
 were invalid, the sums of the remaining ones are taken as proportional
 (F_j ~ (D_actual / D_all_valid) F_j), which is exact when none is.
 
 With online compensation (:class:`..sources.CompensatedFrames`) each
-sample is placed by its line's displacement for the frame; a sample shared
-by two frames is placed by the earlier frame's displacement (the two differ
-only for frames whose reference offset differs, around an x/y switch).
+sample is placed by its line's displacement for the frame: its line's
+offset minus the frame's reference offset. A sample shared by frames t and
+u therefore sits ref(t) - ref(u) further in frame u than in frame t (rows
+follow y, columns x), whatever its line. Its kernel products are tabulated
+where it sits in frame t, and :meth:`FrameGeometry.pair_coefficients`
+pairs that raw pixel with the corner of frame u it moved to. Registration
+moves the two frames by about that difference too, so the sample stays at
+the same output pixel; references differ between frames that share samples
+whenever the online correction switches within reach of them (on 0318's
+DMD2 raster without this shift, slow_rel read +0.10 under photon noise).
 
 Per frame the outputs are, at a set of output pixels:
 
@@ -59,7 +67,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -71,11 +79,31 @@ from ..compensation import line_shifts
 if TYPE_CHECKING:
     from ..sources import CompensatedFrames, PlainFrames
 
-MAX_LAGS = 7
-"""Largest lag supported: below the SVD's 8-frame bins, so that a pair of
-frames that share samples never spans a whole bin (SLAP2 rasters reach it
-at about 530 lines per cycle; 80 Hz frames share samples over 6 frames
-up to 402 lines)."""
+MAX_LAGS = 18
+"""Largest lag supported (the guard is on the lags, not the cycle). 80 Hz
+frames on SLAP2 (133-134 lines apart) share samples over 6 frames up to 402
+lines per cycle, then over floor(2 x cycle / spacing) frames: 12 at 801
+lines and 18 at 1201, so cycles up to about 1,260 lines pass.
+Beyond 8 frames a pair can reach over a whole 8-frame bin of the shared
+modes, which the accumulator then adds back (:data:`.accumulate.SPAN`);
+its running-mean sums stay exact up to 32 frames (half the window). The
+bound keeps the pair tables' memory and time known (both grow with the
+lags)."""
+
+TABLE_FRAMES = 512
+"""Frames whose kernel tables are formed at a time."""
+
+PRECOMPUTE_MAX_LAGS = 8
+"""Up to this many lags every frame's kernel tables are formed up front and
+kept for the trial (as before longer cycles were supported). Beyond it they
+are formed per block of :data:`TABLE_FRAMES` frames when first needed, and
+only the last :data:`TABLE_BLOCKS` blocks are kept: at 18 lags and 1,201
+lines per cycle the whole trial's tables would take about 0.6 GB per 28 s
+and 12 GB for a 10-minute trial."""
+
+TABLE_BLOCKS = 2
+"""Blocks of kernel tables kept when they are formed per block (a chunk of
+frames and its partners spans at most two)."""
 
 PAIR_ELEMENTS = 20_000_000
 """Largest pair-sum array formed at once (lag quantities x frames x
@@ -248,10 +276,15 @@ def pair_bin_factor(frac: Sequence[float] | np.ndarray, shares: dict) -> float:
     return total / (4 * q[0] * q[1])
 
 
-def _pair_products(
-    w_first: np.ndarray, w_partner: np.ndarray, cmin: np.ndarray, lag: int, n_first: int
+def _pair_sums(
+    w_first: np.ndarray,
+    w_partner: np.ndarray,
+    cmin: np.ndarray,
+    lag: int,
+    n_first: int,
+    frames: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Kernel products of frames f and f + lag per line.
+    """Kernel products of frames f and f + lag per line, summed over each frame's samples.
 
     Parameters
     ----------
@@ -266,27 +299,31 @@ def _pair_products(
         Frame lag.
     n_first : int
         Frames f (f + lag must be below n).
+    frames : ndarray of int, optional
+        The frames f where w_first has a weight (increasing); the others' sums
+        are 0 and are not formed. Default: all.
 
     Returns
     -------
-    ndarray (3, n_first, P, k)
-        w_f w_g, w_f^2 w_g and w_f w_g^2 at frame f's
-        samples (g = f + lag).
+    ndarray (3, n_first, P)
+        Sums over frame f's samples of w_f w_g, w_f^2 w_g and w_f w_g^2
+        (g = f + lag).
     """
-    n, _, k = w_first.shape
-    out = np.zeros((3, n_first) + w_first.shape[1:])
+    n, p, k = w_first.shape
+    out = np.zeros((3, n_first, p))
     m = max(0, min(n_first, n - lag))
-    if m == 0:
+    fr = np.arange(m) if frames is None else frames[frames < m]
+    if fr.size == 0:
         return out
-    wa = w_first[:m]
-    shift = cmin[lag : lag + m] - cmin[:m]
+    wa = w_first[fr]
+    shift = cmin[fr + lag] - cmin[fr]
     kk = np.arange(k)[None, None, :] - shift[:, :, None]
     inside = (kk >= 0) & (kk < k)
-    wb = np.take_along_axis(w_partner[lag : lag + m], np.clip(kk, 0, k - 1), 2)
+    wb = np.take_along_axis(w_partner[fr + lag], np.clip(kk, 0, k - 1), 2)
     wb = np.where(inside, wb, 0.0)
-    out[0, :m] = wa * wb
-    out[1, :m] = wa * wa * wb
-    out[2, :m] = wa * wb * wb
+    out[0, fr] = (wa * wb).sum(2)
+    out[1, fr] = (wa * wa * wb).sum(2)
+    out[2, fr] = (wa * wb * wb).sum(2)
     return out
 
 
@@ -355,10 +392,12 @@ class FrameGeometry:
         if source.compensation is not None:
             self.refs = source.references(self.ds)
         self._matrices = MatrixCache(CACHE_BYTES)  # incidence and adjacency
+        self._dir_slots: dict = {}  # direction -> its slots' lines and former pixels
         self.slot_dirs = self._slot_directions()
         self.pair_share = self._pair_shares()
         self.directions = sorted({tuple(int(v) for v in d) for d in self.slot_dirs[1].tolist()})
-        self.tables = self._precompute()
+        self._blocks: OrderedDict[int, dict] = OrderedDict()
+        self.tables = self._precompute() if self.n_lags <= PRECOMPUTE_MAX_LAGS else None
 
     # ------------------------------------------------------------ raw sums
 
@@ -436,33 +475,63 @@ class FrameGeometry:
     def _adjacency(self, dr: int, dc: int, delta: Sequence[int]) -> torch.Tensor:
         """Form :meth:`adjacency`'s matrix.
 
+        The slots of each direction (their lines and former pixels) are found once
+        (:meth:`_direction_slots`); each matrix is then one accumulated write on the device,
+        without reading anything back.
+
         Returns
         -------
         torch.Tensor
             The (P, n_win + 1) float32 count of the slots on each line whose
             next sample is at pixel + delta, per window pixel.
         """
-        lay = self.former.layout
-        p = lay.lines_per_cycle
+        p = self.former.layout.lines_per_cycle
         m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
-        slots, dirs = self.slot_dirs
-        sel = slots[(dirs == np.asarray(delta)).all(1)]
-        keep, dest = self._destinations(dr, dc)
-        where = np.full(self.former.pixels.size, -1, dtype=np.int64)
-        where[keep.cpu().numpy()] = dest.cpu().numpy()
-        pix = np.searchsorted(self.former.pixels, lay.slot_pixel[sel])
-        to = where[pix]
+        lines, pix = self._direction_slots(tuple(int(v) for v in delta))
+        if lines.numel() == 0:
+            return m
+        to = self._pixel_destinations(dr, dc)[pix]
         ok = to >= 0
-        lines = torch.from_numpy(lay.slot_line[sel][ok] - 1)
-        m.index_put_(
-            (
-                lines.to(self.device),
-                torch.from_numpy(to[ok]).to(self.device),
-            ),
-            torch.ones(int(ok.sum()), device=self.device),
-            accumulate=True,
-        )
+        # slots that land nowhere add 0 (counts: the same sums in any order)
+        m.index_put_((lines, to.clamp(min=0)), ok.to(m.dtype), accumulate=True)
         return m
+
+    def _direction_slots(self, delta: tuple[int, int]) -> tuple[torch.Tensor, torch.Tensor]:
+        """Lines and former pixels of the slots whose next sample is at pixel + delta (kept).
+
+        Returns
+        -------
+        lines : torch.Tensor of int64
+            Each slot's zero-based line in the cycle.
+        pix : torch.Tensor of int64
+            Each slot's index into the former's pixels.
+        """
+        cache = self._dir_slots
+        if delta not in cache:
+            lay = self.former.layout
+            slots, dirs = self.slot_dirs
+            sel = slots[(dirs == np.asarray(delta)).all(1)]
+            pix = np.searchsorted(self.former.pixels, lay.slot_pixel[sel])
+            cache[delta] = (
+                torch.from_numpy((lay.slot_line[sel] - 1).astype(np.int64)).to(self.device),
+                torch.from_numpy(pix.astype(np.int64)).to(self.device),
+            )
+        return cache[delta]
+
+    def _pixel_destinations(self, dr: int, dc: int) -> torch.Tensor:
+        """Each former pixel's position in the window list at displacement (dr, dc), -1 if none.
+
+        Returns
+        -------
+        torch.Tensor of int64
+            (former pixels,) on the device.
+        """
+        keep, dest = self._destinations(dr, dc)
+        where = torch.full(
+            (int(self.former.pixels.size),), -1, dtype=torch.long, device=self.device
+        )
+        where[keep] = dest
+        return where
 
     def incidence(self, dr: int, dc: int) -> torch.Tensor:
         """(P, n_win + 1) float32: line l has a slot of the window pixel.
@@ -491,13 +560,16 @@ class FrameGeometry:
         m = torch.zeros((p, self.n_win + 1), dtype=torch.float32, device=self.device)
         keep, dest = self._destinations(dr, dc)
         lines = self.pixel_lines[keep]
-        for j in range(lines.shape[1]):
-            ok = lines[:, j] >= 0
-            m.index_put_(
-                (lines[ok, j], dest[ok]),
-                torch.ones(int(ok.sum()), device=self.device),
-                accumulate=True,
-            )
+        if lines.numel() == 0:
+            return m
+        ok = lines >= 0
+        # one accumulated write for every line of every pixel (none read back); the pixels'
+        # unused line places add 0 (counts: the same sums in any order)
+        m.index_put_(
+            (lines.clamp(min=0).reshape(-1), dest[:, None].expand_as(lines).reshape(-1)),
+            ok.reshape(-1).to(m.dtype),
+            accumulate=True,
+        )
         return m
 
     def _groups(
@@ -534,22 +606,39 @@ class FrameGeometry:
             sum w^2, sum w^3; pair: (3 n_lags, f1 - f0, P)
             H_l, T_l, U_l for l = 1 .. n_lags (lag-major).
         """
+        return list(self._group_tables(f0, f1, f_ext))
+
+    def _group_tables(
+        self, f0: int, f1: int, f_ext: int
+    ) -> Iterator[tuple[tuple[int, int], np.ndarray, np.ndarray]]:
+        """Yield :meth:`line_tables`' entries one displacement group at a time.
+
+        Only one group's float64 tables exist at a time: with online
+        compensation a block can hold tens of groups, each (3 n_lags,
+        frames, P) (265 MB per 512 frames at 18 lags and 1,201 lines).
+
+        Yields
+        ------
+        tuple
+            ((dr, dc), single, pair) as in :meth:`line_tables`.
+        """
         local, w, lines, ok = self.former._tables(self.ds[f0:f_ext], self.dt)
         cmin = local[:, :, 0]
         n_first = f1 - f0
-        out = []
         for key, mask in self._groups(f0, f_ext, lines, ok):
             wg = np.where(mask, w, 0.0)
             single = np.stack([mask.sum(2), wg.sum(2), (wg**2).sum(2), (wg**3).sum(2)]).astype(
                 np.float64
             )
             pair = np.zeros((3 * self.n_lags, n_first, w.shape[1]))
+            # the group's weights are 0 in frames without its samples, and so are their
+            # products: only its own frames are formed (the same sums)
+            frames = np.flatnonzero(mask[:n_first].any(axis=(1, 2)))
             for lag in range(1, self.n_lags + 1):
-                # a shared sample is placed by the earlier frame's group
-                prod = _pair_products(wg, w, cmin, lag, n_first)
-                pair[3 * (lag - 1) : 3 * lag] = prod.sum(3)
-            out.append((key, single, pair))
-        return out
+                # tabulated where a shared sample sits in the earlier frame;
+                # pair_coefficients follows it to the later frame's corner
+                pair[3 * (lag - 1) : 3 * lag] = _pair_sums(wg, w, cmin, lag, n_first, frames)
+            yield key, single, pair
 
     def _precompute(self) -> dict:
         """Line tables of every frame, by displacement group, on the device.
@@ -564,8 +653,8 @@ class FrameGeometry:
         """
         n = self.ds.size
         parts = {}
-        for a in range(0, n, 512):
-            b = min(n, a + 512)
+        for a in range(0, n, TABLE_FRAMES):
+            b = min(n, a + TABLE_FRAMES)
             e = min(n, b + self.n_lags)
             for key, single, pair in self.line_tables(a, b, e):
                 has = single[0, : b - a].sum(1) > 0
@@ -585,12 +674,67 @@ class FrameGeometry:
             out[key] = (rows, tabs[0], tabs[1])
         return out
 
+    def _block_tables(self, k: int) -> dict:
+        """Line tables of block k of :data:`TABLE_FRAMES` frames, formed when first needed.
+
+        The block's frames are formed as :meth:`_precompute` forms them; the
+        last :data:`TABLE_BLOCKS` blocks are kept.
+
+        Returns
+        -------
+        dict
+            (dr, dc) -> (rows, single, pair) as :meth:`_precompute` returns,
+            with rows counted from the block's first frame.
+        """
+        if k in self._blocks:
+            self._blocks.move_to_end(k)
+            return self._blocks[k]
+        # the oldest block goes before the new one is formed (at most
+        # TABLE_BLOCKS on the device at any time)
+        while len(self._blocks) >= TABLE_BLOCKS:
+            self._blocks.popitem(last=False)
+        n = self.ds.size
+        a = k * TABLE_FRAMES
+        b = min(n, a + TABLE_FRAMES)
+        e = min(n, b + self.n_lags)
+        out = {}
+        for key, single, pair in self._group_tables(a, b, e):  # one group in memory at a time
+            has = single[0, : b - a].sum(1) > 0
+            rows = np.full(b - a, -1, dtype=np.int64)
+            rows[has] = np.arange(int(has.sum()))
+            tabs = [
+                torch.from_numpy(t.astype(np.float32)).to(self.device)
+                for t in (single[:, : b - a][:, has], pair[:, has])
+            ]
+            out[key] = (rows, tabs[0], tabs[1])
+        self._blocks[k] = out
+        return out
+
     def _raw(self, which: int, a: int, b: int) -> torch.Tensor:
         """Line tables of frames [a, b) summed over window pixels and displacement groups.
 
         Summed over each window pixel's lines and the displacement groups:
         (quantities, b - a, n_win + 1) float32 (which 1: single-frame
-        sums, 2: pair sums), 0 in the last column.
+        sums, 2: pair sums), 0 in the last column. Without tables formed up
+        front (:data:`PRECOMPUTE_MAX_LAGS`) each block's part is summed from
+        that block's tables.
+
+        Returns
+        -------
+        torch.Tensor
+            The (quantities, b - a, n_win + 1) float32 sums.
+        """
+        if self.tables is not None or b <= a:
+            return self._raw_from(self.tables or {}, which, a, b)
+        parts = []
+        for k in range(a // TABLE_FRAMES, (b - 1) // TABLE_FRAMES + 1):
+            lo = max(a, k * TABLE_FRAMES) - k * TABLE_FRAMES
+            hi = min(b, (k + 1) * TABLE_FRAMES) - k * TABLE_FRAMES
+            parts.append(self._raw_from(self._block_tables(k), which, lo, hi))
+        return parts[0] if len(parts) == 1 else torch.cat(parts, 1)
+
+    def _raw_from(self, tables: dict, which: int, a: int, b: int) -> torch.Tensor:
+        """Sum frames [a, b) of tables over window pixels and displacement groups (see _raw).
 
         Returns
         -------
@@ -598,7 +742,7 @@ class FrameGeometry:
             The (quantities, b - a, n_win + 1) float32 sums.
         """
         total = None
-        for key, (rows, single, pair) in self.tables.items():
+        for key, (rows, single, pair) in tables.items():
             r = rows[a:b]
             sel = np.flatnonzero(r >= 0)
             if sel.size == 0:
@@ -701,10 +845,30 @@ class FrameGeometry:
             out.append(torch.where(inside, self.lookup[flat], self.n_win))
         return torch.stack(out, 1)
 
-    def pair_coefficients(self, off: np.ndarray, coef: np.ndarray, n_first: int) -> np.ndarray:
+    def pair_coefficients(
+        self,
+        off: np.ndarray,
+        coef: np.ndarray,
+        n_first: int,
+        refs: np.ndarray | None = None,
+    ) -> np.ndarray:
         """Products of the corner coefficients of frames t and t + l.
 
-        At the raw pixels the two share.
+        At the raw pixels the two share: a sample at frame t's corner (a, b)
+        sits at frame u's corner (a, b) + off(t) - off(u) + ref(t) - ref(u),
+        the last term (rows from y, columns from x) only with online
+        compensation (see the module notes).
+
+        Parameters
+        ----------
+        off : ndarray of int64 (n, 2)
+            Bilinear offsets of the frames (:meth:`corners`).
+        coef : ndarray of float64 (n, 4)
+            Their corner coefficients.
+        n_first : int
+            Frames t wanted (the first n_first of those given).
+        refs : ndarray of int (n, 2), optional
+            The frames' reference offsets [x, y] with online compensation.
 
         Returns
         -------
@@ -715,10 +879,13 @@ class FrameGeometry:
         n = off.shape[0]
         out = np.zeros((3 * self.n_lags, n_first, 4))
         ab = np.array(CORNERS)
+        moved = None if refs is None else np.asarray(refs, dtype=np.int64)[:, ::-1]
         for lag in range(1, self.n_lags + 1):
             m = max(0, min(n_first, n - lag))
             t = np.arange(m)
             d = off[t] - off[t + lag]
+            if moved is not None:
+                d = d + moved[t] - moved[t + lag]
             a2 = ab[None, :, 0] + d[:, 0:1]
             b2 = ab[None, :, 1] + d[:, 1:2]
             ok = (a2 >= 0) & (a2 <= 1) & (b2 >= 0) & (b2 <= 1)
@@ -862,7 +1029,8 @@ class FrameGeometry:
         lag3 = 3 * self.n_lags
         pairs = zero.new_zeros((lag3, n, zero.shape[1]))
         if self.n_lags:
-            cc = self.pair_coefficients(off, coef, n)
+            refs = None if self.refs is None else self.refs[f0:f_ext]
+            cc = self.pair_coefficients(off, coef, n, refs)
             cc = torch.from_numpy(cc.astype(np.float32)).to(self.device)
             step = max(1, int(PAIR_ELEMENTS // max(1, lag3 * zero.shape[1])))
             for a in range(0, n, step):

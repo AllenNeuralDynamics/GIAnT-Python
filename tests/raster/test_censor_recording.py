@@ -534,6 +534,13 @@ def test_model_calibrated_plan_follows_the_model_inputs(
     from .test_raster_silo_stages import EX, PARAMS, make_session
 
     def read(f: Path) -> tuple[str, np.ndarray]:
+        """Return a stage file's settings hash and its censor thresholds.
+
+        Returns
+        -------
+        tuple of (str, ndarray)
+            The hash and the thresholds.
+        """
         with h5py.File(f, "r") as h:
             return h.attrs["settings_hash"], h["censor/thresholds/thr"][()]
 

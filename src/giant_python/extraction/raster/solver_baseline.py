@@ -10,8 +10,11 @@ float64.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import math
 import os
+import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 
@@ -286,6 +289,139 @@ def _block_pool() -> ThreadPoolExecutor | None:
     return _BLOCK_POOLS[key]
 
 
+def masked_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float = 50.0) -> np.ndarray:
+    """Return a statistic of each row's values where mask is True (NaN for a row with none).
+
+    The same values as numpy's nanmedian / nanpercentile of the values with
+    NaN where mask is False, along axis 1: the rows without a masked value
+    go through numpy's median / percentile of the whole rows at once, and
+    only the others through the NaN function (which numpy evaluates one row
+    at a time once any NaN is present).
+
+    Parameters
+    ----------
+    values : np.ndarray
+        (rows, columns), or broadcastable to the mask's shape.
+    mask : np.ndarray of bool
+        Which values count; the result has one value per row of the
+        broadcast shape.
+    stat : {'median', 'percentile'}
+        The statistic.
+    q : float
+        The percentile, for stat 'percentile'.
+
+    Returns
+    -------
+    np.ndarray
+        One value per row.
+    """
+    # values may broadcast against the mask (e.g. one variance row for every pixel)
+    values, mask = np.broadcast_arrays(
+        np.asarray(values, dtype=np.float64), np.asarray(mask, dtype=bool)
+    )
+    mask = mask & ~np.isnan(values)
+    full = mask.all(axis=1)
+    out = np.empty(values.shape[0], dtype=np.float64)
+    step = _rows_per_chunk(values.shape[1])
+    whole = np.flatnonzero(full)
+    for a in range(0, whole.size, step):  # rows are independent: a chunk's rows copied at a time
+        rows = whole[a : a + step]
+        v = values[rows]
+        out[rows] = np.median(v, axis=1) if stat == "median" else np.percentile(v, q, axis=1)
+    part = np.flatnonzero(~full)
+    for a in range(0, part.size, step):
+        rows = part[a : a + step]
+        out[rows] = _sorted_row_stat(values[rows], mask[rows], stat, q)
+    return out
+
+
+ROW_CHUNK_BYTES = 128 * 2**20
+"""Size of the row-wise temporaries (float64, all columns) that the solver's per-pixel steps form at
+once on long recordings (masked row statistics, the spline fit's reweighting)."""
+
+
+def _rows_per_chunk(n_cols: int) -> int:
+    """Return how many rows of n_cols float64 values fit ``ROW_CHUNK_BYTES`` (at least 1).
+
+    Returns
+    -------
+    int
+        Rows per chunk.
+    """
+    return max(1, ROW_CHUNK_BYTES // (8 * max(int(n_cols), 1)))
+
+
+def _sorted_row_stat(values: np.ndarray, mask: np.ndarray, stat: str, q: float) -> np.ndarray:
+    """Return numpy's nanmedian / nanpercentile of each row's masked values, all rows at once.
+
+    Each row's values are sorted with the others last (+inf); the order statistics are then read
+    and combined as numpy combines them (its median's mean of the two middle values, its
+    percentile's virtual index and ``_lerp``), so the results are the same bits as numpy's
+    row-by-row NaN functions, without a Python loop over the rows.
+
+    Parameters
+    ----------
+    values, mask : np.ndarray
+        (rows, columns), the same shape.
+    stat : {'median', 'percentile'}
+        The statistic.
+    q : float
+        The percentile, for stat 'percentile'.
+
+    Returns
+    -------
+    np.ndarray
+        One value per row (NaN for a row without a masked value).
+    """
+    step = _rows_per_chunk(values.shape[1])
+    if values.shape[0] > step:  # rows are independent: bounded temporaries on long recordings
+        return np.concatenate([
+            _sorted_row_stat(values[a : a + step], mask[a : a + step], stat, q)
+            for a in range(0, values.shape[0], step)
+        ])
+    n = mask.sum(axis=1)
+    a = np.where(mask, values, np.inf)
+    a.sort(axis=1)
+    out = np.full(values.shape[0], np.nan)
+    has = n > 0
+    if not has.any():
+        return out
+    a, n = a[has], n[has]
+
+    def at(index: np.ndarray) -> np.ndarray:
+        """Return each row's value at its own index.
+
+        Returns
+        -------
+        np.ndarray
+            One value per row.
+        """
+        return np.take_along_axis(a, index[:, None], axis=1)[:, 0]
+
+    if stat == "median":
+        lo, hi = (n - 1) // 2, n // 2
+        x, y = at(lo), at(hi)
+        with np.errstate(invalid="ignore"):
+            out[has] = np.where(lo == hi, x, (x + y) / 2.0)
+        return out
+    # numpy's 'linear' quantile: virtual index (n - 1) * q / 100, the neighbouring order
+    # statistics (both the last one at or above it) and their _lerp
+    v = (n - 1) * np.true_divide(q, 100)
+    prev = np.floor(v).astype(np.intp)
+    above = v >= n - 1
+    prev_g = np.where(above, -1, prev)  # numpy takes index -1 there, and its gamma from it
+    prev = np.where(above, n - 1, prev)
+    nxt = np.where(above, n - 1, np.minimum(prev + 1, n - 1))
+    gamma = v - prev_g
+    lo, hi = at(prev), at(nxt)
+    with np.errstate(invalid="ignore"):
+        diff = hi - lo
+        res = lo + diff * gamma
+        res = np.where(gamma >= 0.5, hi - diff * (1 - gamma), res)
+    out[has] = res
+    return out
+
+
 def _per_frame_wls_traces(
     yb: np.ndarray,
     finv_a: np.ndarray,
@@ -307,16 +443,12 @@ def _per_frame_wls_traces(
     if not fin_f.any():
         return None
     sub_ref = float(np.nanpercentile(finv_a[fin_f], 10))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        row_ref = np.nanpercentile(np.where(fin_f, finv_a, np.nan), 10, axis=1, keepdims=True)
+    row_ref = masked_row_stat(finv_a, fin_f, "percentile", 10)[:, None]
     ref_f = np.minimum(row_ref, 5.0 * sub_ref)
     obs_pf = np.isfinite(yb) & fin_f & (finv_a <= 50.0 * ref_f)
     if obs_pf.any(axis=0).sum() < 16:
         return None
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        obs_ref = np.nanmedian(np.where(obs_pf, finv_a, np.nan), axis=1)
+    obs_ref = masked_row_stat(finv_a, obs_pf, "median")
     rv_scale = np.where(
         (resid_var > 0) & np.isfinite(obs_ref) & (obs_ref > 0),
         resid_var / np.maximum(obs_ref, 1e-12),
@@ -328,6 +460,13 @@ def _per_frame_wls_traces(
     z_all = np.zeros((n_src, n_f), dtype=np.float64)
     cov_t = np.ones((n_src, n_f), dtype=np.float64)
     obs_src = np.zeros((n_src, n_f), dtype=bool)
+    # the normal matrices' entries that can be nonzero: the pairs of sources
+    # whose footprints share a pixel (each frame's matrix is the products of
+    # those footprints, weighted by the frame's pixel weights: one matrix
+    # product per block instead of a sum over pixels, sources and frames)
+    jj, ll = np.nonzero(np.triu((np.abs(h).T @ np.abs(h)) > 0))
+    hh = h[:, jj] * h[:, ll]
+    h2 = h * h
 
     def block(t0: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Solve one block of frames: its traces, variances and coverage.
@@ -342,14 +481,17 @@ def _per_frame_wls_traces(
         den_b = np.where(obs_b, rv_scale[:, None] * finv_a[:, t0:t1], 1.0)
         w_b = np.where(obs_b & (den_b > 0), 1.0 / den_b, 0.0)
         yb_b = np.where(obs_b, yb[:, t0:t1], 0.0)
-        nt_b = np.einsum("pk,pt,pl->tkl", h, w_b, h)
-        rhs_b = np.einsum("pk,pt,pt->tk", h, w_b, yb_b)
+        pairs = w_b.T @ hh
+        nt_b = np.zeros((t1 - t0, n_src, n_src))
+        nt_b[:, jj, ll] = pairs
+        nt_b[:, ll, jj] = pairs
+        rhs_b = (w_b * yb_b).T @ h
         # Spatial footprint coverage only (never drop high-finv scan phases)
-        cov_b = np.einsum("pk,pt,pk->tk", h, obs_b * inv_rv[:, None], h)
+        cov_b = (obs_b * inv_rv[:, None]).T @ h2
         ok_b = cov_b >= 0.5 * info_ref[None, :]
         return _solve_wls_block(nt_b, rhs_b, ok_b)
 
-    # the blocks are independent and einsum releases the GIL: they run in
+    # the blocks are independent and the matrix products release the GIL: they run in
     # the solver's threads, each computed exactly as one after another
     starts = range(0, n_f, block_frames)
     pool = _block_pool()
@@ -1099,8 +1241,61 @@ RELIABLE_FACTOR = 4.0
 FILLED_FACTOR = 100.0
 
 
+# _observed_finv_mask of the last arrays it was given: the solver asks for the
+# mask of the same few arrays (a subproblem's finv, channel 2's, the unmixed
+# channel's) about twenty times per subproblem, and the per-row percentile
+# costs as much as a few of the fits. Entries are keyed by the arrays'
+# contents (a hash of their bytes costs about 40% of the mask), so an array
+# changed in place, or a copy, gets the mask of what it holds.
+_MASK_CACHE: list = []
+_MASK_CACHE_SIZE = 8
+_MASK_LOCK = threading.Lock()
+
+
+def _mask_key(finv: object) -> tuple | None:
+    """Return the cache key of an array's contents, or None.
+
+    Returns
+    -------
+    tuple or None
+        Shape, type and a SHA-256 digest of the bytes of a non-empty
+        floating-point numpy array; None for anything else. (SHA-256 has
+        hardware support on current CPUs: ~3x faster than BLAKE2b here.)
+    """
+    if not isinstance(finv, np.ndarray) or finv.dtype.kind != "f" or finv.size == 0:
+        return None
+    data = np.ascontiguousarray(finv)
+    digest = hashlib.sha256(memoryview(data).cast("B")).digest()
+    return (finv.shape, finv.dtype.str, digest)
+
+
 def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
     """Return the samples whose ``finv`` is not a filled-frame placeholder.
+
+    The masks of the last arrays are kept (read-only) by their contents and
+    given again for an array with the same contents.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean mask of the shape of ``finv``, True at the observed samples.
+    """
+    key = _mask_key(finv)
+    if key is not None:
+        with _MASK_LOCK:
+            for k, mask in _MASK_CACHE:
+                if k == key:
+                    return mask
+    mask = _compute_observed_finv_mask(finv)
+    if key is not None:
+        mask.setflags(write=False)
+        with _MASK_LOCK:
+            _MASK_CACHE[:] = _MASK_CACHE[-(_MASK_CACHE_SIZE - 1) :] + [(key, mask)]
+    return mask
+
+
+def _compute_observed_finv_mask(finv: np.ndarray) -> np.ndarray:
+    """Return the samples whose ``finv`` is not a filled-frame placeholder (uncached).
 
     Returns
     -------
@@ -1111,9 +1306,7 @@ def _observed_finv_mask(finv: np.ndarray) -> np.ndarray:
     if not fin_f.any():
         return np.zeros(finv.shape, dtype=bool)
     sub_ref = float(np.nanpercentile(finv[fin_f], 10))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        row_ref = np.nanpercentile(np.where(fin_f, finv, np.nan), 10, axis=1, keepdims=True)
+    row_ref = masked_row_stat(finv, fin_f, "percentile", 10)[:, None]
     ref = np.minimum(row_ref, 5.0 * sub_ref)
     return fin_f & (finv <= FILLED_FACTOR * ref)
 
@@ -1788,6 +1981,70 @@ def _pooled_transient_scale(
     return out
 
 
+# the channel-2 spline's batched normal equations: up to this many basis
+# columns (about 7 minutes of a trial at the default knot spacing), in chunks
+# of pixels whose Gram matrices hold at most _SPLINE_CHUNK_ENTRIES numbers;
+# longer recordings solve each pixel's banded system on its own
+_SPLINE_BATCH_MAX_COLS = 64
+_SPLINE_CHUNK_ENTRIES = 1 << 22
+# the ridge added to the spline's normal equations (both paths)
+_SPLINE_RIDGE = 1e-6
+
+
+def _spline_fit_batched(
+    outer_t: sparse.csr_matrix,
+    x_t: sparse.csr_matrix,
+    x: sparse.csr_matrix,
+    pen: np.ndarray,
+    ridge: np.ndarray,
+    w: np.ndarray,
+    y: np.ndarray,
+    n_t: int,
+) -> np.ndarray:
+    """Fit the penalized spline of every pixel (rows of w and y) by batched normal equations.
+
+    The caller passes chunks of pixels whose Gram matrices fit in
+    ``_SPLINE_CHUNK_ENTRIES`` numbers.
+
+    Returns
+    -------
+    np.ndarray
+        The fitted curves, (pixels, frames).
+    """
+    n_cols = x.shape[1]
+    gram = np.asarray(outer_t @ w.T).T.reshape(-1, n_cols, n_cols)
+    gram += (w.sum(1) / float(n_t))[:, None, None] * pen + ridge
+    rhs = np.asarray(x_t @ (w * y).T).T
+    coef = np.linalg.solve(gram, rhs[:, :, None])[:, :, 0]
+    return np.asarray(x @ coef.T).T
+
+
+def _spline_fit_sparse(
+    x: sparse.csr_matrix,
+    pen: sparse.csr_matrix,
+    ridge: sparse.csr_matrix,
+    w: np.ndarray,
+    y: np.ndarray,
+    n_t: int,
+) -> np.ndarray:
+    """Fit the penalized spline of every pixel by its own sparse solve.
+
+    Returns
+    -------
+    np.ndarray
+        The fitted curves, (pixels, frames).
+    """
+    from scipy.sparse.linalg import spsolve
+
+    x_t = x.T.tocsr()
+    out = np.empty(y.shape, dtype=np.float64)
+    for p in range(y.shape[0]):
+        wp = w[p]
+        gram = (x_t @ x.multiply(wp[:, None]) + (wp.sum() / float(n_t)) * pen + ridge).tocsc()
+        out[p] = np.asarray(x @ spsolve(gram, x_t @ (wp * y[p])), dtype=np.float64).ravel()
+    return out
+
+
 def fit_ch2_bspline_baseline(
     y: np.ndarray,
     finv: np.ndarray,
@@ -1850,13 +2107,10 @@ def fit_ch2_bspline_baseline(
             mu = np.nanmean(y_arr, axis=1, keepdims=True)
         return np.fmax(mb, np.broadcast_to(np.nan_to_num(mu, nan=mb), (n_px, n_t))).copy()
 
-    from scipy.sparse.linalg import spsolve
-
     delta = max(4.0, params.baseline_window_ch2_s * params.analyze_hz * params.baseline_knot_factor)
-    # Keep B-spline basis and normal matrix sparse (4 nonzeros/row -> banded Gram)
+    # Keep B-spline basis and normal matrices sparse (4 nonzeros/row -> banded Gram)
     # so both memory and solve cost stay O(n_t) on long recordings.
     basis_sp = bspline_basis(n_t, delta).tocsr()
-    basis_t = basis_sp.T.tocsr()
     n_sp = basis_sp.shape[1]
     pen_sp_csr = sparse.csr_matrix(curvature_penalty(n_sp) * (params.baseline_penalty * delta))
 
@@ -1865,15 +2119,12 @@ def fit_ch2_bspline_baseline(
     n_cols = n_sp + (1 if has_drift else 0)
     if has_drift and drift_vec is not None:
         x_sp = sparse.hstack([basis_sp, sparse.csc_matrix(drift_vec[:, None])], format="csr")
-        x_t = x_sp.T.tocsr()
         pen_csr = sparse.block_diag(
             [pen_sp_csr, sparse.csr_matrix([[1e-4 * n_t]], dtype=np.float64)], format="csr"
         )
     else:
         x_sp = basis_sp
-        x_t = basis_t
         pen_csr = pen_sp_csr
-    ridge_sp = sparse.eye(n_cols, format="csr", dtype=np.float64) * 1e-6
 
     obs = _observed_finv_mask(finv) & np.isfinite(y_arr)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -1888,39 +2139,100 @@ def fit_ch2_bspline_baseline(
         passes = max(1, int(n_irls))
 
     out = np.empty((n_px, n_t), dtype=np.float64)
+    if n_cols <= _SPLINE_BATCH_MAX_COLS:
+        # every pixel's weighted normal equations at once: the frames' outer
+        # products of the basis rows (sparse, frames x columns^2) weighted per
+        # pixel in one product, then one batched solve (in chunks of pixels);
+        # the same equations as one sparse solve per pixel
+        outer_t = _row_outer_products(x_sp).T.tocsr()
+        pen, ridge = pen_csr.toarray(), np.eye(n_cols) * _SPLINE_RIDGE
+        solve = functools.partial(_spline_fit_batched, outer_t, x_sp.T.tocsr(), x_sp, pen, ridge)
+        # pixels per call: their Gram matrices hold at most _SPLINE_CHUNK_ENTRIES numbers
+        step = max(1, _SPLINE_CHUNK_ENTRIES // (n_cols * n_cols))
+    else:
+        # long recordings: the banded sparse solve of each pixel's equations
+        ridge_sp = sparse.eye(n_cols, format="csr", dtype=np.float64) * _SPLINE_RIDGE
+        solve = functools.partial(_spline_fit_sparse, x_sp, pen_csr, ridge_sp)
+        step = 16  # pixels per call (each solved on its own)
+    # only a chunk's rows are copied at a time, and written into out
     for it in range(passes):
-        for p_idx in range(n_px):
-            wp = w_cur[p_idx]
-            w_sum = float(wp.sum())
-            if w_sum <= 0.0:
-                out[p_idx] = mb
-                continue
-            w_mean = w_sum / float(n_t)
-            gram_sp = (x_t @ x_sp.multiply(wp[:, None]) + w_mean * pen_csr + ridge_sp).tocsc()
-            rhs = np.asarray(x_t @ (wp * y_clean[p_idx]), dtype=np.float64).ravel()
-            coef = np.asarray(spsolve(gram_sp, rhs), dtype=np.float64).ravel()
-            out[p_idx] = np.asarray(x_sp @ coef, dtype=np.float64).ravel()
+        w_sum = w_cur.sum(1)
+        live = w_sum > 0.0
+        out[~live] = mb
+        live_idx = np.flatnonzero(live)
+        for a in range(0, live_idx.size, step):
+            rows = live_idx[a : a + step]
+            out[rows] = solve(w_cur[rows], y_clean[rows], n_t)
 
         if active_mask is None and it + 1 < passes and transient_pool is not None:
             w_cur = w_base * _pooled_transient_scale(y_clean - out, obs, transient_pool)
         elif active_mask is None and it + 1 < passes:
-            resid = y_clean - out
-            for p_idx in range(n_px):
-                ok = obs[p_idx]
-                if int(ok.sum()) < 8:
-                    continue
-                r = resid[p_idx, ok]
-                neg = r[r <= 0.0]
-                if neg.size >= 4:
-                    sd = float(np.sqrt(np.mean(neg * neg)))
-                else:
-                    sd = 1.4826 * float(np.median(np.abs(r - np.median(r))))
-                if not (math.isfinite(sd) and sd > 0.0):
-                    continue
-                thresh = 1.5 * sd
-                # Asymmetric Huber: downweight positive spikes only
-                r_all = resid[p_idx]
-                scale = np.where(r_all > thresh, thresh / np.maximum(r_all, thresh), 1.0)
-                w_cur[p_idx] = w_base[p_idx] * scale
+            # each pixel's factor depends on its own residuals only: in chunks of pixels, so that
+            # the temporaries stay a chunk's size on long recordings
+            for a in range(0, n_px, _rows_per_chunk(n_t)):
+                sl = slice(a, a + _rows_per_chunk(n_t))
+                scale, use = _asymmetric_huber_scale(y_clean[sl] - out[sl], obs[sl])
+                w_cur[sl] = np.where(use[:, None], w_base[sl] * scale, w_cur[sl])
 
     return np.fmax(mb, out)
+
+
+def _asymmetric_huber_scale(resid: np.ndarray, obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the weight factor of each sample: positive residuals beyond 1.5 SDs down-weighted.
+
+    Per pixel, the SD is the RMS of its observed residuals at or below zero
+    (with at least 4 of them; otherwise 1.4826 times their median absolute
+    deviation); residuals above 1.5 SDs get the weight 1.5 SD / residual.
+    Pixels with fewer than 8 observed samples, or a SD that is not positive
+    and finite, keep their weights.
+
+    Returns
+    -------
+    scale : np.ndarray
+        The factor, in (0, 1] (pixels x frames).
+    use : np.ndarray
+        Whether each pixel's factor applies (pixels); the others keep their
+        weights.
+    """
+    n_ok = obs.sum(1)
+    neg = obs & (resid <= 0.0)
+    n_neg = neg.sum(1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sd = np.sqrt(np.where(neg, resid * resid, 0.0).sum(1) / n_neg)
+    for p_idx in np.flatnonzero((n_ok >= 8) & (n_neg < 4)):
+        r = resid[p_idx, obs[p_idx]]
+        sd[p_idx] = 1.4826 * float(np.median(np.abs(r - np.median(r))))
+    use = (n_ok >= 8) & np.isfinite(sd) & (sd > 0.0)
+    thresh = 1.5 * np.where(use, sd, 1.0)[:, None]
+    scale = np.where(resid > thresh, thresh / np.maximum(resid, thresh), 1.0)
+    return scale, use
+
+
+def _row_outer_products(x: sparse.csr_matrix) -> sparse.csr_matrix:
+    """Return the outer product of each row of x with itself, flattened.
+
+    Row t of the result holds x[t, a] * x[t, b] at column a * n + b
+    (n the columns of x), so that w @ result is, for each row of w, the
+    flattened Gram matrix sum_t w[t] x[t]^T x[t].
+
+    Returns
+    -------
+    sparse.csr_matrix
+        The products, rows x (columns * columns).
+    """
+    x = sparse.csr_matrix(x)
+    n_rows, n_cols = x.shape
+    nnz = np.diff(x.indptr)
+    k = int(nnz.max(initial=0))
+    vals = np.zeros((n_rows, k))
+    cols = np.zeros((n_rows, k), dtype=np.int64)
+    pos = np.arange(x.nnz) - np.repeat(x.indptr[:-1], nnz)
+    rows = np.repeat(np.arange(n_rows), nnz)
+    vals[rows, pos] = x.data
+    cols[rows, pos] = x.indices
+    prod = vals[:, :, None] * vals[:, None, :]
+    idx = cols[:, :, None] * n_cols + cols[:, None, :]
+    r = np.broadcast_to(np.arange(n_rows)[:, None, None], idx.shape)
+    return sparse.csr_matrix(
+        (prod.ravel(), (r.ravel(), idx.ravel())), shape=(n_rows, n_cols * n_cols)
+    )

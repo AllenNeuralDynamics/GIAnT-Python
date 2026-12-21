@@ -62,6 +62,7 @@ from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .precision_map import (
     DEFAULT_THRESHOLD,
     MERGE_PX,
+    NARROW_SHARE,
     PROMINENCE_SHARE,
     SHOULDER_GAIN,
     TRIAL_EXPONENT,
@@ -137,6 +138,11 @@ class PlanParams:
         peak_method="precision_map": the smallest prominence of a maximum
         that is a seed without a likelihood test, as a share of its height
         (0.1; between 0 and 1); maxima with less are shoulders.
+    seed_max_narrow_share : float
+        peak_method="precision_map": a seed is removed before the solve when
+        more than this share of the recorded maxima around it were censored
+        as narrow (0.5; 1: off; see
+        :func:`~giant_python.extraction.raster.precision_map.narrow_seeds`).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -184,6 +190,7 @@ class PlanParams:
     seed_shoulder_gain: float = SHOULDER_GAIN
     seed_map_merge_px: float = MERGE_PX
     seed_prominence_share: float = PROMINENCE_SHARE
+    seed_max_narrow_share: float = NARROW_SHARE
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
@@ -244,7 +251,7 @@ class PlanParams:
             raise ValueError("align_patch_px must be at least 1 pixel")
 
     def _check_map_settings(self) -> None:
-        """Validate the precision map's trial exponent, shoulder gain, merge radius and prominence.
+        """Validate the precision map's settings (threshold scaling to seed tests).
 
         Raises
         ------
@@ -270,6 +277,7 @@ class PlanParams:
         if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
             raise ValueError("seed_prominence_share must be between 0 and 1")
         object.__setattr__(self, "seed_prominence_share", float(share))
+        _check_seed_tests(self)
 
     def _check_acceptance(self) -> None:
         """Validate the seed threshold's settings.
@@ -984,6 +992,21 @@ def combined_activity_image(
 #: different areas (``SILo.m``)
 COMMON_FRACTION = 0.9
 
+
+def _check_seed_tests(params: object) -> None:
+    """Validate the narrow seed test's setting of PlanParams or SiloParams (and make it a float).
+
+    Raises
+    ------
+    ValueError
+        If seed_max_narrow_share is not above 0 and at most 1.
+    """
+    share = params.seed_max_narrow_share
+    if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share <= 1:
+        raise ValueError("seed_max_narrow_share must be above 0 and at most 1 (1: off)")
+    object.__setattr__(params, "seed_max_narrow_share", float(share))
+
+
 # fields added to PlanParams after plans were first written, or whose
 # default changed, with the value that describes plans written before them
 # (MATLAB's seed fit, no merging, its patch size, its 3 x 3 support, the
@@ -993,6 +1016,7 @@ _PLAN_FIELDS_ADDED = {
     "seed_shoulder_gain": SHOULDER_GAIN,
     "seed_map_merge_px": MERGE_PX,
     "seed_prominence_share": PROMINENCE_SHARE,
+    "seed_max_narrow_share": 1.0,
     "seed_fit": "matlab",
     "seed_merge_px": 0.0,
     "align_patch_px": 1500.0,
@@ -1008,6 +1032,7 @@ _PRECISION_MAP_FIELDS = (
     "seed_shoulder_gain",
     "seed_map_merge_px",
     "seed_prominence_share",
+    "seed_max_narrow_share",
 )
 
 # fields that plans were once written with and PlanParams no longer has: the null seed
@@ -1029,7 +1054,12 @@ def _saved_params(text: str) -> dict:
     saved = json.loads(text)
     for name in _PLAN_FIELDS_REMOVED:
         saved.pop(name, None)
+    precision_map = saved.get("peak_method") == "precision_map"
     for name, before in _PLAN_FIELDS_ADDED.items():
+        if not precision_map and name in _PRECISION_MAP_FIELDS:
+            # written without the precision map's settings, which it did not use: today's
+            # defaults, as when the plan was made
+            continue
         saved.setdefault(name, before)
     return saved
 
@@ -1471,6 +1501,7 @@ def plan_path(  # noqa: C901
             shoulder_gain=p.seed_shoulder_gain,
             merge_px=p.seed_map_merge_px,
             prominence_share=p.seed_prominence_share,
+            max_narrow_share=p.seed_max_narrow_share,
         )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)

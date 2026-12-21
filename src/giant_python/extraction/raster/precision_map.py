@@ -94,6 +94,14 @@ MERGE_PX = 1.25
 more often (default of ``seed_map_merge_px``)."""
 DEFAULT_THRESHOLD = 1.1
 """Default threshold, events / px² / min at ``REFERENCE_TRIALS`` trials."""
+SEED_TEST_RADIUS_PX = 2.0
+"""The narrow test (:func:`narrow_seeds`) judges each seed by the recorded maxima within this
+distance whose nearest seed it is, px."""
+NARROW_SHARE = 0.5
+"""Default of ``seed_max_narrow_share``: a seed is removed when more than this share of the
+recorded maxima around it were censored as narrow. At 0.5 the test removed 926 of the 1079 seeds
+that the kinetics test rejected after the solve in eight V1 sessions (48 of 2918 kept sources,
+1.6%), and none of the 1633 injected sources' seeds in 19 ground-truth sets (2026-12-20)."""
 _CHUNK = 4096  # events rendered at once
 
 
@@ -1026,6 +1034,88 @@ def recorded_events(table: dict, valid: np.ndarray, cut: float) -> dict:
     return {"pos": pos[use], "u": u[use], "trial": trial[use]}
 
 
+def seed_event_stats(rc: np.ndarray, table: dict, valid: np.ndarray, cut: float) -> dict:
+    """Return how many of the recorded maxima around each seed were censored as narrow.
+
+    Each recorded maximum of the combined trials from the censor's strength cut on, with a
+    consensus centroid, belongs to its nearest seed when it lies within
+    ``SEED_TEST_RADIUS_PX`` of it.
+
+    Parameters
+    ----------
+    rc : ndarray of shape (n, 2)
+        The seeds (row, col).
+    table : dict
+        The recording-scope censor's decisions on the path
+        (:func:`~giant_python.extraction.raster.censor_recording.decide_path`'s table).
+    valid : ndarray of int
+        The trials the plan combines.
+    cut : float
+        The censor's strength cut.
+
+    Returns
+    -------
+    dict
+        Per seed: ``n_maxima`` (its maxima), ``n_events`` (those the censor kept) and
+        ``narrow_share`` (the share of its maxima that the narrow rule censored; NaN without
+        maxima).
+    """
+    from .censor import RULE_NARROW
+
+    rc = np.asarray(rc, dtype=np.float64).reshape(-1, 2)
+    n = rc.shape[0]
+    out = {
+        "n_maxima": np.zeros(n, np.int64),
+        "n_events": np.zeros(n, np.int64),
+        "narrow_share": np.full(n, np.nan),
+    }
+    if n == 0 or len(table.get("u", ())) == 0:
+        return out
+    pos = np.column_stack([table["cons_row"], table["cons_col"]]).astype(np.float64)
+    u = np.asarray(table["u"], dtype=np.float64)
+    code = np.asarray(table["censored"])
+    use = np.isin(np.asarray(table["trial"]), np.asarray(valid, dtype=np.int64).ravel())
+    use &= np.isfinite(pos).all(1) & (u >= cut)
+    idx = np.flatnonzero(use)
+    if idx.size == 0:
+        return out
+    d, j = cKDTree(rc).query(pos[idx])
+    near = d <= SEED_TEST_RADIUS_PX
+    idx, j = idx[near], j[near]
+    out["n_maxima"] = np.bincount(j, minlength=n).astype(np.int64)
+    out["n_events"] = np.bincount(j, weights=code[idx] == 0, minlength=n).astype(np.int64)
+    n_narrow = np.bincount(j, weights=code[idx] == RULE_NARROW, minlength=n)
+    has = out["n_maxima"] > 0
+    out["narrow_share"][has] = n_narrow[has] / out["n_maxima"][has]
+    return out
+
+
+def narrow_seeds(stats: dict, max_narrow_share: float = NARROW_SHARE) -> np.ndarray:
+    """Return the seeds where most recorded maxima were censored as narrow.
+
+    The censor's narrow rule removes maxima that are sharper and decay faster than a point event
+    of the sensor: photon noise. The seeds that the kinetics test rejects after the solve sit
+    where most maxima are narrow, their kept maxima the noise maxima that just passed the rule.
+    Removing them before the solve saves their sources' solve time and keeps them out of the
+    neighbouring sources' solve groups.
+
+    Parameters
+    ----------
+    stats : dict
+        :func:`seed_event_stats` of the seeds.
+    max_narrow_share : float
+        Largest narrow share of a kept seed (1: the test is off).
+
+    Returns
+    -------
+    ndarray of bool
+        The seeds the test removes; a seed without maxima stays.
+    """
+    share = np.asarray(stats["narrow_share"], dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        return share > max_narrow_share
+
+
 def precision_map_seeds(
     table: dict,
     cut: float,
@@ -1042,6 +1132,7 @@ def precision_map_seeds(
     shoulder_gain: float = SHOULDER_GAIN,
     merge_px: float = MERGE_PX,
     prominence_share: float = PROMINENCE_SHARE,
+    max_narrow_share: float = NARROW_SHARE,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
 
@@ -1069,7 +1160,7 @@ def precision_map_seeds(
         Receives the seeding's numbers: ``events``, ``threshold`` (at this session's
         number of trials), ``maxima`` (prominent maxima above it), ``shoulders`` (the other
         maxima above it on a seed's pixel), ``shoulder_seeds`` (shoulders kept by their
-        likelihood test) and ``seeds``.
+        likelihood test), ``narrow_removed`` (seeds the narrow test removed) and ``seeds``.
     trial_exponent : float
         How the threshold falls with the trials the plan combines (:func:`threshold_at`).
     shoulder_gain : float
@@ -1080,6 +1171,9 @@ def precision_map_seeds(
     prominence_share : float
         The smallest prominence of a seed without a likelihood test, as a share of its height
         (:func:`map_maxima`); the other maxima are shoulders.
+    max_narrow_share : float
+        A final seed is removed when more than this share of the recorded maxima around it
+        were censored as narrow (:func:`narrow_seeds`; 1: off).
 
     Returns
     -------
@@ -1127,6 +1221,10 @@ def precision_map_seeds(
     out_rc = np.vstack([p_rc[keep].reshape(-1, 2), s_rc[kept].reshape(-1, 2)])
     order = np.argsort(-out_h, kind="stable")
     seeds = np.column_stack([out_h[order], out_rc[order], np.full(out_h.size, np.nan)])
+    narrow = np.zeros(seeds.shape[0], bool)
+    if max_narrow_share < 1:
+        narrow = narrow_seeds(seed_event_stats(seeds[:, 1:3], table, valid, cut), max_narrow_share)
+        seeds = seeds[~narrow]
     if info is not None:
         info.update(
             events=int(ev["u"].size),
@@ -1134,6 +1232,7 @@ def precision_map_seeds(
             maxima=n_maxima,
             shoulders=int(s_h.size),
             shoulder_seeds=int(kept.size),
-            seeds=int(out_h.size),
+            narrow_removed=int(narrow.sum()),
+            seeds=int(seeds.shape[0]),
         )
     return seeds.reshape(-1, 4)
