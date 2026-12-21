@@ -974,6 +974,21 @@ per line of the trials loaded so far; a trial holds about
 ``(channels + 1) * pixels * frames * 4`` bytes, twice while its subproblems
 are cut out). The loads and the results are the same as with one worker.
 
+Once the loader keeps up, the solver sets the pace. A trial goes to the
+solver when the previous one has been solved, so by default at most two
+trials are there, and each trial ends with its largest subproblem: the
+workers that have finished its other subproblems and the next trial's then
+wait. ``--trials-in-solver N`` (``SiloExecution.trials_in_solver``,
+default 2) keeps up to N trials in the solver, whose processes take the
+subproblems in the order they were submitted. ``--solve-memory-gb`` caps
+the data that a third or later trial may add (counted as for
+``--load-memory-gb``; default: a quarter of the memory the process may
+use, the container's limit or the machine's). Solved trials are written at
+once. Each loaded trial's entry in the run's timing has ``busy`` and
+``largest``, the seconds the solver processes spent on its subproblems
+(summed and the longest), so that the solver's idle time can be read from
+it. The results are the same for any N.
+
 Prepare and solve in several processes of one machine
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
