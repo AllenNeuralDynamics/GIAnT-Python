@@ -1054,7 +1054,12 @@ def _saved_params(text: str) -> dict:
     saved = json.loads(text)
     for name in _PLAN_FIELDS_REMOVED:
         saved.pop(name, None)
+    precision_map = saved.get("peak_method") == "precision_map"
     for name, before in _PLAN_FIELDS_ADDED.items():
+        if not precision_map and name in _PRECISION_MAP_FIELDS:
+            # written without the precision map's settings, which it did not use: today's
+            # defaults, as when the plan was made
+            continue
         saved.setdefault(name, before)
     return saved
 
