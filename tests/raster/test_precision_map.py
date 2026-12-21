@@ -825,3 +825,25 @@ def test_plan_params_check_the_narrow_test() -> None:
             PlanParams(seed_max_narrow_share=bad)
     saved = PlanParams(**_saved_params(json.dumps({"peak_method": "precision_map"})))
     assert saved.seed_max_narrow_share == 1.0
+
+
+def test_window_masses_factor_into_rows_and_columns() -> None:
+    """A window's Gaussian masses and their centre gradients equal the cell-by-cell sums."""
+    rng = np.random.default_rng(11)
+    imaged = rng.random((30, 30)) > 0.1
+    centres = np.array([[12.3, 14.8], [15.1, 13.2]])
+    win = pm._window_cells(centres, imaged)
+    plain = np.asarray(win).copy()
+    assert hasattr(win, "keep") and not hasattr(plain, "keep")
+    vb = np.array([0.02, 0.1, 0.4])
+    for mu in (np.array([12.9, 14.1]), np.array([10.0, 17.5])):
+        s2 = np.array([0.0, 0.3, 2.0])
+        np.testing.assert_allclose(
+            pm._log_mass(mu, s2, vb, win), pm._log_mass(mu, s2, vb, plain), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            pm._log_mass_grad(mu, 0.3, vb, win),
+            pm._log_mass_grad(mu, 0.3, vb, plain),
+            rtol=1e-10,
+            atol=1e-14,
+        )
