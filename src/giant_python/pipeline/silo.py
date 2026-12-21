@@ -2477,6 +2477,8 @@ def _windows_memory_bytes() -> float | None:
     import ctypes
 
     class _Status(ctypes.Structure):
+        """MEMORYSTATUSEX."""
+
         _fields_ = [
             ("dwLength", ctypes.c_ulong),
             ("dwMemoryLoad", ctypes.c_ulong),
