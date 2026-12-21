@@ -366,6 +366,7 @@ def check_plan_seeding(what: str, plan: ExtractionPlan, params: SiloParams) -> N
             "seed_shoulder_gain",
             "seed_map_merge_px",
             "seed_prominence_share",
+            "seed_max_narrow_share",
         )
     if plan.params.peak_method == "wmf":
         fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")

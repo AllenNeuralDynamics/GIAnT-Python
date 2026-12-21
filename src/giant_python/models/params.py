@@ -837,6 +837,16 @@ class SiloParams:
         only when their events need a source of their own beside one up to
         3 px wide. Larger splits extended release regions less often. Not a
         MATLAB option.
+    seed_max_narrow_share : float
+        A precision-map seed is removed before the solve when more than this
+        share of the recorded maxima around it (within 2 px, nearest seed)
+        were censored as narrow (0.5, the default; 1: off). The seeds that
+        the kinetics test rejects after the solve sit where most maxima are
+        narrow: photon noise. 0.5 removed 926 of 1079 such seeds in eight V1
+        sessions (48 of 2918 kept sources) and none of 1633 injected
+        sources' seeds in 19 ground-truth sets, and shrinks the largest
+        solve groups (776266_0109b: 83 -> 35 and 109 -> 20 sources). Plans
+        made before it were seeded with it off. Not a MATLAB option.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence ('local', the default: seconds per path
@@ -1062,6 +1072,7 @@ class SiloParams:
     seed_shoulder_gain: float = 40.0
     seed_map_merge_px: float = 1.25
     seed_prominence_share: float = 0.1
+    seed_max_narrow_share: float = 0.5
     seed_fit: str | None = None
     seed_merge_px: float | None = None
     seed_amplitude_rule: str = "matlab"
@@ -1285,6 +1296,9 @@ class SiloParams:
         if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
             raise ValueError("seed_prominence_share must be between 0 and 1")
         object.__setattr__(self, "seed_prominence_share", float(share))
+        from ..extraction.raster.plan import _check_seed_tests
+
+        _check_seed_tests(self)
         if self.peak_method == "precision_map" and not self.censor_in_plan:
             raise ValueError(
                 "peak_method='precision_map' maps the events that the recording-scope censor "
@@ -1567,6 +1581,7 @@ class SiloParams:
             seed_shoulder_gain=self.seed_shoulder_gain,
             seed_map_merge_px=self.seed_map_merge_px,
             seed_prominence_share=self.seed_prominence_share,
+            seed_max_narrow_share=self.seed_max_narrow_share,
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
             wmf_deblend_th=self.wmf_deblend_th,
@@ -2012,6 +2027,7 @@ _PRECISION_MAP_ADDED = {
     "seed_shoulder_gain": 40.0,
     "seed_map_merge_px": 1.25,
     "seed_prominence_share": 0.1,
+    "seed_max_narrow_share": 1.0,
 }
 
 # the censor's settings that only the plan uses in the recording scope
@@ -2303,6 +2319,7 @@ _PYTHON_ONLY = {
     "seed_shoulder_gain": ("seedShoulderGain", None),
     "seed_map_merge_px": ("seedMapMergePx", None),
     "seed_prominence_share": ("seedProminenceShare", None),
+    "seed_max_narrow_share": ("seedMaxNarrowShare", None),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),
