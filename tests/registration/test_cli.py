@@ -135,6 +135,55 @@ def test_register_gpu_workers_reach_the_pipeline(monkeypatch: pytest.MonkeyPatch
     assert seen == [1, 8]
 
 
+def test_register_dirs_reach_the_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--input-dir`` and ``--output-dir`` set the execution options (default None)."""
+    from types import SimpleNamespace
+
+    from giant_python.io import trial_table
+    from giant_python.pipeline import register
+
+    seen = []
+
+    def fake(
+        table: str | Path,
+        params: MultiRoiRegistrationParams,
+        execution: ExecutionOptions | None = None,
+        **kwargs: object,
+    ) -> dict:
+        """Fake a registration that records its folders.
+
+        Returns
+        -------
+        dict
+            The result fields of a single registered trial.
+        """
+        seen.append((execution.input_dir, execution.output_dir))
+        return {
+            "registration_failed": np.array([[False]]),
+            "fn_reg_ds": np.array([["a"]], dtype=object),
+            "fn_adata": np.array([["a"]], dtype=object),
+            "align_params": {},
+        }
+
+    monkeypatch.setattr(register, "register_multiroi", fake)
+    table = SimpleNamespace(filename=np.array([["x"]], dtype=object))
+    monkeypatch.setattr(trial_table, "read_trial_table", lambda path: table)
+    assert cli.main(["register", "trial_table.h5"]) == 0
+    assert cli.main(
+        ["register", "trial_table.h5", "--input-dir", "raw", "--output-dir", "out"]
+    ) == 0
+    assert seen == [(None, None), ("raw", "out")]
+
+
+def test_execution_dirs_must_be_strings() -> None:
+    """``input_dir`` and ``output_dir`` take a string path or None."""
+    assert ExecutionOptions().input_dir is None
+    assert ExecutionOptions(input_dir="raw", output_dir="out").output_dir == "out"
+    for name in ("input_dir", "output_dir"):
+        with pytest.raises(ValueError, match=name):
+            ExecutionOptions(**{name: 3})
+
+
 def test_job_workers_per_device() -> None:
     """Processes and threads per process.
 

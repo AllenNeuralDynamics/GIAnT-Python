@@ -387,6 +387,10 @@ class ExecutionOptions:
         where it can be started and goes on without it otherwise,
         ``'on'`` requires it, ``'off'`` never starts it. The results do
         not depend on it. Ignored with one worker and on the CPU.
+    input_dir : str or None
+        Path to the raw input data.
+    output_dir : str or None
+        Path where output files are written.
     """
 
     max_workers: int = 6
@@ -395,6 +399,8 @@ class ExecutionOptions:
     device: str = "auto"
     gpu_workers: int = 1
     gpu_mps: str = "auto"
+    input_dir: str | None = None
+    output_dir: str | None = None
 
     def __post_init__(self) -> None:
         """Validate scheduling and debug limits.
@@ -416,6 +422,10 @@ class ExecutionOptions:
             self.device in ("auto", "cpu") or self.device.startswith("cuda")
         ):
             raise ValueError("device must be 'auto', 'cpu' or 'cuda[:N]'")
+        for name in ("input_dir", "output_dir"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string path or None")
 
 
 @dataclass

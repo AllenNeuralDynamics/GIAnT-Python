@@ -128,9 +128,24 @@ def _add_silo_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_dir_options(parser: argparse.ArgumentParser) -> None:
+    """Attach the input/output folder overrides to a subparser."""
+    parser.add_argument(
+        "--input-dir",
+        default=ExecutionOptions.input_dir,
+        help="Raw data folder (default: the trial table's datadr).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=ExecutionOptions.output_dir,
+        help="Folder for outputs (default: the trial table's savedr).",
+    )
+
+
 def _add_register_options(parser: argparse.ArgumentParser) -> None:
     """Attach the registration options to a subparser."""
     defaults = MultiRoiRegistrationParams
+    _add_dir_options(parser)
     for name, kind, help_text in (
         ("align_hz", float, "Rate of the registered frames (default: 80)."),
         ("maxshift", int, "Largest motion in pixels (default: 40)."),
@@ -599,6 +614,8 @@ def _cmd_register(args: argparse.Namespace) -> int:
             device=args.device,
             gpu_workers=args.gpu_workers,
             gpu_mps=args.mps,
+            input_dir=args.input_dir,
+            output_dir=args.output_dir,
         ),
         stats=args.stats,
     )
