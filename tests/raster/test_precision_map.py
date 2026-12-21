@@ -733,3 +733,25 @@ def test_plan_seeds_from_the_precision_map() -> None:
     assert plan.seeds[0, 0] >= details["seed_info"]["threshold"]
     with pytest.raises(ValueError, match="recording-scope censor"):
         plan_path(trials, params=params)
+
+
+def test_window_masses_factor_into_rows_and_columns() -> None:
+    """A window's Gaussian masses and their centre gradients equal the cell-by-cell sums."""
+    rng = np.random.default_rng(11)
+    imaged = rng.random((30, 30)) > 0.1
+    centres = np.array([[12.3, 14.8], [15.1, 13.2]])
+    win = pm._window_cells(centres, imaged)
+    plain = np.asarray(win).copy()
+    assert hasattr(win, "keep") and not hasattr(plain, "keep")
+    vb = np.array([0.02, 0.1, 0.4])
+    for mu in (np.array([12.9, 14.1]), np.array([10.0, 17.5])):
+        s2 = np.array([0.0, 0.3, 2.0])
+        np.testing.assert_allclose(
+            pm._log_mass(mu, s2, vb, win), pm._log_mass(mu, s2, vb, plain), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            pm._log_mass_grad(mu, 0.3, vb, win),
+            pm._log_mass_grad(mu, 0.3, vb, plain),
+            rtol=1e-10,
+            atol=1e-14,
+        )
