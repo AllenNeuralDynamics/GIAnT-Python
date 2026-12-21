@@ -1008,6 +1008,18 @@ class SiloParams:
         there (see ``docs/source/variance_and_interpolation.rst``). Not
         with ``lam_level='law'`` and ``lam_z`` above 0 (the noise law is
         measured against the unscaled ``finv``).
+    split_max_sources : int
+        0 (the default) solves every subproblem (a plan group) whole. Above
+        0, a subproblem with more sources is solved as overlapping parts and
+        fused: cores of at most this many sources (recursive bisection of
+        their positions), each solved with the subproblem's sources within
+        ``split_halo_px`` as a halo; each source's result comes from its own
+        core (:mod:`~giant_python.extraction.raster.split`). The large
+        groups of dense recordings then take a fraction of the time and run
+        on several workers, at a small change of their results. Not a
+        MATLAB option.
+    split_halo_px : float
+        Halo radius of the split parts, pixels (centre to centre; default 6).
     """
 
     activity_channel: int = 1
@@ -1121,6 +1133,8 @@ class SiloParams:
     roi_extract: bool = False
     roi_baseline_window_s: float = 15.0
     roi_lam_z: float = 2.0
+    split_max_sources: int = 0
+    split_halo_px: float = 6.0
 
     def __post_init__(self) -> None:
         """Validate values; reject modes that are not ported.
@@ -1348,6 +1362,13 @@ class SiloParams:
         if not isinstance(self.roi_extract, bool):
             raise ValueError(f"roi_extract must be a bool, not {self.roi_extract!r}")
         _positive("roi_baseline_window_s", self.roi_baseline_window_s)
+        k = self.split_max_sources
+        if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+            raise ValueError(f"split_max_sources must be a non-negative integer, not {k!r}")
+        h = self.split_halo_px
+        if isinstance(h, bool) or not isinstance(h, Real) or not (h >= 0 and math.isfinite(h)):
+            raise ValueError(f"split_halo_px must be finite and not negative, not {h!r}")
+        object.__setattr__(self, "split_halo_px", float(h))
         _nonnegative("roi_lam_z", self.roi_lam_z)
         if self.unmixing_matrix is not None:
             from ..numerics.unmixing import invert_mixing_matrix
@@ -1667,6 +1688,8 @@ class SiloParams:
             baseline_window_ch2_s=self.baseline_window_ch2_s,
             ch2_fit_shaft=self.ch2_fit_shaft,
             ch2_shared_drift=self.ch2_shared_drift,
+            split_max_sources=self.split_max_sources,
+            split_halo_px=self.split_halo_px,
         )
 
     @property
@@ -1820,6 +1843,9 @@ class SiloParams:
 
     def _add_solve_stage_extras(self, out: dict) -> None:
         """Conditional solve settings counted only when in effect."""
+        if self.split_max_sources > 0:
+            out["split_max_sources"] = self.split_max_sources
+            out["split_halo_px"] = self.split_halo_px
         if self.lam_z > 0 and self.lam_center != "median":
             out["lam_center"] = self.lam_center
         if self.uses_noise_law:

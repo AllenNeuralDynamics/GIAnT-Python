@@ -2181,7 +2181,10 @@ def solve_subproblems(
     a common number of pixels and sources and fitted together, in batches
     of at most options.batch_bytes of padded data, formed in order of
     size so that little is padded. Results agree with those of single
-    solves within the fits' tolerance, not bit for bit.
+    solves within the fits' tolerance, not bit for bit. With
+    params.split_max_sources above 0, the subproblems with more sources are
+    solved as overlapping parts and fused
+    (:mod:`~giant_python.extraction.raster.split`).
 
     Returns
     -------
@@ -2189,6 +2192,13 @@ def solve_subproblems(
         One result per subproblem, in the order of subs.
     """
     opt = options or SolverOptions()
+    if params.split_max_sources > 0:
+        # the large subproblems as overlapping parts, fused (split.py)
+        from .split import collapse, expand, whole_params
+
+        todo, layout = expand(subs, params)
+        if len(todo) > len(subs):
+            return collapse(subs, layout, solve_subproblems(todo, whole_params(params), opt))
     itemsize = 8 if opt.dtype == "float64" else 4
     limit = opt.batch_bytes
     if limit is None:
