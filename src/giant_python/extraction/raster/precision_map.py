@@ -43,6 +43,9 @@ effect on false and split sources can be tested.
 
 from __future__ import annotations
 
+import warnings
+from contextlib import closing
+
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
@@ -97,6 +100,9 @@ DEFAULT_THRESHOLD = 1.1
 SEED_TEST_RADIUS_PX = 2.0
 """The narrow test (:func:`narrow_seeds`) judges each seed by the recorded maxima within this
 distance whose nearest seed it is, px."""
+SHOULDER_PARALLEL_MIN = 64
+"""Fewest shoulders to test for :func:`keep_shoulders` to test them in worker processes (fewer
+take less time than the workers take to start)."""
 NARROW_SHARE = 0.5
 """Default of ``seed_max_narrow_share``: a seed is removed when more than this share of the
 recorded maxima around it were censored as narrow. At 0.5 the test removed 926 of the 1079 seeds
@@ -952,6 +958,141 @@ def shoulder_gain(
     return l1 - l0, float(taken[-1])
 
 
+_SHOULDER_DATA: tuple | None = None
+"""A shoulder-testing worker's events (positions, variances), imaged pixels and events' tree."""
+
+
+def _shoulder_init(pos: np.ndarray, var: np.ndarray, imaged: np.ndarray) -> None:
+    """Give a shoulder-testing worker the map's events and imaged pixels."""
+    global _SHOULDER_DATA
+    _SHOULDER_DATA = (pos, var, imaged, cKDTree(pos))
+
+
+def _shoulder_task(args: tuple) -> tuple:
+    """Test one shoulder in a worker, from (neighbours, shoulder, errors).
+
+    This is done under the caller's numpy error handling errors (np.geterr()).
+
+    Returns
+    -------
+    tuple
+        (result, warnings, error): :func:`shoulder_gain`'s (gain, taken), the warnings it gave,
+        and the exception it ended with (None: none), which the caller raises after the
+        warnings.
+    """
+    neighbours, shoulder, errors = args
+    pos, var, imaged, tree = _SHOULDER_DATA
+    out = error = None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            with np.errstate(**errors):
+                out = shoulder_gain(pos, var, neighbours, shoulder, imaged, tree)
+        except Exception as exc:  # noqa: BLE001  (raised by the caller)
+            error = exc
+    return out, [(w.message, w.filename, w.lineno) for w in caught], error
+
+
+def _start_workers(workers: int, initargs: tuple) -> object | None:
+    """Start shoulder-testing workers that compute as this process, or return None.
+
+    As the patchwise alignment's workers (:class:`~.alignment._TrialRefiner`): spawned with
+    the number of threads this process's BLAS uses (a result's last bits can depend on it),
+    checked once started; none in a daemonic process, when that number cannot be read or a
+    worker's differs, or when they cannot be started (then with a warning).
+
+    Returns
+    -------
+    concurrent.futures.ProcessPoolExecutor or None
+        The pool, or None to test here.
+
+    Raises
+    ------
+    OSError
+        If the workers cannot be started, in a spawned process that is still importing its
+        main module (so that such a worker ends instead of running the caller's script again).
+    RuntimeError
+        As OSError.
+    """
+    import multiprocessing
+
+    from ...parallel import BLAS_IDLE, THREAD_VARS, blas_threads, spawn_pool
+
+    if multiprocessing.current_process().daemon:
+        return None
+    try:
+        here = blas_threads()
+    except Exception:  # noqa: BLE001  (cannot be told)
+        here = None
+    counts = set(here.values()) if here else set()
+    if len(counts) != 1:
+        return None
+    n = counts.pop()
+    env = dict.fromkeys(THREAD_VARS, str(n))
+    env[BLAS_IDLE[0]] = BLAS_IDLE[1]
+    try:
+        pool, started = spawn_pool(workers, env, _shoulder_init, initargs)
+    except (OSError, RuntimeError) as exc:
+        if getattr(multiprocessing.current_process(), "_inheriting", 0):
+            raise
+        warnings.warn(
+            "the shoulder test's worker processes could not be started "
+            f"({type(exc).__name__}: {exc}); the shoulders are tested in this process",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return None
+    if all(w["blas"] and set(w["blas"].values()) == {n} for w in started):
+        return pool
+    pool.shutdown()
+    return None
+
+
+def _tested_ahead(
+    seeds: np.ndarray,
+    shoulders: np.ndarray,
+    pos: np.ndarray,
+    var: np.ndarray,
+    imaged: np.ndarray,
+    merge_px: float,
+    workers: int,
+) -> dict:
+    """Return the shoulders' tests with the prominent seeds as their only neighbours.
+
+    Computed at once in worker processes, before :func:`keep_shoulders` decides in order: a
+    shoulder's test depends only on its neighbours, so it is the one the ordered pass would
+    make unless a shoulder kept before it lies within ``SHOULDER_NEIGHBOUR_PX`` (which that pass
+    sees and tests again). Shoulders closer than ``merge_px`` to a prominent seed are not tested.
+
+    Returns
+    -------
+    dict
+        Index into ``shoulders`` -> (result, warnings, error) of :func:`_shoulder_task`; empty
+        when there are fewer than ``SHOULDER_PARALLEL_MIN`` to test, when numpy's error
+        handling calls a function, writes to a log object or prints, or when no worker starts.
+    """
+    errors = np.geterr()
+    if {"call", "log", "print"} & set(errors.values()):
+        return {}
+    which, tasks = [], []
+    for i, c in enumerate(shoulders):
+        dist = np.hypot(*(seeds - c).T) if len(seeds) else np.zeros(0)
+        if dist.size and dist.min() < merge_px:
+            continue
+        which.append(i)
+        tasks.append((seeds[dist <= SHOULDER_NEIGHBOUR_PX], c, errors))
+    if len(tasks) < SHOULDER_PARALLEL_MIN:
+        return {}
+    pool = _start_workers(min(workers, len(tasks)), (pos, var, imaged))
+    if pool is None:
+        return {}
+    try:
+        with closing(pool.map(_shoulder_task, tasks)) as done:
+            return dict(zip(which, done))
+    finally:
+        pool.shutdown()
+
+
 def keep_shoulders(
     seeds: np.ndarray,
     shoulders: np.ndarray,
@@ -960,11 +1101,16 @@ def keep_shoulders(
     imaged: np.ndarray,
     gain: float = SHOULDER_GAIN,
     merge_px: float = MERGE_PX,
+    workers: int = 1,
 ) -> np.ndarray:
     """Return the shoulders that become seeds, tested highest first.
 
     A shoulder closer than ``merge_px`` to a seed is skipped; a kept shoulder is a neighbour
-    of the later ones.
+    of the later ones. With workers above 1 and at least ``SHOULDER_PARALLEL_MIN`` shoulders,
+    their tests against the prominent seeds are made at once in that many worker processes
+    (:func:`_tested_ahead`), and the ordered pass uses each one unless a shoulder kept before it
+    is its neighbour: the same tests with the same inputs, so the same seeds, warnings and
+    errors as testing one after another.
 
     Parameters
     ----------
@@ -982,23 +1128,46 @@ def keep_shoulders(
         The log-likelihood gain a shoulder needs (infinity: no shoulder is a seed).
     merge_px : float
         Smallest distance of a tested shoulder from a seed, px.
+    workers : int
+        Worker processes for the tests (1: none; the result does not depend on it).
 
     Returns
     -------
     ndarray of int
         Indices into ``shoulders`` of the kept ones, in the order tested.
-    """
+
+    Raises
+    ------
+    Exception
+        A test's error, raised where the ordered pass reaches that test.
+    """  # noqa: DOC502
     kept: list[int] = []
     if len(shoulders) == 0 or len(pos) == 0 or gain == np.inf:
         return np.zeros(0, np.int64)
     tree = cKDTree(pos)
-    current = [np.asarray(c, dtype=np.float64) for c in np.asarray(seeds).reshape(-1, 2)]
-    for i, c in enumerate(np.asarray(shoulders, dtype=np.float64).reshape(-1, 2)):
+    prominent = np.asarray(seeds, dtype=np.float64).reshape(-1, 2)
+    shoulders = np.asarray(shoulders, dtype=np.float64).reshape(-1, 2)
+    ahead = {}
+    if workers > 1:
+        ahead = _tested_ahead(prominent, shoulders, pos, var, imaged, merge_px, workers)
+    if ahead:
+        from .alignment import _reissue
+    current = list(prominent)
+    for i, c in enumerate(shoulders):
         near = np.asarray(current).reshape(-1, 2)
         dist = np.hypot(*(near - c).T) if len(near) else np.zeros(0)
         if dist.size and dist.min() < merge_px:
             continue
-        g, taken = shoulder_gain(pos, var, near[dist <= SHOULDER_NEIGHBOUR_PX], c, imaged, tree)
+        neighbours = dist <= SHOULDER_NEIGHBOUR_PX
+        if i in ahead and not neighbours[len(prominent) :].any():
+            # tested ahead with the same neighbours: no kept shoulder is among them
+            result, caught, error = ahead[i]
+            _reissue(caught)
+            if error is not None:
+                raise error
+            g, taken = result
+        else:
+            g, taken = shoulder_gain(pos, var, near[neighbours], c, imaged, tree)
         if g >= gain and taken >= SHOULDER_MIN_EVENTS:
             kept.append(i)
             current.append(c)
@@ -1133,6 +1302,7 @@ def precision_map_seeds(
     merge_px: float = MERGE_PX,
     prominence_share: float = PROMINENCE_SHARE,
     max_narrow_share: float = NARROW_SHARE,
+    workers: int = 1,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
 
@@ -1174,6 +1344,9 @@ def precision_map_seeds(
     max_narrow_share : float
         A final seed is removed when more than this share of the recorded maxima around it
         were censored as narrow (:func:`narrow_seeds`; 1: off).
+    workers : int
+        Worker processes for the shoulder tests (:func:`keep_shoulders`; 1: none; the seeds do
+        not depend on it).
 
     Returns
     -------
@@ -1215,7 +1388,7 @@ def precision_map_seeds(
     order = np.argsort(-s_h, kind="stable")
     s_rc, s_h = s_rc[order], s_h[order]
     kept = keep_shoulders(
-        p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im), shoulder_gain, merge_px
+        p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im), shoulder_gain, merge_px, workers
     )
     out_h = np.r_[p_h[keep], s_h[kept]]
     out_rc = np.vstack([p_rc[keep].reshape(-1, 2), s_rc[kept].reshape(-1, 2)])

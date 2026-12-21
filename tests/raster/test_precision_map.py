@@ -847,3 +847,123 @@ def test_window_masses_factor_into_rows_and_columns() -> None:
             rtol=1e-10,
             atol=1e-14,
         )
+
+
+def _shoulder_field() -> tuple:
+    """Return six broad sources, each with a strong shoulder 2.2 px away, and the candidates.
+
+    The candidates, highest first: each source's real shoulder (kept); a place on its other flank
+    (a tail: not kept) and one 3 px beyond its real shoulder, both within ``SHOULDER_NEIGHBOUR_PX``
+    of that shoulder (tested with it as a neighbour); and a place 4 px out on the other flank,
+    farther than that from it (its neighbour is the source's seed alone).
+
+    Returns
+    -------
+    tuple
+        (seeds, shoulders, pos, var, imaged).
+    """
+    rng = np.random.default_rng(13)
+    centres = np.array(
+        [[12.0, 12.0 + 20.0 * k] for k in range(3)] + [[36.0, 12.0 + 20.0 * k] for k in range(3)]
+    )
+    pos, u = [], []
+    for c in centres:
+        pos += [rng.normal(c, 0.9, (600, 2)), rng.normal(c + [0.0, 2.2], 0.3, (30, 2))]
+        u += [np.full(600, 8.0), np.full(30, 20.0)]
+    real = centres + [0.0, 2.2]
+    tails = centres - [0.0, 2.2]
+    beyond = centres + [0.0, 5.2]
+    far = centres - [0.0, 4.0]
+    shoulders = np.vstack([real, tails, beyond, far])
+    pos, u = np.vstack(pos), np.concatenate(u)
+    return centres, shoulders, pos, pm.event_variance(u), np.ones((50, 72), bool)
+
+
+def _spawned_workers(workers: int, initargs: tuple) -> object:
+    """Start spawned shoulder-testing workers without comparing their BLAS threads.
+
+    The comparison needs threadpoolctl or /proc/self/maps, which a test machine may lack; the
+    shoulder tests give the same results here whatever the threads.
+
+    Returns
+    -------
+    concurrent.futures.ProcessPoolExecutor
+        The pool.
+    """
+    import concurrent.futures as cf
+    import multiprocessing
+
+    return cf.ProcessPoolExecutor(
+        workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=pm._shoulder_init,
+        initargs=initargs,
+    )
+
+
+def test_shoulders_tested_in_workers_keep_the_same_seeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Workers test every shoulder ahead; the ordered pass retests only beside kept shoulders.
+
+    The kept shoulders are those of testing one after another; in this process only the
+    shoulders within ``SHOULDER_NEIGHBOUR_PX`` of a shoulder kept before them are tested again;
+    the others' tests from the workers are used.
+    """
+    seeds, shoulders, pos, var, imaged = _shoulder_field()
+    one = pm.keep_shoulders(seeds, shoulders, pos, var, imaged)
+    assert one.tolist() == list(range(6))  # the real shoulders; no tail, nothing beyond
+    calls = []
+    real = pm.shoulder_gain
+
+    def spy(*args: object) -> tuple:
+        """Count the tests made in this process.
+
+        Returns
+        -------
+        tuple
+            The real test's (gain, taken).
+        """
+        calls.append(args[3])
+        return real(*args)
+
+    monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
+    monkeypatch.setattr(pm, "shoulder_gain", spy)
+    monkeypatch.setattr(pm, "_start_workers", _spawned_workers)  # without the BLAS check
+    two = pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=2)
+    assert two.tolist() == one.tolist()
+    # tested here again: the tails and the places beyond, near a kept shoulder; not the far ones
+    assert np.array_equal(np.array(calls), shoulders[6:18])
+
+
+def test_shoulders_are_tested_here_when_workers_would_not_pay_or_errors_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Below SHOULDER_PARALLEL_MIN shoulders, or with numpy errors that call, no worker starts."""
+    seeds, shoulders, pos, var, imaged = _shoulder_field()
+    started = []
+    monkeypatch.setattr(pm, "_start_workers", lambda *a: started.append(a) or None)
+    assert pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4).tolist() == list(
+        range(6)
+    )
+    assert not started  # 24 shoulders: fewer than SHOULDER_PARALLEL_MIN
+    monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
+    with np.errstate(all="call"):
+        np.seterrcall(lambda *a: None)
+        assert pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4).size == 6
+    assert not started
+    pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4)
+    assert started and started[0][0] == 4  # no pool: tested here, the same seeds
+
+
+def test_a_shoulder_task_returns_its_warnings_and_error() -> None:
+    """A worker's test gives its result, the warnings it gave and the error it ended with."""
+    seeds, shoulders, pos, var, imaged = _shoulder_field()
+    pm._shoulder_init(pos, var, imaged)
+    try:
+        result, caught, error = pm._shoulder_task((seeds[:1], shoulders[0], np.geterr()))
+        assert error is None and result == pm.shoulder_gain(
+            pos, var, seeds[:1], shoulders[0], imaged
+        )
+        result, caught, error = pm._shoulder_task((seeds[:1], np.array([1.0]), np.geterr()))
+        assert result is None and isinstance(error, Exception)
+    finally:
+        pm._SHOULDER_DATA = None
