@@ -36,20 +36,25 @@ def _trial(held: int = 0, solved: bool = False) -> SimpleNamespace:
     return SimpleNamespace(held=held, solved=lambda: solved)
 
 
-def test_the_earliest_trial_is_finished_at_the_depth_the_limit_or_once_solved() -> None:
-    """Wait at depth trials, beyond two only within the limit, and write solved trials at once."""
+def test_the_earliest_trial_is_finished_at_the_depth_or_once_solved() -> None:
+    """Wait at depth trials in the solver, and write solved trials at once, in order."""
     keep = silo._keep_waiting
-    assert not keep([], 2, None)
-    assert keep([_trial(), _trial()], 2, None)  # two in the solver: the next makes three
-    assert not keep([_trial()], 2, None)
-    assert not keep([_trial(), _trial()], 4, None)
-    assert keep([_trial(solved=True)], 4, None)  # solved: written at once
-    assert not keep([_trial(), _trial(solved=True)], 4, None)  # in order: the earliest first
-    # the limit holds trials beyond two back, never the second
-    assert keep([_trial(6), _trial(5)], 4, 10.0)
-    assert not keep([_trial(6), _trial(4)], 4, 10.0)
-    assert not keep([_trial(60)], 4, 10.0)
-    assert keep([_trial(1), _trial(1), _trial(1)], 3, 1e9)
+    assert not keep([], 2)
+    assert keep([_trial(), _trial()], 2)  # two in the solver: the next makes three
+    assert not keep([_trial()], 2)
+    assert not keep([_trial(), _trial()], 4)
+    assert keep([_trial(solved=True)], 4)  # solved: written at once
+    assert not keep([_trial(), _trial(solved=True)], 4)  # in order: the earliest first
+
+
+def test_a_third_trial_waits_before_it_would_take_the_data_above_the_limit() -> None:
+    """The incoming trial counts; two trials always go in, whatever they hold."""
+    over = silo._over_limit
+    assert over([_trial(3), _trial(1)], 2, 5.0)  # 3 + 1 + 2 > 5: wait before submitting
+    assert not over([_trial(2), _trial(1)], 2, 5.0)
+    assert not over([_trial(60)], 60, 10.0)  # the second trial: always
+    assert not over([_trial(6), _trial(6)], 6, None)
+    assert not over([], 100, 1.0)
 
 
 def test_the_memory_limit_is_the_option_or_a_share_of_the_usable_memory(
@@ -67,7 +72,8 @@ def test_usable_memory_is_the_smaller_of_the_container_limit_and_the_machine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A cgroup limit below the machine's memory counts; 'max' or a huge value does not."""
-    machine = silo._usable_memory_bytes()
+    monkeypatch.setattr(silo, "_CGROUP_LIMITS", (str(tmp_path / "none"),))
+    machine = silo._usable_memory_bytes()  # without this machine's own container limit
     unlimited, huge, limited = (tmp_path / n for n in ("unlimited", "huge", "limited"))
     unlimited.write_text("max\n")
     huge.write_text(f"{2**63 - 4096}\n")
@@ -114,7 +120,7 @@ def _counting(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     seen = []
     real = silo._keep_waiting
 
-    def keep(pending: list, depth: int, limit: float | None) -> bool:
+    def keep(pending: list, depth: int) -> bool:
         """Note how many trials are in the solver, then decide as the run does.
 
         Returns
@@ -123,7 +129,7 @@ def _counting(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             The run's own decision.
         """
         seen.append(len(pending))
-        return real(pending, depth, limit)
+        return real(pending, depth)
 
     monkeypatch.setattr(silo, "_keep_waiting", keep)
     return seen
@@ -155,17 +161,19 @@ def test_streamed_run_reaches_its_depth_and_gives_the_same_results(
     real_solve = silo_solve._solve_timed
 
     def slow(*args: object) -> tuple:
-        """Solve a subproblem after a pause.
+        """Solve a subproblem after a pause, both timed.
 
         Returns
         -------
         tuple
-            The real task's result and seconds.
+            The real task's result and the seconds of the pause and the solve.
         """
         import time
 
+        t0 = time.perf_counter()
         time.sleep(0.2)
-        return real_solve(*args)
+        result, _ = real_solve(*args)
+        return result, time.perf_counter() - t0
 
     monkeypatch.setattr(silo_solve, "_pool", lambda ex, options: cf.ThreadPoolExecutor(2))
     monkeypatch.setattr(silo_solve, "_solve_timed", slow)
@@ -198,3 +206,51 @@ def test_streamed_run_in_solver_processes_is_the_same_with_four_trials(
     solved = [e for e in report["trials"] if "busy" in e]
     assert len(solved) == 4 and all(e["busy"] >= e["largest"] > 0 for e in solved)
     _same_outputs(two, other)
+
+
+def test_a_trial_failing_at_the_end_leaves_the_later_trials_written(
+    tmp_path: Path,
+    fake: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A solve that fails while the run writes its last trials: the later trials are still written.
+
+    Every trial is still in the solver when the loop ends (depth 8); path 2's first trial fails a
+    second after it was submitted, so the error comes up while the remaining trials are drained.
+    """
+    import concurrent.futures as cf
+    import threading
+
+    from giant_python.pipeline import silo_solve
+
+    monkeypatch.setattr(silo_solve, "_pool", lambda ex, options: cf.ThreadPoolExecutor(2))
+    real_submit = silo._submit
+    calls = []
+
+    def submit(
+        subs: list, sp: object, options: object, pool: object, done: silo._Done | None = None
+    ) -> tuple[list, list]:
+        """Submit as the run does; path 2's first trial gets a subproblem that fails later.
+
+        Returns
+        -------
+        tuple of (list, list)
+            The futures (one replaced by the failing one) and the results solved here.
+        """
+        futures, results = real_submit(subs, sp, options, pool, done)
+        calls.append(len(subs))
+        if len(calls) == 4 and futures:  # units: (0, 0), (0, 1), (0, 2), then (1, 0)
+            bad = cf.Future()
+            bad.add_done_callback(done.add)
+            threading.Timer(1.0, bad.set_exception, (RuntimeError("solver failed"),)).start()
+            futures = [bad, *futures[1:]]
+        return futures, results
+
+    monkeypatch.setattr(silo, "_submit", submit)
+    root = make_session(tmp_path / "s")
+    ex = replace(EX, solver_workers=2, load_workers=3, trials_in_solver=8)
+    with pytest.raises(RuntimeError, match="solver failed"):
+        silo.run_silo(root, PARAMS, ex)
+    session = SiloSession.open(root)
+    assert calls[3] > 0 and not session.results_file(1, 0).exists()
+    assert session.results_file(0, 0).exists() and session.results_file(1, 1).exists()

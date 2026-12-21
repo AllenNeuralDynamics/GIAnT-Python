@@ -2512,24 +2512,35 @@ def _solve_memory_limit(execution: SiloExecution) -> float | None:
     return None if usable is None else SOLVE_MEMORY_SHARE * usable
 
 
-def _keep_waiting(pending: Sequence[_Pending], depth: int, limit: float | None) -> bool:
+def _keep_waiting(pending: Sequence[_Pending], depth: int) -> bool:
     """Return whether the streamed run finishes its earliest trial before taking the next.
 
     It does when depth trials are in the solver (the next would be one
-    more), when a third or later trial would take the data they hold above
-    limit (bytes), and when the earliest is solved anyway (its results
-    are written at once, freeing its data).
+    more) and when the earliest is solved anyway (its results are written at
+    once, freeing its data).
 
     Returns
     -------
     bool
         True to finish the earliest trial now.
     """
-    if not pending:
+    return bool(pending) and (len(pending) >= depth or pending[0].solved())
+
+
+def _over_limit(pending: Sequence[_Pending], incoming: int, limit: float | None) -> bool:
+    """Return whether a trial holding incoming bytes must wait before it goes to the solver.
+
+    It must while it would be the third or later trial there and take the
+    data they hold above limit (bytes); two trials are always allowed.
+
+    Returns
+    -------
+    bool
+        True to finish the earliest trial first.
+    """
+    if limit is None or len(pending) < 2:
         return False
-    if len(pending) >= depth or pending[0].solved():
-        return True
-    return limit is not None and len(pending) >= 2 and sum(p.held for p in pending) > limit
+    return sum(p.held for p in pending) + incoming > limit
 
 
 def stream(
@@ -2752,10 +2763,12 @@ def stream(
                     "subs": subs,
                     "attrs": attrs,
                 }
+                # what it holds in the solver (its traces only, if too short to extract)
+                item["held"] = _held_bytes(subs, record)
                 if subs:
                     # a trial too short to extract holds its traces only: its
                     # bytes per line would underestimate the next trials'
-                    item["nbytes"] = _held_bytes(subs, record)
+                    item["nbytes"] = item["held"]
                 return item
 
             for u, item in _loaded(units(), load, execution):
@@ -2763,6 +2776,9 @@ def stream(
                     report.append({"unit": (u.d, u.t), "skipped": item["skipped"]})
                     continue
                 subs = item.pop("subs")
+                wait_s = 0.0
+                while _over_limit(pending, item["held"], limit):
+                    wait_s += finish_first()
                 submitted = time.perf_counter() - clock0
                 done = _Done()
                 futures, results = _submit(subs, sp, options, pool, done)
@@ -2780,11 +2796,10 @@ def stream(
                         u.out,
                         submitted,
                         done,
-                        item.get("nbytes", 0),
+                        item["held"],
                     )
                 )
-                wait_s = 0.0
-                while _keep_waiting(pending, depth, limit):
+                while _keep_waiting(pending, depth):
                     wait_s += finish_first()
                 load_s = item["load"]
                 report.append({
@@ -2800,16 +2815,17 @@ def stream(
                         "earlier trials)",
                         flush=True,
                     )
+        while pending:
+            unit = (pending[0].d, pending[0].t)
+            report.append({"unit": unit, "wait": finish_first()})
     except Exception:
-        # write what was solved before the error (a later trial's check
-        # or load failed): the trials waiting for their results files
+        # write what was solved before the error (a later trial's check or
+        # load failed, or an earlier trial's solve): the trials waiting for
+        # their results files
         while pending:
             with contextlib.suppress(Exception):
                 _finish(pending.popleft())
         raise
-    while pending:
-        unit = (pending[0].d, pending[0].t)
-        report.append({"unit": unit, "wait": finish_first()})
     for entry in report:
         if "load" in entry and entry["unit"] in solve_times:
             entry["submitted"], entry["solved"], seconds = solve_times[entry["unit"]]
