@@ -1848,10 +1848,10 @@ WARM_SVD_OVERSAMPLE = 5
 WARM_SVD_MAX_ITER = 200
 """Most subspace iterations of :func:`warm_leading_svd` before it falls back to
 :func:`leading_svd`."""
-WARM_SVD_TOL = 1e-11
-"""Convergence of :func:`warm_leading_svd`: the sine of the largest angle between the k leading
-right singular subspaces of successive iterations (the singular values converge about twice as
-fast, in orders of magnitude, so a test on them alone would stop with less accurate vectors)."""
+WARM_SVD_TOL = 1e-10
+"""Accuracy of :func:`warm_leading_svd`: the largest residual of the k leading components over
+the gap to the next singular value, a Davis-Kahan bound on the sine of the largest angle between
+the k leading singular subspaces and the exact ones."""
 
 
 def warm_leading_svd(
@@ -1862,14 +1862,23 @@ def warm_leading_svd(
     :func:`nansvd` refills its gaps and takes the leading components again, up to ten times, while
     only the gap values change; :func:`leading_svd` eigendecomposes the whole Gram matrix each time
     (thousands of frames for a soma ROI: seconds per call). Block subspace iteration with a
-    Rayleigh-Ritz step, started from the previous call's subspace, converges in a few products with
-    x instead. It stops when the k leading right singular subspace moves by at most
-    ``WARM_SVD_TOL`` (sine of the largest angle) between iterations; the components then agree
+    Rayleigh-Ritz step converges in a few dozen products with x instead. Its block holds the
+    previous call's subspace, which is close to the answer, and b seeded Gaussian columns: a warm
+    block alone can miss a leading direction entirely (it then converges to the wrong components
+    without noticing), while Gaussian columns hold every direction with overwhelming probability
+    (Halko, Martinsson and Tropp 2011). The iteration stops on accuracy, not on progress: when the
+    largest residual of the k leading components, ``||x v_i - s_i u_i||`` (``x' u_i = s_i v_i``
+    holds exactly after the Rayleigh-Ritz step), is at most ``WARM_SVD_TOL`` times the gap between
+    the k-th singular value and an upper estimate of the next one (its Ritz value plus its
+    residual). That ratio bounds the sine of the largest angle between the computed and exact
+    subspaces (Davis-Kahan, for the symmetric matrix [[0, x], [x', 0]]); a slowly converging
+    iteration whose subspace barely moves is not taken for converged. The components then agree
     with the Gram matrix's to rounding (their signs may differ, which the callers do not depend
-    on). Where :func:`leading_svd` would not use its Gram matrix
-    (small, low-precision or rank-deficient data), two of the k + 1 leading singular values agree to
-    1e-7 of the largest (their split is not determined), a component is at the rounding level, or
-    the iteration does not converge, :func:`leading_svd` is used.
+    on). Where :func:`leading_svd` would not use its Gram matrix (small, low-precision or
+    rank-deficient data), two of the k + 1 leading singular values agree to 1e-7 of the largest
+    (their split is not determined), a component is at the rounding level, or the bound is not
+    met within ``WARM_SVD_MAX_ITER`` iterations (close singular values), :func:`leading_svd` is
+    used.
 
     Parameters
     ----------
@@ -1878,8 +1887,8 @@ def warm_leading_svd(
     k : int
         Components.
     start : ndarray of shape (n, b), optional
-        Orthonormal starting subspace (the previous call's fourth result); random (seeded) when
-        None or of the wrong shape.
+        Orthonormal starting subspace (the previous call's fourth result), used beside the b
+        Gaussian columns; ignored when of the wrong shape.
 
     Returns
     -------
@@ -1895,23 +1904,22 @@ def warm_leading_svd(
     if k < 1 or b <= k or min(m, n) < 64 or np.asarray(x).dtype != np.float64:
         u, s, vt = leading_svd(x, k)
         return u, s, vt, None
-    if start is None or start.shape != (n, b):
-        q = np.random.default_rng(0).standard_normal((n, b))
-    else:
-        q = start
+    # seeded: the same components on every run
+    q = np.random.default_rng(0).standard_normal((n, b))
+    if start is not None and start.shape == (n, b):
+        q = np.hstack([start, q])
     q, _ = np.linalg.qr(q)
-    v_prev = None
+    y = x @ q
     for _ in range(WARM_SVD_MAX_ITER):
-        z, _ = np.linalg.qr(x @ q)
+        z, _ = np.linalg.qr(y)
         ub, s_all, vt_all = np.linalg.svd(z.T @ x, full_matrices=False)
-        q = vt_all.T
-        vk = vt_all[:k]
-        if v_prev is not None:
-            # the new leading subspace outside the previous one: the sines of their angles
-            moved = vk.T - v_prev.T @ (v_prev @ vk.T)
-            if np.linalg.norm(moved, 2) <= WARM_SVD_TOL:
-                break
-        v_prev = vk
+        u_all = z @ ub
+        # the next iteration's product, and the residuals of these components
+        y = x @ vt_all.T
+        res = y[:, : k + 1] - u_all[:, : k + 1] * s_all[: k + 1]
+        gap = s_all[k - 1] - s_all[k] - np.linalg.norm(res[:, k])
+        if gap > 0 and np.linalg.norm(res[:, :k], 2) <= WARM_SVD_TOL * gap:
+            break
     else:
         u, s, vt = leading_svd(x, k)
         return u, s, vt, None
@@ -1923,7 +1931,7 @@ def warm_leading_svd(
         # determine (two nearly equal singular values)
         u, s, vt = leading_svd(x, k)
         return u, s, vt, None
-    return (z @ ub)[:, :k], s_all[:k], vt_all[:k], q
+    return u_all[:, :k], s_all[:k], vt_all[:k], np.ascontiguousarray(vt_all[:b].T)
 
 
 def nansvd(

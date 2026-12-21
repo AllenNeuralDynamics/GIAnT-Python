@@ -56,6 +56,49 @@ def test_warm_svd_equals_the_gram_components() -> None:
     np.testing.assert_allclose((u2 * s2) @ vt2, (w0 * t0) @ z0, atol=1e-9 * t0[0])
 
 
+def test_warm_svd_finds_a_leading_direction_the_warm_block_misses() -> None:
+    """A warm block without the largest direction still gives the leading components."""
+    sv = np.zeros(64)
+    sv[:9] = [100.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0]
+    x = np.diag(sv)
+    b = 3 + td.WARM_SVD_OVERSAMPLE
+    start = np.eye(64)[:, 1 : 1 + b]  # coordinates 2 to 9: exact singular directions, not the top
+    u, s, vt, _ = td.warm_leading_svd(x, 3, start)
+    np.testing.assert_allclose(s, [100.0, 9.0, 8.0], rtol=1e-12)
+    np.testing.assert_allclose(np.abs(vt[0, 0]), 1.0, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "gap, slope, off",
+    [
+        (1e-2, 1e-2, 1e-6),
+        (1e-3, 1e-4, 1e-6),
+        (1e-4, 1e-5, 1e-3),
+        (2e-6, 1e-6, 1e-6),
+        (5e-6, 3e-7, 1e-5),
+    ],
+)
+def test_warm_svd_is_accurate_for_close_spectra(gap: float, slope: float, off: float) -> None:
+    """Close singular values after the k-th and a nearly right warm start: accurate or Gram's.
+
+    A nearly converged warm block barely moves per iteration where the next singular values are
+    close to the k-th, so small progress does not show accuracy; the residual bound does.
+    """
+    rng = np.random.default_rng(4)
+    m, n, k = 400, 300, 3
+    u0, _ = np.linalg.qr(rng.standard_normal((m, n)))
+    v0, _ = np.linalg.qr(rng.standard_normal((n, n)))
+    tail = np.maximum(8.0 - gap - slope * np.arange(n - k), 0.01)
+    sv = np.concatenate([[10.0, 9.0, 8.0], tail])
+    x = (u0 * sv) @ v0.T
+    b = k + td.WARM_SVD_OVERSAMPLE
+    start, _ = np.linalg.qr(v0[:, :b] + off * rng.standard_normal((n, b)))
+    u, s, vt, _ = td.warm_leading_svd(x, k, start)
+    want = (u0[:, :k] * sv[:k]) @ v0[:, :k].T
+    np.testing.assert_allclose(s, sv[:k], rtol=1e-12)
+    np.testing.assert_allclose((u * s) @ vt, want, atol=1e-9 * sv[0])
+
+
 def test_warm_svd_falls_back_where_the_split_is_undetermined(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
