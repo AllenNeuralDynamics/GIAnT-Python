@@ -179,6 +179,46 @@ class MappedBaseline:
     weight: np.ndarray
 
 
+GATHER_BYTES = 256 * 2**20
+"""Largest float64 copy of a block's neighbour pixels (all frames) that baseline sampling makes at
+once; a block of positions whose distinct neighbours need more is split (:func:`_gather_parts`)."""
+
+
+def _gather_parts(idx: np.ndarray, n_frames: int, budget: int | None = None) -> list[slice]:
+    """Return ranges of a block's positions whose distinct neighbours' rows fit the byte budget.
+
+    The block is halved until each part's distinct neighbour pixels, all frames in float64, fit
+    ``budget`` (a single position always forms a part). Each position's samples depend only on
+    its own neighbours, so the parts give the same values as the whole block.
+
+    Parameters
+    ----------
+    idx : ndarray of int, shape (n, k)
+        Each position's neighbours (flat pixel indices; -1: none).
+    n_frames : int
+        Frames of the stack.
+    budget : int, optional
+        Bytes (default: ``GATHER_BYTES``).
+
+    Returns
+    -------
+    list of slice
+        Consecutive ranges covering 0 .. n, in order.
+    """
+    budget = GATHER_BYTES if budget is None else int(budget)
+    out, todo = [], [(0, idx.shape[0])]
+    while todo:
+        a, b = todo.pop()
+        part = idx[a:b]
+        n_used = np.unique(part[part >= 0]).size
+        if b - a <= 1 or n_used * max(int(n_frames), 1) * 8 <= budget:
+            out.append(slice(a, b))
+        else:
+            m = (a + b) // 2
+            todo += [(m, b), (a, m)]
+    return sorted(out, key=lambda r: r.start)
+
+
 def _gather_columns(flat: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Read the stack's pixels that a block of positions uses, once.
 
@@ -357,9 +397,10 @@ def sample_bilinear(
             inside = (r >= 0) & (r < n_r) & (c >= 0) & (c < n_c) & (w > 0)
             idx.append(np.where(inside, r * n_c + c, -1))
             wts.append(np.where(inside, w, 0.0))
-        out[a:b], weight[a:b] = _bilinear_block(
-            flat, np.stack(idx, 1), np.stack(wts, 1), min_weight
-        )
+        idx_b, wts_b = np.stack(idx, 1), np.stack(wts, 1)
+        for part in _gather_parts(idx_b, n_t):
+            rows = slice(a + part.start, a + part.stop)
+            out[rows], weight[rows] = _bilinear_block(flat, idx_b[part], wts_b[part], min_weight)
     return out, weight
 
 
@@ -429,39 +470,73 @@ def sample_spatial(
     offsets = [(dr, dc) for dr in (-1, 0, 1, 2) for dc in (-1, 0, 1, 2)]
     centre = [k for k, (dr, dc) in enumerate(offsets) if dr in (0, 1) and dc in (0, 1)]
     for a in range(0, idx_in.size, block):
-        sel = idx_in[a : a + block]
-        ri, ci = r0[sel], c0[sel]
-        wr = _keys_weights(rc[sel, 0] - ri)
-        wc = _keys_weights(rc[sel, 1] - ci)
-        idx = np.stack([(ri + dr) * n_c + (ci + dc) for dr, dc in offsets], 1)
-        wts = np.stack([wr[ia] * wc[ib] for ia in range(4) for ib in range(4)], 1)
-        xt, col, finite = _gather_columns(flat, idx)
-        fast = finite[col].all(1)
-        if fast.any():
-            acc = _weighted_rows(xt, col[fast], wts[fast])
-            if clamp:
-                lo2 = xt[col[fast, centre[0]]]
-                for k in centre[1:]:
-                    lo2 = np.minimum(lo2, xt[col[fast, k]])
-                acc = np.maximum(acc, np.minimum(0.0, lo2))
-            out[sel[fast]] = acc
-        slow = np.flatnonzero(~fast)
-        if slow.size == 0:
-            continue
-        acc = np.zeros((slow.size, n_t), dtype=np.float64)
-        all_ok = np.ones((slow.size, n_t), dtype=bool)
-        lo2 = np.full((slow.size, n_t), np.inf, dtype=np.float64)
-        for k in range(len(offsets)):
-            v = xt[col[slow, k]]
-            fin = np.isfinite(v)
-            all_ok &= fin
-            acc += np.where(fin, v, 0.0) * wts[slow, k, None]
-            if clamp and k in centre:
-                lo2 = np.where(fin, np.minimum(lo2, v), lo2)
-        if clamp:
-            acc = np.maximum(acc, np.minimum(0.0, lo2))
-        out[sel[slow]] = np.where(all_ok, acc, out[sel[slow]])
+        sel_b = idx_in[a : a + block]
+        ri, ci = r0[sel_b], c0[sel_b]
+        wr = _keys_weights(rc[sel_b, 0] - ri)
+        wc = _keys_weights(rc[sel_b, 1] - ci)
+        idx_b = np.stack([(ri + dr) * n_c + (ci + dc) for dr, dc in offsets], 1)
+        wts_b = np.stack([wr[ia] * wc[ib] for ia in range(4) for ib in range(4)], 1)
+        for part in _gather_parts(idx_b, n_t):
+            _cubic_part(flat, out, sel_b[part], idx_b[part], wts_b[part], centre, clamp)
     return out, weight
+
+
+def _cubic_part(
+    flat: np.ndarray,
+    out: np.ndarray,
+    sel: np.ndarray,
+    idx: np.ndarray,
+    wts: np.ndarray,
+    centre: list[int],
+    clamp: bool,
+) -> None:
+    """Bicubic samples of some interior positions (in place into out).
+
+    Positions whose 16 neighbours have a value in every frame take them from one sparse product
+    (and the clamp's minimum of the 4 central ones from the same rows); the others are sampled
+    frame by frame, keeping their bilinear samples in frames with a NaN neighbour.
+
+    Parameters
+    ----------
+    flat : ndarray of shape (frames, pixels)
+    out : ndarray of float64, shape (positions, frames)
+        The samples; the rows of sel are updated.
+    sel : ndarray of int
+        The positions.
+    idx, wts : ndarray, shape (len(sel), 16)
+        Their neighbours' flat indices and Keys weights, in the per-neighbour loop's order.
+    centre : list of int
+        The 4 central neighbours' columns of idx.
+    clamp : bool
+        Clamp as 'cubic_clamped'.
+    """
+    n_t = flat.shape[0]
+    xt, col, finite = _gather_columns(flat, idx)
+    fast = finite[col].all(1)
+    if fast.any():
+        acc = _weighted_rows(xt, col[fast], wts[fast])
+        if clamp:
+            lo2 = xt[col[fast, centre[0]]]
+            for k in centre[1:]:
+                lo2 = np.minimum(lo2, xt[col[fast, k]])
+            acc = np.maximum(acc, np.minimum(0.0, lo2))
+        out[sel[fast]] = acc
+    slow = np.flatnonzero(~fast)
+    if slow.size == 0:
+        return
+    acc = np.zeros((slow.size, n_t), dtype=np.float64)
+    all_ok = np.ones((slow.size, n_t), dtype=bool)
+    lo2 = np.full((slow.size, n_t), np.inf, dtype=np.float64)
+    for k in range(idx.shape[1]):
+        v = xt[col[slow, k]]
+        fin = np.isfinite(v)
+        all_ok &= fin
+        acc += np.where(fin, v, 0.0) * wts[slow, k, None]
+        if clamp and k in centre:
+            lo2 = np.where(fin, np.minimum(lo2, v), lo2)
+    if clamp:
+        acc = np.maximum(acc, np.minimum(0.0, lo2))
+    out[sel[slow]] = np.where(all_ok, acc, out[sel[slow]])
 
 
 def interp_frames(

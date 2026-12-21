@@ -125,3 +125,23 @@ def test_sampling_without_values() -> None:
     assert np.isnan(got).all() and not w.any()
     far, w = bm.sample_bilinear(stack, rc[:3] + 100.0)
     assert np.isnan(far).all() and not w.any()
+
+
+def test_gather_parts_bound_the_copy_and_keep_the_samples(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A small byte budget splits blocks into parts that fit it; the samples stay the same bits."""
+    stack, rc = _case(seed=7)
+    ref_lin, ref_w = bm.sample_bilinear(stack, rc)
+    ref_cub, _ = bm.sample_spatial(stack, rc, method="cubic_clamped")
+    budget = 6 * stack.shape[0] * 8  # six pixels' rows
+    idx = np.arange(40).reshape(10, 4) * 3
+    parts = bm._gather_parts(idx, stack.shape[0], budget)
+    assert [p.start for p in parts] == sorted(p.start for p in parts) and parts[-1].stop == 10
+    for p in parts:
+        used = np.unique(idx[p][idx[p] >= 0]).size
+        assert p.stop - p.start == 1 or used * stack.shape[0] * 8 <= budget
+    monkeypatch.setattr(bm, "GATHER_BYTES", budget)
+    lin, w = bm.sample_bilinear(stack, rc)
+    cub, _ = bm.sample_spatial(stack, rc, method="cubic_clamped")
+    np.testing.assert_array_equal(lin, ref_lin)
+    np.testing.assert_array_equal(w, ref_w)
+    np.testing.assert_array_equal(cub, ref_cub)
