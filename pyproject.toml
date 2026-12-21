@@ -34,11 +34,16 @@ dependencies = [
     "slap2_utils @ git+https://github.com/m-xie/SLAP2_Utils.git@multidatafiles",
 ]
 
+[project.optional-dependencies]
+# compiled loader kernels (giant_python.extraction.raster.jit_kernels): the same results, faster
+fast = ["numba>=0.60"]
+
 [project.scripts]
 giant = "giant_python.cli:main"
 
 [dependency-groups]
 dev = [
+    "numba>=0.60",
     "ruff>=0.15.20,<1.0.0",
     "pytest-cov>=7.1.0,<8.0.0",
     "interrogate>=1.7.0,<2.0.0"

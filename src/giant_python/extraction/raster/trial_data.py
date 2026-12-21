@@ -875,6 +875,25 @@ def _weighted_sum(
     return num, den.masked_fill_(torch.isinf(den), float("nan"))
 
 
+def _jit_ok(*tensors: torch.Tensor | None) -> bool:
+    """Return whether the compiled loader kernels can take these tensors (numba, CPU, 64-bit).
+
+    Returns
+    -------
+    bool
+        True when numba is available (:mod:`.jit_kernels`) and every tensor given is on the CPU
+        as float64 (positions, values, weights) or int64 (the pixel table).
+    """
+    from . import jit_kernels
+
+    if not jit_kernels.AVAILABLE:
+        return False
+    return all(
+        t is None or (t.device.type == "cpu" and t.dtype in (torch.float64, torch.int64))
+        for t in tensors
+    )
+
+
 def _interpolate(
     values: torch.Tensor,
     weight: torch.Tensor,
@@ -906,6 +925,22 @@ def _interpolate(
         summed weights (NaN where that is 0 or undefined).
     """
     n1, n2 = shape
+    if _jit_ok(values, weight, weight2, tpos, r_d, c_d, m_r, m_c):
+        from .jit_kernels import interpolate_points
+
+        y, fq = interpolate_points(
+            values.numpy(),
+            weight.numpy(),
+            None if weight2 is None else weight2.numpy(),
+            tpos.numpy(),
+            shape,
+            r_d.numpy(),
+            c_d.numpy(),
+            m_r.numpy(),
+            m_c.numpy(),
+            kernel_scale,
+        )
+        return torch.from_numpy(y), torch.from_numpy(fq)
     r = r_d[:, None] + m_r[None, :]
     c = c_d[:, None] + m_c[None, :]
     rf, cf = torch.floor(r), torch.floor(c)
