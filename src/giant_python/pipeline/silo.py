@@ -51,7 +51,7 @@ import warnings
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
 import h5py
@@ -2430,17 +2430,55 @@ def _loaded_ahead(
 SOLVE_MEMORY_SHARE = 0.25
 """Share of the usable memory the trials in the solver may hold by default (solve_memory_gb)."""
 
-_CGROUP_LIMITS = (
-    "/sys/fs/cgroup/memory.max",  # cgroup v2
-    "/sys/fs/cgroup/memory/memory.limit_in_bytes",  # cgroup v1
-)
+_CGROUP_ROOT = "/sys/fs/cgroup"
+"""Where the cgroup hierarchies are mounted (v2 at the root, v1's memory controller in memory/)."""
+_PROC_CGROUP = "/proc/self/cgroup"
+"""This process's cgroups, one line per hierarchy (``0::/path`` for v2)."""
+
+
+def _cgroup_limit_files() -> list[Path]:
+    """Return the memory-limit files that apply to this process.
+
+    Those of its own cgroup and of each ancestor, for v2 (memory.max) and
+    v1 (memory.limit_in_bytes of the memory controller), from
+    /proc/self/cgroup, and those at the mount roots (inside a cgroup
+    namespace, a container's own cgroup is the root).
+
+    Returns
+    -------
+    list of Path
+        The files, which need not exist.
+    """
+    root = Path(_CGROUP_ROOT)
+    try:
+        lines = Path(_PROC_CGROUP).read_text().splitlines()
+    except OSError:
+        lines = []
+    files = []
+    for line in lines:
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        _, controllers, own = parts
+        if not controllers:  # v2
+            base, name = root, "memory.max"
+        elif "memory" in controllers.split(","):
+            base, name = root / "memory", "memory.limit_in_bytes"
+        else:
+            continue
+        own = PurePosixPath(own.strip() or "/")
+        for group in (own, *own.parents):  # the process's cgroup, then its ancestors up to /
+            files.append(base.joinpath(*group.parts[1:]) / name)
+    files += [root / "memory.max", root / "memory" / "memory.limit_in_bytes"]
+    return list(dict.fromkeys(files))
 
 
 def _usable_memory_bytes() -> float | None:
-    """Return the memory this process may use: its container's limit or the machine's memory.
+    """Return the memory this process may use: its cgroup limit or the machine's memory.
 
-    The smaller of a cgroup's memory limit (Linux containers, such as Code
-    Ocean's) and the physical memory.
+    The smallest of the memory limits of this process's cgroup and its
+    ancestors (Linux containers and batch jobs, such as Code Ocean's) and
+    the physical memory.
 
     Returns
     -------
@@ -2448,9 +2486,9 @@ def _usable_memory_bytes() -> float | None:
         Bytes; None where neither can be read.
     """
     found = []
-    for name in _CGROUP_LIMITS:
+    for name in _cgroup_limit_files():
         try:
-            text = Path(name).read_text().strip()
+            text = name.read_text().strip()
         except OSError:
             continue
         if text.isdigit() and int(text) < 2**60:  # "max" or a huge value: no limit

@@ -2437,8 +2437,9 @@ class SiloExecution:
         solver beside the others only while the data they hold (as
         load_memory_gb counts it) is below this many GB; otherwise the run
         waits for the earliest. None (the default): a quarter of the memory
-        this process may use (its container's limit or the machine's
-        memory; no limit where neither can be read).
+        this process may use (the smallest limit of its cgroup and their
+        ancestors, or the machine's memory; no limit where neither can be
+        read).
 
     giant silo runs the stages on this machine instead of streaming
     when prepare_workers or trial_workers is above 0 (the one left

@@ -68,20 +68,45 @@ def test_the_memory_limit_is_the_option_or_a_share_of_the_usable_memory(
     assert silo._solve_memory_limit(SiloExecution()) is None
 
 
-def test_usable_memory_is_the_smaller_of_the_container_limit_and_the_machine(
+def test_usable_memory_is_the_smallest_cgroup_limit_of_this_process_or_the_machine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A cgroup limit below the machine's memory counts; 'max' or a huge value does not."""
-    monkeypatch.setattr(silo, "_CGROUP_LIMITS", (str(tmp_path / "none"),))
-    machine = silo._usable_memory_bytes()  # without this machine's own container limit
-    unlimited, huge, limited = (tmp_path / n for n in ("unlimited", "huge", "limited"))
-    unlimited.write_text("max\n")
-    huge.write_text(f"{2**63 - 4096}\n")
-    limited.write_text("8000000000\n")
-    monkeypatch.setattr(silo, "_CGROUP_LIMITS", (str(unlimited), str(huge), str(tmp_path / "none")))
-    assert silo._usable_memory_bytes() == machine
-    monkeypatch.setattr(silo, "_CGROUP_LIMITS", (str(unlimited), str(limited)))
+    """The process's own cgroup and its ancestors count (v2 and v1); 'max' or huge values do not.
+
+    A fake /sys/fs/cgroup and /proc/self/cgroup: an unlimited root must not hide a job's limit.
+    """
+    root, proc = tmp_path / "cgroup", tmp_path / "proc_cgroup"
+    monkeypatch.setattr(silo, "_CGROUP_ROOT", str(root))
+    monkeypatch.setattr(silo, "_PROC_CGROUP", str(tmp_path / "none"))
+    machine = silo._usable_memory_bytes()  # without this machine's own cgroups
+
+    def limit(rel: str, value: str) -> None:
+        """Write a limit file under the fake root."""
+        f = root / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(value + "\n")
+
+    monkeypatch.setattr(silo, "_PROC_CGROUP", str(proc))
+    # v2: unlimited root and parent, a job limit of 8 GB
+    limit("memory.max", "max")
+    limit("jobs/memory.max", "max")
+    limit("jobs/trial-run/memory.max", "8000000000")
+    proc.write_text("0::/jobs/trial-run\n")
     assert silo._usable_memory_bytes() == min(8e9, machine or np.inf)
+    # an ancestor's limit below the job's own applies
+    limit("jobs/memory.max", "6000000000")
+    assert silo._usable_memory_bytes() == min(6e9, machine or np.inf)
+    # v1: the memory controller's hierarchy; a huge value is no limit, an ancestor's counts
+    proc.write_text("12:cpu,cpuacct:/docker/abc\n4:memory:/docker/abc\n0::/\n")
+    limit("memory.max", "max")
+    limit("memory/docker/abc/memory.limit_in_bytes", str(2**63 - 4096))
+    limit("memory/docker/memory.limit_in_bytes", "5000000000")
+    assert silo._usable_memory_bytes() == min(5e9, machine or np.inf)
+    # in a cgroup namespace the process is at the root: the root's limit
+    proc.write_text("0::/\n")
+    limit("memory/docker/memory.limit_in_bytes", "max")
+    limit("memory.max", "7000000000")
+    assert silo._usable_memory_bytes() == min(7e9, machine or np.inf)
 
 
 def test_trials_in_solver_and_the_memory_limit_are_checked() -> None:
