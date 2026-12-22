@@ -29,6 +29,10 @@ recording's localized events pile up, each counted by how well it is localized:
    a bright source explains away its own events, where the map's sum lets its tail hide a
    neighbour.
 
+With ``seed_min_own_rate`` a maximum counts in steps 3 and 4 when it has at least that many
+events / px² / min beyond its surroundings (:func:`own_rate`), not when its height reaches the
+threshold. A shoulder must still pass its test as well, and everything else stays.
+
 The threshold falls with the number of trials so that the seeds follow the evidence: a
 fixed rate threshold keeps the seed count of short sessions but loses rare real sources as
 sessions grow. Counting each event only where its trial imaged keeps the map's rate right at
@@ -107,6 +111,20 @@ NARROW_SHARE = 0.5
 recorded maxima around it were censored as narrow. At 0.5 the test removed 926 of the 1079 seeds
 that the kinetics test rejected after the solve in eight V1 sessions (48 of 2918 kept sources,
 1.6%), and none of the 1633 injected sources' seeds in 19 ground-truth sets (2026-12-20)."""
+SIDES_PX = (1.5, 3.5)
+"""The surroundings of a maximum are the map between these distances from it, px
+(:func:`own_rate`). A synapse itself keeps little of its height that far away (8% in the median
+of 77 strong, isolated seeds of two V1 paths); a wider source keeps more and is judged more
+strictly."""
+SIDE_LINES = 8
+"""Lines through a maximum along which it is compared with both of its sides."""
+OWN_RATE_SE = 2.0
+"""Standard errors taken off a maximum's height. The error is that of counting its events; the
+heights of two random halves of a session's trials differ by 1.3 to 1.4 times as much (30 V1
+paths), so 2 of these errors are 1.4 to 1.5 real ones."""
+SIDES_MIN_TIME = 0.5
+"""Pixels imaged for a smaller share of the recording than this do not count as surroundings:
+their rate rests on few minutes."""
 _CHUNK = 4096  # events rendered at once
 
 
@@ -1333,6 +1351,83 @@ def narrow_seeds(stats: dict, max_narrow_share: float = NARROW_SHARE) -> np.ndar
         return share > max_narrow_share
 
 
+def own_rate(
+    L: np.ndarray,
+    rc: np.ndarray,
+    height: np.ndarray,
+    pos: np.ndarray,
+    var: np.ndarray,
+    imaged: np.ndarray,
+    coverage: np.ndarray | None = None,
+    trial: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return the rate of events that each maximum of the map has beyond its surroundings.
+
+    Bright tissue has events everywhere, a synapse at one place. The surroundings are what the
+    map keeps on both sides of the maximum: on each of ``SIDE_LINES`` lines through it, the lower
+    of the map's means ``SIDES_PX`` away on either side; of the lines, the highest. Along a
+    dendrite that is the rate of the dendrite itself, and a neighbour on one side only does not
+    raise it. A side less than half imaged is left out, and the other then counts alone, even if
+    a neighbour is there.
+
+    The height is a sum of the Gaussians ``g`` of the events that the map draws there, so its
+    error is that of ``n = (sum g)**2 / sum g**2`` equal events, and its lower end is what
+    counts::
+
+        height * (1 - OWN_RATE_SE / sqrt(n)) - surroundings
+
+    Parameters
+    ----------
+    L : ndarray of shape (rows * GRID, cols * GRID)
+        The map (:func:`precision_map`).
+    rc : ndarray of shape (n, 2)
+        The maxima (row, col), px (:func:`map_maxima`).
+    height : ndarray of shape (n,)
+        The map's value there.
+    pos : ndarray of shape (m, 2)
+        The map's events, px.
+    var : ndarray of shape (m,)
+        The events' variances, px².
+    imaged : ndarray of bool, shape (rows, cols)
+        The pixels imaged for long enough to be surroundings.
+    coverage : ndarray of bool, shape (trials, rows, cols), optional
+        The pixels each trial imaged; with ``trial``, an event counts only where its own trial
+        imaged, as in the map.
+    trial : ndarray of int, shape (m,), optional
+        Each event's trial (an index into ``coverage``).
+
+    Returns
+    -------
+    ndarray of shape (n,)
+        Events / px² / min; NaN where no side of a maximum was imaged.
+    """
+    if len(rc) == 0 or len(pos) == 0:
+        return np.full(len(rc), np.nan)
+    angle = np.arange(2 * SIDE_LINES) * np.pi / SIDE_LINES
+    away = np.arange(SIDES_PX[0], SIDES_PX[1] + GRID_STEP / 2, GRID_STEP)
+    at = np.stack([np.sin(angle), np.cos(angle)])[:, :, None] * away
+    cell = np.floor((rc[:, :, None, None] + at + 0.5) * GRID).astype(np.int64)
+    inside = ((cell >= 0) & (cell < np.array(L.shape)[:, None, None])).all(1)
+    row, col = np.where(inside, cell[:, 0], 0), np.where(inside, cell[:, 1], 0)
+    seen = inside & imaged[row // GRID, col // GRID]
+    count = seen.sum(2)
+    side = np.where(seen, L[row, col], 0.0).sum(2) / np.maximum(count, 1)
+    side[2 * count < away.size] = np.nan
+    around = np.fmax.reduce(np.fmin(side[:, :SIDE_LINES], side[:, SIDE_LINES:]), axis=1)
+    low = np.zeros(len(rc))
+    pixel = np.floor(rc + 0.5).astype(np.int64)
+    reach = KERNEL_RADIUS_SD * np.sqrt(var.max())
+    for i, near in enumerate(cKDTree(pos).query_ball_point(rc, reach)):
+        q = ((pos[near] - rc[i]) ** 2).sum(1) / var[near]
+        drawn = q < KERNEL_RADIUS_SD**2  # as in render_events
+        if coverage is not None and trial is not None:
+            drawn &= coverage[trial[near], pixel[i, 0], pixel[i, 1]]
+        if drawn.any():
+            g = np.exp(-0.5 * q[drawn]) / var[near][drawn]
+            low[i] = height[i] * (1.0 - OWN_RATE_SE * np.sqrt((g**2).sum()) / g.sum())
+    return low - around
+
+
 def precision_map_seeds(
     table: dict,
     cut: float,
@@ -1350,6 +1445,7 @@ def precision_map_seeds(
     merge_px: float = MERGE_PX,
     prominence_share: float = PROMINENCE_SHARE,
     max_narrow_share: float = NARROW_SHARE,
+    min_own_rate: float | None = None,
     workers: int = 1,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
@@ -1376,9 +1472,10 @@ def precision_map_seeds(
         The map threshold at ``REFERENCE_TRIALS`` trials, events / px² / min.
     info : dict, optional
         Receives the seeding's numbers: ``events``, ``threshold`` (at this session's
-        number of trials), ``maxima`` (prominent maxima above it), ``shoulders`` (the other
-        maxima above it on a seed's pixel), ``shoulder_seeds`` (shoulders kept by their
-        likelihood test), ``narrow_removed`` (seeds the narrow test removed) and ``seeds``.
+        number of trials; None with ``min_own_rate``), ``maxima`` (prominent maxima that reach
+        it, or the own rate), ``shoulders`` (the other maxima that reach it, on a seed's pixel),
+        ``shoulder_seeds`` (shoulders kept by their likelihood test), ``narrow_removed`` (seeds
+        the narrow test removed) and ``seeds``.
     trial_exponent : float
         How the threshold falls with the trials the plan combines (:func:`threshold_at`).
     shoulder_gain : float
@@ -1392,6 +1489,10 @@ def precision_map_seeds(
     max_narrow_share : float
         A final seed is removed when more than this share of the recorded maxima around it
         were censored as narrow (:func:`narrow_seeds`; 1: off).
+    min_own_rate : float, optional
+        The events / px² / min that a maximum needs beyond its surroundings
+        (:func:`own_rate`), in place of the threshold; a shoulder needs its likelihood gain
+        as well.
     workers : int
         Worker processes for the shoulder tests (:func:`keep_shoulders`; 1: none; the seeds do
         not depend on it).
@@ -1415,20 +1516,28 @@ def precision_map_seeds(
     shape = act_im.shape
     if valid.size == 0:
         return np.zeros((0, 4))
-    minutes = np.zeros(act_aligned.shape[0])
+    frames = np.zeros(act_aligned.shape[0])
     for t in valid:
         if discard[t] is None:
             raise ValueError(
                 f"trial {t + 1}: the precision map needs each combined trial's discarded frames"
             )
-        minutes[t] = np.count_nonzero(~np.asarray(discard[t], bool)) / float(frame_hz) / 60.0
+        frames[t] = np.count_nonzero(~np.asarray(discard[t], bool))
+    minutes = frames / float(frame_hz) / 60.0
     coverage = np.isfinite(act_aligned)
     ev = recorded_events(table, valid, cut)
     L = precision_map(shape, ev["pos"], ev["u"], ev["trial"], coverage, minutes, valid)
-    thr = threshold_at(threshold, valid.size, trial_exponent)
     var = event_variance(ev["u"])
     rc, height, prominent = map_maxima(L, shoulders=True, share=prominence_share)
-    above = height >= thr
+    if min_own_rate is None:
+        thr = threshold_at(threshold, valid.size, trial_exponent)
+        above = height >= thr
+    else:
+        thr = None
+        # the pixels imaged for long enough to be surroundings
+        seen = sum(coverage[t] * frames[t] for t in valid) >= SIDES_MIN_TIME * frames.sum()
+        own = own_rate(L, rc, height, ev["pos"], var, seen, coverage, ev["trial"])
+        above = own >= min_own_rate
     rc, height, prominent = rc[above], height[above], prominent[above]
     n_maxima = int(prominent.sum())
     rc = mean_shift(rc, ev["pos"], var)

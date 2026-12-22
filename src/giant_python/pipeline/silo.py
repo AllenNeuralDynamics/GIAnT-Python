@@ -361,19 +361,20 @@ def check_plan_seeding(what: str, plan: ExtractionPlan, params: SiloParams) -> N
     fields = ("peak_method",)
     if plan.params.peak_method == "precision_map":
         fields += (
-            "seed_threshold",
-            "seed_trial_exponent",
+            "seed_min_own_rate",
             "seed_shoulder_gain",
             "seed_map_merge_px",
             "seed_prominence_share",
             "seed_max_narrow_share",
         )
+        if plan.params.seed_min_own_rate is None:  # with an own rate they have no effect
+            fields += ("seed_threshold", "seed_trial_exponent")
     if plan.params.peak_method == "wmf":
         fields += ("wmf_peak_th", "wmf_dip", "wmf_deblend_th")
     for name in fields:
         used, given = getattr(plan.params, name), getattr(params, name)
         if used != given:
-            setting = "Infinity" if used == math.inf else used
+            setting = {None: "null", math.inf: "Infinity"}.get(used, used)
             raise ValueError(
                 f"{what} was seeded with {name}={used!r}, these settings "
                 f"have {given!r}: run the stages again from the plan with "

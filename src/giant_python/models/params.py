@@ -847,6 +847,15 @@ class SiloParams:
         sources' seeds in 19 ground-truth sets, and shrinks the largest
         solve groups (776266_0109b: 83 -> 35 and 109 -> 20 sources). Plans
         made before it were seeded with it off. Not a MATLAB option.
+    seed_min_own_rate : float or None
+        Seed the precision map's maxima that have at least this many
+        events / px² / min beyond their surroundings (0.35 is the tested
+        value; see
+        :func:`~giant_python.extraction.raster.precision_map.own_rate`)
+        instead of those that reach seed_threshold; a shoulder needs
+        seed_shoulder_gain as well. seed_threshold and
+        seed_trial_exponent have no effect then. None (default): off. Not
+        a MATLAB option.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence ('local', the default: seconds per path
@@ -1073,6 +1082,7 @@ class SiloParams:
     seed_map_merge_px: float = 1.25
     seed_prominence_share: float = 0.1
     seed_max_narrow_share: float = 0.5
+    seed_min_own_rate: float | None = None
     seed_fit: str | None = None
     seed_merge_px: float | None = None
     seed_amplitude_rule: str = "matlab"
@@ -1582,6 +1592,7 @@ class SiloParams:
             seed_map_merge_px=self.seed_map_merge_px,
             seed_prominence_share=self.seed_prominence_share,
             seed_max_narrow_share=self.seed_max_narrow_share,
+            seed_min_own_rate=self.seed_min_own_rate,
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
             wmf_deblend_th=self.wmf_deblend_th,
@@ -1805,11 +1816,12 @@ class SiloParams:
             out["tau_s"] = self.tau_s
             out["tau2_s"] = self.tau2_s
         if stage == "plan" and self.peak_method == "precision_map":
-            out["seed_threshold"] = self.seed_threshold
+            if self._in_effect("seed_threshold"):
+                out["seed_threshold"] = self.seed_threshold
             # settings exposed later count only when they differ from the constants
             # that seeded plans made before them
             for n, before in _PRECISION_MAP_ADDED.items():
-                if getattr(self, n) != before:
+                if getattr(self, n) != before and self._in_effect(n):
                     out[n] = getattr(self, n)
         if stage == "plan" and self.peak_method == "wmf":
             out.update(
@@ -2013,7 +2025,9 @@ class SiloParams:
             return self.uses_noise_law
         if name in ("gain_prior_sd", "gain_fit_mode"):
             return self.baseline_mode in ("gain", "gain_shared")
-        if name == "seed_threshold" or name in _PRECISION_MAP_ADDED:
+        if name in ("seed_threshold", "seed_trial_exponent"):
+            return self.peak_method == "precision_map" and self.seed_min_own_rate is None
+        if name in _PRECISION_MAP_ADDED:
             return self.peak_method == "precision_map"
         if name in ("focus_loss_thresh", "focus_z_thresh"):
             return self.motion_discards == "focus"
@@ -2028,6 +2042,7 @@ _PRECISION_MAP_ADDED = {
     "seed_map_merge_px": 1.25,
     "seed_prominence_share": 0.1,
     "seed_max_narrow_share": 1.0,
+    "seed_min_own_rate": None,
 }
 
 # the censor's settings that only the plan uses in the recording scope
@@ -2320,6 +2335,7 @@ _PYTHON_ONLY = {
     "seed_map_merge_px": ("seedMapMergePx", None),
     "seed_prominence_share": ("seedProminenceShare", None),
     "seed_max_narrow_share": ("seedMaxNarrowShare", None),
+    "seed_min_own_rate": ("seedMinOwnRate", None),
     "baseline_source": ("baselineSource", "median"),
     "baseline_mode": ("baselineMode", "fit"),
     "f0_im_trim_s": ("F0imTrim_s", None),

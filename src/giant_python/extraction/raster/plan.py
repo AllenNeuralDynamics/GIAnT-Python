@@ -143,6 +143,11 @@ class PlanParams:
         more than this share of the recorded maxima around it were censored
         as narrow (0.5; 1: off; see
         :func:`~giant_python.extraction.raster.precision_map.narrow_seeds`).
+    seed_min_own_rate : float, optional
+        peak_method="precision_map": the events / px² / min that a maximum
+        needs beyond its surroundings, in place of the threshold (default
+        None: the threshold; see
+        :func:`~giant_python.extraction.raster.precision_map.own_rate`).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -191,6 +196,7 @@ class PlanParams:
     seed_map_merge_px: float = MERGE_PX
     seed_prominence_share: float = PROMINENCE_SHARE
     seed_max_narrow_share: float = NARROW_SHARE
+    seed_min_own_rate: float | None = None
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
     peak_th: float = 3.0
@@ -994,17 +1000,23 @@ COMMON_FRACTION = 0.9
 
 
 def _check_seed_tests(params: object) -> None:
-    """Validate the narrow seed test's setting of PlanParams or SiloParams (and make it a float).
+    """Validate the seed tests' settings of PlanParams or SiloParams (and make them floats).
 
     Raises
     ------
     ValueError
-        If seed_max_narrow_share is not above 0 and at most 1.
+        If seed_max_narrow_share is not above 0 and at most 1, or seed_min_own_rate is neither
+        None nor finite and positive.
     """
     share = params.seed_max_narrow_share
     if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share <= 1:
         raise ValueError("seed_max_narrow_share must be above 0 and at most 1 (1: off)")
     object.__setattr__(params, "seed_max_narrow_share", float(share))
+    own = params.seed_min_own_rate
+    if own is not None:
+        if isinstance(own, bool) or not isinstance(own, Real) or not 0 < own < math.inf:
+            raise ValueError("seed_min_own_rate must be finite and positive (None: seed_threshold)")
+        object.__setattr__(params, "seed_min_own_rate", float(own))
 
 
 # fields added to PlanParams after plans were first written, or whose
@@ -1017,6 +1029,7 @@ _PLAN_FIELDS_ADDED = {
     "seed_map_merge_px": MERGE_PX,
     "seed_prominence_share": PROMINENCE_SHARE,
     "seed_max_narrow_share": 1.0,
+    "seed_min_own_rate": None,
     "seed_fit": "matlab",
     "seed_merge_px": 0.0,
     "align_patch_px": 1500.0,
@@ -1033,6 +1046,7 @@ _PRECISION_MAP_FIELDS = (
     "seed_map_merge_px",
     "seed_prominence_share",
     "seed_max_narrow_share",
+    "seed_min_own_rate",
 )
 
 # fields that plans were once written with and PlanParams no longer has: the null seed
@@ -1503,6 +1517,7 @@ def plan_path(  # noqa: C901
             merge_px=p.seed_map_merge_px,
             prominence_share=p.seed_prominence_share,
             max_narrow_share=p.seed_max_narrow_share,
+            min_own_rate=p.seed_min_own_rate,
             workers=workers,
         )
     if seeds is None and p.peak_method == "wmf":

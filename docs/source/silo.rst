@@ -187,6 +187,23 @@ test; larger splits extended release regions less often). Their defaults
 are the values described above, and plans made before they were settings
 were seeded with them.
 
+``seed_min_own_rate`` (off by default; ``--set seed_min_own_rate=0.35`` is the
+tested value) judges a maximum by what it has beyond its surroundings instead
+of by its height: bright tissue has events everywhere, a synapse at one place.
+The surroundings are what the map keeps on both sides of the maximum: on each
+of 8 lines through it, the lower of the map's means 1.5 to 3.5 px away on
+either side; of the lines, the highest. Along a dendrite that is the rate of
+the dendrite itself. A side counts when at least half of it was imaged for at
+least half of the recording; without it the other side counts alone. A maximum
+counts when its height, less 2 standard errors, exceeds its surroundings by at
+least this many events per px² per minute; a shoulder must pass its likelihood
+test (``seed_shoulder_gain``) as well. ``seed_threshold`` and
+``seed_trial_exponent`` have no effect then, and prominence, merging and the
+narrow test stay as they are. A weak synapse needs some minutes to be told from
+chance, so the seed count climbs over about the first 10 minutes of a recording
+and then levels off. A synapse in the middle of a row of close neighbours (2 to
+3 px away on both sides) can be missed.
+
 A narrow test (``seed_max_narrow_share``, 0.5; 1 turns it off) then judges
 each final seed by the recorded maxima within 2 px whose nearest seed it is,
 before the solve: a seed is removed when more than half of them were censored
