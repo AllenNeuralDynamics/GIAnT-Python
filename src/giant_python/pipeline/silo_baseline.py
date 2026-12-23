@@ -589,6 +589,228 @@ def _check_checkpoint(
         )
 
 
+F0_INDICATOR_ATTRS = {
+    "f0_indicator": "name",
+    "f0_tau_s": "tau_s",
+    "f0_gap": "gap",
+    "f0_frame_hz": "frame_hz",
+}
+"""Attributes of slap2-f0's baseline files that name the checkpoint's indicator, and their keys.
+
+The keys are those of a checkpoint's top-level 'indicator' dict."""
+
+
+def _plain(value: object) -> object:
+    """Return an HDF5 attribute as a Python str, float or int.
+
+    Returns
+    -------
+    object
+        The value (bytes decoded, numpy scalars converted).
+    """
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if hasattr(value, "item") and getattr(value, "size", 2) == 1:
+        return value.item()
+    return value
+
+
+def baseline_file_indicator(path: str | Path) -> dict:
+    """Return the indicator a baseline file was predicted for, as slap2-f0 records it.
+
+    Parameters
+    ----------
+    path : str or Path
+        A <trial>_BASELINE-80Hz.h5 file.
+
+    Returns
+    -------
+    dict
+        name, tau_s, gap and frame_hz from its f0_indicator, f0_tau_s, f0_gap and
+        f0_frame_hz attributes, as far as it has them (empty for a file made by a
+        released checkpoint, which records none of them).
+    """
+    import h5py
+
+    with h5py.File(path, "r") as h:
+        return {k: _plain(h.attrs[a]) for a, k in F0_INDICATOR_ATTRS.items() if a in h.attrs}
+
+
+def checkpoint_indicator(ckpt: str | Path) -> dict | None:
+    """Return a slap2-f0 checkpoint's indicator dict (name, tau_s, frame_hz, gap).
+
+    The checkpoint is read with torch.load(weights_only=True), so nothing in it
+    is executed.
+
+    Parameters
+    ----------
+    ckpt : str or Path
+        The checkpoint.
+
+    Returns
+    -------
+    dict or None
+        Its top-level 'indicator' entry; an empty dict if it has none (a released
+        checkpoint); None if it cannot be read that way.
+    """
+    try:
+        import torch
+
+        obj = torch.load(str(ckpt), map_location="cpu", weights_only=True)
+    except Exception:  # noqa: BLE001 - unreadable here: the baseline files' own record decides
+        return None
+    if not isinstance(obj, dict):
+        return None
+    info = obj.get("indicator")
+    return {k: _plain(v) for k, v in info.items()} if isinstance(info, dict) else {}
+
+
+def _indicator_text(info: dict) -> str:
+    """Describe a checkpoint's or baseline's indicator for a warning.
+
+    Returns
+    -------
+    str
+        The indicator with its decay and blind window, as far as they are recorded.
+    """
+    from ..calibration.indicators import RELEASED_F0_INDICATOR
+
+    name = info.get("name")
+    if not name:
+        return (
+            f"{RELEASED_F0_INDICATOR} (no indicator recorded: every released F0 "
+            f"checkpoint is {RELEASED_F0_INDICATOR}'s, 80 Hz, an 8-frame blind window)"
+        )
+    extra = []
+    if info.get("tau_s") is not None:
+        extra.append(f"tau {float(info['tau_s']):g} s")
+    if info.get("gap") is not None:
+        extra.append(f"blind window {int(info['gap'])} frames")
+    if info.get("frame_hz") is not None:
+        extra.append(f"{float(info['frame_hz']):g} Hz")
+    return f"{name}" + (f" ({', '.join(extra)})" if extra else "")
+
+
+def _mismatch_message(what: str, info: dict, recording: str | None) -> str:
+    """Return the warning for an F0 baseline made for another indicator.
+
+    Returns
+    -------
+    str
+        The warning.
+    """
+    from ..calibration.indicators import DEFAULT_TAU_S, indicator_kinetics
+    from ..calibration.unmixing import normalize_indicator
+
+    rec = normalize_indicator(recording)
+    if rec == "none":
+        rec_text = f"not recorded (SILo assumes iGluSnFR4f, tau_s {DEFAULT_TAU_S} s)"
+        use = "the recording's indicator"
+    else:
+        k = indicator_kinetics(rec)
+        rec_text = rec + (f" (tau {k.tau_s:g} s)" if k is not None else "")
+        use = rec
+    return (
+        f"\n*** F0 BASELINE INDICATOR MISMATCH ***\n"
+        f"{what} made for {_indicator_text(info)}, but this recording's green-channel "
+        f"indicator is {rec_text}. The network's blind window is sized for its "
+        f"indicator's decay: events of a slower indicator leak into F0, and SILo's "
+        f"events shrink. Predict the baselines with a checkpoint made for {use}. "
+        f"SILo runs on with these baselines.\n"
+    )
+
+
+def check_baseline_indicator(
+    recording_indicator: str | None,
+    files: Iterable[str | Path] = (),
+    ckpt: str | Path | None = None,
+) -> list:
+    """Warn when F0 baselines, or their checkpoint, were made for another indicator.
+
+    The baseline files' f0_indicator attributes and the checkpoint's 'indicator'
+    entry are compared with the recording's green-channel indicator
+    (:func:`~giant_python.calibration.indicators.baseline_indicator_mismatch`): a
+    file or checkpoint without one was made by a released iGluSnFR4f checkpoint.
+    Only warns (prominently, once per indicator found); the run goes on.
+
+    Parameters
+    ----------
+    recording_indicator : str or None
+        The recording's green-channel indicator ('none' or None if not recorded).
+    files : iterable of str or Path
+        Baseline files (missing ones are passed over).
+    ckpt : str or Path, optional
+        The checkpoint that predicts the missing ones.
+
+    Returns
+    -------
+    list of str
+        The warnings issued.
+    """
+    from ..calibration.indicators import baseline_indicator_mismatch
+    from ..calibration.unmixing import normalize_indicator
+
+    messages = []
+    if ckpt is not None:
+        info = checkpoint_indicator(ckpt)
+        if info is not None and baseline_indicator_mismatch(info.get("name"), recording_indicator):
+            what = f"The F0 checkpoint {Path(ckpt).name} was"
+            messages.append(_mismatch_message(what, info, recording_indicator))
+    groups: dict = {}
+    for f in files:
+        f = Path(f)
+        if not f.is_file():
+            continue
+        try:
+            info = baseline_file_indicator(f)
+        except OSError:
+            continue
+        name = info.get("name")
+        key = normalize_indicator(name) if name else None
+        groups.setdefault(key, (info, []))[1].append(f)
+    for key, (info, fs) in groups.items():
+        if baseline_indicator_mismatch(key, recording_indicator):
+            n = len(fs)
+            what = (
+                f"{n} baseline file{'s' if n > 1 else ''} in {fs[0].parent} "
+                f"(e.g. {fs[0].name}) {'were' if n > 1 else 'was'}"
+            )
+            messages.append(_mismatch_message(what, info, recording_indicator))
+    for m in messages:
+        warnings.warn(m, stacklevel=2)
+    return messages
+
+
+def check_session_baseline_indicator(
+    session: SiloSession,
+    baseline_dir: str | Path,
+    recording_indicator: str | None,
+    ckpt: str | Path | None = None,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> list:
+    """Check the indicator of a session's baseline files and checkpoint (check_baseline_indicator).
+
+    Parameters
+    ----------
+    session : SiloSession
+    baseline_dir : str or Path
+        The baselines' folder.
+    recording_indicator : str or None
+        The recording's green-channel indicator.
+    ckpt : str or Path, optional
+        The checkpoint that predicts the missing baselines.
+    units : iterable of (int, int), optional
+        Zero-based (path, trial) pairs (default: every kept one).
+
+    Returns
+    -------
+    list of str
+        The warnings issued.
+    """
+    files = [baseline_path(baseline_dir, session.movie(d, t)) for d, t in _units(session, units)]
+    return check_baseline_indicator(recording_indicator, files, ckpt)
+
+
 def _run(args: list, log: Path, verbose: bool) -> subprocess.CompletedProcess:
     """Run a command, its output shown or appended to log.
 

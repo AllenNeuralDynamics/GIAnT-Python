@@ -3057,6 +3057,7 @@ def run_silo(
     f0_out_frames: int | None = None,
     legacy_annotations: str = "import",
     require_soma_rois: bool = True,
+    recording_indicator: str | None = None,
 ) -> dict:
     """SILo on one machine (giant silo), streaming as MATLAB's.
 
@@ -3122,6 +3123,12 @@ def run_silo(
     require_soma_rois : bool
         Stop if the acquisition records a soma but the annotations hold no
         soma ROI (not checked when params.user_rois is off).
+    recording_indicator : str, optional
+        The recording's green-channel indicator ('none' if not recorded): with
+        the network's baselines, warn if they or f0_ckpt were made for another
+        indicator
+        (:func:`~giant_python.pipeline.silo_baseline.check_session_baseline_indicator`).
+        None (the default) does not check.
 
     Returns
     -------
@@ -3169,6 +3176,10 @@ def run_silo(
             workers=ex.workers,
         )
         timer["predict"] = timer["predict_detail"]["seconds"]
+    if recording_indicator is not None and params.needs_network_baseline:
+        from .silo_baseline import check_session_baseline_indicator
+
+        check_session_baseline_indicator(session, bdir, recording_indicator, f0_ckpt)
 
     focus_stats = ensure_focus_statistics(session, params, ex.workers)
     if focus_stats:

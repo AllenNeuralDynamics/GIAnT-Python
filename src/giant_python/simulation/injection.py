@@ -3329,7 +3329,14 @@ def _add_inject_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--edge-s", type=float, default=d.edge_s)
     ap.add_argument("--sizes", type=float, nargs="+", default=list(d.size_classes))
     ap.add_argument("--class-weights", type=float, nargs="+")
-    ap.add_argument("--tau-s", type=float, default=d.tau_s)
+    ap.add_argument(
+        "--tau-s",
+        type=float,
+        default=d.tau_s,
+        help="decay time constant of the injected events, s (default 0.024, iGluSnFR4f; "
+        "0.153 for iGluSnFR4s, the decay giant silo takes for such recordings, see "
+        "giant_python.calibration.indicators)",
+    )
     ap.add_argument("--rise-s", type=float, default=d.rise_s)
     ap.add_argument("--sigma-px", type=float, default=d.sigma_px)
     ap.add_argument("--photon-scale", type=float, default=d.photon_scale)

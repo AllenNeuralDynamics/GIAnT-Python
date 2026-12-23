@@ -23,6 +23,17 @@ Scientific settings are :class:`~giant_python.models.params.SiloParams`
 fields: a few have their own options, any can be set with --set
 name=value or a JSON file (--params).
 
+The indicator's decay: unless tau_s is set (--set tau_s=... or --params),
+it follows the recording's green-channel indicator in its acquisition.json
+(:mod:`~giant_python.calibration.indicators`: iGluSnFR4f 24 ms, the default,
+iGluSnFR4s 153 ms); without one it is 24 ms, with a warning. Every stage
+resolves it the same way; a stage that finds no acquisition.json takes the
+decay an earlier stage recorded in the work folder (indicator_kinetics.json).
+With the network's baselines, a baseline file or --f0-ckpt made for another
+indicator than the recording's is reported with a warning. Both apply only
+when the activity is channel 1 (green); with --activity-channel 2 tau_s
+stays 0.024 s unless set, as before.
+
 The baseline: --baseline network localizes and extracts with the F0
 network's baselines (``*_BASELINE-80Hz.h5``) from --baseline-dir, or
 predicts the missing ones with --f0-ckpt PATH (slap2-f0
@@ -39,11 +50,13 @@ import argparse
 import dataclasses
 import json
 import os
+import sys
 import warnings
 from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .calibration.indicators import DEFAULT_TAU_S, TauResolution, resolve_tau_s
 from .calibration.unmixing import resolve_session_unmixing
 from .models.params import SiloExecution, SiloParams
 
@@ -113,7 +126,9 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="NAME=VALUE",
         help="Set a SiloParams field (value as JSON, else as text); may be "
-        "repeated, and applies after --params.",
+        "repeated, and applies after --params. tau_s (the activity indicator's "
+        "decay, s) otherwise follows the recording's green-channel indicator: "
+        "iGluSnFR4f 0.024, iGluSnFR4s 0.153, 0.024 without metadata.",
     )
     g.add_argument(
         "--activity-channel",
@@ -633,6 +648,71 @@ def _f0_image_options(args: argparse.Namespace, values: dict) -> None:
         values["f0_im_trim_s"] = trim
 
 
+def _metadata_dirs(args: argparse.Namespace) -> list[Path]:
+    """Return the folders given on the command line that may hold the session's metadata.
+
+    --moco-dir, the trial table's folder, and --data-dir with three folders
+    above it (the raw files sit in <session>/slap2/dynamic_data), in that order.
+
+    Returns
+    -------
+    list of Path
+        The folders, in the order they are searched.
+    """
+    candidates: list[Path] = []
+    moco = getattr(args, "moco_dir", None)
+    if moco:
+        candidates.append(Path(moco))
+    tt = getattr(args, "trial_table", None)
+    if tt:
+        tt_path = Path(tt)
+        candidates.append(tt_path if tt_path.is_dir() else tt_path.parent)
+    data = getattr(args, "data_dir", None)
+    if data:
+        # the raw files sit in <session>/slap2/dynamic_data: the metadata a few levels up
+        dp = Path(data).resolve()
+        candidates += [dp, *list(dp.parents)[:3]]
+    return candidates
+
+
+def _table_dirs(args: argparse.Namespace) -> list[Path]:
+    """Return the trial table's savedr and datadr (with three folders above it), if it records them.
+
+    Returns
+    -------
+    list of Path
+        The folders (none if the table cannot be read).
+    """
+    tt = getattr(args, "trial_table", None)
+    if not tt:
+        return []
+    table = Path(tt)
+    if table.is_dir():
+        table = table / "trial_table.h5"
+    if not table.is_file():
+        return []
+    import numpy as np
+
+    try:
+        import h5py
+
+        from .pipeline.silo_session import _read
+
+        with h5py.File(table, "r") as f:
+            row_major = "row_major" in f and bool(np.asarray(f["row_major"][()]).ravel()[0])
+            savedr = _read(f, "savedr", row_major)
+            datadr = _read(f, "datadr", row_major)
+    except Exception:  # noqa: BLE001 - only a place to look for the metadata
+        return []
+    out: list[Path] = []
+    if savedr is not None and np.size(savedr):
+        out.append(Path(str(np.ravel(savedr)[0])))
+    if datadr is not None and np.size(datadr):
+        dp = Path(str(np.ravel(datadr)[0]))
+        out += [dp, *list(dp.parents)[:3]]
+    return out
+
+
 def params_from_args(args: argparse.Namespace) -> SiloParams:
     """Build SiloParams from --params, --set and the explicit options.
 
@@ -690,20 +770,22 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     )
     auto_mat = None
     metadata_found = False
+    candidates = _metadata_dirs(args)
+    # the indicator's decay: from the recording's green indicator unless set
+    # (_share_indicator_kinetics reports it, and fills it in from the work folder's record
+    # where no metadata is found); only when the activity is the green channel (1)
+    tau_channel = int(values.get("activity_channel", SiloParams.activity_channel))
+    tau_explicit = "tau_s" in values
+    tau_res = None
+    if tau_channel == 1:
+        tau_res = resolve_tau_s(candidates + _table_dirs(args))
+        if not tau_explicit and tau_res.tau_s != SiloParams.tau_s:
+            # only a decay other than the default is written: the default's settings stay
+            values["tau_s"] = tau_res.tau_s
+    args._tau_resolution = tau_res
+    args._tau_explicit = tau_explicit
+    args._tau_activity_channel = tau_channel
     if auto is not False and "unmixing_matrix" not in values:
-        candidates: list[Path] = []
-        moco = getattr(args, "moco_dir", None)
-        if moco:
-            candidates.append(Path(moco))
-        tt = getattr(args, "trial_table", None)
-        if tt:
-            tt_path = Path(tt)
-            candidates.append(tt_path if tt_path.is_dir() else tt_path.parent)
-        data = getattr(args, "data_dir", None)
-        if data:
-            # the raw files sit in <session>/slap2/dynamic_data: the metadata a few levels up
-            dp = Path(data).resolve()
-            candidates += [dp, *list(dp.parents)[:3]]
         act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
         reg_arg = getattr(args, "unmixing_registry", None)
         for cand in candidates:
@@ -942,6 +1024,155 @@ def _publish_auto_unmixing(
         tmp.unlink(missing_ok=True)
 
 
+INDICATOR_KINETICS_FILE = "indicator_kinetics.json"
+"""The indicator's decay as a stage took it from the session metadata, in the work folder."""
+
+INDICATOR_KINETICS_WRITERS = ("silo", "silo-localize", "silo-prepare")
+"""The commands that record the decay they took from the metadata (they read the session's data)."""
+
+
+def _share_indicator_kinetics(
+    args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
+) -> SiloParams:
+    """Report the indicator's decay of the run, and keep it the same across stages.
+
+    params_from_args took tau_s from the recording's green-channel indicator
+    (unless it was set explicitly). A stage that found no acquisition.json
+    (silo-collect on a machine without the raw session) takes the decay and
+    indicator that an earlier stage recorded in the work folder
+    (_publish_indicator_kinetics), so that its settings match the solved
+    results. The decay, its indicator and their source are printed to stderr;
+    a decay that fell back to the default (24 ms) without an explicit setting
+    is warned about.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed command line, after params_from_args.
+    params : SiloParams
+        Its parameters.
+    work_dir : Path, optional
+        The work folder (found from the command line if None).
+
+    Returns
+    -------
+    SiloParams
+        params, with the recorded decay where it applies.
+    """
+    res = getattr(args, "_tau_resolution", None)
+    channel = int(getattr(args, "_tau_activity_channel", 1))
+    if res is None:
+        if channel != 1:
+            print(
+                f"giant {getattr(args, 'command', 'silo')}: activity channel {channel}: the "
+                f"indicator table (green channel) is not applied; tau_s {params.tau_s:g} s",
+                file=sys.stderr,
+            )
+        return params
+    explicit = bool(getattr(args, "_tau_explicit", False))
+    if res.source is None:
+        work = work_dir if work_dir is not None else _work_dir(args)
+        record = None if work is None else Path(work) / INDICATOR_KINETICS_FILE
+        rec = None
+        if record is not None and record.is_file():
+            try:
+                body = json.loads(record.read_text(encoding="utf-8"))
+                rec = TauResolution(
+                    float(body["tau_s"]), str(body.get("indicator", "none")), record, None
+                )
+            except (ValueError, KeyError, TypeError) as err:
+                warnings.warn(f"{record} cannot be read ({err}); it is not used", stacklevel=2)
+        if rec is not None:
+            res = rec
+            args._tau_resolution = res
+            if not explicit and res.tau_s != params.tau_s:
+                params = dataclasses.replace(params, tau_s=res.tau_s)
+    command = getattr(args, "command", "silo")
+    if explicit:
+        where = f" ({res.source})" if res.source is not None else ""
+        print(
+            f"giant {command}: tau_s {params.tau_s:g} s (set explicitly; recording's "
+            f"indicator {res.indicator}{where})",
+            file=sys.stderr,
+        )
+        return params
+    if res.warning:
+        warnings.warn(res.warning, stacklevel=2)
+    print(f"giant {command}: {res.describe()}", file=sys.stderr)
+    return params
+
+
+def _publish_indicator_kinetics(
+    args: argparse.Namespace, params: SiloParams, work_dir: Path | None = None
+) -> None:
+    """Record a decay other than the default that a stage took from the metadata, for later stages.
+
+    Writes the indicator, tau_s and the acquisition.json it came from to
+    <work>/indicator_kinetics.json (atomically) after giant silo,
+    silo-localize or silo-prepare. Nothing is written for the default decay
+    (24 ms), which a stage without metadata uses anyway, for an explicit
+    tau_s, or when the record already says the same. A writer that took the
+    default decay from the metadata (iGluSnFR4f, GFP, an unknown indicator)
+    removes an earlier record, so that a decay recorded before (say, before the
+    metadata was corrected) does not outlive the stage that replaced it.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        The parsed command line, after params_from_args.
+    params : SiloParams
+        The parameters the stage ran with.
+    work_dir : Path, optional
+        The work folder (found from the command line if None).
+    """
+    res = getattr(args, "_tau_resolution", None)
+    if (
+        getattr(args, "command", None) not in INDICATOR_KINETICS_WRITERS
+        or res is None
+        or getattr(args, "_tau_explicit", False)
+        or res.source is None
+        or res.source.name == INDICATOR_KINETICS_FILE
+        or params.tau_s != res.tau_s
+    ):
+        return
+    work = work_dir if work_dir is not None else _work_dir(args)
+    if work is None:
+        return
+    record = Path(work) / INDICATOR_KINETICS_FILE
+    if res.tau_s == DEFAULT_TAU_S:
+        record.unlink(missing_ok=True)
+        return
+    body = {"indicator": res.indicator, "tau_s": float(res.tau_s), "source": str(res.source)}
+    if record.is_file():
+        try:
+            if json.loads(record.read_text(encoding="utf-8")) == body:
+                return
+        except ValueError:
+            pass
+    record.parent.mkdir(parents=True, exist_ok=True)
+    tmp = record.with_name(f"{record.name}.tmp{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(body), encoding="utf-8")
+        os.replace(tmp, record)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _recording_indicator(args: argparse.Namespace) -> str | None:
+    """Return the recording's green-channel indicator as params_from_args found it ('none' if not).
+
+    Returns
+    -------
+    str or None
+        The canonical indicator; None when the activity is not the green
+        channel (no baseline-indicator check then).
+    """
+    if int(getattr(args, "_tau_activity_channel", 1)) != 1:
+        return None
+    res = getattr(args, "_tau_resolution", None)
+    return res.indicator if res is not None else "none"
+
+
 def _session(args: argparse.Namespace, params: SiloParams) -> SiloSession:
     """Open the session of the command's trial table and folders.
 
@@ -1026,6 +1257,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
         _print(silo_solve.solve_job(args.job, args.containers, args.results, ex))
         return 0
     params = _share_auto_unmixing(args, params_from_args(args))
+    params = _share_indicator_kinetics(args, params)
     if args.command == "silo":
         _print(
             silo.run_silo(
@@ -1048,9 +1280,11 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 f0_out_frames=args.f0_out_frames,
                 legacy_annotations=args.legacy_annotations,
                 require_soma_rois=not args.allow_missing_soma_rois,
+                recording_indicator=_recording_indicator(args),
             )
         )
         _publish_auto_unmixing(args, params)
+        _publish_indicator_kinetics(args, params)
         return 0
     session = _session(args, params)
     if args.command == "silo-localize":
@@ -1072,7 +1306,18 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.f0_out_frames,
                 workers=ex.workers,
             )
+        if params.needs_network_baseline and _recording_indicator(args) is not None:
+            from .pipeline.silo_baseline import check_session_baseline_indicator
+
+            check_session_baseline_indicator(
+                session,
+                silo.baseline_folder(session, args.baseline_dir),
+                _recording_indicator(args),
+                args.f0_ckpt,
+                units,
+            )
         done = silo.localize(session, params, ex, units, args.baseline_dir)
+        _publish_indicator_kinetics(args, params, session.work_dir)
         _print({**report, "localize": done} if report else done)
     elif args.command == "silo-plan":
         from .extraction.raster.stage_files import read_seeds
@@ -1090,6 +1335,15 @@ def run_silo_command(args: argparse.Namespace) -> int:
             )
         )
     elif args.command == "silo-prepare":
+        if params.needs_network_baseline and _recording_indicator(args) is not None:
+            from .pipeline.silo_baseline import check_session_baseline_indicator
+
+            check_session_baseline_indicator(
+                session,
+                silo.baseline_folder(session, args.baseline_dir),
+                _recording_indicator(args),
+                units=_selected_units(session, args),
+            )
         _print(
             silo.prepare(
                 session,
@@ -1100,6 +1354,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
             )
         )
         _publish_auto_unmixing(args, params, session.work_dir)
+        _publish_indicator_kinetics(args, params, session.work_dir)
     elif args.command == "silo-dispatch":
         files = silo_solve.dispatch(session, params, args.machines, ex)
         _print([str(f) for f in files])

@@ -72,6 +72,44 @@ have their own options (``--peak-th``, ``--min-kinetic-score``,
 :class:`~giant_python.models.params.SiloExecution` says how to run (worker
 processes and threads, device, precision); it does not change results.
 
+The indicator's decay
+~~~~~~~~~~~~~~~~~~~~~
+
+``tau_s``, the decay time constant of the activity indicator, sets the
+solver's temporal kernel (``ceil(6 tau)`` frames), the localization's
+anticausal filter, the ROI traces, the kinetics test, and through the
+saved ``params`` the F0 export's activity mask. ``giant silo`` (and every
+staged command) takes it from the recording's green-channel indicator,
+read from the session's ``acquisition.json`` (searched in ``--moco-dir``,
+the trial table's folder, ``--data-dir`` and the table's ``datadr`` with
+three folders above them), through the indicator table
+:data:`~giant_python.calibration.indicators.INDICATOR_KINETICS`:
+
+=============== ========= ==========================================
+indicator       tau       used for
+=============== ========= ==========================================
+iGluSnFR4f      24 ms     ``tau_s`` (the default, MATLAB's)
+iGluSnFR4s      153 ms    ``tau_s``
+RCaMP3          150 ms    channel 2 (``tau2_s``, unchanged)
+jRGECO1a        150 ms    channel 2 (``tau2_s``, unchanged)
+=============== ========= ==========================================
+
+The run prints the indicator and decay it used (stderr) and saves the
+decay in ``params`` (``tau_s``) as before. A recording without
+``acquisition.json``, or whose green indicator is not in the table, runs at
+24 ms with a warning (GFP, which has no events, at 24 ms without one); an
+iGluSnFR4f recording runs exactly as before. ``--set tau_s=0.153`` (or
+``tau_s`` in a ``--params`` file) always wins over the indicator. ``tau2_s``
+(channel 2, 0.15 s) does not follow the indicator. A staged command that
+finds no ``acquisition.json`` (``silo-collect`` on a machine without the raw
+session) takes the decay that ``giant silo``, ``silo-localize`` or
+``silo-prepare`` recorded in the work folder (``indicator_kinetics.json``,
+written only for a decay other than 24 ms, and removed by those commands
+when they find the default). The indicator table and the baseline-indicator
+warning below apply only when the activity is channel 1 (green): with
+``--activity-channel 2`` ``tau_s`` stays 0.024 s unless set, as before. ``giant inject`` keeps its own
+``--tau-s`` (default 0.024): give 0.153 for iGluSnFR4s events.
+
 Settings that MATLAB does not have are fields too: ``footprint_variance``
 (default: the solver's, now ``'fixed'``), the seeding options below
 (defaults: the plan stage's), the baseline (``baseline_source`` and the
@@ -577,7 +615,16 @@ with a blind window of 8 frames on each side (``gap`` 8: the baseline at
 frame t never sees frames t - 8 to t + 8, 212.5 ms, at the pixel and at
 the pixels within 4 rows and columns, ``box_radius`` 4); with a slower
 indicator the events outlast the window and leak into the baseline
-(slap2-F0-network#32). It is the default when the baselines are given:
+(slap2-F0-network#32). ``giant silo``, ``silo-localize`` and ``silo-prepare``
+therefore compare the indicator a baseline was made for with the
+recording's green-channel indicator (above) and print a prominent warning
+when they differ (the run goes on): slap2-f0 records it in each baseline
+file (attributes ``f0_indicator``, ``f0_tau_s``, ``f0_gap``,
+``f0_frame_hz``) and in the checkpoint (its ``indicator`` entry, read for
+``--f0-ckpt``); a file or checkpoint without it was made by a released
+iGluSnFR4f checkpoint, so it is reported only for recordings of another
+indicator (not for recordings without metadata, or of GFP). It is the
+default when the baselines are given:
 
 .. code-block:: bash
 
