@@ -104,7 +104,10 @@ iGluSnFR4f recording runs exactly as before. ``--set tau_s=0.153`` (or
 finds no ``acquisition.json`` (``silo-collect`` on a machine without the raw
 session) takes the decay that ``giant silo``, ``silo-localize`` or
 ``silo-prepare`` recorded in the work folder (``indicator_kinetics.json``,
-written only for a decay other than 24 ms). ``giant inject`` keeps its own
+written only for a decay other than 24 ms, and removed by those commands
+when they find the default). The indicator table and the baseline-indicator
+warning below apply only when the activity is channel 1 (green): with
+``--activity-channel 2`` ``tau_s`` stays 0.024 s unless set, as before. ``giant inject`` keeps its own
 ``--tau-s`` (default 0.024): give 0.153 for iGluSnFR4s events.
 
 Settings that MATLAB does not have are fields too: ``footprint_variance``

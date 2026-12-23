@@ -30,7 +30,9 @@ iGluSnFR4s 153 ms); without one it is 24 ms, with a warning. Every stage
 resolves it the same way; a stage that finds no acquisition.json takes the
 decay an earlier stage recorded in the work folder (indicator_kinetics.json).
 With the network's baselines, a baseline file or --f0-ckpt made for another
-indicator than the recording's is reported with a warning.
+indicator than the recording's is reported with a warning. Both apply only
+when the activity is channel 1 (green); with --activity-channel 2 tau_s
+stays 0.024 s unless set, as before.
 
 The baseline: --baseline network localizes and extracts with the F0
 network's baselines (``*_BASELINE-80Hz.h5``) from --baseline-dir, or
@@ -769,15 +771,20 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     auto_mat = None
     metadata_found = False
     candidates = _metadata_dirs(args)
-    # the indicator's decay: from the recording's indicator unless set (_share_indicator_kinetics
-    # reports it, and fills it in from the work folder's record where no metadata is found)
-    tau_res = resolve_tau_s(candidates + _table_dirs(args))
+    # the indicator's decay: from the recording's green indicator unless set
+    # (_share_indicator_kinetics reports it, and fills it in from the work folder's record
+    # where no metadata is found); only when the activity is the green channel (1)
+    tau_channel = int(values.get("activity_channel", SiloParams.activity_channel))
     tau_explicit = "tau_s" in values
-    if not tau_explicit and tau_res.tau_s != SiloParams.tau_s:
-        # only a decay other than the default is written: the default's settings stay as they were
-        values["tau_s"] = tau_res.tau_s
+    tau_res = None
+    if tau_channel == 1:
+        tau_res = resolve_tau_s(candidates + _table_dirs(args))
+        if not tau_explicit and tau_res.tau_s != SiloParams.tau_s:
+            # only a decay other than the default is written: the default's settings stay
+            values["tau_s"] = tau_res.tau_s
     args._tau_resolution = tau_res
     args._tau_explicit = tau_explicit
+    args._tau_activity_channel = tau_channel
     if auto is not False and "unmixing_matrix" not in values:
         act_ch = int(values.get("activity_channel", SiloParams.activity_channel))
         reg_arg = getattr(args, "unmixing_registry", None)
@@ -1048,7 +1055,14 @@ def _share_indicator_kinetics(
         params, with the recorded decay where it applies.
     """
     res = getattr(args, "_tau_resolution", None)
+    channel = int(getattr(args, "_tau_activity_channel", 1))
     if res is None:
+        if channel != 1:
+            print(
+                f"giant {getattr(args, 'command', 'silo')}: activity channel {channel}: the "
+                f"indicator table (green channel) is not applied; tau_s {params.tau_s:g} s",
+                file=sys.stderr,
+            )
         return params
     explicit = bool(getattr(args, "_tau_explicit", False))
     if res.source is None:
@@ -1092,7 +1106,10 @@ def _publish_indicator_kinetics(
     <work>/indicator_kinetics.json (atomically) after giant silo,
     silo-localize or silo-prepare. Nothing is written for the default decay
     (24 ms), which a stage without metadata uses anyway, for an explicit
-    tau_s, or when the record already says the same.
+    tau_s, or when the record already says the same. A writer that took the
+    default decay from the metadata (iGluSnFR4f, GFP, an unknown indicator)
+    removes an earlier record, so that a decay recorded before (say, before the
+    metadata was corrected) does not outlive the stage that replaced it.
 
     Parameters
     ----------
@@ -1110,7 +1127,6 @@ def _publish_indicator_kinetics(
         or getattr(args, "_tau_explicit", False)
         or res.source is None
         or res.source.name == INDICATOR_KINETICS_FILE
-        or res.tau_s == DEFAULT_TAU_S
         or params.tau_s != res.tau_s
     ):
         return
@@ -1118,6 +1134,9 @@ def _publish_indicator_kinetics(
     if work is None:
         return
     record = Path(work) / INDICATOR_KINETICS_FILE
+    if res.tau_s == DEFAULT_TAU_S:
+        record.unlink(missing_ok=True)
+        return
     body = {"indicator": res.indicator, "tau_s": float(res.tau_s), "source": str(res.source)}
     if record.is_file():
         try:
@@ -1134,14 +1153,17 @@ def _publish_indicator_kinetics(
         tmp.unlink(missing_ok=True)
 
 
-def _recording_indicator(args: argparse.Namespace) -> str:
+def _recording_indicator(args: argparse.Namespace) -> str | None:
     """Return the recording's green-channel indicator as params_from_args found it ('none' if not).
 
     Returns
     -------
-    str
-        The canonical indicator.
+    str or None
+        The canonical indicator; None when the activity is not the green
+        channel (no baseline-indicator check then).
     """
+    if int(getattr(args, "_tau_activity_channel", 1)) != 1:
+        return None
     res = getattr(args, "_tau_resolution", None)
     return res.indicator if res is not None else "none"
 
@@ -1279,7 +1301,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.f0_out_frames,
                 workers=ex.workers,
             )
-        if params.needs_network_baseline:
+        if params.needs_network_baseline and _recording_indicator(args) is not None:
             from .pipeline.silo_baseline import check_session_baseline_indicator
 
             check_session_baseline_indicator(
@@ -1308,7 +1330,7 @@ def run_silo_command(args: argparse.Namespace) -> int:
             )
         )
     elif args.command == "silo-prepare":
-        if params.needs_network_baseline:
+        if params.needs_network_baseline and _recording_indicator(args) is not None:
             from .pipeline.silo_baseline import check_session_baseline_indicator
 
             check_session_baseline_indicator(

@@ -487,3 +487,84 @@ def test_session_baseline_check_reads_the_kept_trial_paths(tmp_path: Path) -> No
         assert check_session_baseline_indicator(session, tmp_path, "iGluSnFR4s") == []
     with pytest.warns(UserWarning, match="E1T1DMD1"):
         check_session_baseline_indicator(session, tmp_path, "iGluSnFR4f", units=[(0, 0)])
+
+
+def test_activity_channel_two_keeps_the_default_decay(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """With the activity in channel 2 the green indicator neither sets tau_s nor is checked."""
+    from giant_python.cli_silo import (
+        _publish_indicator_kinetics,
+        _recording_indicator,
+        _share_indicator_kinetics,
+    )
+
+    data, moco = _session(tmp_path, "iGluSnFR4s")
+    for extra in (["--activity-channel", "2"], ["--set", "activity_channel=2"]):
+        args = _args(tmp_path, data, moco, *extra)
+        p = _params(args)
+        assert p.tau_s == 0.024 and p.activity_channel == 2
+        assert dataclasses.asdict(p) == dataclasses.asdict(
+            SiloParams(baseline_source="network", activity_channel=2)
+        )
+        assert args._tau_resolution is None and _recording_indicator(args) is None
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert _share_indicator_kinetics(args, p, work_dir=tmp_path / "w") is p
+        assert "not applied" in capsys.readouterr().err
+        _publish_indicator_kinetics(args, p, work_dir=tmp_path / "w")
+        assert not (tmp_path / "w").exists()
+    # an explicit decay still applies on channel 2
+    args = _args(tmp_path, data, moco, "--activity-channel", "2", "--set", "tau_s=0.3")
+    assert _params(args).tau_s == 0.3
+
+
+def test_a_default_decay_removes_an_earlier_record(tmp_path: Path) -> None:
+    """A 4s record does not outlive a re-preparation that finds iGluSnFR4f (or GFP)."""
+    from giant_python.cli import build_parser
+    from giant_python.cli_silo import (
+        INDICATOR_KINETICS_FILE,
+        _publish_indicator_kinetics,
+        _share_indicator_kinetics,
+        params_from_args,
+    )
+
+    work = tmp_path / "work" / "silo"
+    data, moco = _session(tmp_path, "iGluSnFR4s")
+    acq = data.parents[1] / "acquisition.json"
+
+    def prepare() -> SiloParams:
+        """Run silo-prepare's settings and record, as run_silo_command does.
+
+        Returns
+        -------
+        SiloParams
+            The stage's parameters.
+        """
+        args = build_parser().parse_args([
+            "silo-prepare",
+            str(tmp_path / "work" / "trial_table.h5"),
+            "--no-auto-unmix",
+            "--moco-dir",
+            str(moco),
+            "--data-dir",
+            str(data),
+        ])
+        p = _share_indicator_kinetics(args, params_from_args(args), work_dir=work)
+        _publish_indicator_kinetics(args, p, work_dir=work)
+        return p
+
+    assert prepare().tau_s == 0.153 and (work / INDICATOR_KINETICS_FILE).is_file()
+    for green in ("iGluSnFR4f", "GFP"):
+        acq.write_text(json.dumps(_acquisition("iGluSnFR4s")), encoding="utf-8")
+        assert prepare().tau_s == 0.153 and (work / INDICATOR_KINETICS_FILE).is_file()
+        acq.write_text(json.dumps(_acquisition(green)), encoding="utf-8")  # corrected
+        assert prepare().tau_s == 0.024
+        assert not (work / INDICATOR_KINETICS_FILE).exists()
+    # a later collect without the metadata then runs at the default too
+    col = build_parser().parse_args([
+        "silo-collect",
+        str(tmp_path / "elsewhere" / "trial_table.h5"),
+    ])
+    with pytest.warns(UserWarning, match="no acquisition.json"):
+        assert _share_indicator_kinetics(col, params_from_args(col), work_dir=work).tau_s == 0.024
