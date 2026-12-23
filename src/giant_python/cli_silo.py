@@ -724,7 +724,12 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     known = {f.name for f in fields(SiloParams)}
     unknown = set(values) - known
     if unknown:
-        raise ValueError(f"unknown SiloParams fields: {sorted(unknown)}")
+        from .models.params import removed_settings
+
+        why = removed_settings(unknown)
+        raise ValueError(
+            f"unknown SiloParams fields: {sorted(unknown)}" + (f" ({why})" if why else "")
+        )
     # what the registry gave and what decided it, for the stages' record (_share_auto_unmixing)
     args._auto_unmix_matrix = auto_mat
     args._auto_unmix_eligible = auto is not False and "unmixing_matrix" not in values

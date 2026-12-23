@@ -453,6 +453,32 @@ AnnotationInput = Optional[AnnotationOptions | dict]
 RegistrationParamsInput = Optional[MultiRoiRegistrationParams | dict]
 
 
+REMOVED_SETTINGS = {
+    "seed_shoulder_gain": (
+        "seed_shoulder_gain was removed on 2026-12-23: the precision map's second round "
+        "(seed_second_round_gain) replaced the shoulder test"
+    ),
+}
+"""Settings that SiloParams no longer has, with what replaced them (:func:`removed_settings`)."""
+
+
+def removed_settings(names: object) -> str | None:
+    """Return why the removed settings among ``names`` are gone, or None if there are none.
+
+    Parameters
+    ----------
+    names : iterable of str
+        Setting names.
+
+    Returns
+    -------
+    str or None
+        The removed settings' messages, joined.
+    """
+    found = [REMOVED_SETTINGS[n] for n in sorted(set(names)) if n in REMOVED_SETTINGS]
+    return "; ".join(found) or None
+
+
 def _option_values(
     option: object,
     model: type[
@@ -491,7 +517,10 @@ def _option_values(
         allowed = {item.name for item in fields(model)}
         unknown = option.keys() - allowed
         if unknown:
-            raise TypeError(f"Unknown {model.__name__} fields: {unknown}")
+            why = removed_settings(unknown) if model is SiloParams else None
+            raise TypeError(
+                f"Unknown {model.__name__} fields: {unknown}" + (f" ({why})" if why else "")
+            )
         return dict(option)
     raise TypeError(f"Expected {model.__name__}, dict, or None")
 
@@ -821,22 +850,25 @@ class SiloParams:
         seed_trial_exponent (0.3; 0 keeps the same rate at any session
         length, so that long sessions do not seed rarer sources). Not a
         MATLAB option.
-    seed_shoulder_gain : float
-        The log-likelihood gain of its events at which a maximum of the
-        precision map on the flank of a brighter seed (a shoulder) becomes a
-        seed (40; ``Infinity`` seeds no shoulders). Not a MATLAB option.
     seed_map_merge_px : float
         A precision-map seed closer than this to a higher one is dropped,
-        and a shoulder this close to a seed is not tested (1.25 px; larger
-        splits extended sources less often and resolves close pairs less
-        often). Not a MATLAB option.
+        and a second-round candidate this close to a seed is not tested
+        (1.25 px; larger splits extended sources less often and resolves
+        close pairs less often). Not a MATLAB option.
     seed_prominence_share : float
-        A maximum of the precision map is a seed without a likelihood test
-        when its prominence is at least this share of its height (0.1;
-        between 0 and 1); the others are shoulders, which the test keeps
-        only when their events need a source of their own beside one up to
-        3 px wide. Larger splits extended release regions less often. Not a
-        MATLAB option.
+        A maximum of the precision map is a first-round seed when its
+        prominence is at least this share of its height (0.1; between 0 and
+        1). Larger splits extended release regions less often; the second
+        round still tests the events around the other maxima. Not a MATLAB
+        option.
+    seed_second_round_gain : float
+        The log-likelihood gain of its events at which the precision map's
+        second round makes a place a seed: a source beside a brighter one,
+        whether or not it makes a maximum of the map (50, a conservative
+        choice; ``Infinity``: first round only). See
+        :mod:`~giant_python.extraction.raster.residual_seeds`; it replaced
+        the shoulder test (``seed_shoulder_gain``, removed 2026-12-23). Not
+        a MATLAB option.
     seed_max_narrow_share : float
         A precision-map seed is removed before the solve when more than this
         share of the recorded maxima around it (within 2 px, nearest seed)
@@ -1069,9 +1101,9 @@ class SiloParams:
     peak_method: str | None = None
     seed_threshold: float = 1.1
     seed_trial_exponent: float = 0.3
-    seed_shoulder_gain: float = 40.0
     seed_map_merge_px: float = 1.25
     seed_prominence_share: float = 0.1
+    seed_second_round_gain: float = 50.0
     seed_max_narrow_share: float = 0.5
     seed_fit: str | None = None
     seed_merge_px: float | None = None
@@ -1288,10 +1320,12 @@ class SiloParams:
         for name in ("seed_trial_exponent", "seed_map_merge_px"):
             _nonnegative(name, getattr(self, name))
             object.__setattr__(self, name, float(getattr(self, name)))
-        gain = self.seed_shoulder_gain
+        gain = self.seed_second_round_gain
         if isinstance(gain, bool) or not isinstance(gain, Real) or not gain >= 0:
-            raise ValueError("seed_shoulder_gain must be nonnegative (Infinity: no shoulders)")
-        object.__setattr__(self, "seed_shoulder_gain", float(gain))
+            raise ValueError(
+                "seed_second_round_gain must be nonnegative (Infinity: no second round)"
+            )
+        object.__setattr__(self, "seed_second_round_gain", float(gain))
         share = self.seed_prominence_share
         if isinstance(share, bool) or not isinstance(share, Real) or not 0 < share < 1:
             raise ValueError("seed_prominence_share must be between 0 and 1")
@@ -1578,9 +1612,9 @@ class SiloParams:
             peak_method=self.peak_method,
             seed_threshold=self.seed_threshold,
             seed_trial_exponent=self.seed_trial_exponent,
-            seed_shoulder_gain=self.seed_shoulder_gain,
             seed_map_merge_px=self.seed_map_merge_px,
             seed_prominence_share=self.seed_prominence_share,
+            seed_second_round_gain=self.seed_second_round_gain,
             seed_max_narrow_share=self.seed_max_narrow_share,
             wmf_peak_th=self.wmf_peak_th,
             wmf_dip=self.wmf_dip,
@@ -1806,6 +1840,9 @@ class SiloParams:
             out["tau2_s"] = self.tau2_s
         if stage == "plan" and self.peak_method == "precision_map":
             out["seed_threshold"] = self.seed_threshold
+            # the second round replaced the shoulder test (2026-12-23): every plan made before
+            # seeded otherwise, whatever this value, so it always counts
+            out["seed_second_round_gain"] = self.seed_second_round_gain
             # settings exposed later count only when they differ from the constants
             # that seeded plans made before them
             for n, before in _PRECISION_MAP_ADDED.items():
@@ -2013,7 +2050,7 @@ class SiloParams:
             return self.uses_noise_law
         if name in ("gain_prior_sd", "gain_fit_mode"):
             return self.baseline_mode in ("gain", "gain_shared")
-        if name == "seed_threshold" or name in _PRECISION_MAP_ADDED:
+        if name in ("seed_threshold", "seed_second_round_gain") or name in _PRECISION_MAP_ADDED:
             return self.peak_method == "precision_map"
         if name in ("focus_loss_thresh", "focus_z_thresh"):
             return self.motion_discards == "focus"
@@ -2024,7 +2061,6 @@ class SiloParams:
 # the constant that seeded those plans (see SiloParams.stage_settings)
 _PRECISION_MAP_ADDED = {
     "seed_trial_exponent": 0.3,
-    "seed_shoulder_gain": 40.0,
     "seed_map_merge_px": 1.25,
     "seed_prominence_share": 0.1,
     "seed_max_narrow_share": 1.0,
@@ -2316,7 +2352,7 @@ _PYTHON_ONLY = {
     "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
     "seed_threshold": ("seedThreshold", None),
     "seed_trial_exponent": ("seedTrialExponent", None),
-    "seed_shoulder_gain": ("seedShoulderGain", None),
+    "seed_second_round_gain": ("seedSecondRoundGain", None),
     "seed_map_merge_px": ("seedMapMergePx", None),
     "seed_prominence_share": ("seedProminenceShare", None),
     "seed_max_narrow_share": ("seedMaxNarrowShare", None),
@@ -2372,8 +2408,7 @@ class SiloExecution:
         more, silo.run_silo plans each path in a process of its own and
         silo.plan plans the paths in up to this many processes (one
         path: in this one), and each path's patchwise alignment refits
-        its trials, and its precision map tests its shoulders, in up to 8
-        more (silo.refine_workers; for a single
+        its trials in up to 8 more (silo.refine_workers; for a single
         path planned by silo.plan only with its
         workers_from_here, which giant silo-plan sets).
     solver_workers : int

@@ -363,9 +363,9 @@ def check_plan_seeding(what: str, plan: ExtractionPlan, params: SiloParams) -> N
         fields += (
             "seed_threshold",
             "seed_trial_exponent",
-            "seed_shoulder_gain",
             "seed_map_merge_px",
             "seed_prominence_share",
+            "seed_second_round_gain",
             "seed_max_narrow_share",
         )
     if plan.params.peak_method == "wmf":
@@ -1009,9 +1009,8 @@ def plan_one(
     overwrite : bool
         Redo a plan made with the same settings.
     refine_workers : int
-        Worker processes for the patchwise alignment's per-trial refits and
-        the precision map's shoulder tests (1: none; the plan does not
-        depend on it).
+        Worker processes for the patchwise alignment's per-trial refits (1:
+        none; the plan does not depend on it).
 
     Returns
     -------
@@ -1244,12 +1243,11 @@ def _z_depth(session: SiloSession, d: int) -> float:
 
 REFINE_WORKERS = 8
 """Most worker processes that refine a path's trials in the patchwise
-alignment (the plan's longest step on a long session) and test its
-precision map's shoulders (the longest on an event-dense one)."""
+alignment (the plan's longest step on a long session)."""
 
 
 def refine_workers(threads: int, workers: int) -> int:
-    """Return the worker processes for a path's per-trial refits and shoulder tests.
+    """Return the worker processes for a path's per-trial refits.
 
     These are given the threads
     its plan has and the run's workers (SiloExecution.workers):
@@ -1301,8 +1299,7 @@ def plan(
     another, without child processes. With more, the paths are planned in
     a pool of up to execution.workers processes (a process plans more
     than one path when there are fewer), and each path's patchwise
-    alignment refits its trials, and its precision map tests its
-    shoulders, in up to :data:`REFINE_WORKERS` more
+    alignment refits its trials in up to :data:`REFINE_WORKERS` more
     (:func:`refine_workers`). A single path is planned here, and then
     starts no process either unless workers_from_here is set.
 

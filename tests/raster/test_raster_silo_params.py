@@ -381,32 +381,38 @@ def test_collect_checks_the_precision_maps_threshold_against_the_saved_plan() ->
 
 
 def test_precision_map_settings_reach_the_plan_and_its_hash() -> None:
-    """The map settings go to PlanParams; the plan hash counts them only when changed."""
+    """The map settings go to PlanParams; the plan hash counts the older ones only when changed.
+
+    The second round's gain always counts: it replaced the shoulder test, so every plan made
+    before it seeded otherwise.
+    """
     n = SiloParams(baseline_source="network")
     names = (
         "seed_trial_exponent",
-        "seed_shoulder_gain",
         "seed_map_merge_px",
         "seed_prominence_share",
     )
-    assert tuple(getattr(n, k) for k in names) == (0.3, 40.0, 1.25, 0.1)
+    assert tuple(getattr(n, k) for k in names) == (0.3, 1.25, 0.1)
+    assert n.seed_second_round_gain == 50.0
     plan = n.stage_settings("plan")
     assert not set(names) & set(plan)  # plans made before the settings existed stay current
+    assert plan["seed_second_round_gain"] == 50.0
     changed = replace(
         n,
         seed_trial_exponent=0.0,
-        seed_shoulder_gain=math.inf,
+        seed_second_round_gain=math.inf,
         seed_map_merge_px=2,
         seed_prominence_share=0.25,
     )
     pp = changed.plan_params()
-    assert tuple(getattr(pp, k) for k in names) == (0.0, math.inf, 2.0, 0.25)
+    assert tuple(getattr(pp, k) for k in names) == (0.0, 2.0, 0.25)
+    assert pp.seed_second_round_gain == math.inf
     hashed = changed.stage_settings("plan")
-    assert {k: hashed[k] for k in names} == {
+    assert {k: hashed[k] for k in (*names, "seed_second_round_gain")} == {
         "seed_trial_exponent": 0.0,
-        "seed_shoulder_gain": math.inf,
         "seed_map_merge_px": 2.0,
         "seed_prominence_share": 0.25,
+        "seed_second_round_gain": math.inf,
     }
     only = replace(n, seed_prominence_share=0.25).stage_settings("plan")
     assert set(only) - set(plan) == {"seed_prominence_share"}
@@ -416,23 +422,29 @@ def test_precision_map_settings_reach_the_plan_and_its_hash() -> None:
     saved = changed.to_matlab(2, 80.0)
     assert saved["seedTrialExponent"] == 0.0 and saved["seedMapMergePx"] == 2.0
     assert saved["seedProminenceShare"] == 0.25
-    assert saved["seedShoulderGain"] == math.inf
-    assert n.to_matlab(2, 80.0)["seedShoulderGain"] == 40.0
+    assert saved["seedSecondRoundGain"] == math.inf
+    assert n.to_matlab(2, 80.0)["seedSecondRoundGain"] == 50.0
+    assert "seedShoulderGain" not in n.to_matlab(2, 80.0)
     gauss = replace(changed, peak_method="getactimpeaks")
-    assert not set(names) & set(gauss.stage_settings("plan"))
+    assert not {*names, "seed_second_round_gain"} & set(gauss.stage_settings("plan"))
     assert "seedTrialExponent" not in gauss.to_matlab(2, 80.0)
+    assert "seedSecondRoundGain" not in gauss.to_matlab(2, 80.0)
 
 
 def test_precision_map_settings_are_checked() -> None:
-    """Negative or NaN values are refused; the shoulder gain may be Infinity (--set parses it)."""
+    """Negative or NaN values are refused; the second round's gain may be Infinity.
+
+    --set parses Infinity.
+    """
     from giant_python.cli_silo import _value
 
-    assert SiloParams(seed_shoulder_gain=_value("Infinity")).seed_shoulder_gain == math.inf
+    assert SiloParams(seed_second_round_gain=_value("Infinity")).seed_second_round_gain == math.inf
     for name, bad in (
         ("seed_trial_exponent", -0.1),
         ("seed_trial_exponent", math.inf),
-        ("seed_shoulder_gain", -1.0),
-        ("seed_shoulder_gain", math.nan),
+        ("seed_second_round_gain", -1.0),
+        ("seed_second_round_gain", math.nan),
+        ("seed_second_round_gain", True),
         ("seed_map_merge_px", -1.0),
         ("seed_map_merge_px", "2"),
         ("seed_prominence_share", 0.0),
@@ -444,22 +456,43 @@ def test_precision_map_settings_are_checked() -> None:
             SiloParams(**{name: bad})
 
 
+def test_the_removed_shoulder_gain_says_what_replaced_it() -> None:
+    """Setting the removed seed_shoulder_gain names the second round in the error.
+
+    An old job file that holds it still reads.
+    """
+    import argparse
+
+    from giant_python.cli_silo import params_from_args
+    from giant_python.models.params import _option_values
+    from giant_python.pipeline.silo_solve import job_params
+
+    with pytest.raises(ValueError, match="seed_second_round_gain"):
+        params_from_args(argparse.Namespace(set=["seed_shoulder_gain=40"], auto_unmix=False))
+    with pytest.raises(TypeError, match="seed_second_round_gain"):
+        _option_values({"seed_shoulder_gain": 40.0}, SiloParams)
+    from dataclasses import asdict
+
+    saved = {**asdict(SiloParams()), "seed_shoulder_gain": 40.0}
+    assert job_params({"params": saved}).seed_second_round_gain == 50.0
+
+
 def test_collect_checks_the_precision_maps_settings_against_the_saved_plan() -> None:
     """A collection with other precision-map settings than its plan's is refused."""
     p = SiloParams(baseline_source="network")
     plan = SimpleNamespace(params=p.plan_params())
     for name, value in (
         ("seed_trial_exponent", 0.0),
-        ("seed_shoulder_gain", math.inf),
+        ("seed_second_round_gain", math.inf),
         ("seed_map_merge_px", 2.0),
         ("seed_prominence_share", 0.25),
     ):
         with pytest.raises(ValueError, match=name):
             check_plan_seeding("plan", plan, replace(p, **{name: value}))
-    off = replace(p, seed_shoulder_gain=math.inf)
-    with pytest.raises(ValueError, match="--set seed_shoulder_gain=40"):
+    off = replace(p, seed_second_round_gain=math.inf)
+    with pytest.raises(ValueError, match="--set seed_second_round_gain=50"):
         check_plan_seeding("plan", plan, off)
-    with pytest.raises(ValueError, match="--set seed_shoulder_gain=Infinity"):
+    with pytest.raises(ValueError, match="--set seed_second_round_gain=Infinity"):
         check_plan_seeding("plan", SimpleNamespace(params=off.plan_params()), p)
     gauss = replace(p, peak_method="getactimpeaks")
     check_plan_seeding(

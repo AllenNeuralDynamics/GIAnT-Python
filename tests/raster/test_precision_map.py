@@ -110,10 +110,49 @@ def test_threshold_exponent_sets_how_it_falls_with_the_trials() -> None:
     assert pm.threshold_at(1.1, 40, pm.TRIAL_EXPONENT) == pm.threshold_at(1.1, 40)
 
 
-def _shoulder_case() -> tuple:
-    """Return a source with a shoulder of its own 30 strong events 2.2 px away.
+FLANK_SOURCES = np.array([[10.0, 10.0], [10.0, 25.0], [10.0, 40.0], [10.0, 55.0]])
+"""Four isolated sources: the session's single-source profile is fitted to them."""
+FLANK = np.array([10.0, 12.5])
+"""The neighbour on the first source's flank, 2.5 px away."""
 
-    The precision map's positional arguments: the table first, the seeding's after.
+
+def _profile_events(rng: np.random.Generator, centre: np.ndarray, n: int) -> np.ndarray:
+    """Return ``n`` events of strength 10 from a real-like source at ``centre``.
+
+    A compact core (SD 0.3 px, 70% of the events) and a halo (SD 1.2 px), each widened by
+    the events' localization error.
+
+    Returns
+    -------
+    ndarray of shape (n, 2)
+        The events, px.
+    """
+    v = pm.event_variance(np.full(n, 10.0))
+    sd = np.sqrt(np.where(rng.random(n) < 0.3, 1.2**2, 0.3**2) + v)
+    return centre + rng.normal(size=(n, 2)) * sd[:, None]
+
+
+def _flank_events(cluster: int = 120) -> np.ndarray:
+    """Return four sources, a neighbour beside the first, and background events.
+
+    The sources have 600 events each, the neighbour ``cluster``; 400 background events are
+    spread over the field.
+
+    Returns
+    -------
+    ndarray of shape (n, 2)
+        The events, px.
+    """
+    rng = np.random.default_rng(2)
+    parts = [_profile_events(rng, c, 600) for c in FLANK_SOURCES]
+    if cluster:
+        parts.append(_profile_events(rng, FLANK, cluster))
+    parts.append(rng.uniform([0.0, 0.0], [20.0, 66.0], (400, 2)))
+    return np.vstack(parts)
+
+
+def _shoulder_case(cluster: int = 120) -> tuple:
+    """Return the flank field's events and the seeding's other positional arguments.
 
     Returns
     -------
@@ -121,14 +160,10 @@ def _shoulder_case() -> tuple:
         The table and the rest of :func:`precision_map_seeds`' positional arguments.
     """
     trials = 5
-    shape = (20, 24)
-    rng = np.random.default_rng(7)
-    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
-    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
-    pos = np.vstack([main, shoulder])
-    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
+    shape = (20, 66)
+    pos = _flank_events(cluster)
     return (
-        _table(pos, u, np.arange(pos.shape[0]) % trials),
+        _table(pos, 10.0, np.arange(pos.shape[0]) % trials),
         6.0,
         np.zeros((trials,) + shape),
         np.arange(trials),
@@ -140,25 +175,27 @@ def _shoulder_case() -> tuple:
     )
 
 
-def test_shoulder_gain_and_merge_radius_are_settings() -> None:
-    """The shoulder test's gain and the merge radius come from the call; defaults unchanged."""
+def test_second_round_gain_and_merge_radius_are_settings() -> None:
+    """The second round's gain and the merge radius come from the call; defaults unchanged."""
+    from giant_python.extraction.raster.residual_seeds import SECOND_ROUND_GAIN
+
     case = _shoulder_case()
     default = pm.precision_map_seeds(*case)
     explicit = pm.precision_map_seeds(
         *case,
         trial_exponent=pm.TRIAL_EXPONENT,
-        shoulder_gain=pm.SHOULDER_GAIN,
+        second_round_gain=SECOND_ROUND_GAIN,
         merge_px=pm.MERGE_PX,
     )
     np.testing.assert_array_equal(default, explicit)
-    assert default.shape == (2, 4)  # the source and its shoulder
-    # an infinite gain tests no shoulder; so does a merge radius beyond the shoulder's 2.2 px
+    assert default.shape == (5, 4)  # the four sources and the neighbour beside the first
+    # an infinite gain makes no second-round seed; nor does a merge radius beyond the 2.5 px
     info: dict = {}
-    off = pm.precision_map_seeds(*case, info, shoulder_gain=np.inf)
-    assert off.shape == (1, 4) and info["shoulder_seeds"] == 0
-    assert off[0, 1:3] == pytest.approx(default[0, 1:3])
-    assert pm.precision_map_seeds(*case, merge_px=3.0).shape == (1, 4)
-    assert pm.precision_map_seeds(*case, shoulder_gain=1e9).shape == (1, 4)
+    off = pm.precision_map_seeds(*case, info, second_round_gain=np.inf)
+    assert off.shape == (4, 4) and info["second_round_seeds"] == 0
+    np.testing.assert_array_equal(off, default[np.isin(default[:, 2], off[:, 2])])
+    assert pm.precision_map_seeds(*case, merge_px=3.0).shape == (4, 4)
+    assert pm.precision_map_seeds(*case, second_round_gain=1e9).shape == (4, 4)
 
 
 def test_merge_radius_decides_between_two_close_sources() -> None:
@@ -214,8 +251,7 @@ def test_prominence_share_decides_which_maxima_are_prominent() -> None:
 def test_prominence_share_is_a_setting_of_the_seeding() -> None:
     """A strip of events 8 px long is one prominent maximum at a share of 0.25.
 
-    At the default share its lumps are prominent; at 0.25 the others are shoulders for the
-    likelihood test.
+    At the default share its lumps are prominent; at 0.25 one of them is.
     """
     trials = 5
     shape = (24, 36)
@@ -238,32 +274,34 @@ def test_prominence_share_is_a_setting_of_the_seeding() -> None:
     )
     one: dict = {}
     pm.precision_map_seeds(*args, one, prominence_share=0.25)
-    assert lumpy["maxima"] == 4 and lumpy["shoulders"] == 0
-    assert one["maxima"] == 1 and one["shoulders"] == 3
-    # without the shoulders' test the larger share leaves the strip one seed
-    assert pm.precision_map_seeds(*args, shoulder_gain=np.inf).shape == (4, 4)
-    tight = pm.precision_map_seeds(*args, shoulder_gain=np.inf, prominence_share=0.25)
+    assert lumpy["maxima"] == 4 and one["maxima"] == 1
+    # without the second round the larger share leaves the strip one seed
+    assert pm.precision_map_seeds(*args, second_round_gain=np.inf).shape == (4, 4)
+    tight = pm.precision_map_seeds(*args, second_round_gain=np.inf, prominence_share=0.25)
     assert tight.shape == (1, 4)
 
 
 def test_plan_params_check_the_map_settings() -> None:
-    """Negative or NaN values are refused; only the shoulder gain may be infinite."""
+    """Negative or NaN values are refused; only the second round's gain may be infinite."""
     from giant_python.extraction.raster.plan import PlanParams
+    from giant_python.extraction.raster.residual_seeds import SECOND_ROUND_GAIN
 
     p = PlanParams(peak_method="precision_map")
     assert (
         p.seed_trial_exponent,
-        p.seed_shoulder_gain,
+        p.seed_second_round_gain,
         p.seed_map_merge_px,
         p.seed_prominence_share,
-    ) == (pm.TRIAL_EXPONENT, pm.SHOULDER_GAIN, pm.MERGE_PX, pm.PROMINENCE_SHARE)
-    assert PlanParams(seed_shoulder_gain=np.inf).seed_shoulder_gain == np.inf
+    ) == (pm.TRIAL_EXPONENT, SECOND_ROUND_GAIN, pm.MERGE_PX, pm.PROMINENCE_SHARE)
+    assert SECOND_ROUND_GAIN == 50.0
+    assert PlanParams(seed_second_round_gain=np.inf).seed_second_round_gain == np.inf
     assert PlanParams(seed_trial_exponent=0).seed_trial_exponent == 0.0
     for name, bad in (
         ("seed_trial_exponent", -0.1),
         ("seed_trial_exponent", np.inf),
-        ("seed_shoulder_gain", -1.0),
-        ("seed_shoulder_gain", np.nan),
+        ("seed_second_round_gain", -1.0),
+        ("seed_second_round_gain", np.nan),
+        ("seed_second_round_gain", True),
         ("seed_map_merge_px", np.inf),
         ("seed_map_merge_px", True),
         ("seed_prominence_share", 0.0),
@@ -286,10 +324,20 @@ def test_plans_saved_before_the_map_settings_read_with_the_old_constants() -> No
     p = PlanParams(**saved)
     assert (
         p.seed_trial_exponent,
-        p.seed_shoulder_gain,
         p.seed_map_merge_px,
         p.seed_prominence_share,
-    ) == (0.3, 40.0, 1.25, 0.1)
+        p.seed_second_round_gain,
+    ) == (0.3, 1.25, 0.1, np.inf)  # plans made before the second round had none
+    # a plan seeded with the shoulder test (removed) reads without its gain
+    saved = _saved_params(
+        json.dumps({
+            "peak_method": "precision_map",
+            "seed_threshold": 1.1,
+            "seed_shoulder_gain": 40,
+        })
+    )
+    assert "seed_shoulder_gain" not in saved
+    assert PlanParams(**saved).seed_second_round_gain == np.inf
 
 
 def test_render_matches_the_direct_sum() -> None:
@@ -409,8 +457,8 @@ def _shoulder_events(n_shoulder: int) -> tuple[np.ndarray, np.ndarray]:
     return np.vstack([main, shoulder]), pm.event_variance(u)
 
 
-def test_a_shoulder_beside_a_brighter_source_is_not_prominent() -> None:
-    """A cluster 2.2 px from a brighter, broader source is a shoulder, not a prominent maximum.
+def test_a_cluster_beside_a_brighter_source_is_not_prominent() -> None:
+    """A cluster 2.2 px from a brighter, broader source is no prominent maximum (first round).
 
     Its dip to the saddle is 3-10% of its height.
     """
@@ -425,175 +473,27 @@ def test_a_shoulder_beside_a_brighter_source_is_not_prominent() -> None:
     assert np.hypot(*(rc[~prominent][0] - ref_rc[k])) < 0.01
 
 
-def test_a_shoulder_with_its_own_events_is_kept() -> None:
-    """30 strong events 2.2 px from a broad source gain far more than the threshold."""
-    pos, var = _shoulder_events(30)
-    imaged = np.ones((20, 24), bool)
-    gain, taken = pm.shoulder_gain(
-        pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged
-    )
-    assert gain > 2 * pm.SHOULDER_GAIN and taken > 20
-    kept = pm.keep_shoulders(np.array([[10.0, 10.0]]), np.array([[10.0, 12.2]]), pos, var, imaged)
-    assert kept.tolist() == [0]
+def test_plan_seeds_a_flank_cluster_with_its_own_events() -> None:
+    """End to end: a neighbour that makes no maximum of the map is a second-round seed.
 
-
-def test_a_source_tail_is_not_a_shoulder_seed() -> None:
-    """Without events of its own, a place on a source's flank gains only noise."""
-    pos, var = _shoulder_events(0)
-    imaged = np.ones((20, 24), bool)
-    gain, _ = pm.shoulder_gain(pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged)
-    assert gain < pm.SHOULDER_GAIN / 4
-    assert (
-        pm.keep_shoulders(np.array([[10.0, 10.0]]), np.array([[10.0, 12.2]]), pos, var, imaged).size
-        == 0
-    )
-
-
-def test_mixture_fit_climbs_with_mixed_precision() -> None:
-    """With unequal event variances the fit never lowers the likelihood and reaches the truth's.
-
-    The events come from one source of variance 0.3 px² widened by variances 0.03-1.2 px²;
-    the densities are normalized on the window (3 px about the source).
+    It has a fifth of a source's events, 2.5 px away; without it nothing becomes a seed.
+    The seeding info counts the second round's candidates and seeds, and the profile's sources.
     """
-    rng = np.random.default_rng(3)
-    v = rng.uniform(0.03, 1.2, 800)
-    x = rng.normal(0.0, 1.0, (800, 2)) * np.sqrt(v + 0.3)[:, None] + [5.0, 5.0]
-    cells = pm._window_cells(np.array([[5.0, 5.0]]), np.ones((12, 12), bool))
-    inside = np.hypot(*(x - [5.0, 5.0]).T) <= pm.SHOULDER_RADIUS_PX
-    x, v = x[inside], v[inside]
-    trace: list = []
-    loglik, taken, _ = pm._mixture_fit(
-        x, v, np.array([[5.2, 4.9]]), cells, np.array([False]), trace
-    )
-    assert np.all(np.diff(trace) >= -1e-9)
-    cls, vb = pm._variance_classes(v)
-    truth = pm._source_objective(
-        np.array([5.0, 5.0]), np.r_[0.3], x, cls, vb, np.ones(len(x)), cells
-    )
-    assert loglik >= truth[0] - 1e-6
-    assert taken[0] > 0.99 * len(x)
-
-
-@pytest.mark.parametrize("seed_col", [11.6, 10.6])
-def test_a_source_clipped_by_the_imaged_area_is_no_shoulder(seed_col: float) -> None:
-    """One broad source on the edge of the imaged area gains nothing from a second source.
-
-    Its events beyond the edge are never recorded; normalized on the window, the single
-    source explains the rest. Its seed may start at the true centre (11.6) or at the
-    recorded events' mean (10.6, inward): the fit moves it back out.
-    """
-    rng = np.random.default_rng(11)
-    ev = rng.normal([10.0, 11.6], 1.2, (3000, 2))
-    imaged = np.ones((20, 24), bool)
-    imaged[:, 12:] = False
-    pos = ev[np.floor(ev[:, 1] + 0.5) < 12]
-    var = pm.event_variance(np.full(len(pos), 8.0))
-    seed = np.array([[10.0, seed_col]])
-    shoulders = np.array([[10.0, 9.4], [10.0, 9.0], [8.0, 10.5], [10.0, 8.6]])
-    for shoulder in shoulders:
-        gain, _ = pm.shoulder_gain(pos, var, seed, shoulder, imaged)
-        assert -1e-6 <= gain < pm.SHOULDER_GAIN / 4
-    assert pm.keep_shoulders(seed, shoulders, pos, var, imaged).size == 0
-    cells = pm._window_cells(seed, imaged)
-    inside = pm._on_imaged(pos, imaged) & (np.hypot(*(pos - seed[0]).T) <= pm.SHOULDER_RADIUS_PX)
-    _, _, (_, mu, _) = pm._mixture_fit(pos[inside], var[inside], seed, cells, np.array([False]))
-    assert mu[0] == pytest.approx([10.0, 11.6], abs=0.2)
-
-
-def test_shoulder_test_uses_only_imaged_events() -> None:
-    """Events on pixels outside the imaged area do not enter a shoulder's test."""
-    pos, var = _shoulder_events(30)
-    imaged = np.ones((20, 24), bool)
-    imaged[:, 12:] = False  # the shoulder's events lie on unimaged pixels
-    gain, taken = pm.shoulder_gain(
-        pos, var, np.array([[10.0, 10.0]]), np.array([10.0, 12.2]), imaged
-    )
-    assert gain < pm.SHOULDER_GAIN
-
-
-def test_plan_seeds_a_shoulder_with_its_own_events() -> None:
-    """End to end: a shoulder of 30 strong events becomes a seed; a source's bare flank does not.
-
-    The seeding info counts the shoulders tested and the ones kept.
-    """
-    trials = 5
-    shape = (20, 24)
-    act_aligned = np.zeros((trials,) + shape)
-    discard = [np.zeros(4800, bool) for _ in range(trials)]  # one minute at 80 Hz
-    act_im = np.zeros(shape)
-    rng = np.random.default_rng(7)
-    main = rng.normal([10.0, 10.0], 0.9, (600, 2))
-    shoulder = rng.normal([10.0, 12.2], 0.3, (30, 2))
-    pos = np.vstack([main, shoulder])
-    u = np.r_[np.full(600, 8.0), np.full(30, 20.0)]
     info: dict = {}
-    seeds = pm.precision_map_seeds(
-        _table(pos, u, np.arange(pos.shape[0]) % trials),
-        6.0,
-        act_aligned,
-        np.arange(trials),
-        discard,
-        80.0,
-        act_im,
-        None,
-        1.1,
-        info,
-    )
-    assert seeds.shape == (2, 4)
-    assert seeds[0, 1:3] == pytest.approx([10.0, 10.0], abs=0.3)  # the brighter source first
-    assert seeds[1, 1:3] == pytest.approx([10.0, 12.2], abs=0.3)
-    assert info["maxima"] == 1 and info["shoulders"] >= 1
-    assert info["shoulder_seeds"] == 1 and info["seeds"] == 2
-    # without the shoulder's own events, nothing beside the source becomes a seed
+    seeds = pm.precision_map_seeds(*_shoulder_case(), info)
+    assert seeds.shape == (5, 4)
+    assert np.hypot(*(seeds[:, 1:3] - FLANK).T).min() < 0.3  # the neighbour
+    for c in FLANK_SOURCES:
+        assert np.hypot(*(seeds[:, 1:3] - c).T).min() < 0.3
+    assert info["maxima"] == 4  # the neighbour makes no prominent maximum
+    assert info["second_round_candidates"] >= 1
+    assert info["second_round_seeds"] == 1 and info["seeds"] == 5
+    assert info["profile"]["sources"] == 4
+    assert 0.2 < info["profile"]["core_px"] < 0.5
+    # without the neighbour's events, nothing beside the sources becomes a seed
     info = {}
-    seeds = pm.precision_map_seeds(
-        _table(main, 8.0, np.arange(600) % trials),
-        6.0,
-        act_aligned,
-        np.arange(trials),
-        discard,
-        80.0,
-        act_im,
-        None,
-        1.1,
-        info,
-    )
-    assert seeds.shape == (1, 4) and info["shoulder_seeds"] == 0
-
-
-def test_shoulders_are_tested_from_the_merge_distance_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A shoulder is tested only from ``MERGE_PX`` (1.25 px) from every seed on.
-
-    One 1.4 px from a seed is tested; one 1.2 px from it is not.
-    """
-    tested: list = []
-
-    def gain(pos, var, neighbours, shoulder, imaged, tree=None):  # noqa: ANN001, ANN202
-        """Record the shoulder and report no gain.
-
-        Returns
-        -------
-        tuple
-            (0.0, 0.0).
-        """
-        tested.append(tuple(np.round(shoulder, 2)))
-        return 0.0, 0.0
-
-    monkeypatch.setattr(pm, "shoulder_gain", gain)
-    assert pm.MERGE_PX == 1.25
-    pos, var = _shoulder_events(30)
-    imaged = np.ones((20, 24), bool)
-    seeds = np.array([[10.0, 10.0]])
-    pm.keep_shoulders(seeds, np.array([[10.0, 11.4], [11.2, 10.0]]), pos, var, imaged)
-    assert tested == [(10.0, 11.4)]
-
-
-def test_a_shoulder_beside_a_seed_is_skipped() -> None:
-    """A shoulder closer than MERGE_PX to a seed is not tested."""
-    pos, var = _shoulder_events(30)
-    imaged = np.ones((20, 24), bool)
-    seeds = np.array([[10.0, 10.0], [10.0, 11.4]])
-    assert pm.keep_shoulders(seeds, np.array([[10.0, 12.2]]), pos, var, imaged).size == 0
+    seeds = pm.precision_map_seeds(*_shoulder_case(0), info)
+    assert seeds.shape == (4, 4) and info["second_round_seeds"] == 0
 
 
 def test_mean_shift_moves_a_seed_onto_its_events() -> None:
@@ -825,204 +725,3 @@ def test_plan_params_check_the_narrow_test() -> None:
             PlanParams(seed_max_narrow_share=bad)
     saved = PlanParams(**_saved_params(json.dumps({"peak_method": "precision_map"})))
     assert saved.seed_max_narrow_share == 1.0
-
-
-def test_window_masses_factor_into_rows_and_columns() -> None:
-    """A window's Gaussian masses and their centre gradients equal the cell-by-cell sums."""
-    rng = np.random.default_rng(11)
-    imaged = rng.random((30, 30)) > 0.1
-    centres = np.array([[12.3, 14.8], [15.1, 13.2]])
-    win = pm._window_cells(centres, imaged)
-    plain = np.asarray(win).copy()
-    assert hasattr(win, "keep") and not hasattr(plain, "keep")
-    vb = np.array([0.02, 0.1, 0.4])
-    for mu in (np.array([12.9, 14.1]), np.array([10.0, 17.5])):
-        s2 = np.array([0.0, 0.3, 2.0])
-        np.testing.assert_allclose(
-            pm._log_mass(mu, s2, vb, win), pm._log_mass(mu, s2, vb, plain), rtol=1e-12, atol=1e-12
-        )
-        np.testing.assert_allclose(
-            pm._log_mass_grad(mu, 0.3, vb, win),
-            pm._log_mass_grad(mu, 0.3, vb, plain),
-            rtol=1e-10,
-            atol=1e-14,
-        )
-
-
-def _shoulder_field() -> tuple:
-    """Return six broad sources, each with a strong shoulder 2.2 px away, and the candidates.
-
-    The candidates, highest first: each source's real shoulder (kept); a place on its other flank
-    (a tail: not kept) and one 3 px beyond its real shoulder, both within ``SHOULDER_NEIGHBOUR_PX``
-    of that shoulder (tested with it as a neighbour); and a place 4 px out on the other flank,
-    farther than that from it (its neighbour is the source's seed alone).
-
-    Returns
-    -------
-    tuple
-        (seeds, shoulders, pos, var, imaged).
-    """
-    rng = np.random.default_rng(13)
-    centres = np.array(
-        [[12.0, 12.0 + 20.0 * k] for k in range(3)] + [[36.0, 12.0 + 20.0 * k] for k in range(3)]
-    )
-    pos, u = [], []
-    for c in centres:
-        pos += [rng.normal(c, 0.9, (600, 2)), rng.normal(c + [0.0, 2.2], 0.3, (30, 2))]
-        u += [np.full(600, 8.0), np.full(30, 20.0)]
-    real = centres + [0.0, 2.2]
-    tails = centres - [0.0, 2.2]
-    beyond = centres + [0.0, 5.2]
-    far = centres - [0.0, 4.0]
-    shoulders = np.vstack([real, tails, beyond, far])
-    pos, u = np.vstack(pos), np.concatenate(u)
-    return centres, shoulders, pos, pm.event_variance(u), np.ones((50, 72), bool)
-
-
-def _spawned_workers(workers: int, initargs: tuple) -> object:
-    """Start spawned shoulder-testing workers without comparing their BLAS threads.
-
-    The comparison needs threadpoolctl or /proc/self/maps, which a test machine may lack; the
-    shoulder tests give the same results here whatever the threads.
-
-    Returns
-    -------
-    concurrent.futures.ProcessPoolExecutor
-        The pool.
-    """
-    import concurrent.futures as cf
-    import multiprocessing
-
-    return cf.ProcessPoolExecutor(
-        workers,
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=pm._shoulder_init,
-        initargs=initargs,
-    )
-
-
-def test_shoulders_tested_in_workers_keep_the_same_seeds(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Workers test every shoulder ahead; the ordered pass retests only beside kept shoulders.
-
-    The kept shoulders are those of testing one after another; in this process only the
-    shoulders within ``SHOULDER_NEIGHBOUR_PX`` of a shoulder kept before them are tested again;
-    the others' tests from the workers are used.
-    """
-    seeds, shoulders, pos, var, imaged = _shoulder_field()
-    one = pm.keep_shoulders(seeds, shoulders, pos, var, imaged)
-    assert one.tolist() == list(range(6))  # the real shoulders; no tail, nothing beyond
-    calls = []
-    real = pm.shoulder_gain
-
-    def spy(*args: object) -> tuple:
-        """Count the tests made in this process.
-
-        Returns
-        -------
-        tuple
-            The real test's (gain, taken).
-        """
-        calls.append(args[3])
-        return real(*args)
-
-    monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
-    monkeypatch.setattr(pm, "shoulder_gain", spy)
-    monkeypatch.setattr(pm, "_start_workers", _spawned_workers)  # without the BLAS check
-    two = pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=2)
-    assert two.tolist() == one.tolist()
-    # tested here again: the tails and the places beyond, near a kept shoulder; not the far ones
-    assert np.array_equal(np.array(calls), shoulders[6:18])
-
-
-def test_shoulders_are_tested_here_when_workers_would_not_pay_or_errors_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Below SHOULDER_PARALLEL_MIN shoulders, or with numpy errors that call, no worker starts."""
-    seeds, shoulders, pos, var, imaged = _shoulder_field()
-    started = []
-    monkeypatch.setattr(pm, "_start_workers", lambda *a: started.append(a) or None)
-    assert pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4).tolist() == list(
-        range(6)
-    )
-    assert not started  # 24 shoulders: fewer than SHOULDER_PARALLEL_MIN
-    monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
-    with np.errstate(all="call", call=lambda *a: None):  # restores the callback too
-        assert pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4).size == 6
-    assert not started
-    pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=4)
-    assert started and started[0][0] == 4  # no pool: tested here, the same seeds
-
-
-def test_a_shoulder_task_returns_its_warnings_and_error() -> None:
-    """A worker's test gives its result, the warnings it gave and the error it ended with."""
-    seeds, shoulders, pos, var, imaged = _shoulder_field()
-    pm._shoulder_init(pos, var, imaged)
-    try:
-        result, caught, error = pm._shoulder_task((seeds[:1], shoulders[0], np.geterr()))
-        assert error is None and result == pm.shoulder_gain(
-            pos, var, seeds[:1], shoulders[0], imaged
-        )
-        result, caught, error = pm._shoulder_task((seeds[:1], np.array([1.0]), np.geterr()))
-        assert result is None and isinstance(error, Exception)
-    finally:
-        pm._SHOULDER_DATA = None
-
-
-def test_workers_must_be_a_positive_integer() -> None:
-    """keep_shoulders and precision_map_seeds check their workers whatever the data."""
-    seeds, shoulders, pos, var, imaged = _shoulder_field()
-    table, _, shape, act_aligned, discard = _seed_test_case()
-    for bad in (0, 2.5, True):
-        with pytest.raises(ValueError):
-            pm.keep_shoulders(seeds, shoulders[:1], pos, var, imaged, workers=bad)
-        with pytest.raises(ValueError):  # no combined trial: nothing to seed, still checked
-            pm.precision_map_seeds(
-                table,
-                6.0,
-                act_aligned,
-                np.array([], int),
-                discard,
-                80.0,
-                np.zeros(shape),
-                None,
-                workers=bad,
-            )
-
-
-def test_a_test_from_the_workers_replays_its_warnings_then_its_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A test used from the workers gives its warnings, then its error, where the pass reaches it.
-
-    A test made unusable by a shoulder kept before it gives neither: that shoulder is tested
-    again here. The workers are threads of this process with a stand-in for the task.
-    """
-    import concurrent.futures as cf
-    import warnings
-
-    seeds, shoulders, pos, var, imaged = _shoulder_field()
-
-    def task(args: tuple) -> tuple:
-        """Fail on the first far place and on the first tail; test the others for real.
-
-        Returns
-        -------
-        tuple
-            (result, warnings, error) as the workers' task.
-        """
-        neighbours, c, _ = args
-        if np.array_equal(c, shoulders[18]):  # far from any kept shoulder: used
-            return (0.0, 0.0), [(UserWarning("far test"), __file__, 1)], RuntimeError("far error")
-        if np.array_equal(c, shoulders[6]):  # beside a kept shoulder: tested again
-            return (1e9, 1e9), [(UserWarning("tail test"), __file__, 2)], RuntimeError("tail")
-        return pm.shoulder_gain(pos, var, neighbours, c, imaged), [], None
-
-    monkeypatch.setattr(pm, "SHOULDER_PARALLEL_MIN", 2)
-    monkeypatch.setattr(pm, "_start_workers", lambda workers, initargs: cf.ThreadPoolExecutor(2))
-    monkeypatch.setattr(pm, "_shoulder_task", task)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        with pytest.raises(RuntimeError, match="far error"):
-            pm.keep_shoulders(seeds, shoulders, pos, var, imaged, workers=2)
-    messages = [str(w.message) for w in caught]
-    assert "far test" in messages and "tail test" not in messages

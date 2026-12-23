@@ -64,10 +64,10 @@ from .precision_map import (
     MERGE_PX,
     NARROW_SHARE,
     PROMINENCE_SHARE,
-    SHOULDER_GAIN,
     TRIAL_EXPONENT,
     precision_map_seeds,
 )
+from .residual_seeds import SECOND_ROUND_GAIN
 from .seeding import (
     SEEDING_METHODS,
     disk_strel,
@@ -126,18 +126,18 @@ class PlanParams:
     seed_trial_exponent : float
         peak_method="precision_map": how the threshold falls with the
         trials (0.3; 0 keeps the same rate at any session length).
-    seed_shoulder_gain : float
-        peak_method="precision_map": the log-likelihood gain of its events
-        at which a maximum on the flank of a brighter seed (a shoulder)
-        becomes a seed (40; infinity seeds no shoulders).
     seed_map_merge_px : float
         peak_method="precision_map": a seed closer than this to a higher
-        one is dropped, and a shoulder this close to a seed is not tested
-        (1.25 px).
+        one is dropped, and a second-round candidate this close to a seed
+        is not tested (1.25 px).
     seed_prominence_share : float
         peak_method="precision_map": the smallest prominence of a maximum
-        that is a seed without a likelihood test, as a share of its height
-        (0.1; between 0 and 1); maxima with less are shoulders.
+        that is a first-round seed, as a share of its height (0.1; between
+        0 and 1).
+    seed_second_round_gain : float
+        peak_method="precision_map": the log-likelihood gain of its events
+        at which a place is a second-round seed (50; infinity: first round
+        only; see :mod:`~giant_python.extraction.raster.residual_seeds`).
     seed_max_narrow_share : float
         peak_method="precision_map": a seed is removed before the solve when
         more than this share of the recorded maxima around it were censored
@@ -187,9 +187,9 @@ class PlanParams:
     peak_method: str = "getactimpeaks"
     seed_threshold: float = DEFAULT_THRESHOLD
     seed_trial_exponent: float = TRIAL_EXPONENT
-    seed_shoulder_gain: float = SHOULDER_GAIN
     seed_map_merge_px: float = MERGE_PX
     seed_prominence_share: float = PROMINENCE_SHARE
+    seed_second_round_gain: float = SECOND_ROUND_GAIN
     seed_max_narrow_share: float = NARROW_SHARE
     seed_fit: str = "local"
     seed_merge_px: float = 1.5
@@ -260,7 +260,7 @@ class PlanParams:
         """
         for name, infinite_ok in (
             ("seed_trial_exponent", False),
-            ("seed_shoulder_gain", True),
+            ("seed_second_round_gain", True),
             ("seed_map_merge_px", False),
         ):
             v = getattr(self, name)
@@ -1013,9 +1013,11 @@ def _check_seed_tests(params: object) -> None:
 # image's own threshold)
 _PLAN_FIELDS_ADDED = {
     "seed_trial_exponent": TRIAL_EXPONENT,
-    "seed_shoulder_gain": SHOULDER_GAIN,
     "seed_map_merge_px": MERGE_PX,
     "seed_prominence_share": PROMINENCE_SHARE,
+    # plans made before the second round (2026-12) had the shoulder test instead: none of
+    # residual re-seeding
+    "seed_second_round_gain": math.inf,
     "seed_max_narrow_share": 1.0,
     "seed_fit": "matlab",
     "seed_merge_px": 0.0,
@@ -1029,15 +1031,16 @@ _PLAN_FIELDS_ADDED = {
 _PRECISION_MAP_FIELDS = (
     "seed_threshold",
     "seed_trial_exponent",
-    "seed_shoulder_gain",
     "seed_map_merge_px",
     "seed_prominence_share",
+    "seed_second_round_gain",
     "seed_max_narrow_share",
 )
 
 # fields that plans were once written with and PlanParams no longer has: the null seed
-# thresholds (removed 2026-12-11); a plan seeded with them keeps its seeds
-_PLAN_FIELDS_REMOVED = ("seed_acceptance", "seed_false_per_field")
+# thresholds (removed 2026-12-11) and the shoulder test's gain (removed 2026-12-23, replaced by
+# the second round); a plan seeded with them keeps its seeds
+_PLAN_FIELDS_REMOVED = ("seed_acceptance", "seed_false_per_field", "seed_shoulder_gain")
 
 
 def _saved_params(text: str) -> dict:
@@ -1387,9 +1390,8 @@ def plan_path(  # noqa: C901
         leaves the mask where it is, with a warning.
     workers : int
         Worker processes for the patchwise alignment's per-trial refits
-        (:func:`refine_alignment`) and the precision map's shoulder tests
-        (:func:`~.precision_map.keep_shoulders`); 1: none; the plan does
-        not depend on it.
+        (:func:`refine_alignment`); 1: none; the plan does not depend on
+        it.
     censor : dict, optional
         The localization's censor decided on the recording
         (:mod:`~giant_python.extraction.raster.censor_recording`):
@@ -1499,11 +1501,10 @@ def plan_path(  # noqa: C901
             p.seed_threshold,
             seed_info,
             trial_exponent=p.seed_trial_exponent,
-            shoulder_gain=p.seed_shoulder_gain,
             merge_px=p.seed_map_merge_px,
             prominence_share=p.seed_prominence_share,
+            second_round_gain=p.seed_second_round_gain,
             max_narrow_share=p.seed_max_narrow_share,
-            workers=workers,
         )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)

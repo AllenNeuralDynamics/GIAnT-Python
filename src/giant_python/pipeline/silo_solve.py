@@ -1049,8 +1049,14 @@ def _n_sub(entries: list, name: str) -> int:
 
 
 # fields that job files were once written with and SiloParams no longer has (the null seed
-# thresholds, removed 2026-12-11); they do not change what a job solves
-_JOB_REMOVED = ("seed_acceptance", "seed_false_per_field", "localization_keep_null")
+# thresholds, removed 2026-12-11; the shoulder test's gain, removed 2026-12-23); they do not
+# change what a job solves
+_JOB_REMOVED = (
+    "seed_acceptance",
+    "seed_false_per_field",
+    "localization_keep_null",
+    "seed_shoulder_gain",
+)
 
 _JOB_LEGACY = {
     # job files written before valid_kernel existed were made for MATLAB's
