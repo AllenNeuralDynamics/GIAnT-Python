@@ -23,7 +23,6 @@ Indicator names are canonicalized as the unmixing registry does
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -253,7 +252,8 @@ def resolve_tau_s(candidates: Iterable[str | Path]) -> TauResolution:
         )
     try:
         meta = parse_acquisition_json(acq)
-    except (OSError, ValueError, json.JSONDecodeError) as err:
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as err:
+        # unreadable, not JSON, or JSON without the expected structure (null, [], ...)
         return TauResolution(
             DEFAULT_TAU_S,
             "none",
@@ -278,7 +278,8 @@ def baseline_indicator_mismatch(baseline: str | None, recording: str | None) -> 
     baseline : str or None
         The baseline's or checkpoint's indicator (None if not recorded).
     recording : str or None
-        The recording's green-channel indicator (None or 'none' if not recorded).
+        The recording's green-channel indicator (None or 'none' if not recorded;
+        'A/B' for several, compared by their canonical names with events, each once).
 
     Returns
     -------
@@ -288,7 +289,7 @@ def baseline_indicator_mismatch(baseline: str | None, recording: str | None) -> 
     if is_no_event_indicator(recording):
         return False
     b = normalize_indicator(baseline)
-    r = normalize_indicator(recording)
     b = RELEASED_F0_INDICATOR if b == "none" else b
-    r = RELEASED_F0_INDICATOR if r == "none" else r
-    return b != r
+    # the recording's indicators with events, each once (GFP beside an indicator adds none)
+    events = {p for p in _parts(recording) if p not in NO_EVENT_INDICATORS}
+    return (events or {RELEASED_F0_INDICATOR}) != {b}

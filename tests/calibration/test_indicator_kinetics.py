@@ -568,3 +568,30 @@ def test_a_default_decay_removes_an_earlier_record(tmp_path: Path) -> None:
     ])
     with pytest.warns(UserWarning, match="no acquisition.json"):
         assert _share_indicator_kinetics(col, params_from_args(col), work_dir=work).tau_s == 0.024
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["null", "[]", '{"data_streams": 1}', '{"data_streams": [{"configurations": 1}]}', '"text"'],
+)
+def test_malformed_metadata_falls_back_with_a_warning(tmp_path: Path, body: str) -> None:
+    """Valid JSON without an acquisition's structure gives the default and a warning."""
+    (tmp_path / "acquisition.json").write_text(body, encoding="utf-8")
+    res = resolve_tau_s([tmp_path])
+    assert res.tau_s == DEFAULT_TAU_S and res.indicator == "none"
+    assert "could not be read" in res.warning
+    # the command runs on, also with the decay set explicitly
+    data, moco = _session(tmp_path / "s", "iGluSnFR4s")
+    (data.parents[1] / "acquisition.json").write_text(body, encoding="utf-8")
+    assert _params(_args(tmp_path / "s", data, moco)).tau_s == 0.024
+    assert _params(_args(tmp_path / "s", data, moco, "--set", "tau_s=0.024")).tau_s == 0.024
+
+
+def test_mismatch_compares_the_indicators_with_events() -> None:
+    """GFP beside an indicator and repeated names do not make a mismatch; two decays do."""
+    assert not baseline_indicator_mismatch("iGluSnFR4s", "GFP/iGluSnFR4s")
+    assert not baseline_indicator_mismatch("iGluSnFR4s", "iGluSnFR4s/iglusnfr4s")
+    assert baseline_indicator_mismatch(None, "GFP/iGluSnFR4s")
+    assert not baseline_indicator_mismatch(None, "EGFP/iGluSnFR4f")
+    assert baseline_indicator_mismatch("iGluSnFR4s", "iGluSnFR4f/iGluSnFR4s")
+    assert baseline_indicator_mismatch(None, "iGluSnFR4f/iGluSnFR4s")
