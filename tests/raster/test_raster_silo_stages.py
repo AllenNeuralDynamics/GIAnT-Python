@@ -1372,3 +1372,60 @@ def test_one_call_run_plan_processes(
         assert [p[2] for p in pools] == [False, True]
         assert pools[1][:2] == (N_PATHS, threads)
         assert refits == [min(8, threads)] * N_PATHS
+
+
+def _acquisition(root: Path, green: str) -> None:
+    """Write a session acquisition.json naming the green-channel indicator."""
+    import json
+
+    channels = [
+        {"channel_name": "Path 1 Green channel", "intended_measurement": green},
+        {"channel_name": "Path 1 Red channel", "intended_measurement": "RCaMP3"},
+    ]
+    (root / "acquisition.json").write_text(
+        json.dumps({"data_streams": [{"configurations": [{"channels": channels}]}]}),
+        encoding="utf-8",
+    )
+
+
+def test_indicator_decay_through_the_cli(
+    tmp_path: Path, fake: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An iGluSnFR4f recording's giant silo equals the run without metadata; 4s runs at 153 ms."""
+    seeds = str(seeds_file(tmp_path))
+    out = {}
+    for name in ("none", "4f", "4s"):
+        root = tmp_path / name
+        table = make_session(root)
+        if name != "none":
+            _acquisition(root, f"iGluSnFR{name}")
+        argv = ["silo", str(table), "--seeds", seeds, "--workers", "1"]
+        argv += ["--solver-workers", "1", "--solver-threads", "1"]
+        argv += ["--set", "min_kinetic_score=0", "--no-auto-unmix"]
+        if name == "none":
+            with pytest.warns(UserWarning, match="no acquisition.json"):
+                assert main(argv) == 0
+        else:
+            assert main(argv) == 0
+        session = SiloSession.open(table)
+        out[name] = (session, load_struct_h5(session.out_dir / "experiment_summary.h5"))
+    err = capsys.readouterr().err
+    assert "indicator iGluSnFR4f" in err and "indicator iGluSnFR4s" in err
+    # 4f: the same results and summaries as the run that found no indicator
+    a, b = _all_results(out["none"][0]), _all_results(out["4f"][0])
+    assert a.keys() == b.keys()
+    for key in a:
+        for n, v in a[key].items():
+            np.testing.assert_array_equal(v, b[key][n])
+    for f in ("experiment_summary.h5", "per_trial_summary.h5"):
+        _equal(_summary(out["none"][0].out_dir / f), _summary(out["4f"][0].out_dir / f))
+    p0, p4f, p4s = (out[n][1]["params"] for n in ("none", "4f", "4s"))
+    assert set(p0) == set(p4f)
+    for k in set(p0) - {"startTime", "endTime"}:  # the saved params too, but the clock's
+        np.testing.assert_array_equal(np.asarray(p0[k]), np.asarray(p4f[k]), err_msg=k)
+    assert np.ravel(p4f["tau_s"])[0] == 0.024 and np.ravel(p4s["tau_s"])[0] == 0.153
+    # 4s: the decay reaches the solver (other events), and is recorded for later stages
+    c = _all_results(out["4s"][0])
+    assert any(not np.array_equal(a[k]["events"], c[k]["events"]) for k in a if k in c)
+    rec = out["4s"][0].work_dir / "indicator_kinetics.json"
+    assert rec.is_file() and not (out["4f"][0].work_dir / "indicator_kinetics.json").exists()

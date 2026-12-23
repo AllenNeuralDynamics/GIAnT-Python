@@ -11,6 +11,14 @@ from .estimate import (
     motion_bad_frames,
     slow_baseline_1d,
 )
+from .indicators import (
+    DEFAULT_TAU_S,
+    INDICATOR_KINETICS,
+    IndicatorKinetics,
+    indicator_kinetics,
+    resolve_tau_s,
+    tau_for_indicator,
+)
 from .unmixing import (
     REGISTRY_ENV_VAR,
     REGISTRY_FORMAT,
@@ -39,6 +47,12 @@ from .unmixing import (
 )
 
 __all__ = [
+    "DEFAULT_TAU_S",
+    "INDICATOR_KINETICS",
+    "IndicatorKinetics",
+    "indicator_kinetics",
+    "resolve_tau_s",
+    "tau_for_indicator",
     "REGISTRY_ENV_VAR",
     "REGISTRY_FORMAT",
     "REGISTRY_VERSION",
