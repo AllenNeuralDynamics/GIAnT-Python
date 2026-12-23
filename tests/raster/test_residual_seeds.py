@@ -83,6 +83,21 @@ def test_session_profile_falls_back_with_too_few_sources() -> None:
     assert rs.session_profile(np.zeros((0, 2)), np.zeros(0), centres)[0] == rs.DEFAULT_PROFILE
 
 
+def test_session_profile_falls_back_when_the_centre_is_empty() -> None:
+    """Sources with no event in the innermost annulus give the default profile, not an error."""
+    rng = np.random.default_rng(2)
+    centres = np.array([[8.0, 8.0 + 12.0 * i] for i in range(4)])
+    parts = []
+    for c in centres:  # 40 events on a ring 0.5-1.4 px out: none within 0.25 px
+        r = rng.uniform(0.5, 1.4, 40)
+        a = rng.uniform(0, 2 * np.pi, 40)
+        parts.append(c + np.column_stack([r * np.cos(a), r * np.sin(a)]))
+    pos = np.vstack(parts)
+    var = pm.event_variance(np.full(len(pos), 10.0))
+    profile, info = rs.session_profile(pos, var, centres)
+    assert profile == rs.DEFAULT_PROFILE and info == {"sources": 4}
+
+
 def test_fit_recovers_the_sources_counts_and_centres() -> None:
     """Started 0.5 px off, the fit finds each source's centre and its events.
 
@@ -102,6 +117,25 @@ def test_fit_recovers_the_sources_counts_and_centres() -> None:
             * rs.profile_density(((pos - c) ** 2).sum(1), var, PROFILE)
             * (np.hypot(*(pos - c).T) <= rs.RADIUS_PX)
         )
+    pr, pc = (np.clip(np.floor(pos[:, k] + 0.5).astype(int), 0, shape[k] - 1) for k in (0, 1))
+    floor = rs.BACKGROUND_FLOOR * fit.background / imaged.sum()
+    lam += np.maximum(fit.background_map[pr, pc], floor)
+    np.testing.assert_allclose(fit.intensity, lam, rtol=1e-9)
+
+
+def test_fit_intensity_uses_the_returned_centres_pairs() -> None:
+    """Started 2 px off, the returned intensity is that of the returned centres.
+
+    Each event counts the sources within ``RADIUS_PX`` of them: the pairs are found again at
+    the end.
+    """
+    pos, var, centres, shape = _field(n_sources=8)
+    imaged = np.ones(shape, bool)
+    fit = rs.fit_sources(pos, var, centres + [2.0, 0.0], imaged, PROFILE)
+    lam = np.zeros(len(pos))
+    for c, n in zip(fit.centres, fit.counts):
+        near = np.hypot(*(pos - c).T) <= rs.RADIUS_PX
+        lam += n * rs.profile_density(((pos - c) ** 2).sum(1), var, PROFILE) * near
     pr, pc = (np.clip(np.floor(pos[:, k] + 0.5).astype(int), 0, shape[k] - 1) for k in (0, 1))
     floor = rs.BACKGROUND_FLOOR * fit.background / imaged.sum()
     lam += np.maximum(fit.background_map[pr, pc], floor)

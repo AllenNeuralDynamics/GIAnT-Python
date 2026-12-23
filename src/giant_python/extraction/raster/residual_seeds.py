@@ -162,7 +162,7 @@ def session_profile(
     -------
     profile : tuple of float
         (core variance, halo variance, halo share); ``DEFAULT_PROFILE`` with fewer than
-        ``_PROFILE_FEWEST`` sources.
+        ``_PROFILE_FEWEST`` sources, or when the median profile's innermost annulus is empty.
     info : dict
         ``sources`` used, and when fitted ``core_px`` and ``halo_px`` (SDs) and ``halo_share``.
     """
@@ -192,6 +192,8 @@ def session_profile(
     if len(prof) < _PROFILE_FEWEST:
         return DEFAULT_PROFILE, {"sources": len(prof)}
     y = np.median(np.array(prof), 0)
+    if not y[0] > 0:  # sparse sources can leave the innermost annulus empty: nothing to scale by
+        return DEFAULT_PROFILE, {"sources": len(prof)}
     vq = np.quantile(np.concatenate(vs), np.linspace(0.05, 0.95, 10))
 
     def residual(th: np.ndarray) -> np.ndarray:
@@ -270,7 +272,8 @@ def fit_sources(
     Returns
     -------
     SourceFit
-        The fit; its intensity is that of the returned centres, counts and background.
+        The fit; its intensity is that of the returned centres, counts and background (each
+        event with the sources within ``RADIUS_PX`` of the returned centres).
     """
     pos = np.asarray(pos, dtype=np.float64).reshape(-1, 2)
     var = np.asarray(var, dtype=np.float64).ravel()
@@ -353,6 +356,9 @@ def fit_sources(
             mu[anc[far]] = anchors[anc[far]] + step[far] * (ANCHOR_PX / dist[far])[:, None]
     else:
         it = EM_ITERATIONS
+    if k and n_ev:  # the pairs of the returned centres, which may have moved since the last refresh
+        pairs = cKDTree(mu).sparse_distance_matrix(tp, RADIUS_PX, output_type="coo_matrix")
+        src, evi = pairs.row.astype(np.int64), pairs.col.astype(np.int64)
     _, lam0, _, _, _ = e_step()  # the intensity of the returned parameters
     return SourceFit(mu, n, nb, bgmap, lam0, it + 1 if it < EM_ITERATIONS else it)
 
