@@ -1387,8 +1387,9 @@ def plan_path(  # noqa: C901
         leaves the mask where it is, with a warning.
     workers : int
         Worker processes for the patchwise alignment's per-trial refits
-        (:func:`refine_alignment`; 1: none; the plan does not depend on
-        it).
+        (:func:`refine_alignment`) and the precision map's shoulder tests
+        (:func:`~.precision_map.keep_shoulders`); 1: none; the plan does
+        not depend on it.
     censor : dict, optional
         The localization's censor decided on the recording
         (:mod:`~giant_python.extraction.raster.censor_recording`):
@@ -1502,6 +1503,7 @@ def plan_path(  # noqa: C901
             merge_px=p.seed_map_merge_px,
             prominence_share=p.seed_prominence_share,
             max_narrow_share=p.seed_max_narrow_share,
+            workers=workers,
         )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)

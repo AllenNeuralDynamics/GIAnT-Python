@@ -43,6 +43,8 @@ effect on false and split sources can be tested.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from scipy import ndimage
 from scipy.spatial import cKDTree
@@ -97,6 +99,9 @@ DEFAULT_THRESHOLD = 1.1
 SEED_TEST_RADIUS_PX = 2.0
 """The narrow test (:func:`narrow_seeds`) judges each seed by the recorded maxima within this
 distance whose nearest seed it is, px."""
+SHOULDER_PARALLEL_MIN = 64
+"""Fewest shoulders to test for :func:`keep_shoulders` to test them in worker processes (fewer
+take less time than the workers take to start)."""
 NARROW_SHARE = 0.5
 """Default of ``seed_max_narrow_share``: a seed is removed when more than this share of the
 recorded maxima around it were censored as narrow. At 0.5 the test removed 926 of the 1079 seeds
@@ -952,6 +957,187 @@ def shoulder_gain(
     return l1 - l0, float(taken[-1])
 
 
+_SHOULDER_DATA: tuple | None = None
+"""A shoulder-testing worker's events (positions, variances), imaged pixels and events' tree."""
+
+
+def _shoulder_init(pos: np.ndarray, var: np.ndarray, imaged: np.ndarray) -> None:
+    """Give a shoulder-testing worker the map's events and imaged pixels."""
+    global _SHOULDER_DATA
+    _SHOULDER_DATA = (pos, var, imaged, cKDTree(pos))
+
+
+def _shoulder_task(args: tuple) -> tuple:
+    """Test one shoulder in a worker, from (neighbours, shoulder, errors).
+
+    This is done under the caller's numpy error handling errors (np.geterr()).
+
+    Returns
+    -------
+    tuple
+        (result, warnings, error): :func:`shoulder_gain`'s (gain, taken), the warnings it gave,
+        and the exception it ended with (None: none), which the caller raises after the
+        warnings.
+    """
+    neighbours, shoulder, errors = args
+    pos, var, imaged, tree = _SHOULDER_DATA
+    out = error = None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            with np.errstate(**errors):
+                out = shoulder_gain(pos, var, neighbours, shoulder, imaged, tree)
+        except Exception as exc:  # noqa: BLE001  (raised by the caller)
+            error = exc
+    return out, [(w.message, w.filename, w.lineno) for w in caught], error
+
+
+def _start_workers(workers: int, initargs: tuple) -> object | None:
+    """Start shoulder-testing workers that compute as this process, or return None.
+
+    As the patchwise alignment's workers (:class:`~.alignment._TrialRefiner`): spawned with
+    the number of threads this process's BLAS uses (a result's last bits can depend on it),
+    checked once started; none in a daemonic process, when that number cannot be read or a
+    worker's differs, or when they cannot be started (then with a warning).
+
+    Returns
+    -------
+    concurrent.futures.ProcessPoolExecutor or None
+        The pool, or None to test here.
+
+    Raises
+    ------
+    OSError
+        If the workers cannot be started, in a spawned process that is still importing its
+        main module (so that such a worker ends instead of running the caller's script again).
+    RuntimeError
+        As OSError.
+    """
+    import multiprocessing
+
+    from ...parallel import BLAS_IDLE, THREAD_VARS, blas_threads, spawn_pool
+
+    if multiprocessing.current_process().daemon:
+        return None
+    try:
+        here = blas_threads()
+    except Exception:  # noqa: BLE001  (cannot be told)
+        here = None
+    counts = set(here.values()) if here else set()
+    if len(counts) != 1:
+        return None
+    n = counts.pop()
+    env = dict.fromkeys(THREAD_VARS, str(n))
+    env[BLAS_IDLE[0]] = BLAS_IDLE[1]
+    try:
+        pool, started = spawn_pool(workers, env, _shoulder_init, initargs)
+    except (OSError, RuntimeError) as exc:
+        if getattr(multiprocessing.current_process(), "_inheriting", 0):
+            raise
+        warnings.warn(
+            "the shoulder test's worker processes could not be started "
+            f"({type(exc).__name__}: {exc}); the shoulders are tested in this process",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return None
+    if all(w["blas"] and set(w["blas"].values()) == {n} for w in started):
+        return pool
+    pool.shutdown()
+    return None
+
+
+class _TestsAhead:
+    """Shoulder tests with the prominent seeds as their only neighbours, made ahead in workers.
+
+    A shoulder's test depends only on its neighbours, so it is the one the ordered pass of
+    :func:`keep_shoulders` would make unless a shoulder kept before it lies within
+    ``SHOULDER_NEIGHBOUR_PX`` (which that pass sees and tests again). Every such test is
+    submitted at once, in the order of the shoulders (the workers take them in that order), and
+    the ordered pass waits only for the ones it uses (:meth:`result`). Shoulders closer than
+    ``merge_px`` to a prominent seed are not tested. No worker starts when there are fewer than
+    ``SHOULDER_PARALLEL_MIN`` to test, when numpy's error handling calls a function, writes to a
+    log object or prints, or when :func:`_start_workers` gives no pool. Used as a context
+    manager: the tests still waiting are cancelled at its end, and the pool is stopped at once
+    (:func:`~giant_python.parallel.stop_pool`) if it ends with an exception or an interrupt.
+    """
+
+    def __init__(
+        self,
+        seeds: np.ndarray,
+        shoulders: np.ndarray,
+        pos: np.ndarray,
+        var: np.ndarray,
+        imaged: np.ndarray,
+        merge_px: float,
+        workers: int,
+    ) -> None:
+        """Submit the tests (none with workers 1)."""
+        from ...parallel import stop_pool
+
+        self.pool, self.futures = None, {}
+        errors = np.geterr()
+        if workers <= 1 or {"call", "log", "print"} & set(errors.values()):
+            return
+        which, tasks = [], []
+        for i, c in enumerate(shoulders):
+            dist = np.hypot(*(seeds - c).T) if len(seeds) else np.zeros(0)
+            if dist.size and dist.min() < merge_px:
+                continue
+            which.append(i)
+            tasks.append((seeds[dist <= SHOULDER_NEIGHBOUR_PX], c, errors))
+        if len(tasks) < SHOULDER_PARALLEL_MIN:
+            return
+        self.pool = _start_workers(min(workers, len(tasks)), (pos, var, imaged))
+        if self.pool is None:
+            return
+        try:
+            for i, task in zip(which, tasks):
+                self.futures[i] = self.pool.submit(_shoulder_task, task)
+        except BaseException:  # an interrupt too: stop the workers, then raise
+            # cancelled here: the pool cancels its waiting tasks only while it is kept
+            for f in self.futures.values():
+                f.cancel()
+            stop_pool(self.pool)
+            self.pool = None
+            raise
+
+    def __enter__(self) -> _TestsAhead:
+        """Return these tests.
+
+        Returns
+        -------
+        _TestsAhead
+            These tests.
+        """
+        return self
+
+    def __exit__(self, exc_type: type[BaseException] | None, *_: object) -> None:
+        """Cancel the tests not used; stop the pool at once after an exception."""
+        from ...parallel import stop_pool
+
+        if self.pool is None:
+            return
+        if exc_type is None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        else:
+            for f in self.futures.values():
+                f.cancel()
+            stop_pool(self.pool)
+        self.pool = None
+
+    def result(self, i: int) -> tuple | None:
+        """Return shoulder i's test from the workers (waiting for it), or None if not made.
+
+        Returns
+        -------
+        tuple or None
+            (result, warnings, error) of :func:`_shoulder_task`.
+        """
+        f = self.futures.get(i)
+        return None if f is None else f.result()
+
+
 def keep_shoulders(
     seeds: np.ndarray,
     shoulders: np.ndarray,
@@ -960,11 +1146,16 @@ def keep_shoulders(
     imaged: np.ndarray,
     gain: float = SHOULDER_GAIN,
     merge_px: float = MERGE_PX,
+    workers: int = 1,
 ) -> np.ndarray:
     """Return the shoulders that become seeds, tested highest first.
 
     A shoulder closer than ``merge_px`` to a seed is skipped; a kept shoulder is a neighbour
-    of the later ones.
+    of the later ones. With workers above 1 and at least ``SHOULDER_PARALLEL_MIN`` shoulders,
+    their tests against the prominent seeds are submitted at once to that many worker processes
+    (:class:`_TestsAhead`), and the ordered pass uses each one unless a shoulder kept before it
+    is its neighbour: the same tests with the same inputs, so the same seeds, warnings and
+    errors as testing one after another.
 
     Parameters
     ----------
@@ -982,26 +1173,52 @@ def keep_shoulders(
         The log-likelihood gain a shoulder needs (infinity: no shoulder is a seed).
     merge_px : float
         Smallest distance of a tested shoulder from a seed, px.
+    workers : int
+        Worker processes for the tests (1: none; the result does not depend on it).
 
     Returns
     -------
     ndarray of int
         Indices into ``shoulders`` of the kept ones, in the order tested.
-    """
+
+    Raises
+    ------
+    ValueError
+        If workers is not a positive integer.
+    Exception
+        A test's error, raised where the ordered pass reaches that test.
+    """  # noqa: DOC502
+    from ...parallel import check_workers
+    from .alignment import _reissue
+
+    workers = check_workers(workers)
     kept: list[int] = []
     if len(shoulders) == 0 or len(pos) == 0 or gain == np.inf:
         return np.zeros(0, np.int64)
     tree = cKDTree(pos)
-    current = [np.asarray(c, dtype=np.float64) for c in np.asarray(seeds).reshape(-1, 2)]
-    for i, c in enumerate(np.asarray(shoulders, dtype=np.float64).reshape(-1, 2)):
-        near = np.asarray(current).reshape(-1, 2)
-        dist = np.hypot(*(near - c).T) if len(near) else np.zeros(0)
-        if dist.size and dist.min() < merge_px:
-            continue
-        g, taken = shoulder_gain(pos, var, near[dist <= SHOULDER_NEIGHBOUR_PX], c, imaged, tree)
-        if g >= gain and taken >= SHOULDER_MIN_EVENTS:
-            kept.append(i)
-            current.append(c)
+    prominent = np.asarray(seeds, dtype=np.float64).reshape(-1, 2)
+    shoulders = np.asarray(shoulders, dtype=np.float64).reshape(-1, 2)
+    current = list(prominent)
+    with _TestsAhead(prominent, shoulders, pos, var, imaged, merge_px, workers) as ahead:
+        for i, c in enumerate(shoulders):
+            near = np.asarray(current).reshape(-1, 2)
+            dist = np.hypot(*(near - c).T) if len(near) else np.zeros(0)
+            if dist.size and dist.min() < merge_px:
+                continue
+            neighbours = dist <= SHOULDER_NEIGHBOUR_PX
+            # tested ahead with the same neighbours unless a kept shoulder is among them
+            done = None if neighbours[len(prominent) :].any() else ahead.result(i)
+            if done is None:
+                g, taken = shoulder_gain(pos, var, near[neighbours], c, imaged, tree)
+            else:
+                result, caught, error = done
+                _reissue(caught)
+                if error is not None:
+                    raise error
+                g, taken = result
+            if g >= gain and taken >= SHOULDER_MIN_EVENTS:
+                kept.append(i)
+                current.append(c)
     return np.asarray(kept, dtype=np.int64)
 
 
@@ -1133,6 +1350,7 @@ def precision_map_seeds(
     merge_px: float = MERGE_PX,
     prominence_share: float = PROMINENCE_SHARE,
     max_narrow_share: float = NARROW_SHARE,
+    workers: int = 1,
 ) -> np.ndarray:
     """Return the seeds of a path from the precision map of its recorded events.
 
@@ -1174,6 +1392,9 @@ def precision_map_seeds(
     max_narrow_share : float
         A final seed is removed when more than this share of the recorded maxima around it
         were censored as narrow (:func:`narrow_seeds`; 1: off).
+    workers : int
+        Worker processes for the shoulder tests (:func:`keep_shoulders`; 1: none; the seeds do
+        not depend on it).
 
     Returns
     -------
@@ -1184,8 +1405,12 @@ def precision_map_seeds(
     Raises
     ------
     ValueError
-        If a combined trial's discarded frames are unknown.
+        If a combined trial's discarded frames are unknown, or workers is not a positive
+        integer.
     """
+    from ...parallel import check_workers
+
+    workers = check_workers(workers)  # whether or not the shoulders are tested
     valid = np.asarray(valid, dtype=np.int64).ravel()
     shape = act_im.shape
     if valid.size == 0:
@@ -1215,7 +1440,7 @@ def precision_map_seeds(
     order = np.argsort(-s_h, kind="stable")
     s_rc, s_h = s_rc[order], s_h[order]
     kept = keep_shoulders(
-        p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im), shoulder_gain, merge_px
+        p_rc[keep], s_rc, ev["pos"], var, np.isfinite(act_im), shoulder_gain, merge_px, workers
     )
     out_h = np.r_[p_h[keep], s_h[kept]]
     out_rc = np.vstack([p_rc[keep].reshape(-1, 2), s_rc[kept].reshape(-1, 2)])
