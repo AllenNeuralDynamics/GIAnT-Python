@@ -146,21 +146,40 @@ apart: on the GFP pairs 15 of 16 such pairs keep both members, 1 of 16 at
 1.5 px; wide sources are split somewhat more often). A seed's amplitude in
 the plan is the map's height.
 
-The maximum of a source on the flank of a brighter one 2-4 px away (a
-shoulder) stands only a few percent of its height above the saddle between
-them, so it falls short of the prominence rule. Each shoulder above the threshold is therefore tested
-by its events, highest first: the events within 3 px of it and of the seeds
-within 5 px of it are fitted by EM twice, once with those seeds and a
-uniform background and once with a source at the shoulder as well (each
-source an isotropic Gaussian of its own spread, widened by each event's
-localization variance). The shoulder becomes a seed when the log-likelihood
-gains at least 40 and its source takes at least five events. Because every
-event must be explained by some source, a bright source explains away its
-own events, where the map's sum lets its tail hide the neighbour. On
-780125 (40 trials) three such clusters of 120-280 events gain 48-285 and
-become seeds; the test adds 11 and 8 seeds to that session's paths, 1 and
-0 to 885233's, and one seed each to two of the GFP and injected test sets
-of 5 trials (none at 2 trials).
+A source on the flank of a brighter one often makes no maximum of its own, or
+only one that falls short of the prominence rule. A second round
+(``seed_second_round_gain``, 50; ``Infinity`` turns it off) therefore looks
+at the events rather than the map's maxima:
+
+1. The session's single-source profile is fitted to the median radial
+   profile of its isolated bright first-round seeds. Real sources are not
+   one Gaussian: their events form a core (SD 0.2-0.4 px on 27 recordings)
+   and a halo (1.2-1.75 px) holding 30-80% of them; each event's
+   localization variance widens both. Injected sources on GFP recordings are
+   far more compact, so the profile is taken from each session's own data.
+2. All first-round seeds, each a source of that profile with a free centre
+   and event count, are fitted to all events at once (a Poisson-process
+   mixture, by EM), with a local background: the events no source takes,
+   blurred by 3 px.
+3. A score map, the events weighted by one over the fitted intensity at
+   them, shows where the events are explained worse than a new source would
+   explain them. Its maxima where the map reaches the seed threshold, at
+   least 1.25 px from every source, are candidates.
+4. A candidate becomes a seed when a source there gains at least
+   ``seed_second_round_gain`` in log-likelihood with the fitted sources held
+   fixed, takes at least five events, and its own peak rate on the map
+   reaches the seed threshold. The new seeds join the fit, which is redone,
+   and the search repeats (three rounds at most).
+
+The threshold of 50 was chosen by eye on whole fields of two sessions, as a
+conservative one. On 29 ground-truth plans the second round finds as many
+injected sources as the shoulder test it replaced (1686 of 2260 against
+1687) and adds no false seed on the GFP sets; beside bright sources it finds
+more injected dim neighbours (44 of 269 at a gain of 40, against 39). A
+second-round seed 1.5 px or less from a first-round one is sometimes one
+elongated source cut in two; the spot annotation labels such pairs after the
+solve. The shoulder test (``seed_shoulder_gain``) was removed on 2026-12-23:
+on event-dense sessions it was most of the plan stage's time.
 
 The threshold falls with the number of trials so that the seeds follow the
 evidence: a fixed rate keeps the seed count of short sessions but loses
@@ -178,14 +197,13 @@ recordings, without it 1.5-2.1 times, mostly at the edge).
 
 Four of the map's constants can be set for testing how they trade false
 and split sources against rare real ones (``--set``, plan stage onward):
-``seed_trial_exponent`` (0.3; 0 is a fixed rate), ``seed_shoulder_gain``
-(40; ``Infinity`` seeds no shoulders), ``seed_map_merge_px`` (1.25 px,
-also the closest a tested shoulder may be to a seed) and
+``seed_trial_exponent`` (0.3; 0 is a fixed rate), ``seed_second_round_gain``
+(50; ``Infinity``: first round only), ``seed_map_merge_px`` (1.25 px, also
+the closest a second-round candidate may be to a seed) and
 ``seed_prominence_share`` (0.1: the drop to the saddle, as a share of its
-height, that makes a maximum a seed without the shoulders' likelihood
-test; larger splits extended release regions less often). Their defaults
-are the values described above, and plans made before they were settings
-were seeded with them.
+height, that makes a maximum a first-round seed; larger splits extended
+release regions less often). Their defaults are the values described above,
+and plans made before they were settings were seeded with them.
 
 A narrow test (``seed_max_narrow_share``, 0.5; 1 turns it off) then judges
 each final seed by the recorded maxima within 2 px whose nearest seed it is,
