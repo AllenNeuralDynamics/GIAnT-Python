@@ -98,6 +98,27 @@ def test_session_profile_falls_back_when_the_centre_is_empty() -> None:
     assert profile == rs.DEFAULT_PROFILE and info == {"sources": 4}
 
 
+def test_session_profile_falls_back_without_a_peak() -> None:
+    """A centre less dense than the annuli 4-5 px out gives the default profile, not an error.
+
+    Each source: one event within 0.25 px, 40 on a ring 0.5-1.4 px out and 256 on a ring 4.5 px
+    out (the fit's starting floor would exceed its upper bound).
+    """
+    rng = np.random.default_rng(4)
+    centres = np.array([[12.0, 12.0 + 16.0 * i] for i in range(4)])
+    parts = []
+    for c in centres:
+        parts.append(c[None] + [[0.1, 0.0]])
+        for r_lo, r_hi, n in ((0.5, 1.4, 40), (4.5, 4.5, 256)):
+            r = rng.uniform(r_lo, r_hi, n)
+            a = rng.uniform(0, 2 * np.pi, n)
+            parts.append(c + np.column_stack([r * np.cos(a), r * np.sin(a)]))
+    pos = np.vstack(parts)
+    var = pm.event_variance(np.full(len(pos), 10.0))
+    profile, info = rs.session_profile(pos, var, centres)
+    assert profile == rs.DEFAULT_PROFILE and info == {"sources": 4}
+
+
 def test_fit_recovers_the_sources_counts_and_centres() -> None:
     """Started 0.5 px off, the fit finds each source's centre and its events.
 

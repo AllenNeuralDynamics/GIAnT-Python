@@ -162,7 +162,8 @@ def session_profile(
     -------
     profile : tuple of float
         (core variance, halo variance, halo share); ``DEFAULT_PROFILE`` with fewer than
-        ``_PROFILE_FEWEST`` sources, or when the median profile's innermost annulus is empty.
+        ``_PROFILE_FEWEST`` sources, or when the median profile has no peak (its innermost
+        annulus no denser than the annuli 4-5 px out).
     info : dict
         ``sources`` used, and when fitted ``core_px`` and ``halo_px`` (SDs) and ``halo_share``.
     """
@@ -192,7 +193,10 @@ def session_profile(
     if len(prof) < _PROFILE_FEWEST:
         return DEFAULT_PROFILE, {"sources": len(prof)}
     y = np.median(np.array(prof), 0)
-    if not y[0] > 0:  # sparse sources can leave the innermost annulus empty: nothing to scale by
+    outer = float(y[mid >= 4].mean())
+    if not y[0] > max(outer, 0.0):
+        # no peak to fit: sparse sources can leave the innermost annulus empty, or below the
+        # density 4-5 px out (which also bounds the fit's floor)
         return DEFAULT_PROFILE, {"sources": len(prof)}
     vq = np.quantile(np.concatenate(vs), np.linspace(0.05, 0.95, 10))
 
@@ -208,7 +212,7 @@ def session_profile(
         dens = np.mean([profile_density(mid**2, v, (sc * sc, sh * sh, share)) for v in vq], 0)
         return (amp * dens + floor - y) / y[0]
 
-    th0 = [0.4, 1.2, 0.3, 1.0, max(float(y[mid >= 4].mean()), 1e-6)]
+    th0 = [0.4, 1.2, 0.3, 1.0, min(max(outer, 1e-6), 0.5 * y[0])]
     res = least_squares(residual, th0, bounds=([0, 0.3, 0, 0, 0], [1.5, 4.0, 0.95, 10, y[0]]))
     sc, sh, share = (float(x) for x in res.x[:3])
     if sh < sc:  # the wider part is the halo
