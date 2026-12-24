@@ -311,6 +311,21 @@ def test_a_source_in_noisy_tissue_is_not_noise() -> None:
     assert bs.narrow_excess(np.zeros((0, 2)), table, np.arange(MINUTES), CUT, exposure).size == 0
 
 
+def test_narrow_maxima_outside_the_image_do_not_count() -> None:
+    """A source at the edge is judged by the maxima in the image only."""
+    rng = np.random.default_rng(4)
+    exposure, seed = np.full(SHAPE, 10.0), np.array([[0.2, 40.0]])
+    pos, narrow = _narrow(rng, (0.6, 40, 0), 0.0)
+    beyond = np.column_stack([rng.uniform(-1.3, -0.51, 200), rng.uniform(39, 41, 200)])
+    shares = []
+    for more in (np.zeros((0, 2)), beyond):
+        p, noise = np.vstack([pos, more]), np.r_[narrow, np.ones(len(more), bool)]
+        table = _table(p, np.full(len(p), 9.0), np.arange(len(p)) % MINUTES)
+        table["censored"] = np.where(noise, 1, 0)
+        shares.append(bs.narrow_excess(seed, table, np.arange(MINUTES), CUT, exposure)[0])
+    assert shares == [0, 0]
+
+
 def test_no_seed_in_the_soma_or_outside_the_image() -> None:
     """Seeds need an imaged pixel outside the soma; too narrow ones are removed."""
     rng = np.random.default_rng(7)

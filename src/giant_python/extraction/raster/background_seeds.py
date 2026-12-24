@@ -843,6 +843,27 @@ class EventModel:
                 return g
 
 
+def in_image(pos: np.ndarray, shape: tuple) -> np.ndarray:
+    """Return which positions lie in the image.
+
+    The consensus frame reaches beyond the image where trials are shifted: maxima there have no
+    imaging time to compare them with.
+
+    Parameters
+    ----------
+    pos : ndarray of shape (n, 2)
+        Positions (row, col); not finite: unknown.
+    shape : tuple of int
+        The image's rows and columns.
+
+    Returns
+    -------
+    ndarray of bool, shape (n,)
+        The positions within the image's pixels.
+    """
+    return np.all((pos >= -0.5) & (pos < np.array(shape) - 0.5), axis=1)
+
+
 def narrow_excess(
     rc: np.ndarray, table: dict, valid: np.ndarray, cut: float, exposure: np.ndarray
 ) -> np.ndarray:
@@ -889,7 +910,7 @@ def narrow_excess(
     around = (minutes * ((far <= NARROW_RING_PX[1]) & (nearest > NARROW_RING_PX[0]))).sum(1)
     pos = np.column_stack([table["cons_row"], table["cons_col"]]).astype(np.float64)
     use = np.isin(np.asarray(table["trial"]), np.asarray(valid, dtype=np.int64).ravel())
-    use &= np.isfinite(pos).all(1) & (np.asarray(table["u"], dtype=np.float64) >= cut)
+    use &= in_image(pos, exposure.shape) & (np.asarray(table["u"], dtype=np.float64) >= cut)
     excess = []
     for rule in (RULE_NARROW, 0):
         p = pos[use & (np.asarray(table["censored"]) == rule)]
@@ -966,8 +987,7 @@ def background_seeds(
         minutes = np.count_nonzero(~np.asarray(discard[t], bool)) / float(frame_hz) / 60.0
         exposure += np.isfinite(act_aligned[t]) * minutes
     ev = recorded_events(table, valid, cut)
-    # the consensus frame reaches beyond the image where trials are shifted
-    inside = np.all((ev["pos"] >= -0.5) & (ev["pos"] < np.array(act_im.shape) - 0.5), axis=1)
+    inside = in_image(ev["pos"], act_im.shape)
     pos, u = ev["pos"][inside], ev["u"][inside]
     seeds, found, joined, kept, narrow = np.zeros((0, 4)), [], 0, 0, 0
     if u.size and exposure.any():
