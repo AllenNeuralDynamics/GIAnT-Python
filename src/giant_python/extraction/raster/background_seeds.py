@@ -27,7 +27,9 @@ event is no evidence for a source.
 less what an uneven background would add there: what is explained at a place without the source
 (background and the skirts of other sources) may be denser there by a share x, at a cost of
 ``0.5 * (x / UNEVEN)**2``. A place that is only a somewhat brighter part of a dendrite, or of a
-bright neighbour's skirt, therefore gains nothing, however many events a long recording has.
+bright neighbour's skirt, therefore gains nothing, however many events a long recording has: a
+source must be about ``UNEVEN * sqrt(2 * seed_gain)`` = 0.9 times as dense again as what surrounds
+it.
 
 **The search.** Sources are first added generously and then kept strictly, because each source
 that is found cleans the background and the neighbourhood of the next:
@@ -68,7 +70,7 @@ from .precision_map import (
 )
 from .residual_seeds import _pixels, profile_density
 
-SEED_GAIN = 5.0
+SEED_GAIN = 6.0
 """Default of ``seed_gain``: the log-likelihood a source must add. Lower finds more weak sources
 and more false ones."""
 CORE_SD_PX, HALO_SD_PX, HALO_SHARE = 0.2, 1.25, 0.2
@@ -76,10 +78,12 @@ CORE_SD_PX, HALO_SD_PX, HALO_SHARE = 0.2, 1.25, 0.2
 events. Bright isolated sources of ten recordings have cores of 0-0.5 px; the results hardly
 depend on the values."""
 PROFILE = (CORE_SD_PX**2, HALO_SD_PX**2, HALO_SHARE)
-UNEVEN = 0.5
-"""SD of the unevenness that the test allows, as a share of what is explained at a place. The
-benchmark's results are the same from 0.35 to 0.5, and at 1 sources on glowing dendrites are
-lost."""
+UNEVEN = 0.25
+"""SD of the unevenness that the test allows, as a share of what is explained at a place. Measured
+at the size of a source, more than 3 px from every source of ten recordings, as what the two halves
+of the trials have in common: 0.12-0.2 of this background on glowing dendrites, 0.2-0.35 where it is
+dark. (The benchmark's results change little from 0.12 to 0.5 if ``seed_gain`` falls from 8 to 5;
+at 1 sources on glowing dendrites are lost.)"""
 BACKGROUND_SD_PX = 3.0
 LINES, LINE_PX, LINE_SD_PX = 8, (1.5, 3.5), 0.6
 """The background's lines: their number, the distances along them that count (on both sides) and

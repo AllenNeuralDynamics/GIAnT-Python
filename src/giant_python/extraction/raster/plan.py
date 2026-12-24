@@ -125,7 +125,7 @@ class PlanParams:
         have data (peakMethod).
     seed_gain : float
         peak_method="local_background": the log-likelihood that a source
-        must add to the local background's (5).
+        must add to the local background's (6).
     seed_threshold : float
         peak_method="precision_map": the map's seed threshold at five
         trials, events / px² / min (1.1); it falls as

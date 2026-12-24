@@ -302,19 +302,19 @@ def test_the_gain_reaches_the_plan_and_its_hash() -> None:
     p = replace(network, peak_method="local_background")
     assert p.seed_gain == bs.SEED_GAIN == p.plan_params().seed_gain
     plan = p.stage_settings("plan")
-    assert plan["seed_gain"] == 5.0 and plan["seed_max_narrow_share"] == 0.5
+    assert plan["seed_gain"] == 6.0 and plan["seed_max_narrow_share"] == 0.5
     assert "seed_threshold" not in plan
     assert "seed_gain" not in network.stage_settings("plan")
     other = replace(p, seed_gain=7)
     assert other.stage_settings("plan") != plan
     assert other.stage_settings("localize") == p.stage_settings("localize")
-    assert p.to_matlab(2, 80.0)["seedGain"] == 5.0
+    assert p.to_matlab(2, 80.0)["seedGain"] == 6.0
     assert "seedGain" not in network.to_matlab(2, 80.0)
     assert p.evidence_judge_below is None
     saved = SimpleNamespace(params=p.plan_params())
     check_plan_seeding("plan", saved, p)
     check_plan_seeding("plan", saved, replace(p, seed_threshold=2.0))  # not used
-    with pytest.raises(ValueError, match="seed_gain=5"):
+    with pytest.raises(ValueError, match="seed_gain=6"):
         check_plan_seeding("plan", saved, other)
     for bad in (-1.0, math.nan, math.inf, True):
         with pytest.raises(ValueError, match="seed_gain"):

@@ -845,7 +845,7 @@ class SiloParams:
         None takes the default of baseline_source.
     seed_gain : float
         peak_method='local_background': the log-likelihood that a source at
-        a place must add to that of the local background (5). Lower finds
+        a place must add to that of the local background (6). Lower finds
         more weak sources and more false ones; the evidence grows with the
         recording, so the value is the same at any length. Not a MATLAB
         option.
@@ -1108,7 +1108,7 @@ class SiloParams:
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
     peak_method: str | None = None
-    seed_gain: float = 5.0
+    seed_gain: float = 6.0
     seed_threshold: float = 1.1
     seed_trial_exponent: float = 0.3
     seed_map_merge_px: float = 1.25

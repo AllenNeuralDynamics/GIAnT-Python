@@ -275,10 +275,13 @@ are the events explained with a source here than by the background beside it?
 * Events count by their strength: those of real sources are stronger than
   those of noise and glow, by nearly the same distributions in every
   recording. The background has its own local rate of strong events.
-* A source is kept when it adds ``seed_gain`` (5) to the log-likelihood,
-  beyond what a background that is uneven by 50% (one SD) would add there. A
+* A source is kept when it adds ``seed_gain`` (6) to the log-likelihood,
+  beyond what a background that is uneven by 25% (one SD) would add there. A
   somewhat brighter part of a dendrite is therefore not a source, however
-  long the recording.
+  long the recording: a source must be about 0.9 times as dense again as its
+  surroundings. The 25% are measured: away from every source of ten
+  recordings, what the two halves of the trials agree on varies by 12-20% of
+  this background on glowing dendrites and by 20-35% in the dark.
 * Two sources within 2.5 px stay two only if they explain their events better,
   by ``seed_gain`` again, than one source of free shape: large or long sources
   are not cut in two.
@@ -305,8 +308,9 @@ synthetic glowing dendrites: false seeds      44             0
 
 The injected sources that only the precision map finds are at the limit of
 what the events can tell (15 events where the background gives 10); it finds
-them at the price of the false seeds. A narrow test (``seed_max_narrow_share``, above) follows as for the
-map, and a seed's amplitude in the plan is the map's height.
+them at the price of the false seeds. A narrow test
+(``seed_max_narrow_share``, above) follows as for the map, and a seed's
+amplitude in the plan is the map's height.
 
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since this seeding: the map's threshold is the evidence,
