@@ -836,19 +836,20 @@ class SiloParams:
         ('precision_map', the network's default; needs the recording-scope
         censor, :mod:`~giant_python.extraction.raster.precision_map`), where
         these events exceed their local background ('local_background'; the
-        same censor, one setting, seed_gain;
+        same censor, one setting, seed_min_rate;
         :mod:`~giant_python.extraction.raster.background_seeds`), the
         combined activity image with Gaussian fits ('getactimpeaks',
         MATLAB's and the median baseline's default) or the aligned trials
         with a whitened matched filter ('wmf'; it falls back to Gaussian
         seeding with fewer than four imaged valid trials) (peakMethod).
         None takes the default of baseline_source.
-    seed_gain : float
-        peak_method='local_background': the log-likelihood that a source at
-        a place must add to that of the local background (6). Lower finds
-        more weak sources and more false ones; the evidence grows with the
-        recording, so the value is the same at any length. Not a MATLAB
-        option.
+    seed_min_rate : float
+        peak_method='local_background': the weakest source that counts,
+        events per minute (2). The events at a seed must be 20 times more
+        likely with a source there than with a local background that is
+        denser there by up to this rate. Lower finds more weak sources and
+        more false ones; the same value serves recordings of any length.
+        Not a MATLAB option.
     seed_threshold : float
         The precision map's seed threshold at five trials, events per px²
         per minute (1.1); it falls as (5 / trials) ** 0.3 with the trials
@@ -1108,7 +1109,7 @@ class SiloParams:
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
     peak_method: str | None = None
-    seed_gain: float = 6.0
+    seed_min_rate: float = 2.0
     seed_threshold: float = 1.1
     seed_trial_exponent: float = 0.3
     seed_map_merge_px: float = 1.25
@@ -1327,7 +1328,7 @@ class SiloParams:
         _choice("peak_method", self.peak_method, SEEDING_METHODS)
         _positive("seed_threshold", self.seed_threshold)
         object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
-        for name in ("seed_gain", "seed_trial_exponent", "seed_map_merge_px"):
+        for name in ("seed_min_rate", "seed_trial_exponent", "seed_map_merge_px"):
             _nonnegative(name, getattr(self, name))
             object.__setattr__(self, name, float(getattr(self, name)))
         gain = self.seed_second_round_gain
@@ -1620,7 +1621,7 @@ class SiloParams:
             inter_trial_alignment=self.inter_trial_alignment,
             align_patch_px=float(self.align_patch_px),
             peak_method=self.peak_method,
-            seed_gain=self.seed_gain,
+            seed_min_rate=self.seed_min_rate,
             seed_threshold=self.seed_threshold,
             seed_trial_exponent=self.seed_trial_exponent,
             seed_map_merge_px=self.seed_map_merge_px,
@@ -1850,7 +1851,7 @@ class SiloParams:
             out["tau_s"] = self.tau_s
             out["tau2_s"] = self.tau2_s
         if stage == "plan" and self.peak_method == "local_background":
-            out["seed_gain"] = self.seed_gain
+            out["seed_min_rate"] = self.seed_min_rate
             out["seed_max_narrow_share"] = self.seed_max_narrow_share
         if stage == "plan" and self.peak_method == "precision_map":
             out["seed_threshold"] = self.seed_threshold
@@ -2064,7 +2065,7 @@ class SiloParams:
             return self.uses_noise_law
         if name in ("gain_prior_sd", "gain_fit_mode"):
             return self.baseline_mode in ("gain", "gain_shared")
-        if name == "seed_gain":
+        if name == "seed_min_rate":
             return self.peak_method == "local_background"
         if name == "seed_max_narrow_share":
             return self.peak_method in ("precision_map", "local_background")
@@ -2368,7 +2369,7 @@ _PYTHON_ONLY = {
     "min_source_snr": ("minSourceSNR", 0.0),
     "min_source_event_rate": ("minSourceEventRate", 0.0),
     "seed_amplitude_rule": ("seedAmplitudeRule", "matlab"),
-    "seed_gain": ("seedGain", None),
+    "seed_min_rate": ("seedMinRate", None),
     "seed_threshold": ("seedThreshold", None),
     "seed_trial_exponent": ("seedTrialExponent", None),
     "seed_second_round_gain": ("seedSecondRoundGain", None),

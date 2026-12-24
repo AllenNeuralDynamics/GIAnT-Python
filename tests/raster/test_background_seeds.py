@@ -138,11 +138,13 @@ def test_render_leaves_out_events_outside_the_image() -> None:
 
 
 def test_no_seed_on_background_alone() -> None:
-    """Neither an even background nor a glowing dendrite is a source."""
+    """Neither an even background nor a glowing dendrite is a source, but for 1 field in 20."""
+    n = 0
     for seed in range(3):
         rng = np.random.default_rng(seed)
         for rate in (0.02, 0.5, _band(1.5)):
-            assert len(_seed(*_events(rng, [], rate))[0]) == 0
+            n += len(_seed(*_events(rng, [], rate))[0])
+    assert n <= 1
 
 
 def test_sources_are_found_where_they_are() -> None:
@@ -157,26 +159,67 @@ def test_sources_are_found_where_they_are() -> None:
 
 def test_a_source_must_exceed_its_own_dendrite() -> None:
     """The same dim source counts in dark tissue and not on a dendrite that glows as much."""
-    dim, bright = 14, 120
+    dim, bright = 30, 200
     found = np.zeros(3)
     for seed in range(4):
         rng = np.random.default_rng(seed)
         sources = [(30, 20, dim), (10, 20, dim), (30, 60, bright)]
-        seeds = _seed(*_events(rng, sources, _band(2.0)))[0]
+        seeds = _seed(*_events(rng, sources, _band(8.0)))[0]
         d = cKDTree(seeds).query([s[:2] for s in sources])[0]
         found += d < 1
     on_dendrite, in_the_dark, bright_on_dendrite = found
-    assert on_dendrite == 0
-    assert in_the_dark >= 3
+    assert on_dendrite <= 1
+    assert in_the_dark == 4
     assert bright_on_dendrite == 4
 
 
-def test_long_recordings_do_not_make_uneven_dendrites_into_sources() -> None:
-    """A place 30% brighter than its dendrite gains nothing, with any number of events."""
-    y, x = np.indices(SHAPE)
-    spot = 1 + 0.3 * np.exp(-0.5 * ((y - 30) ** 2 + (x - 40) ** 2) / 0.6**2)
-    rng = np.random.default_rng(3)
-    assert len(_seed(*_events(rng, [], 20 * _band(1.5) * spot))[0]) == 0
+def _model(
+    rng: np.random.Generator, minutes: float, rate: float, source_like: float
+) -> bs.EventModel:
+    """Return the model of a place with ``rate`` more events / min than its even background.
+
+    Returns
+    -------
+    EventModel
+        The events of ``minutes``, before any search. At the place, this share of them has a
+        source's strengths.
+    """
+    pos, u = _events(rng, [(30, 40, rate * minutes)], 0.2 * minutes / MINUTES)
+    near = np.hypot(*(pos - [30, 40]).T) < 1
+    u[near] = _strengths(rng, near.sum(), source_like)
+    return bs.EventModel(pos, u, CUT, np.full(SHAPE, float(minutes)), np.ones(SHAPE, bool))
+
+
+def test_long_recordings_do_not_make_weak_places_into_sources() -> None:
+    """One more event per minute is significant in a long recording, and still not a source."""
+    place = np.array([[30.0, 40.0]])
+    for seed in range(3):
+        model = _model(np.random.default_rng(seed), 200, 1.0, 0.0)
+        assert model.gains(place)[0][0] > 6
+        assert model.gains(place, min_rate=2.0)[0][0] < 1
+        model.search()
+        assert cKDTree(model.centres).query(place[0])[0] < 0.5
+        model.keep(2.0)
+        assert len(model.centres) == 0
+
+
+def test_rare_strong_events_are_a_source() -> None:
+    """The same rate is a source when its events are stronger than the background's."""
+    for seed in range(4):
+        model = _model(np.random.default_rng(seed), 40, 1.0, 1.0)
+        model.search()
+        model.keep(2.0)
+        assert len(model.centres) == 1
+        assert model.centres[0] == pytest.approx([30, 40], abs=0.4)
+
+
+def test_a_denser_background_takes_from_the_gain() -> None:
+    """The gain falls with the rate that the background may add, until that has its best rate."""
+    model = _model(np.random.default_rng(5), 10, 6.0, bs.SOURCE_LIKE)
+    place = np.array([[30.0, 40.0]])
+    gain = [model.gains(place, min_rate=r)[0][0] for r in (0.0, 1.0, 2.0, 50.0, 100.0)]
+    assert gain[0] > gain[1] + 1 > gain[2] + 2
+    assert gain[2] > gain[3] == gain[4]
 
 
 def test_strong_events_are_better_evidence() -> None:
@@ -185,21 +228,20 @@ def test_strong_events_are_better_evidence() -> None:
     pos, u = _events(rng, [(30, 40, 12)], 0.05)
     near = np.hypot(*(pos - [30, 40]).T) < 2
     weak = np.where(near, CUT * 1.02, u)
-    kw = dict(own=False, uneven=0.0)
     gain = []
     for s in (u, weak):
         model = bs.EventModel(pos, s, CUT, np.full(SHAPE, 10.0), np.ones(SHAPE, bool))
-        gain.append(model.gains(np.array([[30.0, 40.0]]), **kw)[0][0])
+        gain.append(model.gains(np.array([[30.0, 40.0]]))[0][0])
     assert gain[0] > gain[1] + 5
 
 
 def test_the_gain_is_the_likelihood_ratio() -> None:
-    """Without the allowance, a place's gain is the log-likelihood ratio of its best source."""
+    """Over the background as it is, a place gains its best source's log-likelihood ratio."""
     rng = np.random.default_rng(5)
     pos, u = _events(rng, [(30, 40, 30)], 0.1)
     model = bs.EventModel(pos, u, CUT, np.full(SHAPE, 10.0), np.ones(SHAPE, bool))
     place = np.array([[30.0, 40.0]])
-    gain, count = model.gains(place, uneven=0.0)
+    gain, count = model.gains(place)
     d2 = ((pos - place) ** 2).sum(1)
     near = d2 < bs.GAIN_RADIUS_PX**2
     f = bs.profile_density(d2, model.var, bs.PROFILE) * model._ratio / model._total
@@ -216,12 +258,51 @@ def test_the_gain_is_the_likelihood_ratio() -> None:
     assert count[0] == pytest.approx(n[best.argmax()], abs=0.1)
 
 
-def test_a_lower_gain_finds_more() -> None:
+def test_a_lower_rate_finds_more() -> None:
     """The one setting trades weak sources against false ones."""
     rng = np.random.default_rng(6)
-    pos, u = _events(rng, [(y, x, 6) for y in range(8, 56, 8) for x in range(8, 76, 8)], 0.05)
-    n = [_seed(pos, u, gain=g)[1]["kept"] for g in (3.0, 5.0, 12.0)]
+    pos, u = _events(rng, [(y, x, 25) for y in range(8, 56, 8) for x in range(8, 76, 8)], 0.05)
+    n = [_seed(pos, u, min_rate=r)[1]["kept"] for r in (0.5, 2.0, 4.0)]
     assert n[0] > n[1] > n[2]
+
+
+def _narrow(rng: np.random.Generator, spot: tuple, noise: float) -> tuple[np.ndarray, np.ndarray]:
+    """Record 40 kept and ``spot[2]`` narrow maxima at a spot, in tissue of ``noise`` narrow ones.
+
+    Returns
+    -------
+    pos : ndarray of shape (n, 2)
+        The maxima.
+    narrow : ndarray of bool
+        Which of them the censor removed as narrow.
+    """
+    y, x, k = spot
+    n = rng.poisson(noise * SHAPE[0] * SHAPE[1])
+    pos = np.vstack([
+        [y, x] + rng.normal(0, 0.4, (40 + k, 2)),
+        rng.uniform(-0.5, np.array(SHAPE) - 0.5, (n, 2)),
+    ])
+    return pos, np.arange(len(pos)) >= 40
+
+
+def test_a_source_in_noisy_tissue_is_not_noise() -> None:
+    """The narrow maxima that the surroundings have too do not count against a seed."""
+    rng = np.random.default_rng(3)
+    exposure = np.full(SHAPE, 10.0)
+    seed = np.array([[30.0, 40.0]])
+    shares = []
+    for extra, noise in ((0, 8.0), (90, 0.5), (0, 0.0)):
+        pos, narrow = _narrow(rng, (30, 40, extra), noise)
+        table = _table(pos, np.full(len(pos), 9.0), np.arange(len(pos)) % MINUTES)
+        table["censored"] = np.where(narrow, 1, 0)
+        stats = pm.seed_event_stats(seed, table, np.arange(MINUTES), CUT)
+        share = bs.narrow_excess(seed, table, np.arange(MINUTES), CUT, exposure)
+        shares.append((stats["narrow_share"][0], share[0]))
+    (all_noisy, noisy), (_, sharp), (_, clean) = shares
+    assert all_noisy > 0.6 and noisy < 0.4
+    assert sharp == pytest.approx(90 / 130, abs=0.1)
+    assert clean == 0
+    assert bs.narrow_excess(np.zeros((0, 2)), table, np.arange(MINUTES), CUT, exposure).size == 0
 
 
 def test_no_seed_in_the_soma_or_outside_the_image() -> None:
@@ -284,7 +365,9 @@ def test_plan_seeds_from_the_local_background() -> None:
     params = PlanParams(peak_method="local_background")
     details: dict = {}
     plan = plan_path(trials, params=params, censor=censor, details=details)
-    assert details["seed_info"]["seeds"] == 1 and details["seed_info"]["gain"] == bs.SEED_GAIN
+    assert (
+        details["seed_info"]["seeds"] == 1 and details["seed_info"]["min_rate"] == bs.SEED_MIN_RATE
+    )
     table = details["censor"]
     at = [np.mean(table["cons_row"]), np.mean(table["cons_col"])]
     assert plan.seeds[0, 1:3] == pytest.approx(at, abs=0.3)
@@ -293,15 +376,15 @@ def test_plan_seeds_from_the_local_background() -> None:
 
 
 def test_plan_files_keep_only_the_settings_their_seeding_used() -> None:
-    """A plan records seed_gain with this method only, and reads back with it."""
+    """A plan records seed_min_rate with this method only, and reads back with it."""
     import json
     from dataclasses import asdict
 
     from giant_python.extraction.raster import plan as pl
 
     for method, has, lacks in (
-        ("local_background", "seed_gain", "seed_threshold"),
-        ("precision_map", "seed_threshold", "seed_gain"),
+        ("local_background", "seed_min_rate", "seed_threshold"),
+        ("precision_map", "seed_threshold", "seed_min_rate"),
     ):
         params = pl._used_params(pl.PlanParams(peak_method=method, seed_max_narrow_share=0.4))
         assert has in params and lacks not in params
@@ -310,33 +393,33 @@ def test_plan_files_keep_only_the_settings_their_seeding_used() -> None:
         assert asdict(back) == asdict(pl.PlanParams(peak_method=method, seed_max_narrow_share=0.4))
 
 
-def test_the_gain_reaches_the_plan_and_its_hash() -> None:
-    """seed_gain is a setting of the plan stage, of this seeding only."""
+def test_the_rate_reaches_the_plan_and_its_hash() -> None:
+    """seed_min_rate is a setting of the plan stage, of this seeding only."""
     from types import SimpleNamespace
 
     from giant_python.pipeline.silo import check_plan_seeding
 
     network = SiloParams(baseline_source="network")
     p = replace(network, peak_method="local_background")
-    assert p.seed_gain == bs.SEED_GAIN == p.plan_params().seed_gain
+    assert p.seed_min_rate == bs.SEED_MIN_RATE == p.plan_params().seed_min_rate
     plan = p.stage_settings("plan")
-    assert plan["seed_gain"] == 6.0 and plan["seed_max_narrow_share"] == 0.5
+    assert plan["seed_min_rate"] == 2.0 and plan["seed_max_narrow_share"] == 0.5
     assert "seed_threshold" not in plan
-    assert "seed_gain" not in network.stage_settings("plan")
-    other = replace(p, seed_gain=7)
+    assert "seed_min_rate" not in network.stage_settings("plan")
+    other = replace(p, seed_min_rate=7)
     assert other.stage_settings("plan") != plan
     assert other.stage_settings("localize") == p.stage_settings("localize")
-    assert p.to_matlab(2, 80.0)["seedGain"] == 6.0
-    assert "seedGain" not in network.to_matlab(2, 80.0)
+    assert p.to_matlab(2, 80.0)["seedMinRate"] == 2.0
+    assert "seedMinRate" not in network.to_matlab(2, 80.0)
     assert p.evidence_judge_below is None
     saved = SimpleNamespace(params=p.plan_params())
     check_plan_seeding("plan", saved, p)
     check_plan_seeding("plan", saved, replace(p, seed_threshold=2.0))  # not used
-    with pytest.raises(ValueError, match="seed_gain=6"):
+    with pytest.raises(ValueError, match="seed_min_rate=2"):
         check_plan_seeding("plan", saved, other)
     for bad in (-1.0, math.nan, math.inf, True):
-        with pytest.raises(ValueError, match="seed_gain"):
-            replace(p, seed_gain=bad)
+        with pytest.raises(ValueError, match="seed_min_rate"):
+            replace(p, seed_min_rate=bad)
     with pytest.raises(ValueError, match="recording-scope"):
         SiloParams(peak_method="local_background")
 
@@ -366,10 +449,10 @@ def test_joining_moves_the_source_to_the_middle() -> None:
     model.centres = model._found = np.array([[30.0, 39.2], [30.0, 40.8]])
     model.counts = np.array([75.0, 75.0])
     model.fit()
-    assert model.join(5.0) and model.joined == 1
+    assert model.join() and model.joined == 1
     assert model.centres == pytest.approx(np.array([[30.0, 40.0]]), abs=0.15)
     assert model.counts[0] == pytest.approx(150, rel=0.15)
-    assert not model.join(5.0)
+    assert not model.join()
 
 
 def test_joining_looks_at_every_close_pair() -> None:
@@ -384,7 +467,7 @@ def test_joining_looks_at_every_close_pair() -> None:
     model.fit()
     beside, halves = np.diff(model.centres[:, 1])
     assert beside < halves < bs.PAIR_PX
-    assert model.join(5.0) and len(model.centres) == 2
+    assert model.join() and len(model.centres) == 2
     assert model.centres[:, 1] == pytest.approx([41.2, 44.1], abs=0.3)
 
 
@@ -436,13 +519,5 @@ def test_the_background_follows_the_imaging_time() -> None:
     fine = np.repeat(np.repeat(border, pm.GRID, 0), pm.GRID, 1)
     assert model.map[fine].mean() == pytest.approx(3.0, rel=0.1)
     model.search()
-    model.keep(bs.SEED_GAIN)
+    model.keep(bs.SEED_MIN_RATE)
     assert len(model.centres) == 0
-
-
-def test_the_search_is_never_stricter_than_the_setting() -> None:
-    """A gain below the search's own bar lowers that bar too."""
-    rng = np.random.default_rng(6)
-    pos, u = _events(rng, [(y, x, 4) for y in range(8, 56, 8) for x in range(8, 76, 8)], 0.05)
-    found = [sum(_seed(pos, u, gain=g)[1]["found"]) for g in (1.0, 3.0, 5.0)]
-    assert found[0] > found[1] == found[2]

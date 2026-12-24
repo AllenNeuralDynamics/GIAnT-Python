@@ -2,8 +2,8 @@
 
 ``peak_method="local_background"`` seeds from the same events as the precision map
 (:mod:`~giant_python.extraction.raster.precision_map`), but asks one question everywhere, with
-one setting (``seed_gain``): how much better are the events explained with a source at this
-place than without it, by a background that is measured beside the place?
+one setting (``seed_min_rate``): are the events at this place better explained by a source than
+by a background that is up to ``seed_min_rate`` events per minute denser here than beside it?
 
 **The model.** The events are a Poisson process in space and strength. Its rate is the sum of
 
@@ -24,30 +24,33 @@ source-like events beside that of weak ones; where a dendrite is full of strong 
 event is no evidence for a source.
 
 **The test.** The gain of a source is the log-likelihood it adds with everything else held fixed,
-less what an uneven background would add there: what is explained at a place without the source
-(background and the skirts of other sources) may be denser there by a share x, at a cost of
-``0.5 * (x / UNEVEN)**2``. A place that is only a somewhat brighter part of a dendrite, or of a
-bright neighbour's skirt, therefore gains nothing, however many events a long recording has: a
-source must be about ``UNEVEN * sqrt(2 * seed_gain)`` = 0.9 times as dense again as what surrounds
-it.
+less what a denser background would add there: up to ``seed_min_rate`` more events per minute, in
+the shape of a source but with the strengths of what surrounds it. A source must gain ``GAIN``,
+a likelihood ratio of 20. So this is a test of the excess, but against the weakest source that
+counts and not against none: against none, a small excess is significant in every recording that
+is long enough, and the seeds become more and weaker with its length. A source weaker than
+``seed_min_rate`` counts only if its events are stronger than its surroundings' are.
 
 **The search.** Sources are first added generously and then kept strictly, because each source
 that is found cleans the background and the neighbourhood of the next:
 
 1. The precision map less everything the model explains is searched for maxima. Those that gain
-   ``SEARCH_GAIN`` without the allowance for unevenness, and are ``MERGE_PX`` from every source,
-   join the model; all sources and the background are fitted again (:meth:`EventModel.fit`, by
-   EM). This repeats until nothing is added.
+   ``GAIN`` over the background as it is, and are ``MERGE_PX`` from every source, join the model;
+   all sources and the background are fitted again (:meth:`EventModel.fit`, by EM). This repeats
+   until nothing is added.
 2. Every source is tested against all the others. The weakest of those that gain less than
-   ``seed_gain`` are dropped, the rest are fitted again, and so on until all pass.
+   ``GAIN`` over the denser background are dropped, the rest are fitted again, and so on until all
+   pass.
 3. A source that is larger or longer than the profile looks like two. Neighbours within
-   ``PAIR_PX`` stay two only if they explain their events better, by ``seed_gain``, than one
+   ``PAIR_PX`` stay two only if they explain their events better, by ``PAIR_GAIN``, than one
    source of free shape (:meth:`EventModel.join`).
+4. A place whose maxima are mostly narrow (photon noise, which the censor removed) is not a
+   source, both counts less what the surroundings have of them (:func:`narrow_excess`).
 
 There is no threshold on the map, no scaling with the number of trials (evidence grows with the
 recording by itself), no prominence rule and no separate second round. The constants below were
 set once on the tuning part of the seeding benchmark (``giant_qc.seedbench`` of the integration
-test repository, 2026-12-23), whose results change little around them.
+test repository, 2026-12-24).
 """
 
 from __future__ import annotations
@@ -56,34 +59,30 @@ import numpy as np
 from scipy import fft, ndimage
 from scipy.spatial import cKDTree
 
+from .censor import RULE_NARROW
 from .precision_map import (
     GRID,
     MERGE_PX,
     NARROW_SHARE,
+    SEED_TEST_RADIUS_PX,
     _cell_centre,
     event_variance,
     merge_seeds,
-    narrow_seeds,
     place_ok,
     recorded_events,
-    seed_event_stats,
 )
 from .residual_seeds import _pixels, profile_density
 
-SEED_GAIN = 6.0
-"""Default of ``seed_gain``: the log-likelihood a source must add. Lower finds more weak sources
-and more false ones."""
+SEED_MIN_RATE = 2.0
+"""Default of ``seed_min_rate``: a source must be better evidence than this many more events of the
+background per minute. Lower finds more weak sources and more false ones."""
+GAIN = 3.0
+"""The log-likelihood a source must add: a likelihood ratio of 20."""
 CORE_SD_PX, HALO_SD_PX, HALO_SHARE = 0.2, 1.25, 0.2
 """A source's profile without localization error: a core and a halo with this share of its
 events. Bright isolated sources of ten recordings have cores of 0-0.5 px; the results hardly
 depend on the values."""
 PROFILE = (CORE_SD_PX**2, HALO_SD_PX**2, HALO_SHARE)
-UNEVEN = 0.25
-"""SD of the unevenness that the test allows, as a share of what is explained at a place. Measured
-at the size of a source, more than 3 px from every source of ten recordings, as what the two halves
-of the trials have in common: 0.12-0.2 of this background on glowing dendrites, 0.2-0.35 where it is
-dark. (The benchmark's results change little from 0.12 to 0.5 if ``seed_gain`` falls from 8 to 5;
-at 1 sources on glowing dendrites are lost.)"""
 BACKGROUND_SD_PX = 3.0
 LINES, LINE_PX, LINE_SD_PX = 8, (1.5, 3.5), 0.6
 """The background's lines: their number, the distances along them that count (on both sides) and
@@ -148,9 +147,12 @@ FIT_RADIUS_PX, GAIN_RADIUS_PX = 4.0, 3.0
 """An event meets the sources of a fit, and a tested place, within these distances."""
 MOVE_PX = 0.5
 """How far a source may move from where it was found."""
-SEARCH_GAIN = 3.0
-PAIR_PX = 2.5
-"""Two sources this close must explain their events better than one elongated source does."""
+PAIR_PX, PAIR_GAIN = 2.5, 6.0
+"""Two sources this close must explain their events better, by this log-likelihood, than one
+elongated source does."""
+NARROW_RING_PX = (2.5, 5.0)
+"""Where :func:`narrow_excess` counts a seed's surroundings: these distances from it, and no closer
+than the first to any seed."""
 ROUNDS = 8
 """Most rounds of the search."""
 FIT_ITERATIONS, REFIT_ITERATIONS, FIT_TOLERANCE = 20, 8, 1e-5
@@ -562,7 +564,7 @@ class EventModel:
 
     # ---------------------------------------------------------------- the test
     def gains(
-        self, places: np.ndarray, own: bool = False, uneven: float = UNEVEN
+        self, places: np.ndarray, own: bool = False, min_rate: float = 0.0
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return what a source at each place would add, all else held fixed.
 
@@ -572,13 +574,13 @@ class EventModel:
             The places, px.
         own : bool
             The places are the model's own sources: each is tested without itself.
-        uneven : float
-            SD of the unevenness that is allowed (0: none).
+        min_rate : float
+            The background may be denser at the place by up to this many events per minute.
 
         Returns
         -------
         gain : ndarray of shape (m,)
-            The log-likelihood that a source adds, less what unevenness adds.
+            The log-likelihood that a source adds, less what the denser background adds.
         count : ndarray of shape (m,)
             The source's expected events.
         """
@@ -598,53 +600,71 @@ class EventModel:
             + share * np.exp(-0.5 * GAIN_RADIUS_PX**2 / (halo + v))
         )
 
-        def total(w: np.ndarray) -> np.ndarray:
-            """Sum over each place's events.
+        def added(count: np.ndarray, a: np.ndarray) -> np.ndarray:
+            """Return the log-likelihood that these expected events add at each place.
 
             Returns
             -------
             ndarray of shape (m,)
-                The sums.
+                The log-likelihoods.
             """
-            return np.bincount(s, w, m)
+            return np.bincount(s, np.log1p(count[s] * a), m) - inside * count
 
-        # both likelihoods are concave in their one unknown: Newton steps, kept positive
-        a = density * self._ratio[e]
-        count = np.maximum(self.counts, 0.05) if own else np.full(m, 4.0)
-        for _ in range(12):
-            t = a / (1 + count[s] * a)
-            new = count + (total(t) - inside) / np.maximum(total(t * t), 1e-12)
-            count = np.where(new > 0, new, count / 3)
-        gain = total(np.log1p(count[s] * a)) - inside * count
-        if uneven > 0:
-            here, strong = self._explained(places, own)
-            top = profile_density(np.zeros(len(v)), v, PROFILE).mean()
-            unit = here / top  # events of a bump as dense as what is explained here
-            strong = strong / np.maximum(here, 1e-12)
-            b = density * (1 + strong[s] * (self._strong[e] - 1)) * unit[s]
-            x = np.full(m, 0.3)
-            for _ in range(12):
-                t = b / (1 + x[s] * b)
-                new = x + (total(t) - inside * unit - x / uneven**2) / (total(t * t) + uneven**-2)
-                x = np.where(new > 0, new, x / 4)
-            bump = total(np.log1p(x[s] * b)) - inside * unit * x - 0.5 * (x / uneven) ** 2
-            gain = gain - np.maximum(bump, 0)
+        def best(a: np.ndarray, count: np.ndarray) -> np.ndarray:
+            """Return the expected events that add most: concave, so Newton steps, kept positive.
+
+            Returns
+            -------
+            ndarray of shape (m,)
+                The expected events.
+            """
+            for _ in range(14):
+                t = a / (1 + count[s] * a)
+                slope, bend = np.bincount(s, t, m) - inside, np.bincount(s, t * t, m)
+                new = count + slope / np.maximum(bend, 1e-12)
+                count = np.where(new > 0, new, count / 3)
+            return count
+
+        a, start = density * self._ratio[e], np.full(m, 4.0)
+        count = best(a, np.maximum(self.counts, 0.05) if own else start)
+        gain = added(count, a)
+        if min_rate > 0:
+            b = density * (1 + self._strong_share(places, own)[s] * (self._strong[e] - 1))
+            gain = gain - added(np.minimum(best(b, start), min_rate * self._minutes_at(places)), b)
         return np.maximum(gain, 0), count
 
-    def _explained(self, places: np.ndarray, own: bool) -> tuple[np.ndarray, np.ndarray]:
-        """Return the events that the background and the other sources explain at each place.
+    def _at(self, places: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return the pixels of some places.
 
         Returns
         -------
-        here : ndarray of shape (m,)
-            Events / px².
-        strong : ndarray of shape (m,)
-            Those of a source's strengths.
+        tuple of ndarray of int
+            Their rows and columns.
         """
-        pixel = np.clip(np.floor(places + 0.5).astype(int), 0, np.array(self.shape) - 1)
-        at = (pixel[:, 0], pixel[:, 1])
-        here = self.background[at] * self._minutes[at]
-        strong = self.background_strong[at] * self._minutes[at]
+        row, col = np.clip(np.floor(places + 0.5).astype(int), 0, np.array(self.shape) - 1).T
+        return row, col
+
+    def _minutes_at(self, places: np.ndarray) -> np.ndarray:
+        """Return the minutes that each place was imaged.
+
+        Returns
+        -------
+        ndarray of shape (m,)
+            The minutes, at least 5% of the best imaged pixel's.
+        """
+        return self._minutes[self._at(places)]
+
+    def _strong_share(self, places: np.ndarray, own: bool) -> np.ndarray:
+        """Return how much of what is explained at each place has a source's strengths.
+
+        Returns
+        -------
+        ndarray of shape (m,)
+            The share of the background and the other sources there, 0-1.
+        """
+        minutes = self._minutes_at(places)
+        here = self.background[self._at(places)] * minutes
+        strong = self.background_strong[self._at(places)] * minutes
         if len(self.centres):
             p = cKDTree(places).sparse_distance_matrix(
                 cKDTree(self.centres), FIT_RADIUS_PX, output_type="ndarray"
@@ -655,7 +675,7 @@ class EventModel:
             skirt = profile_density(d2, self._variances[None], PROFILE).mean(1)
             skirt = np.bincount(p["i"], skirt * self.counts[p["j"]], len(places))
             here, strong = here + skirt, strong + SOURCE_LIKE * skirt
-        return here, strong
+        return strong / np.maximum(here, 1e-12)
 
     # ---------------------------------------------------------------- the search
     def unexplained(self) -> np.ndarray:
@@ -688,13 +708,8 @@ class EventModel:
         explained = drawn / self._fine_minutes + self._fine(self.background)
         return np.where(np.isfinite(self._fine_minutes), self.map - explained, -np.inf)
 
-    def search(self, gain: float = SEARCH_GAIN) -> list[int]:
-        """Add sources generously until none is found, and return how many each round added.
-
-        Parameters
-        ----------
-        gain : float
-            The log-likelihood that a source must add here, without the allowance for unevenness.
+    def search(self) -> list[int]:
+        """Add sources that gain ``GAIN`` over the background as it is, until none is found.
 
         Returns
         -------
@@ -711,8 +726,8 @@ class EventModel:
             if len(self.centres):
                 ok &= cKDTree(self.centres).query(places)[0] >= MERGE_PX
             places = places[ok]
-            gains, count = self.gains(places, uneven=0.0)
-            ok = gains >= gain
+            gains, count = self.gains(places)
+            ok = gains >= GAIN
             places, gains, count = places[ok], gains[ok], count[ok]
             if len(places) == 0:
                 break
@@ -739,18 +754,13 @@ class EventModel:
         taken = np.bincount(at, self._expected(both[s], near), len(e))
         return e, np.maximum(self._total[e] - taken, 0.02 * self._total[e])
 
-    def join(self, gain: float) -> bool:
-        """Replace two close sources by one where the second adds less than ``gain``.
+    def join(self) -> bool:
+        """Replace two close sources by one where the second adds less than ``PAIR_GAIN``.
 
         A source that is larger or longer than the profile looks like two. All pairs within
         ``PAIR_PX``, the closest first, are compared with one source of free covariance; both
         have six free numbers. Everything else is held fixed. A source joins one other at most
         before all are fitted again.
-
-        Parameters
-        ----------
-        gain : float
-            The log-likelihood that two sources must add over an elongated one.
 
         Returns
         -------
@@ -773,7 +783,7 @@ class EventModel:
             off = places - middle
             spread = (off.T * counts) @ off / counts.sum() + CORE_SD_PX**2 * np.eye(2)
             one, centre, count = fit_nearby(*events, middle[None], counts.sum()[None], spread)
-            if two - one < gain:
+            if two - one < PAIR_GAIN:
                 keep, gone = both[np.argsort(-counts, kind="stable")]
                 stay[gone], changed[both] = False, True
                 self.centres[keep] = self._found[keep] = centre[0]
@@ -790,15 +800,15 @@ class EventModel:
         self._found = self._found[stay]
         self.fit(REFIT_ITERATIONS)
 
-    def keep(self, gain: float) -> np.ndarray:
-        """Drop the sources that add less than ``gain``, weakest first, and return the gains.
+    def keep(self, min_rate: float) -> np.ndarray:
+        """Drop the sources that gain less than ``GAIN``, weakest first, and return the gains.
 
         Then close pairs that are as well explained by one source are joined (:meth:`join`).
 
         Parameters
         ----------
-        gain : float
-            The log-likelihood that a source must add.
+        min_rate : float
+            The gains are over a background that is denser by up to this many events per minute.
 
         Returns
         -------
@@ -806,10 +816,10 @@ class EventModel:
             The gains of the sources that stay.
         """
         while True:
-            g = self.gains(self.centres, own=True)[0]
+            g = self.gains(self.centres, own=True, min_rate=min_rate)[0]
             stay = np.zeros(len(g), bool)
             stay[merge_seeds(self.centres, g, MERGE_PX)] = True
-            weak = np.flatnonzero(g < gain)
+            weak = np.flatnonzero(g < GAIN)
             # a neighbour of a dropped source may pass in the next fit: dropping one per
             # neighbourhood changes 2 in 1000 of the seedbench's seeds, at three times the cost
             if len(weak) > 5:
@@ -817,8 +827,66 @@ class EventModel:
             stay[weak] = False
             if not stay.all():
                 self._only(stay)
-            elif not self.join(gain):
+            elif not self.join():
                 return g
+
+
+def narrow_excess(
+    rc: np.ndarray, table: dict, valid: np.ndarray, cut: float, exposure: np.ndarray
+) -> np.ndarray:
+    """Return how much of what is recorded at each seed, beyond its surroundings, is narrow.
+
+    The censor removes maxima that are sharper and decay faster than a point event: photon noise.
+    A seed where most maxima are narrow is noise too, but not one that merely lies in noisy
+    tissue: the narrow and the kept maxima within ``SEED_TEST_RADIUS_PX`` are counted less what
+    their densities around the seed (``NARROW_RING_PX``) give there.
+
+    Parameters
+    ----------
+    rc : ndarray of shape (n, 2)
+        The seeds (row, col).
+    table : dict
+        The recording-scope censor's decisions on the path.
+    valid : ndarray of int
+        The trials the plan combines.
+    cut : float
+        The censor's strength cut.
+    exposure : ndarray of shape (rows, cols)
+        Minutes that each pixel was imaged.
+
+    Returns
+    -------
+    ndarray of shape (n,)
+        The narrow maxima's share of the two excesses (0 where there is none).
+    """
+    n = len(rc)
+    if n == 0:
+        return np.zeros(0)
+    seeds = cKDTree(rc)
+    # the imaging time of each seed's own part of the disk, and of its surroundings
+    g = np.arange(-NARROW_RING_PX[1], NARROW_RING_PX[1] + 0.01, 0.5)
+    g = np.stack(np.meshgrid(g, g, indexing="ij"), -1).reshape(-1, 2)
+    far = np.hypot(*g.T)
+    at = rc[:, None] + g[None]
+    nearest, whose = seeds.query(at)
+    pixel = np.floor(at + 0.5).astype(int)
+    imaged = ((pixel >= 0) & (pixel < np.array(exposure.shape))).all(2)
+    pixel = np.where(imaged[..., None], pixel, 0)
+    minutes = exposure[pixel[..., 0], pixel[..., 1]] * imaged
+    here = (minutes * ((far <= SEED_TEST_RADIUS_PX) & (whose == np.arange(n)[:, None]))).sum(1)
+    around = (minutes * ((far <= NARROW_RING_PX[1]) & (nearest > NARROW_RING_PX[0]))).sum(1)
+    pos = np.column_stack([table["cons_row"], table["cons_col"]]).astype(np.float64)
+    use = np.isin(np.asarray(table["trial"]), np.asarray(valid, dtype=np.int64).ravel())
+    use &= np.isfinite(pos).all(1) & (np.asarray(table["u"], dtype=np.float64) >= cut)
+    excess = []
+    for rule in (RULE_NARROW, 0):
+        p = pos[use & (np.asarray(table["censored"]) == rule)]
+        d, j = seeds.query(p)
+        count = np.bincount(j[d <= SEED_TEST_RADIUS_PX], minlength=n)
+        ring = cKDTree(p[d > NARROW_RING_PX[0]]).query_ball_point(rc, NARROW_RING_PX[1])
+        beside = np.array([len(q) for q in ring]) / np.maximum(around, 1e-9)
+        excess.append(np.maximum(count - beside * here, 0))
+    return excess[0] / np.maximum(excess[0] + excess[1], 1e-9)
 
 
 def background_seeds(
@@ -830,7 +898,7 @@ def background_seeds(
     frame_hz: float,
     act_im: np.ndarray,
     soma: np.ndarray | None,
-    gain: float = SEED_GAIN,
+    min_rate: float = SEED_MIN_RATE,
     info: dict | None = None,
     *,
     max_narrow_share: float = NARROW_SHARE,
@@ -855,15 +923,15 @@ def background_seeds(
         The combined activity image (NaN where not imaged).
     soma : ndarray of bool, optional
         Pixels where no source is seeded.
-    gain : float
-        The log-likelihood that a source must add (``seed_gain``).
+    min_rate : float
+        The weakest rate that counts, events per minute (``seed_min_rate``).
     info : dict, optional
-        Receives the seeding's numbers: ``events``, ``gain`` (the setting), ``found`` (sources
-        that each round of the search added), ``joined`` (pairs that became one source),
+        Receives the seeding's numbers: ``events``, ``min_rate`` (the setting), ``found``
+        (sources that each round of the search added), ``joined`` (pairs that became one source),
         ``kept`` (the sources that pass), ``narrow_removed`` and ``seeds``.
     max_narrow_share : float
-        A seed is removed when more than this share of the recorded maxima around it were
-        censored as narrow (:func:`~.precision_map.narrow_seeds`; 1: off).
+        A seed is removed when more than this share of the maxima recorded there, beyond its
+        surroundings, were censored as narrow (:func:`narrow_excess`; 1: off).
 
     Returns
     -------
@@ -892,13 +960,13 @@ def background_seeds(
         if soma is not None:
             placeable = placeable & ~np.asarray(soma, bool)
         model = EventModel(ev["pos"], ev["u"], cut, exposure, placeable)
-        found = model.search(min(SEARCH_GAIN, float(gain)))
-        model.keep(float(gain))
+        found = model.search()
+        model.keep(float(min_rate))
         joined = model.joined
         rc = model.centres[place_ok(model.centres, act_im, soma)]
         kept = len(rc)
         if max_narrow_share < 1 and kept:
-            sharp = narrow_seeds(seed_event_stats(rc, table, valid, cut), max_narrow_share)
+            sharp = narrow_excess(rc, table, valid, cut, exposure) > max_narrow_share
             rc, narrow = rc[~sharp], int(sharp.sum())
         cell = np.clip(np.floor((rc + 0.5) * GRID).astype(int), 0, np.array(model.map.shape) - 1)
         height = model.map[cell[:, 0], cell[:, 1]].astype(np.float64)
@@ -907,7 +975,7 @@ def background_seeds(
     if info is not None:
         info.update(
             events=int(ev["u"].size),
-            gain=float(gain),
+            min_rate=float(min_rate),
             found=[int(n) for n in found],
             joined=joined,
             kept=int(kept),
