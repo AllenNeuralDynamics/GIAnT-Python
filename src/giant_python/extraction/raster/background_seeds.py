@@ -19,7 +19,7 @@ place than without it, by a background that is measured beside the place?
 **Strengths.** Events of real sources are stronger than those of noise and glow. The strengths of
 both, relative to the censor's cut, are nearly the same in every recording, so they are constants
 (``BACKGROUND_STRENGTHS``, ``SOURCE_STRENGTHS``), not fitted: a strong event counts for a source
-up to ``MAX_RATIO`` times as much as a weak one. The background has its own local rate of
+more than a weak one, within a cap (``MAX_RATIO``). The background has its own local rate of
 source-like events beside that of weak ones; where a dendrite is full of strong events, a strong
 event is no evidence for a source.
 
@@ -140,6 +140,8 @@ SOURCE_STRENGTHS = np.array([
 ])
 """The same for the part of the sources' events that is unlike the background's."""
 MAX_RATIO = 20.0
+"""How much likelier a strong event may be for a source, before :func:`strength_ratios` makes the
+capped shares sum to one again."""
 SOURCE_LIKE = 0.5
 """A source's events: this share has ``SOURCE_STRENGTHS``, the others the background's."""
 FIT_RADIUS_PX, GAIN_RADIUS_PX = 4.0, 3.0
@@ -155,6 +157,21 @@ FIT_ITERATIONS, REFIT_ITERATIONS, FIT_TOLERANCE = 20, 8, 1e-5
 PAIR_ITERATIONS, PAIR_TOLERANCE = 40, 1e-3
 _VARIANCE_QUANTILES = (0.1, 0.3, 0.5, 0.7, 0.9)
 _VARIANCE_RATIO = 1.25  # of neighbouring classes of localization variance in render()
+
+
+def strength_ratios() -> np.ndarray:
+    """Return how much likelier each class of strengths is for a source than for the background.
+
+    The ratio is capped, so that no single event decides, and rescaled: the likelihood counts a
+    source's expected events as the sum over all strengths, which must be one.
+
+    Returns
+    -------
+    ndarray
+        One ratio per class of ``STRENGTH_EDGES``.
+    """
+    ratio = np.minimum(SOURCE_STRENGTHS / BACKGROUND_STRENGTHS, MAX_RATIO)
+    return ratio * BACKGROUND_STRENGTHS.sum() / (BACKGROUND_STRENGTHS @ ratio)
 
 
 def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarray:
@@ -394,7 +411,7 @@ class EventModel:
         # how much likelier an event's strength is for the source-like part, and for a source
         edges = STRENGTH_EDGES * cut
         bin_of = np.clip(np.searchsorted(edges, u, side="right") - 1, 0, len(edges) - 2)
-        self._strong = np.minimum(SOURCE_STRENGTHS / BACKGROUND_STRENGTHS, MAX_RATIO)[bin_of]
+        self._strong = strength_ratios()[bin_of]
         self._ratio = 1 + SOURCE_LIKE * (self._strong - 1)
         # the imaging time around each cell, weighted as the events are drawn: where few trials
         # imaged a place, the tails of its neighbours' events do not make it dense

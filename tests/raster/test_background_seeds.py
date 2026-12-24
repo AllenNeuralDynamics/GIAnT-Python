@@ -106,6 +106,17 @@ def test_strength_shares_are_distributions() -> None:
         assert p.sum() == pytest.approx(1.0, abs=0.01)
 
 
+def test_the_capped_strengths_of_a_source_sum_to_one() -> None:
+    """The cap takes no events from a source's expected count."""
+    shares = bs.BACKGROUND_STRENGTHS / bs.BACKGROUND_STRENGTHS.sum()
+    ratio = bs.strength_ratios()
+    assert shares @ ratio == pytest.approx(1.0)
+    assert shares @ (1 + bs.SOURCE_LIKE * (ratio - 1)) == pytest.approx(1.0)
+    free = bs.SOURCE_STRENGTHS / bs.BACKGROUND_STRENGTHS
+    assert ratio.max() < min(1.2 * bs.MAX_RATIO, free.max())
+    assert (np.diff(ratio) >= 0).all()
+
+
 def test_render_is_close_to_the_events_own_gaussians() -> None:
     """The map by classes of variance agrees with one Gaussian per event."""
     rng = np.random.default_rng(0)
