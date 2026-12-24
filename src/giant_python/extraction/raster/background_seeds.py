@@ -700,6 +700,21 @@ class EventModel:
             self.fit()
         return added
 
+    def _without(self, both: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return the events around some sources and the intensity of all else at them.
+
+        Returns
+        -------
+        e : ndarray of int
+            The events within ``FIT_RADIUS_PX`` of any of the sources.
+        rest : ndarray of shape (len(e),)
+            Their intensity without these sources, at least 2% of what it is with them.
+        """
+        s, near = self._pairs(self.centres[both], FIT_RADIUS_PX)  # those that the fit counted
+        e, at = np.unique(near, return_inverse=True)
+        taken = np.bincount(at, self._expected(both[s], near), len(e))
+        return e, np.maximum(self._total[e] - taken, 0.02 * self._total[e])
+
     def join(self, gain: float) -> bool:
         """Replace two close sources by one where the second adds less than ``gain``.
 
@@ -726,15 +741,8 @@ class EventModel:
         for both in pairs[np.argsort(apart, kind="stable")]:
             if changed[both].any():
                 continue
-            near = self._tree.query_ball_point(self.centres[both], FIT_RADIUS_PX)
-            e = np.unique(np.concatenate(near)).astype(np.int64)
-            rest = self._total[e] - sum(self._expected(np.full(len(e), s), e) for s in both)
-            events = (
-                self.pos[e],
-                self.var[e],
-                self._ratio[e],
-                np.maximum(rest, 0.02 * self._total[e]),
-            )
+            e, rest = self._without(both)
+            events = (self.pos[e], self.var[e], self._ratio[e], rest)
             counts, places = self.counts[both], self.centres[both]
             two = fit_nearby(*events, places, counts)[0]
             middle = counts @ places / counts.sum()

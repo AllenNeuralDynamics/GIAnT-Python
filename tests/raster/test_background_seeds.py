@@ -384,6 +384,22 @@ def test_the_fit_ends_with_the_intensity_of_its_centres() -> None:
     assert (model._total[~near] == alone[~near]).all()
 
 
+def test_a_pair_is_taken_out_only_where_the_fit_counted_it() -> None:
+    """Without two sources, what is left at the events is the background, not less."""
+    rng = np.random.default_rng(4)
+    pos, u = _events(rng, [(30.0, 40.0, 400), (30.0, 42.0, 400)], 0.5)
+    model = bs.EventModel(pos, u, CUT, np.full(SHAPE, 10.0), np.ones(SHAPE, bool))
+    model.centres = np.array([[30.0, 40.0], [30.0, 42.0]])
+    model._found = model.centres.copy()
+    model.counts = np.array([400.0, 400.0])
+    model.fit()
+    e, rest = model._without(np.array([0, 1]))
+    apart = np.hypot(*(pos[e, None] - model.centres[None]).transpose(2, 0, 1))
+    assert (apart.max(1) > bs.FIT_RADIUS_PX).sum() > 20  # near one of the two only
+    alone = np.maximum(model._background_at_events()[0][e], 0.02 * model._total[e])
+    assert rest == pytest.approx(alone, rel=1e-9)
+
+
 def test_the_background_follows_the_imaging_time() -> None:
     """Where fewer trials imaged a part, its events are fewer and its rates the same."""
     rng = np.random.default_rng(9)
