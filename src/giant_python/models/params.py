@@ -879,15 +879,25 @@ class SiloParams:
         the shoulder test (``seed_shoulder_gain``, removed 2026-12-23). Not
         a MATLAB option.
     seed_max_narrow_share : float
-        A precision-map or local-background seed is removed before the solve when more than this
-        share of the recorded maxima around it (within 2 px, nearest seed)
-        were censored as narrow (0.5, the default; 1: off). The seeds that
-        the kinetics test rejects after the solve sit where most maxima are
-        narrow: photon noise. 0.5 removed 926 of 1079 such seeds in eight V1
-        sessions (48 of 2918 kept sources) and none of 1633 injected
-        sources' seeds in 19 ground-truth sets, and shrinks the largest
-        solve groups (776266_0109b: 83 -> 35 and 109 -> 20 sources). Plans
-        made before it were seeded with it off. Not a MATLAB option.
+        A seed from the recorded events is removed before the solve when more
+        than this share of what is recorded at it (within 2 px, nearest seed)
+        was censored as narrow, which is photon noise (0.5, the default; 1:
+        off). The two seedings count differently:
+
+        * 'local_background': the narrow and the kept maxima are each counted
+          less what their densities around the seed (2.5 to 5 px) give there,
+          so a seed in noisy tissue can stay although most maxima near it are
+          narrow (:func:`~giant_python.extraction.raster.background_seeds.narrow_excess`).
+        * 'precision_map': the plain share of the maxima near it
+          (:func:`~giant_python.extraction.raster.precision_map.narrow_seeds`).
+          With this one, 0.5 removed 926 of 1079 seeds that the kinetics
+          test rejects after the solve in eight V1 sessions (48 of 2918 kept
+          sources) and none of 1633 injected sources' seeds in 19
+          ground-truth sets, and shrank the largest solve groups
+          (776266_0109b: 83 -> 35 and 109 -> 20 sources). Precision-map plans
+          made before it were seeded with it off.
+
+        Not a MATLAB option.
     seed_fit : {'local', 'matlab'}, optional
         Gaussian fits of the seeding and of the per-trial peaks: local fits
         run to convergence ('local', the default: seconds per path

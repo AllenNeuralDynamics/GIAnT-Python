@@ -147,10 +147,14 @@ class PlanParams:
         at which a place is a second-round seed (50; infinity: first round
         only; see :mod:`~giant_python.extraction.raster.residual_seeds`).
     seed_max_narrow_share : float
-        The methods that seed from events: a seed is removed before the solve when
-        more than this share of the recorded maxima around it were censored
-        as narrow (0.5; 1: off; see
-        :func:`~giant_python.extraction.raster.precision_map.narrow_seeds`).
+        The methods that seed from events: a seed is removed before the
+        solve when more than this share of what is recorded at it was
+        censored as narrow (0.5; 1: off). "precision_map" takes the share of
+        the maxima near the seed
+        (:func:`~giant_python.extraction.raster.precision_map.narrow_seeds`),
+        "local_background" that of the narrow and kept maxima in excess of
+        the seed's surroundings
+        (:func:`~giant_python.extraction.raster.background_seeds.narrow_excess`).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
