@@ -295,7 +295,7 @@ not confirmed                                 79             26
 the same from 2.3 min: confirmed              86             71
 not confirmed                                 88             7
 seeds within 2.5 px of another                8              9
-injected in GFP, found                        85%            84%
+injected in GFP, found                        84.5%          84.3%
 injected in real recordings, 2 min, found     94%            89%
 injected in real recordings, 12 min, found    75%            70%
 GFP without activity, 20 min: false seeds     0.8            0.9
