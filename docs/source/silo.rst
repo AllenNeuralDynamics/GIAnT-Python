@@ -264,8 +264,9 @@ Seeding above the local background (one setting)
 (:mod:`~giant_python.extraction.raster.background_seeds`; ``--set
 peak_method=local_background``) seeds from the same events and needs the same
 censor, but replaces the map's threshold, its scaling with the trials, the
-prominence rule and the second round's gain by one question: how much better
-are the events explained with a source here than by the background beside it?
+prominence rule and the second round's gain by one question: are the events
+here better explained by a source than by a background that is somewhat denser
+here than beside this place?
 
 * The background is local: the events that no source takes, averaged around a
   pixel (3 px) or on the densest of eight lines through it (1.5-3.5 px away on
@@ -275,42 +276,54 @@ are the events explained with a source here than by the background beside it?
 * Events count by their strength: those of real sources are stronger than
   those of noise and glow, by nearly the same distributions in every
   recording. The background has its own local rate of strong events.
-* A source is kept when it adds ``seed_gain`` (6) to the log-likelihood,
-  beyond what a background that is uneven by 25% (one SD) would add there. A
-  somewhat brighter part of a dendrite is therefore not a source, however
-  long the recording: a source must be about 0.9 times as dense again as its
-  surroundings. The 25% are measured: away from every source of ten
-  recordings, what the two halves of the trials agree on varies by 12-20% of
-  this background on glowing dendrites and by 20-35% in the dark.
+* A source is kept when its events are 20 times more likely with it than with
+  a background that is denser there by up to ``seed_min_rate`` (2) events per
+  minute, of the strengths found around it (a log-likelihood of 3). This is a
+  test of the excess against the weakest source that counts. A test against no
+  excess at all finds any small one significant once the recording is long
+  enough, so its seeds become more and weaker with the length: at a
+  threshold that leaves as many unconfirmed seeds with half the trials (about
+  11 min), it confirms slightly more seeds there than this one (114 against
+  110 per path), fewer with 2.3 min (80 against 89), and finds fewer of the
+  sources injected in 12-min recordings (68% against 79%; tuning part, seeds
+  judged without refits). The scatter of the counts over the trials, in place
+  of a Poisson process, does not change this.
+* A source of fewer than ``seed_min_rate`` events per minute can still be kept,
+  if its events are stronger than those around it.
 * Two sources within 2.5 px stay two only if they explain their events better,
-  by ``seed_gain`` again, than one source of free shape: large or long sources
-  are not cut in two.
+  by a log-likelihood of 6, than one source of free shape: large or long
+  sources are not cut in two.
+* The narrow test (``seed_max_narrow_share``, above) counts the narrow and the
+  kept maxima at a seed less what their densities 2.5-5 px around it give
+  there, so that a source in noisy tissue is not taken for noise.
 
-The scores below are ``giant_qc.seedbench``'s (all sets, 2026-12-23; see
+The scores below are ``giant_qc.seedbench``'s (all sets, 2026-12-24; see
 CONTRIBUTING.md), per path:
 
 ============================================  =============  ================
 \                                             precision map  local background
 ============================================  =============  ================
 real recordings, seeds confirmed by the
-other half of the trials                      94             99
-not confirmed                                 79             36
-the same from 2.3 min: confirmed              86             75
-not confirmed                                 88             8
-seeds within 2.5 px of another                8              9
-injected in GFP, found                        84.5%          84.2%
+other half of the trials                      94             90
+not confirmed                                 79             22
+the same from 2.3 min: confirmed              86             70
+not confirmed                                 88             6
+seeds within 2.5 px of another                8              7
+injected in GFP, found                        84.5%          83.9%
 injected in real recordings, 2 min, found     94%            89%
-injected in real recordings, 12 min, found    75%            71%
-GFP without activity, 20 min: false seeds     0.8            1.6
-background of real recordings: false seeds    47             2.2
-synthetic glowing dendrites: false seeds      44             0
+injected in real recordings, 12 min, found    75%            73%
+GFP without activity, 20 min: false seeds     0.8            0.5
+background of real recordings: false seeds    47             1.0
+synthetic glowing dendrites: false seeds      44             0.1
 ============================================  =============  ================
+
+The number of seeds levels off with the length: 77, 96, 111 and 124 per path
+at 2.7, 5.7, 11 and 22 min.
 
 The injected sources that only the precision map finds are at the limit of
 what the events can tell (15 events where the background gives 10); it finds
-them at the price of the false seeds. A narrow test
-(``seed_max_narrow_share``, above) follows as for the map, and a seed's
-amplitude in the plan is the map's height.
+them at the price of the false seeds. A seed's amplitude in the plan is the
+map's height.
 
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since this seeding: the map's threshold is the evidence,
