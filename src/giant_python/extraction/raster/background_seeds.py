@@ -361,6 +361,10 @@ def fit_nearby(
 class EventModel:
     """Sources and a local background, fitted to all the events of a path.
 
+    The background counts each pixel's imaging time; a source's profile is taken as evenly imaged.
+    Where the trials' coverage steps across a source, this pulls its centre toward the longer-imaged
+    side: by less than 0.1 px for 98% of the seedbench's seeds on real recordings, 0.25 px at most.
+
     Parameters
     ----------
     pos : ndarray of shape (n, 2)
