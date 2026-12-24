@@ -354,6 +354,36 @@ def test_joining_moves_the_source_to_the_middle() -> None:
     assert not model.join(5.0)
 
 
+def test_joining_looks_at_every_close_pair() -> None:
+    """A split beside a third source is joined although its halves are not nearest neighbours."""
+    rng = np.random.default_rng(1)
+    long = [(30.0, x, 60) for x in np.linspace(41.85, 45.35, 13)]
+    pos, u = _events(rng, [(30.0, 41.0, 600), *long])
+    model = bs.EventModel(pos, u, CUT, np.full(SHAPE, 10.0), np.ones(SHAPE, bool))
+    model.centres = np.array([[30.0, 41.0], [30.0, 42.5], [30.0, 44.7]])
+    model._found = model.centres.copy()
+    model.counts = np.array([600.0, 390.0, 390.0])
+    model.fit()
+    beside, halves = np.diff(model.centres[:, 1])
+    assert beside < halves < bs.PAIR_PX
+    assert model.join(5.0) and len(model.centres) == 2
+    assert model.centres[:, 1] == pytest.approx([41.2, 44.1], abs=0.3)
+
+
+def test_the_fit_ends_with_the_intensity_of_its_centres() -> None:
+    """After a short fit that moved the sources, each event has the terms of those near it now."""
+    rng = np.random.default_rng(4)
+    pos, u = _events(rng, [(30.0, 40.0, 200)], 0.5)
+    model = bs.EventModel(pos, u, CUT, np.full(SHAPE, 10.0), np.ones(SHAPE, bool))
+    model.centres = model._found = np.array([[30.4, 40.2]])
+    model.counts = np.array([200.0])
+    model.fit(bs.REFIT_ITERATIONS)
+    near = np.hypot(*(pos - model.centres[0]).T) < bs.FIT_RADIUS_PX
+    alone = model._background_at_events()[0]
+    assert (model._total[near] > alone[near]).all()
+    assert (model._total[~near] == alone[~near]).all()
+
+
 def test_the_background_follows_the_imaging_time() -> None:
     """Where fewer trials imaged a part, its events are fewer and its rates the same."""
     rng = np.random.default_rng(9)

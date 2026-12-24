@@ -529,6 +529,7 @@ class EventModel:
             if it > 4 and abs(likelihood - last) < FIT_TOLERANCE * n:
                 break
             last = likelihood
+        s, e = self._pairs(self.centres, FIT_RADIUS_PX)  # the centres have moved
         self._total = self._background_at_events()[0] + np.bincount(e, self._expected(s, e), n)
 
     # ---------------------------------------------------------------- the test
@@ -698,9 +699,10 @@ class EventModel:
     def join(self, gain: float) -> bool:
         """Replace two close sources by one where the second adds less than ``gain``.
 
-        A source that is larger or longer than the profile looks like two. Pairs of nearest
-        neighbours within ``PAIR_PX`` are compared with one source of free covariance; both have
-        six free numbers. Everything else is held fixed.
+        A source that is larger or longer than the profile looks like two. All pairs within
+        ``PAIR_PX``, the closest first, are compared with one source of free covariance; both
+        have six free numbers. Everything else is held fixed. A source joins one other at most
+        before all are fitted again.
 
         Parameters
         ----------
@@ -714,12 +716,12 @@ class EventModel:
         """
         if len(self.centres) < 2:
             return False
-        distance, other = (a[:, 1] for a in cKDTree(self.centres).query(self.centres, k=2))
-        first = np.arange(len(other))
-        pairs = np.flatnonzero((other[other] == first) & (first < other) & (distance < PAIR_PX))
-        stay = np.ones(len(other), bool)
-        for i in pairs:
-            both = np.array([i, other[i]])
+        pairs = cKDTree(self.centres).query_pairs(PAIR_PX, output_type="ndarray")
+        apart = np.hypot(*(self.centres[pairs[:, 0]] - self.centres[pairs[:, 1]]).T)
+        stay, changed = np.ones(len(self.centres), bool), np.zeros(len(self.centres), bool)
+        for both in pairs[np.argsort(apart, kind="stable")]:
+            if changed[both].any():
+                continue
             near = self._tree.query_ball_point(self.centres[both], FIT_RADIUS_PX)
             e = np.unique(np.concatenate(near)).astype(np.int64)
             rest = self._total[e] - sum(self._expected(np.full(len(e), s), e) for s in both)
@@ -732,12 +734,12 @@ class EventModel:
             counts, places = self.counts[both], self.centres[both]
             two = fit_nearby(*events, places, counts)[0]
             middle = counts @ places / counts.sum()
-            apart = places - middle
-            spread = (apart.T * counts) @ apart / counts.sum() + CORE_SD_PX**2 * np.eye(2)
+            off = places - middle
+            spread = (off.T * counts) @ off / counts.sum() + CORE_SD_PX**2 * np.eye(2)
             one, centre, count = fit_nearby(*events, middle[None], counts.sum()[None], spread)
             if two - one < gain:
                 keep, gone = both[np.argsort(-counts, kind="stable")]
-                stay[gone] = False
+                stay[gone], changed[both] = False, True
                 self.centres[keep] = self._found[keep] = centre[0]
                 self.counts[keep] = count[0]
         if stay.all():
