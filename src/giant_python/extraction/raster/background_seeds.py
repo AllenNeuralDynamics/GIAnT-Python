@@ -179,7 +179,8 @@ def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarr
 
     The events are drawn on the four cells around them, shared between the two nearest of a few
     classes of variance, and each class is blurred once; within 2% of drawing every event's own
-    Gaussian, at a cost that does not grow with their number.
+    Gaussian, at a cost that does not grow with their number.  Events outside the image are left
+    out.
 
     Parameters
     ----------
@@ -197,6 +198,8 @@ def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarr
     """
     h, w = shape[0] * GRID, shape[1] * GRID
     out = np.zeros((h, w), np.float32)
+    inside = np.all((pos >= -0.5) & (pos < np.array(shape) - 0.5), axis=1)
+    pos, var = pos[inside], var[inside]
     if len(var) == 0:
         return out
     lo, hi = float(var.min()), float(var.max()) * 1.0001

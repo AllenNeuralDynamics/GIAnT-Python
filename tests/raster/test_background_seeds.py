@@ -130,6 +130,13 @@ def test_render_is_close_to_the_events_own_gaussians() -> None:
     assert quick[peak] == pytest.approx(exact[peak], rel=0.04)
 
 
+def test_render_leaves_out_events_outside_the_image() -> None:
+    """An event beyond the edge is not drawn on it."""
+    pos, var = np.array([[20.0, 20.0], [-3.0, 20.0], [20.0, SHAPE[1] + 1.0]]), np.full(3, 0.4)
+    assert np.array_equal(bs.render(SHAPE, pos, var), bs.render(SHAPE, pos[:1], var[:1]))
+    assert not bs.render(SHAPE, pos[1:], var[1:]).any()
+
+
 def test_no_seed_on_background_alone() -> None:
     """Neither an even background nor a glowing dendrite is a source."""
     for seed in range(3):
