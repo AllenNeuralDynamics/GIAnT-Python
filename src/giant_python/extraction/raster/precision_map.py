@@ -1,6 +1,6 @@
 """Seeding at the maxima of a precision map of the recorded events.
 
-``peak_method="precision_map"`` (the default with the network baseline) seeds where the
+``peak_method="precision_map"`` (the network baseline's default until 2026-12-24) seeds where the
 recording's localized events pile up, each counted by how well it is localized:
 
 1. The events are the recorded maxima that the recording-scope censor keeps

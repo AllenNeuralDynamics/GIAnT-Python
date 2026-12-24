@@ -433,18 +433,19 @@ def test_the_rate_reaches_the_plan_and_its_hash() -> None:
 
     from giant_python.pipeline.silo import check_plan_seeding
 
-    network = SiloParams(baseline_source="network")
-    p = replace(network, peak_method="local_background")
+    p = SiloParams(baseline_source="network")
+    assert p.peak_method == "local_background"
+    pmap = replace(p, peak_method="precision_map")
     assert p.seed_min_rate == bs.SEED_MIN_RATE == p.plan_params().seed_min_rate
     plan = p.stage_settings("plan")
     assert plan["seed_min_rate"] == 2.0 and plan["seed_max_narrow_share"] == 0.5
     assert "seed_threshold" not in plan
-    assert "seed_min_rate" not in network.stage_settings("plan")
+    assert "seed_min_rate" not in pmap.stage_settings("plan")
     other = replace(p, seed_min_rate=7)
     assert other.stage_settings("plan") != plan
     assert other.stage_settings("localize") == p.stage_settings("localize")
     assert p.to_matlab(2, 80.0)["seedMinRate"] == 2.0
-    assert "seedMinRate" not in network.to_matlab(2, 80.0)
+    assert "seedMinRate" not in pmap.to_matlab(2, 80.0)
     assert p.evidence_judge_below is None
     saved = SimpleNamespace(params=p.plan_params())
     check_plan_seeding("plan", saved, p)

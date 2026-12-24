@@ -368,7 +368,7 @@ def test_collect_checks_wmf_settings_against_the_saved_plan() -> None:
 
 def test_collect_checks_the_precision_maps_threshold_against_the_saved_plan() -> None:
     """A collection with another precision-map threshold than the plan's is refused."""
-    p = SiloParams(baseline_source="network")
+    p = SiloParams(baseline_source="network", peak_method="precision_map")
     plan = SimpleNamespace(params=p.plan_params())
     check_plan_seeding("plan", plan, p)
     with pytest.raises(ValueError, match="seed_threshold=1.1"):
@@ -386,7 +386,7 @@ def test_precision_map_settings_reach_the_plan_and_its_hash() -> None:
     The second round's gain always counts: it replaced the shoulder test, so every plan made
     before it seeded otherwise.
     """
-    n = SiloParams(baseline_source="network")
+    n = SiloParams(baseline_source="network", peak_method="precision_map")
     names = (
         "seed_trial_exponent",
         "seed_map_merge_px",
@@ -479,7 +479,7 @@ def test_the_removed_shoulder_gain_says_what_replaced_it() -> None:
 
 def test_collect_checks_the_precision_maps_settings_against_the_saved_plan() -> None:
     """A collection with other precision-map settings than its plan's is refused."""
-    p = SiloParams(baseline_source="network")
+    p = SiloParams(baseline_source="network", peak_method="precision_map")
     plan = SimpleNamespace(params=p.plan_params())
     for name, value in (
         ("seed_trial_exponent", 0.0),
@@ -725,15 +725,18 @@ def test_loader_warp() -> None:
     np.testing.assert_allclose(c, [3 - 1.0])
 
 
-def test_narrow_test_reaches_the_plan_and_its_hash() -> None:
+@pytest.mark.parametrize("method", ["local_background", "precision_map"])
+def test_narrow_test_reaches_the_plan_and_its_hash(method: str) -> None:
     """The narrow test goes to PlanParams; the plan hash and the collect check count it when on."""
-    n = SiloParams(baseline_source="network")
+    n = SiloParams(baseline_source="network", peak_method=method)
     assert n.seed_max_narrow_share == 0.5
     assert n.plan_params().seed_max_narrow_share == 0.5
     assert n.stage_settings("plan")["seed_max_narrow_share"] == 0.5
     off = replace(n, seed_max_narrow_share=1.0)
     assert off.plan_params().seed_max_narrow_share == 1.0
-    assert "seed_max_narrow_share" not in off.stage_settings("plan")
+    # the precision map's plans from before the test have no such setting
+    recorded = off.stage_settings("plan").get("seed_max_narrow_share")
+    assert recorded == (1.0 if method == "local_background" else None)
     assert n.to_matlab(2, 80.0)["seedMaxNarrowShare"] == 0.5
     for bad in (0.0, "0.5", 1.5, True):
         with pytest.raises(ValueError, match="seed_max_narrow_share"):

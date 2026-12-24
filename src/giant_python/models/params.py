@@ -649,14 +649,14 @@ class SiloParams:
     baseline_source chooses the baseline of the whole run, and with it
     the defaults of the settings that go with it (each can still be set):
 
-    ============================  ===============  =====================
-    setting                       'median'     'network'
-    ============================  ===============  =====================
+    ============================  ===============  ======================
+    setting                       'median'         'network'
+    ============================  ===============  ======================
     ``photon_scale``              25               ``'auto'`` (:math:`g_2`)
     ``localization_baseline``     ``'median'``     ``'network'``
     ``localization_surround``     True             False
     ``localization_null``         ``'none'``       ``'bootstrap'``
-    ``peak_method``               'getactimpeaks'  ``'precision_map'``
+    ``peak_method``               'getactimpeaks'  ``'local_background'``
     ``localization_censor``       ``'none'``       ``'both'``
     ``localization_censor_scope`` ``'trial'``      ``'recording'``
     ``localization_censor_elongation`` False       True
@@ -676,7 +676,7 @@ class SiloParams:
     ``consistent_init``           False            True
     ``ls_mode``                   ``'ols'``        ``'wls'``
     ``debias_support``            ``'floor'``      ``'positive'``
-    ============================  ===============  =====================
+    ============================  ===============  ======================
 
     ``activity_variance`` follows the resolved ``lam_z``: ``'fixed'`` when
     it is above 0, ``'model'`` (MATLAB's) otherwise.
@@ -689,13 +689,12 @@ class SiloParams:
     settings recommended in slap2-F0-network#6 (no surround, the bootstrap
     null, the variance floor kept) and the shape censor of co-active and
     noise maxima decided on the whole recording (both rules, with the
-    elongation test), seeding at the maxima of the recorded events'
-    precision map (:mod:`~giant_python.extraction.raster.precision_map`;
-    since 2026-12-11: it finds rare real sources as sessions grow and
-    seeds none where nothing was injected; until then Gaussian peaks of the
-    activity image at peak_th 3 with the evidence test
-    min_source_event_rate 2, which would remove the rare sources the map
-    finds), and
+    elongation test), seeding where the recorded events exceed their local
+    background (:mod:`~giant_python.extraction.raster.background_seeds`;
+    since 2026-12-24; from 2026-12-11 at the maxima of their precision map,
+    :mod:`~giant_python.extraction.raster.precision_map`; until then at
+    Gaussian peaks of the activity image at peak_th 3 with the evidence
+    test min_source_event_rate 2), and
     extraction with the network's baseline times one gain per pixel (N1),
     the variant that the baseline test of the SILo port (WP6) found within
     tolerance of refitting the baseline from the network's, and with the
@@ -813,8 +812,8 @@ class SiloParams:
         localization_censor, localization_censor_scope and
         localization_censor_elongation None take the default of
         baseline_source: off with the median baseline, both rules decided
-        on the recording with the elongation test with the network (the
-        precision map maps the events it records). With it on, each
+        on the recording with the elongation test with the network (whose
+        seeding uses the events it records). With it on, each
         localization file gets a record of its strong maxima
         (``*_maxima.npz`` beside it).
     trial_peaks : bool
@@ -832,12 +831,12 @@ class SiloParams:
     align_patch_px : int
         Imaged pixels per patch of the patchwise field (alignPatchPx).
     peak_method : {'precision_map', 'local_background', 'getactimpeaks', 'wmf'} or None
-        Seed at the maxima of the recorded events' precision map
-        ('precision_map', the network's default; needs the recording-scope
-        censor, :mod:`~giant_python.extraction.raster.precision_map`), where
-        these events exceed their local background ('local_background'; the
-        same censor, one setting, seed_min_rate;
-        :mod:`~giant_python.extraction.raster.background_seeds`), the
+        Seed where the recorded events exceed their local background
+        ('local_background', the network's default; needs the
+        recording-scope censor; one setting, seed_min_rate;
+        :mod:`~giant_python.extraction.raster.background_seeds`), at the
+        maxima of these events' precision map ('precision_map'; the same
+        censor; :mod:`~giant_python.extraction.raster.precision_map`), the
         combined activity image with Gaussian fits ('getactimpeaks',
         MATLAB's and the median baseline's default) or the aligned trials
         with a whitened matched filter ('wmf'; it falls back to Gaussian
@@ -993,15 +992,15 @@ class SiloParams:
         this (events over the minutes of the trace's frames that were not
         discarded) are removed. A rate, so that it means the same in short
         and long recordings. None takes the default of baseline_source
-        (0 with both; it was 2 with the network's Gaussian seeding before
-        the precision map, whose threshold is the evidence and whose rare
-        sources the test would remove).
+        (0 with both; it was 2 with the network's Gaussian seeding until
+        2026-12-11: the seeding from the recorded events tests each
+        source's evidence itself).
     evidence_margin : float or None
         The evidence test judges only the sources seeded below peak_th
         + evidence_margin robust SDs (their seed height,
         :func:`~giant_python.extraction.raster.seeding.seed_heights`):
         stronger seeds are kept whatever their evidence. Default 2; None
-        judges every source, as do the precision map and WMF. Matters only
+        judges every source, as do the other seedings. Matters only
         when the evidence test is on. Not a MATLAB option.
     spot_link_px, spot_split_corr, spot_event_test, spot_min_snr,
     spot_min_events, spot_min_power, spot_compact_px
@@ -2069,12 +2068,21 @@ class SiloParams:
             return self.peak_method == "local_background"
         if name == "seed_max_narrow_share":
             return self.peak_method in ("precision_map", "local_background")
-        if name in ("seed_threshold", "seed_second_round_gain") or name in _PRECISION_MAP_ADDED:
+        if name in PRECISION_MAP_SETTINGS:
             return self.peak_method == "precision_map"
         if name in ("focus_loss_thresh", "focus_z_thresh"):
             return self.motion_discards == "focus"
         return True
 
+
+#: The settings that only the precision map's seeding uses (``peak_method='precision_map'``).
+PRECISION_MAP_SETTINGS = (
+    "seed_threshold",
+    "seed_trial_exponent",
+    "seed_second_round_gain",
+    "seed_map_merge_px",
+    "seed_prominence_share",
+)
 
 # the precision map's settings exposed after its plans were first written, and the value of
 # the constant that seeded those plans (see SiloParams.stage_settings)
@@ -2295,14 +2303,15 @@ BASELINE_SOURCE_DEFAULTS = {
         "localization_baseline": "network",
         "localization_surround": False,
         "localization_null": "bootstrap",
-        # the precision map's seeding and the censor it maps the events of (2026-12-11)
+        # the seeding above the local background (2026-12-24) and the censor whose recorded
+        # events it seeds from (2026-12-11, with the precision map's seeding)
         "localization_censor": "both",
         "localization_censor_scope": "recording",
         "localization_censor_elongation": True,
-        "peak_method": "precision_map",
+        "peak_method": "local_background",
         "peak_th": 3.0,
-        # off: the map's own threshold is the evidence (the test would remove the rare
-        # sources it finds); 2 with the Gaussian seeding until 2026-12-11
+        # off: the seeding tests each source's evidence itself; 2 with the Gaussian seeding
+        # until 2026-12-11
         "min_source_event_rate": 0.0,
         "baseline_mode": "gain",
         # the calibrated penalty with the network's noise law (2026-12-05)

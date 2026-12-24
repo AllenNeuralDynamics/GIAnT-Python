@@ -1,9 +1,10 @@
 """Seeding where the recorded events exceed their local background.
 
-``peak_method="local_background"`` seeds from the same events as the precision map
-(:mod:`~giant_python.extraction.raster.precision_map`), but asks one question everywhere, with
-one setting (``seed_min_rate``): are the events at this place better explained by a source than
-by a background that is up to ``seed_min_rate`` events per minute denser here than beside it?
+``peak_method="local_background"`` (the network baseline's default since 2026-12-24) seeds from
+the same events as the precision map (:mod:`~giant_python.extraction.raster.precision_map`), but
+asks one question everywhere, with one setting (``seed_min_rate``): are the events at this place
+better explained by a source than by a background that is up to ``seed_min_rate`` events per
+minute denser here than beside it?
 
 **The model.** The events are a Poisson process in space and strength. Its rate is the sum of
 
@@ -14,7 +15,7 @@ by a background that is up to ``seed_min_rate`` events per minute denser here th
   pixel it is the larger of their average around it (a Gaussian of ``BACKGROUND_SD_PX``) and
   their density on the densest of ``LINES`` lines through it, ``LINE_PX`` away on both sides, so
   that a place on a glowing dendrite is compared with the dendrite and not with the dark tissue
-  beside it.
+  beside it (the lines are those of Kort Driessen's own rate, GIAnT-Python#173).
 
 **Strengths.** Events of real sources are stronger than those of noise and glow. The strengths of
 both, relative to the censor's cut, are nearly the same in every recording, so they are constants
