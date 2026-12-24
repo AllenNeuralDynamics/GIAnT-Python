@@ -293,16 +293,16 @@ CONTRIBUTING.md), per path:
 \                                             precision map  local background
 ============================================  =============  ================
 real recordings, seeds confirmed by the
-other half of the trials                      94             98
-not confirmed                                 79             33
-the same from 2.3 min: confirmed              86             74
+other half of the trials                      94             99
+not confirmed                                 79             36
+the same from 2.3 min: confirmed              86             75
 not confirmed                                 88             8
 seeds within 2.5 px of another                8              9
-injected in GFP, found                        84.5%          84.1%
+injected in GFP, found                        84.5%          84.2%
 injected in real recordings, 2 min, found     94%            89%
-injected in real recordings, 12 min, found    75%            70%
-GFP without activity, 20 min: false seeds     0.8            1.3
-background of real recordings: false seeds    47             1.9
+injected in real recordings, 12 min, found    75%            71%
+GFP without activity, 20 min: false seeds     0.8            1.6
+background of real recordings: false seeds    47             2.2
 synthetic glowing dendrites: false seeds      44             0
 ============================================  =============  ================
 
