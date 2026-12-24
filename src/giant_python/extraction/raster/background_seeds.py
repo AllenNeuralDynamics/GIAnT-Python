@@ -181,15 +181,14 @@ def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarr
 
     The events are drawn on the four cells around them, shared between the two nearest of a few
     classes of variance, and each class is blurred once; within 2% of drawing every event's own
-    Gaussian, at a cost that does not grow with their number.  Events outside the image are left
-    out.
+    Gaussian, at a cost that does not grow with their number.
 
     Parameters
     ----------
     shape : tuple of int
         Rows and columns of the image, px.
     pos : ndarray of shape (n, 2)
-        The events, px.
+        The events, px, all inside the image.
     var : ndarray of shape (n,)
         Their variances, px².
 
@@ -200,8 +199,6 @@ def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarr
     """
     h, w = shape[0] * GRID, shape[1] * GRID
     out = np.zeros((h, w), np.float32)
-    inside = np.all((pos >= -0.5) & (pos < np.array(shape) - 0.5), axis=1)
-    pos, var = pos[inside], var[inside]
     if len(var) == 0:
         return out
     lo, hi = float(var.min()), float(var.max()) * 1.0001
@@ -370,7 +367,7 @@ class EventModel:
     Parameters
     ----------
     pos : ndarray of shape (n, 2)
-        The events, px.
+        The events, px, all inside the image.
     u : ndarray of shape (n,)
         Their strengths.
     cut : float
@@ -416,6 +413,7 @@ class EventModel:
         self._variances = np.quantile(self.var, _VARIANCE_QUANTILES)
         # the map's maxima shift by up to a pixel at the edge of the image: places are checked
         # loosely in the search and exactly where the sources end up
+        self._placeable = np.asarray(placeable, bool)
         self._near_placeable = ndimage.binary_dilation(placeable, np.ones((3, 3))) & self.imaged
         # how much likelier an event's strength is for the source-like part, and for a source
         edges = STRENGTH_EDGES * cut
@@ -654,6 +652,20 @@ class EventModel:
         """
         return self._minutes[self._at(places)]
 
+    def _merge(self, places: np.ndarray, gains: np.ndarray) -> np.ndarray:
+        """Return the places that stay when each closer than ``MERGE_PX`` to a better one goes.
+
+        A place where a source may lie is better than any where none may (a maximum just inside
+        the soma does not displace a source beside it).
+
+        Returns
+        -------
+        ndarray of int
+            The places' indices, the best first.
+        """
+        first = self._placeable[self._at(places)]
+        return merge_seeds(places, gains + first * (gains.max(initial=0) + 1), MERGE_PX)
+
     def _strong_share(self, places: np.ndarray, own: bool) -> np.ndarray:
         """Return how much of what is explained at each place has a source's strengths.
 
@@ -731,7 +743,7 @@ class EventModel:
             places, gains, count = places[ok], gains[ok], count[ok]
             if len(places) == 0:
                 break
-            new = merge_seeds(places, gains, MERGE_PX)
+            new = self._merge(places, gains)
             self.centres = np.vstack([self.centres, places[new]])
             self._found = np.vstack([self._found, places[new]])
             self.counts = np.r_[self.counts, np.maximum(count[new], 0.05)]
@@ -818,7 +830,7 @@ class EventModel:
         while True:
             g = self.gains(self.centres, own=True, min_rate=min_rate)[0]
             stay = np.zeros(len(g), bool)
-            stay[merge_seeds(self.centres, g, MERGE_PX)] = True
+            stay[self._merge(self.centres, g)] = True
             weak = np.flatnonzero(g < GAIN)
             # a neighbour of a dropped source may pass in the next fit: dropping one per
             # neighbourhood changes 2 in 1000 of the seedbench's seeds, at three times the cost
@@ -954,12 +966,15 @@ def background_seeds(
         minutes = np.count_nonzero(~np.asarray(discard[t], bool)) / float(frame_hz) / 60.0
         exposure += np.isfinite(act_aligned[t]) * minutes
     ev = recorded_events(table, valid, cut)
+    # the consensus frame reaches beyond the image where trials are shifted
+    inside = np.all((ev["pos"] >= -0.5) & (ev["pos"] < np.array(act_im.shape) - 0.5), axis=1)
+    pos, u = ev["pos"][inside], ev["u"][inside]
     seeds, found, joined, kept, narrow = np.zeros((0, 4)), [], 0, 0, 0
-    if ev["u"].size and exposure.any():
+    if u.size and exposure.any():
         placeable = np.isfinite(act_im)
         if soma is not None:
             placeable = placeable & ~np.asarray(soma, bool)
-        model = EventModel(ev["pos"], ev["u"], cut, exposure, placeable)
+        model = EventModel(pos, u, cut, exposure, placeable)
         found = model.search()
         model.keep(float(min_rate))
         joined = model.joined
@@ -974,7 +989,7 @@ def background_seeds(
         seeds = np.column_stack([height, rc, np.full(len(rc), np.nan)])[order]
     if info is not None:
         info.update(
-            events=int(ev["u"].size),
+            events=int(u.size),
             min_rate=float(min_rate),
             found=[int(n) for n in found],
             joined=joined,

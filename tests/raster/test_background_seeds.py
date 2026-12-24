@@ -130,11 +130,17 @@ def test_render_is_close_to_the_events_own_gaussians() -> None:
     assert quick[peak] == pytest.approx(exact[peak], rel=0.04)
 
 
-def test_render_leaves_out_events_outside_the_image() -> None:
-    """An event beyond the edge is not drawn on it."""
-    pos, var = np.array([[20.0, 20.0], [-3.0, 20.0], [20.0, SHAPE[1] + 1.0]]), np.full(3, 0.4)
-    assert np.array_equal(bs.render(SHAPE, pos, var), bs.render(SHAPE, pos[:1], var[:1]))
-    assert not bs.render(SHAPE, pos[1:], var[1:]).any()
+def test_events_outside_the_image_do_not_count() -> None:
+    """Many events beyond the edge neither make a seed there nor hide the one beside them."""
+    rng = np.random.default_rng(2)
+    pos, u = _events(rng, [(2.0, 40.0, 40)])
+    beyond = np.column_stack([rng.uniform(-3, -0.6, 2000), rng.uniform(20, 60, 2000)])
+    alone = _seed(pos, u)
+    both = _seed(np.vstack([pos, beyond]), np.r_[u, _strengths(rng, 2000, 0.0)])
+    assert len(alone[0]) == 1 and np.array_equal(alone[0], both[0])
+    assert alone[1]["events"] == both[1]["events"] == len(u)
+    empty = _seed(beyond, np.full(2000, 9.0))
+    assert len(empty[0]) == 0 and empty[1]["events"] == 0
 
 
 def test_no_seed_on_background_alone() -> None:
@@ -315,6 +321,19 @@ def test_no_seed_in_the_soma_or_outside_the_image() -> None:
     assert len(seeds) == 1 and seeds[0] == pytest.approx([40, 60], abs=0.4)
     empty, info = _seed(np.zeros((0, 2)), np.zeros(0))
     assert empty.shape == (0, 2) and info["seeds"] == 0
+
+
+def test_a_place_in_the_soma_gives_way_to_one_beside_it() -> None:
+    """Of two close places the better stays, but one where a source may lie before any other."""
+    placeable = np.ones(SHAPE, bool)
+    placeable[:, :40] = False
+    pos, u = _events(np.random.default_rng(3), [])
+    places, gains = np.array([[30.0, 39.2], [30.0, 40.2], [30.0, 50.0]]), np.array([50.0, 9, 4])
+    kept = []
+    for where in (placeable, np.ones(SHAPE, bool)):
+        model = bs.EventModel(pos, u, CUT, np.full(SHAPE, 10.0), where)
+        kept.append(model._merge(places, gains).tolist())
+    assert kept == [[1, 2], [0, 2]]
 
 
 def test_a_source_at_the_edge_of_the_image_is_found() -> None:
