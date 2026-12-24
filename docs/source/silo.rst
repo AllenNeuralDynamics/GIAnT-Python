@@ -313,7 +313,7 @@ injected in GFP, found                        84.5%          83.9%
 injected in real recordings, 2 min, found     94%            89%
 injected in real recordings, 12 min, found    75%            73%
 GFP without activity, 20 min: false seeds     0.8            0.5
-background of real recordings: false seeds    47             1.0
+background of real recordings: false seeds    46             1.1
 synthetic glowing dendrites: false seeds      44             0.1
 ============================================  =============  ================
 
