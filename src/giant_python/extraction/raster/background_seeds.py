@@ -806,7 +806,9 @@ class EventModel:
             stay = np.zeros(len(g), bool)
             stay[merge_seeds(self.centres, g, MERGE_PX)] = True
             weak = np.flatnonzero(g < gain)
-            if len(weak) > 5:  # a neighbour of a dropped source may pass in the next fit
+            # a neighbour of a dropped source may pass in the next fit: dropping one per
+            # neighbourhood changes 2 in 1000 of the seedbench's seeds, at three times the cost
+            if len(weak) > 5:
                 weak = weak[np.argsort(g[weak])][: max(5, 2 * len(weak) // 3)]
             stay[weak] = False
             if not stay.all():
