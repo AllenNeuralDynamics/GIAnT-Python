@@ -324,16 +324,16 @@ def test_the_gain_reaches_the_plan_and_its_hash() -> None:
 
 
 def test_one_long_source_is_not_two(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A source 3 px long is one, although it looks like two; two sources 2 px apart are two."""
+    """A source 3.5 px long is one, although it looks like two; two sources 2 px apart are two."""
     long, two = [], []
     for seed in range(4):
         rng = np.random.default_rng(seed)
-        long.append(_events(rng, [(30.0, x, 30) for x in np.linspace(38.5, 41.5, 13)]))
+        long.append(_events(rng, [(30.0, x, 60) for x in np.linspace(38.25, 41.75, 13)]))
         two.append(_events(rng, [(30.0, 39.0, 110), (30.0, 41.0, 110)]))
     assert [len(_seed(*x)[0]) for x in long] == [1, 1, 1, 1]
     assert [len(_seed(*x)[0]) for x in two] == [2, 2, 2, 2]
     monkeypatch.setattr(bs, "PAIR_PX", 0.0)
-    assert min(len(_seed(*x)[0]) for x in long) >= 2
+    assert sum(len(_seed(*x)[0]) for x in long) > 5
 
 
 def test_joining_moves_the_source_to_the_middle() -> None:

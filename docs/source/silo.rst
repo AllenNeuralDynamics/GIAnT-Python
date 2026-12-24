@@ -279,6 +279,9 @@ are the events explained with a source here than by the background beside it?
   beyond what a background that is uneven by 50% (one SD) would add there. A
   somewhat brighter part of a dendrite is therefore not a source, however
   long the recording.
+* Two sources within 2.5 px stay two only if they explain their events better,
+  by ``seed_gain`` again, than one source of free shape: large or long sources
+  are not cut in two.
 
 The scores below are ``giant_qc.seedbench``'s (all sets, 2026-12-23; see
 CONTRIBUTING.md), per path:
@@ -287,25 +290,22 @@ CONTRIBUTING.md), per path:
 \                                             precision map  local background
 ============================================  =============  ================
 real recordings, seeds confirmed by the
-other half of the trials                      94             98
-not confirmed                                 79             34
-the same from 2.3 min: confirmed              86             75
-not confirmed                                 88             8
-injected in GFP, found                        84%            84%
+other half of the trials                      94             93
+not confirmed                                 79             26
+the same from 2.3 min: confirmed              86             71
+not confirmed                                 88             7
+seeds within 2.5 px of another                8              9
+injected in GFP, found                        85%            84%
 injected in real recordings, 2 min, found     94%            89%
-injected in real recordings, 12 min, found    75%            72%
-GFP without activity, 20 min: false seeds     0.8            0.8
-background of real recordings: false seeds    47             1.0
+injected in real recordings, 12 min, found    75%            70%
+GFP without activity, 20 min: false seeds     0.8            0.9
+background of real recordings: false seeds    47             0.8
 synthetic glowing dendrites: false seeds      44             0
 ============================================  =============  ================
 
 The injected sources that only the precision map finds are at the limit of
 what the events can tell (15 events where the background gives 10); it finds
-them at the price of the false seeds. More of the local background's seeds
-have a neighbour within 2.5 px (one in five; one in twenty with the map):
-beyond 2 px these are mostly two sources, closer ones are as often one
-elongated source cut in two, which the spot annotation labels after the
-solve. A narrow test (``seed_max_narrow_share``, above) follows as for the
+them at the price of the false seeds. A narrow test (``seed_max_narrow_share``, above) follows as for the
 map, and a seed's amplitude in the plan is the map's height.
 
 The evidence test (``min_source_event_rate``, below) is off with the
