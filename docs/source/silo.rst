@@ -283,8 +283,8 @@ here than beside this place?
   excess at all finds any small one significant once the recording is long
   enough, so its seeds become more and weaker with the length: at a
   threshold that leaves as many unconfirmed seeds with half the trials (about
-  11 min), it confirms slightly more seeds there than this one (114 against
-  110 per path), fewer with 2.3 min (80 against 89), and finds fewer of the
+  11 min), it confirms slightly more seeds there than this one (112 against
+  108 per path), fewer with 2.3 min (80 against 88), and finds fewer of the
   sources injected in 12-min recordings (68% against 79%; tuning part, seeds
   judged without refits). The scatter of the counts over the trials, in place
   of a Poisson process, does not change this.
@@ -304,10 +304,10 @@ CONTRIBUTING.md), per path:
 \                                             precision map  local background
 ============================================  =============  ================
 real recordings, seeds confirmed by the
-other half of the trials                      94             90
-not confirmed                                 79             22
-the same from 2.3 min: confirmed              86             70
-not confirmed                                 88             6
+other half of the trials                      92             88
+not confirmed                                 81             23
+the same from 2.3 min: confirmed              84             69
+not confirmed                                 90             7
 seeds within 2.5 px of another                8              7
 injected in GFP, found                        84.5%          83.9%
 injected in real recordings, 2 min, found     94%            89%
