@@ -321,3 +321,64 @@ def test_the_gain_reaches_the_plan_and_its_hash() -> None:
             replace(p, seed_gain=bad)
     with pytest.raises(ValueError, match="recording-scope"):
         SiloParams(peak_method="local_background")
+
+
+def test_one_long_source_is_not_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A source 3 px long is one, although it looks like two; two sources 2 px apart are two."""
+    long, two = [], []
+    for seed in range(4):
+        rng = np.random.default_rng(seed)
+        long.append(_events(rng, [(30.0, x, 30) for x in np.linspace(38.5, 41.5, 13)]))
+        two.append(_events(rng, [(30.0, 39.0, 110), (30.0, 41.0, 110)]))
+    assert [len(_seed(*x)[0]) for x in long] == [1, 1, 1, 1]
+    assert [len(_seed(*x)[0]) for x in two] == [2, 2, 2, 2]
+    monkeypatch.setattr(bs, "PAIR_PX", 0.0)
+    assert min(len(_seed(*x)[0]) for x in long) >= 2
+
+
+def test_joining_moves_the_source_to_the_middle() -> None:
+    """The one source that replaces a pair lies between them and has their events."""
+    rng = np.random.default_rng(2)
+    pos = np.array([30.0, 40.0]) + rng.normal(0, [0.2, 0.7], (150, 2))
+    field, weak = _events(rng, [])
+    u = np.r_[_strengths(rng, 150, bs.SOURCE_LIKE), weak]
+    model = bs.EventModel(
+        np.vstack([pos, field]), u, CUT, np.full(SHAPE, 10.0), np.ones(SHAPE, bool)
+    )
+    model.centres = model._found = np.array([[30.0, 39.2], [30.0, 40.8]])
+    model.counts = np.array([75.0, 75.0])
+    model.fit()
+    assert model.join(5.0) and model.joined == 1
+    assert model.centres == pytest.approx(np.array([[30.0, 40.0]]), abs=0.15)
+    assert model.counts[0] == pytest.approx(150, rel=0.15)
+    assert not model.join(5.0)
+
+
+def test_the_background_follows_the_imaging_time() -> None:
+    """Where fewer trials imaged a part, its events are fewer and its rates the same."""
+    rng = np.random.default_rng(9)
+    minutes = np.full(SHAPE, 10.0)
+    minutes[:, :40] = 1.0
+    n = rng.poisson(3.0 * minutes)
+    row, col = np.repeat(np.indices(SHAPE).reshape(2, -1), n.ravel(), axis=1)
+    pos = np.stack([row, col], 1) + rng.uniform(-0.5, 0.5, (row.size, 2))
+    model = bs.EventModel(pos, _strengths(rng, len(pos), 0.0), CUT, minutes, np.ones(SHAPE, bool))
+    inner = np.zeros(SHAPE, bool)
+    inner[6:-6, 6:-6] = True
+    border = inner & (np.abs(np.arange(SHAPE[1]) - 39.5) < 4)
+    # the densest of eight lines, so above the rate everywhere, and not more at the border
+    assert model.background[border].mean() < 1.25 * model.background[inner].mean()
+    assert model.background[border].max() < 8
+    fine = np.repeat(np.repeat(border, pm.GRID, 0), pm.GRID, 1)
+    assert model.map[fine].mean() == pytest.approx(3.0, rel=0.1)
+    model.search()
+    model.keep(bs.SEED_GAIN)
+    assert len(model.centres) == 0
+
+
+def test_the_search_is_never_stricter_than_the_setting() -> None:
+    """A gain below the search's own bar lowers that bar too."""
+    rng = np.random.default_rng(6)
+    pos, u = _events(rng, [(y, x, 4) for y in range(8, 56, 8) for x in range(8, 76, 8)], 0.05)
+    found = [sum(_seed(pos, u, gain=g)[1]["found"]) for g in (1.0, 3.0, 5.0)]
+    assert found[0] > found[1] == found[2]

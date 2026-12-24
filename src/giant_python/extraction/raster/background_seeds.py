@@ -38,6 +38,9 @@ that is found cleans the background and the neighbourhood of the next:
    EM). This repeats until nothing is added.
 2. Every source is tested against all the others. The weakest of those that gain less than
    ``seed_gain`` are dropped, the rest are fitted again, and so on until all pass.
+3. A source that is larger or longer than the profile looks like two. Neighbours within
+   ``PAIR_PX`` stay two only if they explain their events better, by ``seed_gain``, than one
+   source of free shape (:meth:`EventModel.join`).
 
 There is no threshold on the map, no scaling with the number of trials (evidence grows with the
 recording by itself), no prominence rule and no separate second round. The constants below were
@@ -140,9 +143,12 @@ FIT_RADIUS_PX, GAIN_RADIUS_PX = 4.0, 3.0
 MOVE_PX = 0.5
 """How far a source may move from where it was found."""
 SEARCH_GAIN = 3.0
+PAIR_PX = 2.5
+"""Two sources this close must explain their events better than one elongated source does."""
 ROUNDS = 8
 """Most rounds of the search."""
 FIT_ITERATIONS, REFIT_ITERATIONS, FIT_TOLERANCE = 20, 8, 1e-5
+PAIR_ITERATIONS, PAIR_TOLERANCE = 40, 1e-3
 _VARIANCE_QUANTILES = (0.1, 0.3, 0.5, 0.7, 0.9)
 _VARIANCE_RATIO = 1.25  # of neighbouring classes of localization variance in render()
 
@@ -198,17 +204,17 @@ def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarr
 
 
 class DensestLine:
-    """Density of events on the densest of the lines through every pixel, on both sides of it.
+    """Rate of events on the densest of the lines through every pixel, on both sides of it.
 
     Parameters
     ----------
-    imaged : ndarray of bool, shape (rows, cols)
-        The pixels that were imaged; the others do not count.
+    exposure : ndarray of shape (rows, cols)
+        Minutes that each pixel was imaged.
     """
 
-    def __init__(self, imaged: np.ndarray) -> None:
-        """Make the lines' kernels and each pixel's imaged share of them."""
-        self.shape = imaged.shape
+    def __init__(self, exposure: np.ndarray) -> None:
+        """Make the lines' kernels and measure their imaging time around every pixel."""
+        self.shape = exposure.shape
         r = int(np.ceil(LINE_PX[1] + 0.5))
         self._size = tuple(fft.next_fast_len(n + 2 * r + 6, real=True) for n in self.shape)
         yy, xx = np.mgrid[-r : r + 1, -r : r + 1].astype(float)
@@ -223,9 +229,10 @@ class DensestLine:
             weight = (weight * (along >= LINE_PX[0]) * (along <= LINE_PX[1])).sum(0)
             kernels[k, : 2 * r + 1, : 2 * r + 1] = weight / weight.sum()
         self._kernels = fft.rfft2(np.roll(kernels, (-r, -r), (1, 2)))
-        share = self._convolve(imaged)
+        minutes = np.maximum(self._convolve(exposure), 0.05 * exposure.max())
         # a line that mostly leaves the image says nothing
-        self._scale = np.where(share > 0.5, 1 / np.maximum(share, 1e-6), 0).astype(np.float32)
+        within_image = self._convolve(exposure > 0) > 0.5
+        self._scale = np.where(within_image, 1 / minutes, 0).astype(np.float32)
 
     def _convolve(self, image: np.ndarray) -> np.ndarray:
         """Return an image convolved with every line.
@@ -238,15 +245,93 @@ class DensestLine:
         f = fft.rfft2(image.astype(np.float32), self._size)[None] * self._kernels
         return fft.irfft2(f, self._size)[:, : self.shape[0], : self.shape[1]]
 
-    def __call__(self, image: np.ndarray) -> np.ndarray:
-        """Return the largest of the lines' mean values of an image at every pixel.
+    def __call__(self, events: np.ndarray) -> np.ndarray:
+        """Return the densest line's rate at every pixel, from the events in each.
 
         Returns
         -------
         ndarray of shape (rows, cols)
-            The densest line's mean.
+            Events / px² / min.
         """
-        return (self._convolve(image) * self._scale).max(0)
+        return (self._convolve(events) * self._scale).max(0)
+
+
+def fit_nearby(
+    pos: np.ndarray,
+    var: np.ndarray,
+    ratio: np.ndarray,
+    rest: np.ndarray,
+    centres: np.ndarray,
+    counts: np.ndarray,
+    spread: np.ndarray | None = None,
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Fit a few sources to the events around them, by EM, with everything else held fixed.
+
+    Parameters
+    ----------
+    pos : ndarray of shape (n, 2)
+        The events, px.
+    var : ndarray of shape (n,)
+        Their localization variances, px².
+    ratio : ndarray of shape (n,)
+        How much likelier their strengths are for a source than for the background.
+    rest : ndarray of shape (n,)
+        The intensity of everything else at the events.
+    centres : ndarray of shape (k, 2)
+        Where the sources start, px.
+    counts : ndarray of shape (k,)
+        Their expected events at the start.
+    spread : ndarray of shape (2, 2), optional
+        The sources' cores have a free covariance that starts here, not smaller than the usual
+        core in any direction (None: the usual round core).
+
+    Returns
+    -------
+    likelihood : float
+        The log-likelihood of the events, up to a constant.
+    centres : ndarray of shape (k, 2)
+        The fitted centres.
+    counts : ndarray of shape (k,)
+        The fitted counts.
+    """
+    core, halo, share = PROFILE
+    centres, counts = np.array(centres, float), np.array(counts, float)
+    round_core = core * np.eye(2)
+    spreads = [round_core if spread is None else np.asarray(spread, float) for _ in counts]
+    v2 = halo + var
+    last = -np.inf
+    for _ in range(PAIR_ITERATIONS):
+        parts = []
+        for c, cov in zip(centres, spreads):
+            y = pos - c
+            a, b, o = cov[0, 0] + var, cov[1, 1] + var, cov[0, 1]
+            det = a * b - o * o
+            inverse = np.empty((len(var), 2, 2))
+            inverse[:, 0, 0], inverse[:, 1, 1] = b / det, a / det
+            inverse[:, 0, 1] = inverse[:, 1, 0] = -o / det
+            z = np.einsum("nij,nj->ni", inverse, y)
+            f1 = (1 - share) * np.exp(-0.5 * (z * y).sum(1)) / (2 * np.pi * np.sqrt(det))
+            f2 = share * np.exp(-0.5 * (y * y).sum(1) / v2) / (2 * np.pi * v2)
+            parts.append((f1 * ratio, f2 * ratio, inverse, z))
+        total = rest + sum(n * (f1 + f2) for n, (f1, f2, *_) in zip(counts, parts))
+        likelihood = float(np.log(total).sum() - counts.sum())
+        if likelihood - last < PAIR_TOLERANCE:
+            break
+        last = likelihood
+        for k, (f1, f2, inverse, z) in enumerate(parts):
+            w1, w2 = counts[k] * f1 / total, counts[k] * f2 / total
+            counts[k] = max(float((w1 + w2).sum()), 1e-3)
+            precision = np.einsum("n,nij->ij", w1, inverse)
+            if spread is not None:  # the events' scatter less their own errors
+                cov, n = spreads[k], max(float(w1.sum()), 1e-9)
+                true = z @ cov  # each event's expected true offset from the centre
+                cov = cov - cov @ precision @ cov / n + (true.T * w1) @ true / n
+                size, axes = np.linalg.eigh(cov)
+                spreads[k] = (axes * np.maximum(size, core)) @ axes.T
+            weight = precision + (w2 / v2).sum() * np.eye(2)
+            pull = (w1[:, None] * z).sum(0) + ((w2 / v2)[:, None] * (pos - centres[k])).sum(0)
+            centres[k] = centres[k] + np.linalg.solve(weight + 1e-12 * np.eye(2), pull)
+    return max(last, likelihood), centres, counts
 
 
 class EventModel:
@@ -271,6 +356,8 @@ class EventModel:
         The sources' centres, px.
     counts : ndarray of shape (k,)
         Their expected events.
+    joined : int
+        Pairs of sources that became one.
     background : ndarray of shape (rows, cols)
         Events / px² / min that no source takes.
     background_strong : ndarray of shape (rows, cols)
@@ -305,12 +392,15 @@ class EventModel:
         bin_of = np.clip(np.searchsorted(edges, u, side="right") - 1, 0, len(edges) - 2)
         self._strong = np.minimum(SOURCE_STRENGTHS / BACKGROUND_STRENGTHS, MAX_RATIO)[bin_of]
         self._ratio = 1 + SOURCE_LIKE * (self._strong - 1)
-        self._minutes_fine = self._fine(exposure)
-        drawn = render(self.shape, pos, self.var)
-        self.map = np.where(self._minutes_fine > 0, drawn / np.maximum(self._minutes_fine, 1e-9), 0)
-        self._lines = DensestLine(self.imaged)
+        # the imaging time around each cell, weighted as the events are drawn: where few trials
+        # imaged a place, the tails of its neighbours' events do not make it dense
+        blur = GRID * float(np.sqrt(self._variances[len(_VARIANCE_QUANTILES) // 2]))
+        fine = ndimage.gaussian_filter(self._fine(exposure), blur, mode="constant", truncate=3.5)
+        self._fine_minutes = np.where(self._fine(self.imaged) > 0, fine, np.inf)
+        self.map = render(self.shape, pos, self.var) / self._fine_minutes
+        self._lines = DensestLine(exposure)
         self._blurred_minutes = ndimage.gaussian_filter(exposure, BACKGROUND_SD_PX, mode="constant")
-        self.centres, self.counts = np.zeros((0, 2)), np.zeros(0)
+        self.centres, self.counts, self.joined = np.zeros((0, 2)), np.zeros(0), 0
         self._found = self.centres  # where each source was found
         self._free = np.ones(len(u))  # each event's share that belongs to no source
         self._free_strong = np.full(len(u), 0.1)  # and to the background's source-like part
@@ -341,7 +431,7 @@ class EventModel:
         minutes = self._blurred_minutes
         around = ndimage.gaussian_filter(n, BACKGROUND_SD_PX, mode="constant")
         around = around / np.maximum(minutes, 1e-3 * minutes.max())
-        rate = np.where(self.imaged, np.maximum(around, self._lines(n) / self._minutes), 0)
+        rate = np.where(self.imaged, np.maximum(around, self._lines(n)), 0)
         return np.maximum(rate, BACKGROUND_FLOOR * weight.sum() / max(self.exposure.sum(), 1e-9))
 
     def _update_background(self) -> None:
@@ -566,11 +656,16 @@ class EventModel:
                 drawn[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1] += (
                     (scale * np.exp(-0.5 * dy / c)).T @ np.exp(-0.5 * dx / c)
                 ).astype(np.float32)
-        explained = drawn / np.maximum(self._minutes_fine, 1e-9) + self._fine(self.background)
-        return np.where(self._minutes_fine > 0, self.map - explained, -np.inf)
+        explained = drawn / self._fine_minutes + self._fine(self.background)
+        return np.where(np.isfinite(self._fine_minutes), self.map - explained, -np.inf)
 
-    def search(self) -> list[int]:
+    def search(self, gain: float = SEARCH_GAIN) -> list[int]:
         """Add sources generously until none is found, and return how many each round added.
+
+        Parameters
+        ----------
+        gain : float
+            The log-likelihood that a source must add here, without the allowance for unevenness.
 
         Returns
         -------
@@ -587,12 +682,12 @@ class EventModel:
             if len(self.centres):
                 ok &= cKDTree(self.centres).query(places)[0] >= MERGE_PX
             places = places[ok]
-            gain, count = self.gains(places, uneven=0.0)
-            ok = gain >= SEARCH_GAIN
-            places, gain, count = places[ok], gain[ok], count[ok]
+            gains, count = self.gains(places, uneven=0.0)
+            ok = gains >= gain
+            places, gains, count = places[ok], gains[ok], count[ok]
             if len(places) == 0:
                 break
-            new = merge_seeds(places, gain, MERGE_PX)
+            new = merge_seeds(places, gains, MERGE_PX)
             self.centres = np.vstack([self.centres, places[new]])
             self._found = np.vstack([self._found, places[new]])
             self.counts = np.r_[self.counts, np.maximum(count[new], 0.05)]
@@ -600,8 +695,67 @@ class EventModel:
             self.fit()
         return added
 
+    def join(self, gain: float) -> bool:
+        """Replace two close sources by one where the second adds less than ``gain``.
+
+        A source that is larger or longer than the profile looks like two. Pairs of nearest
+        neighbours within ``PAIR_PX`` are compared with one source of free covariance; both have
+        six free numbers. Everything else is held fixed.
+
+        Parameters
+        ----------
+        gain : float
+            The log-likelihood that two sources must add over an elongated one.
+
+        Returns
+        -------
+        bool
+            Whether any pair became one source.
+        """
+        if len(self.centres) < 2:
+            return False
+        distance, other = (a[:, 1] for a in cKDTree(self.centres).query(self.centres, k=2))
+        first = np.arange(len(other))
+        pairs = np.flatnonzero((other[other] == first) & (first < other) & (distance < PAIR_PX))
+        stay = np.ones(len(other), bool)
+        for i in pairs:
+            both = np.array([i, other[i]])
+            near = self._tree.query_ball_point(self.centres[both], FIT_RADIUS_PX)
+            e = np.unique(np.concatenate(near)).astype(np.int64)
+            rest = self._total[e] - sum(self._expected(np.full(len(e), s), e) for s in both)
+            events = (
+                self.pos[e],
+                self.var[e],
+                self._ratio[e],
+                np.maximum(rest, 0.02 * self._total[e]),
+            )
+            counts, places = self.counts[both], self.centres[both]
+            two = fit_nearby(*events, places, counts)[0]
+            middle = counts @ places / counts.sum()
+            apart = places - middle
+            spread = (apart.T * counts) @ apart / counts.sum() + CORE_SD_PX**2 * np.eye(2)
+            one, centre, count = fit_nearby(*events, middle[None], counts.sum()[None], spread)
+            if two - one < gain:
+                keep, gone = both[np.argsort(-counts, kind="stable")]
+                stay[gone] = False
+                self.centres[keep] = self._found[keep] = centre[0]
+                self.counts[keep] = count[0]
+        if stay.all():
+            return False
+        self.joined += int((~stay).sum())
+        self._only(stay)
+        return True
+
+    def _only(self, stay: np.ndarray) -> None:
+        """Drop the other sources and fit these again."""
+        self.centres, self.counts = self.centres[stay], self.counts[stay]
+        self._found = self._found[stay]
+        self.fit(REFIT_ITERATIONS)
+
     def keep(self, gain: float) -> np.ndarray:
         """Drop the sources that add less than ``gain``, weakest first, and return the gains.
+
+        Then close pairs that are as well explained by one source are joined (:meth:`join`).
 
         Parameters
         ----------
@@ -621,11 +775,10 @@ class EventModel:
             if len(weak) > 5:  # a neighbour of a dropped source may pass in the next fit
                 weak = weak[np.argsort(g[weak])][: max(5, 2 * len(weak) // 3)]
             stay[weak] = False
-            if stay.all():
+            if not stay.all():
+                self._only(stay)
+            elif not self.join(gain):
                 return g
-            self.centres, self.counts = self.centres[stay], self.counts[stay]
-            self._found = self._found[stay]
-            self.fit(REFIT_ITERATIONS)
 
 
 def background_seeds(
@@ -666,8 +819,8 @@ def background_seeds(
         The log-likelihood that a source must add (``seed_gain``).
     info : dict, optional
         Receives the seeding's numbers: ``events``, ``gain`` (the setting), ``found`` (sources
-        that each round of the search added), ``kept`` (those that pass), ``narrow_removed``
-        and ``seeds``.
+        that each round of the search added), ``joined`` (pairs that became one source),
+        ``kept`` (the sources that pass), ``narrow_removed`` and ``seeds``.
     max_narrow_share : float
         A seed is removed when more than this share of the recorded maxima around it were
         censored as narrow (:func:`~.precision_map.narrow_seeds`; 1: off).
@@ -693,14 +846,15 @@ def background_seeds(
         minutes = np.count_nonzero(~np.asarray(discard[t], bool)) / float(frame_hz) / 60.0
         exposure += np.isfinite(act_aligned[t]) * minutes
     ev = recorded_events(table, valid, cut)
-    seeds, found, kept, narrow = np.zeros((0, 4)), [], 0, 0
+    seeds, found, joined, kept, narrow = np.zeros((0, 4)), [], 0, 0, 0
     if ev["u"].size and exposure.any():
         placeable = np.isfinite(act_im)
         if soma is not None:
             placeable = placeable & ~np.asarray(soma, bool)
         model = EventModel(ev["pos"], ev["u"], cut, exposure, placeable)
-        found = model.search()
+        found = model.search(min(SEARCH_GAIN, float(gain)))
         model.keep(float(gain))
+        joined = model.joined
         rc = model.centres[place_ok(model.centres, act_im, soma)]
         kept = len(rc)
         if max_narrow_share < 1 and kept:
@@ -715,6 +869,7 @@ def background_seeds(
             events=int(ev["u"].size),
             gain=float(gain),
             found=[int(n) for n in found],
+            joined=joined,
             kept=int(kept),
             narrow_removed=narrow,
             seeds=int(len(seeds)),
