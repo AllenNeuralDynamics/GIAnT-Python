@@ -6,7 +6,6 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-import pytest
 
 from giant_python.extraction.raster.results import (
     TrialRecord,
@@ -22,7 +21,7 @@ from giant_python.extraction.raster.solver import (
 from giant_python.extraction.raster.solver_setup import SolverParams, Subproblem
 from giant_python.extraction.raster.trial import load_registered_trial
 from giant_python.numerics.unmixing import propagate_unmixed_variance, unmix_traces_1d
-from giant_python.pipeline.silo_baseline import preclean_movie_file, restore_channel_noise
+from giant_python.pipeline.silo_baseline import preclean_movie_file
 
 
 def test_snr_ch2_assembles_and_processes_and_missing_channel_unmixing(tmp_path: Path) -> None:
@@ -154,48 +153,11 @@ def test_80hz_preclean_in_load_registered_trial_and_movie_file(tmp_path: Path) -
         assert f["data"].shape == (n_f * 2, w, h)
         # Re-read activity channel (even pages, transposed back to (rows, cols))
         act_re = f["data"][0::2].transpose(0, 2, 1)
-        assert float(np.nanmax(np.abs(act_re[:, 5, 5] - 50.0))) < 1.0
-
-
-def test_restore_channel_noise(tmp_path: Path) -> None:
-    """A baseline of a cleaned movie gets the activity channel's own /sd, once."""
-    rng = np.random.default_rng(3)
-    n_f, w, h, alpha = 600, 7, 5, 0.3
-    data = np.empty((2 * n_f, w, h), np.float32)
-    data[0::2] = 9.0 * rng.poisson(60 / 9, (n_f, w, h))
-    data[1::2] = 9.0 * rng.poisson(200 / 9, (n_f, w, h))
-    stem = "E1T1DMD1"
-    movie, ad = tmp_path / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5", tmp_path / f"{stem}_AD.h5"
-    with h5py.File(movie, "w") as f:
-        f["data"] = data
-    with h5py.File(ad, "w") as f:
-        f["alignHz"], f["numChannels"] = np.array([80.0]), np.array([2])
-        f["recNegErr"] = np.zeros(n_f)
-    clean = preclean_movie_file(movie, ad, tmp_path / "clean" / movie.name, alpha_sec_to_act=alpha)
-    with h5py.File(clean) as f:
-        assert next(iter(f.keys())) == "data"
-        added = f["preclean_noise_var"][()]
-        seen = np.std(f["data"][0::2], axis=0)
-    assert added.shape == (w, h)
-    np.testing.assert_allclose(added, alpha**2 * 9 * 200, rtol=0.15)
-
-    base, out = tmp_path / f"{stem}_BASELINE-80Hz.h5", tmp_path / "own" / f"{stem}_BASELINE-80Hz.h5"
-    with h5py.File(base, "w") as f:
-        f.attrs["step"] = 7
-        f["baseline"] = np.full((n_f, w, h), 60.0, np.float32)
-        f.create_dataset(
-            "sd", data=np.broadcast_to(seen, (n_f, w, h)), chunks=(256, w, h), compression="gzip"
-        )
-    restore_channel_noise(base, clean, out)
-    with h5py.File(out) as f:
-        assert f.attrs["step"] == 7 and np.all(f["baseline"][()] == 60.0)
-        np.testing.assert_allclose(np.mean(f["sd"][0]), np.sqrt(9 * 60), rtol=0.03)
-    with pytest.raises(ValueError, match="already"):
-        restore_channel_noise(out, clean, tmp_path / "twice.h5")
-    with pytest.raises(ValueError, match="another file"):
-        restore_channel_noise(base, clean, base)
-    with pytest.raises(ValueError, match="preclean_noise_var"):
-        restore_channel_noise(base, movie, tmp_path / "raw.h5")
+        # the red is averaged over 0.5 s: gone but within 0.25 s of its onset, to 5% of
+        # its 30 counts (the mean over 0.5 s of this 0.35 s decay is 9% above its centre)
+        far = np.abs(t - 2.0) > 0.27
+        assert float(np.nanmax(np.abs(act_re[far, 5, 5] - 50.0))) < 1.5
+        assert f.attrs["preclean_smooth_s"] == 0.5
 
 
 def test_summary_writes_snr_ch2_and_per_trial_snr_ch2(tmp_path: Path) -> None:

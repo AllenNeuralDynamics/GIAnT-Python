@@ -13,13 +13,11 @@ from giant_python.extraction.raster.solver_baseline import (
 )
 from giant_python.extraction.raster.solver_setup import SolverParams, Subproblem, temporal_kernel
 from giant_python.numerics.unmixing import (
-    deflate_sd_80hz,
     inflate_sd_80hz,
     invert_mixing_matrix,
     preclean_activity_movie_80hz,
     propagate_unmixed_variance,
     quiet_level_80hz,
-    subtracted_noise_var_80hz,
     unmix_dynamic_pair,
     unmix_traces_1d,
 )
@@ -136,25 +134,29 @@ def test_quiet_level_under_a_transient_longer_than_half_the_window() -> None:
     np.testing.assert_allclose(level.mean(axis=1), 10.0, rtol=0.03)
 
 
-def test_subtracted_noise_is_taken_out_of_sd_again() -> None:
-    """The added variance is estimated under red transients and correlated frames."""
+def test_preclean_80hz_smoothing_keeps_the_activity_channels_noise() -> None:
+    """Averaged over 0.5 s, the red goes and channel 2's noise stays out."""
     rng = np.random.default_rng(4)
-    n_f, gain, alpha = 2000, 9.0, 0.22
-    level = np.full((n_f, 12, 12), 40.0)
-    level[:, 2:5, 2:5] += 200.0 * (np.arange(n_f) % 400 < 60)[:, None, None]
-    # each 80 Hz frame the mean of two samples, one shared with the next frame
-    raw = gain * rng.poisson(np.concatenate([level[:1], level]) / gain)
-    sec = (0.5 * (raw[1:] + raw[:-1])).astype(np.float32)
-    sec[:, 0, 0] = np.nan
-    added = subtracted_noise_var_80hz(sec, alpha)
-    assert np.isnan(added[0, 0])
-    np.testing.assert_allclose(added[6:, 6:], alpha**2 * gain * 40.0 / 2, rtol=0.06)
-    np.testing.assert_allclose(added[2:5, 2:5], alpha**2 * gain * 70.0 / 2, rtol=0.08)
-
-    own = np.full((50, 12, 12), 10.0, np.float32) * np.linspace(0.8, 1.2, 50)[:, None, None]
-    own_var = np.mean(np.square(own), axis=0)
-    seen = own * np.sqrt(1.0 + np.nan_to_num(added) / own_var)
-    np.testing.assert_allclose(deflate_sd_80hz(seen, added), own, rtol=1e-3)
+    hz, n_f, alpha = 80.0, 1600, 0.3
+    t = np.arange(n_f) / hz
+    ca = 300.0 * np.exp(-np.maximum(0.0, t - 9.0) / 0.6) * (t >= 9.0)
+    sec = 9.0 * rng.poisson((200.0 + ca)[:, None, None] / 9.0, (n_f, 9, 9)).astype(np.float32)
+    act = 9.0 * rng.poisson((60.0 + alpha * ca)[:, None, None] / 9.0, (n_f, 9, 9))
+    act, bad = act.astype(np.float32), np.zeros(n_f, bool)
+    bad[400:410] = True
+    sec[bad] = 5000.0
+    frame, smooth = (
+        preclean_activity_movie_80hz(act, sec, alpha, bad, hz, smooth_s=s) for s in (0.0, 0.5)
+    )
+    quiet = (t < 8.5) & ~bad
+    own = np.var(act[quiet], axis=0).mean()
+    assert np.var(frame[quiet], axis=0).mean() / own > 1.25
+    np.testing.assert_allclose(np.var(smooth[quiet], axis=0).mean() / own, 1.0, atol=0.03)
+    # the red is gone beyond 0.25 s of its onset, and the level is kept
+    after = (t > 9.3) & (t < 11.0)
+    assert act[after].mean() > 70.0
+    np.testing.assert_allclose(smooth[after].mean(), 60.0, atol=1.0)
+    np.testing.assert_allclose(smooth[quiet].mean(), 60.0, atol=0.7)
 
 
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
