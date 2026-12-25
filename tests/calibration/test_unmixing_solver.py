@@ -17,6 +17,7 @@ from giant_python.numerics.unmixing import (
     invert_mixing_matrix,
     preclean_activity_movie_80hz,
     propagate_unmixed_variance,
+    quiet_level_80hz,
     unmix_dynamic_pair,
     unmix_traces_1d,
 )
@@ -100,6 +101,22 @@ def test_preclean_80hz_keeps_the_level_of_photon_counting_movies() -> None:
     assert trace.mean() == pytest.approx(5.0, rel=0.01)
     assert abs(np.dot(trace - trace.mean(), ca - ca.mean()) / np.var(ca) / n_f) < 0.03 * 6 * alpha
     assert np.all(np.isfinite(cleaned))
+
+
+def test_quiet_level_does_not_read_the_pixels_own_counts() -> None:
+    """Isolated and sparsely measured pixels keep the mean of their samples."""
+    movie = np.full((1600, 12, 12), np.nan, dtype=np.float32)
+    # one sample per 0.25 s bin, one photon (9) in a quarter of the bins, no neighbour
+    movie[::20, 2, 2] = np.where(np.arange(80) % 4 == 0, 9.0, 0.0)
+    # a patch measured in every frame, a photon in a tenth of the samples
+    rng = np.random.default_rng(1)
+    movie[:, 6:11, 6:11] = 9.0 * (rng.random((1600, 5, 5)) < 0.1)
+    _, imaged, level = quiet_level_80hz(movie)
+    assert imaged.sum() == 26 and level.shape[1] == 26
+    full = np.full((level.shape[0], 12, 12), np.nan)
+    full[:, imaged] = level
+    np.testing.assert_allclose(full[:, 2, 2], 2.25)
+    np.testing.assert_allclose(full[:, 6:11, 6:11].mean(axis=(1, 2)), 0.9, rtol=0.03)
 
 
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:

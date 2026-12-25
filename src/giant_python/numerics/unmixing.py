@@ -237,15 +237,17 @@ def quiet_level_80hz(
     window_s: float = 20.0,
     bin_s: float = 0.25,
     pool_px: int = 5,
-) -> tuple[np.ndarray, np.ndarray]:
+    min_neighbors: float = 4.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Estimate each pixel's slow level between transients in an 80 Hz movie.
 
     The level is a plain mean of the pixel's samples over the quiet time bins
-    of a sliding window. Which bins are quiet is decided on traces pooled
-    over ``pool_px`` x ``pool_px`` pixels, not on the pixel's own samples: at
-    a fraction of a photon per sample a quantile or a clipped mean of the
-    samples lies far below their mean, while a mean over bins chosen from
-    the neighbourhood is right at any count.
+    of a sliding window. Which bins are quiet is decided on its neighbours'
+    traces, pooled over ``pool_px`` x ``pool_px`` pixels without the pixel
+    itself: at a fraction of a photon per sample a quantile or a clipped mean
+    of the pixel's own samples lies far below their mean, while a mean over
+    bins chosen from other pixels is right at any count. A pixel with too few
+    measured neighbours takes the mean of all its samples in the window.
 
     Parameters
     ----------
@@ -259,13 +261,18 @@ def quiet_level_80hz(
         Sliding window and time bin in seconds.
     pool_px : int
         Side of the pooling square (odd).
+    min_neighbors : float
+        Least number of neighbours measured in the window's bins, on average
+        and in units of the pixel's own samples, to choose quiet bins.
 
     Returns
     -------
     knots : np.ndarray
         Frames (float) at which the level is given, ``(k,)``.
+    imaged : np.ndarray
+        Bool ``(rows, cols)``: the pixels with a sample in a kept frame.
     level : np.ndarray
-        The level at the knots, ``(k, rows, cols)``; NaN at pixels never imaged.
+        The level at the knots, ``(k, imaged pixels)``.
     """
     n_f, n_r, n_c = movie.shape
     good = np.ones(n_f, dtype=bool) if bad_frames is None else ~np.asarray(bad_frames, dtype=bool)
@@ -284,11 +291,16 @@ def quiet_level_80hz(
     # bins does not move the pooled trace
     mean = np.where(imaged, total.sum(axis=0) / np.maximum(count.sum(axis=0), 1.0), 0.0)
     size = (1, int(pool_px), int(pool_px))
-    pooled_n = uniform_filter(count, size=size, mode="constant")
-    pooled = uniform_filter(total - count * mean, size=size, mode="constant")
+    n_pool = float(int(pool_px) ** 2)
+    excess = total - count * mean
     tot_v, cnt_v = total[:, imaged], count[:, imaged]
-    seen = pooled_n[:, imaged] > 1e-9
-    pool_v = np.where(seen, pooled[:, imaged] / np.where(seen, pooled_n[:, imaged], 1.0), np.nan)
+    # the neighbours alone (rounding leaves no exact zeros)
+    pool_n = uniform_filter(count, size=size, mode="constant")[:, imaged] * n_pool - cnt_v
+    pool_y = uniform_filter(excess, size=size, mode="constant")[:, imaged] * n_pool
+    pool_y -= excess[:, imaged]
+    del total, count, excess
+    seen = pool_n > 0.5
+    pool_v = np.where(seen, pool_y / np.where(seen, pool_n, 1.0), np.nan)
 
     w = max(4, min(int(round(window_s / bin_s)), n_bin))
     half, step = w // 2, max(1, w // 4)
@@ -298,13 +310,17 @@ def quiet_level_80hz(
         # a full window at the movie's ends too
         lo = int(np.clip(c - half, 0, max(0, n_bin - w)))
         sl = slice(lo, min(n_bin, lo + w))
-        quiet = _quiet_bins(pool_v[sl])
+        own = cnt_v[sl].sum(axis=0)
+        enough = pool_n[sl].sum(axis=0) >= min_neighbors * np.maximum(own, 1.0)
+        # a bin without a neighbour's sample cannot be judged: left out
+        quiet = np.where(enough, _quiet_bins(pool_v[sl]), True)
         n = (cnt_v[sl] * quiet).sum(axis=0)
+        none = (n == 0) & (own > 0)
+        quiet |= none
+        n = np.where(none, own, n)
         q = (tot_v[sl] * quiet).sum(axis=0)
         level_v[i] = np.where(n > 0, q / np.maximum(n, 1.0), mean[imaged])
-    level = np.full((centers.size, n_r, n_c), np.nan)
-    level[:, imaged] = level_v
-    return (centers + 0.5) * nb - 0.5, level
+    return (centers + 0.5) * nb - 0.5, imaged, level_v
 
 
 def preclean_activity_movie_80hz(
@@ -352,19 +368,19 @@ def preclean_activity_movie_80hz(
     if not math.isfinite(alpha) or alpha == 0.0 or out.shape[0] == 0:
         return out
     sec = np.asarray(sec_movie, dtype=np.float32)
-    knots, level = quiet_level_80hz(sec, bad_frames, align_hz, sec_baseline_window_s)
+    knots, imaged, level = quiet_level_80hz(sec, bad_frames, align_hz, sec_baseline_window_s)
     n_f, block = out.shape[0], 256
     for t0 in range(0, n_f, block):
         t = np.arange(t0, min(n_f, t0 + block), dtype=np.float64)
         x = np.interp(t, knots, np.arange(knots.size, dtype=np.float64))
         i0 = np.minimum(x.astype(np.int64), max(0, knots.size - 2))
         i1 = np.minimum(i0 + 1, knots.size - 1)
-        frac = (x - i0)[:, None, None]
-        excess = sec[t0 : t0 + t.size] - ((1.0 - frac) * level[i0] + frac * level[i1])
-        # only where both channels are finite
-        out[t0 : t0 + t.size] -= np.where(np.isfinite(excess), alpha * excess, 0.0).astype(
-            np.float32
-        )
+        frac = (x - i0)[:, None]
+        # at the imaged pixels only, and only where both channels are finite
+        sec_v = sec[t0 : t0 + t.size][:, imaged]
+        excess = sec_v - ((1.0 - frac) * level[i0] + frac * level[i1])
+        act = out[t0 : t0 + t.size]
+        act[:, imaged] -= np.where(np.isfinite(excess), alpha * excess, 0.0).astype(np.float32)
     return out
 
 
