@@ -57,6 +57,7 @@ from .alignment import (
     matlab_round,
     warp_trial_image,
 )
+from .background_seeds import SEED_MIN_RATE, background_seeds
 from .localization import RasterLocalization, nanmedfilt2
 from .peaks import AMPLITUDE_RULES, SEED_FITS
 from .precision_map import (
@@ -69,6 +70,7 @@ from .precision_map import (
 )
 from .residual_seeds import SECOND_ROUND_GAIN
 from .seeding import (
+    EVENT_METHODS,
     SEEDING_METHODS,
     disk_strel,
     seed_sources,
@@ -114,10 +116,16 @@ class PlanParams:
         "precision_map" seeds at the maxima of the recorded events'
         precision map (needs the recording-scope censor; see
         :mod:`~giant_python.extraction.raster.precision_map`).
+        "local_background" seeds where these events exceed their local
+        background (needs the same censor; see
+        :mod:`~giant_python.extraction.raster.background_seeds`).
         "getactimpeaks" fits Gaussian peaks in the combined image
         (MATLAB's; the default here). "wmf" uses whitened matched filtering
         of the aligned activity images when at least four valid trials
         have data (peakMethod).
+    seed_min_rate : float
+        peak_method="local_background": the weakest source that counts,
+        events per minute above the local background (2).
     seed_threshold : float
         peak_method="precision_map": the map's seed threshold at five
         trials, events / px² / min (1.1); it falls as
@@ -139,10 +147,14 @@ class PlanParams:
         at which a place is a second-round seed (50; infinity: first round
         only; see :mod:`~giant_python.extraction.raster.residual_seeds`).
     seed_max_narrow_share : float
-        peak_method="precision_map": a seed is removed before the solve when
-        more than this share of the recorded maxima around it were censored
-        as narrow (0.5; 1: off; see
-        :func:`~giant_python.extraction.raster.precision_map.narrow_seeds`).
+        The methods that seed from events: a seed is removed before the
+        solve when more than this share of what is recorded at it was
+        censored as narrow (0.5; 1: off). "precision_map" takes the share of
+        the maxima near the seed
+        (:func:`~giant_python.extraction.raster.precision_map.narrow_seeds`),
+        "local_background" that of the narrow and kept maxima in excess of
+        the seed's surroundings
+        (:func:`~giant_python.extraction.raster.background_seeds.narrow_excess`).
     wmf_peak_th, wmf_dip, wmf_deblend_th : float
         Minimum matched-filter peak, intervening dip and residual peak in
         robust SDs (wmfPeakth, wmfDip, wmfDeblendth). Positive
@@ -187,6 +199,7 @@ class PlanParams:
     peak_method: str = "getactimpeaks"
     seed_threshold: float = DEFAULT_THRESHOLD
     seed_trial_exponent: float = TRIAL_EXPONENT
+    seed_min_rate: float = SEED_MIN_RATE
     seed_map_merge_px: float = MERGE_PX
     seed_prominence_share: float = PROMINENCE_SHARE
     seed_second_round_gain: float = SECOND_ROUND_GAIN
@@ -251,7 +264,7 @@ class PlanParams:
             raise ValueError("align_patch_px must be at least 1 pixel")
 
     def _check_map_settings(self) -> None:
-        """Validate the precision map's settings (threshold scaling to seed tests).
+        """Validate the settings of the seeding from events (the precision map's, the rate).
 
         Raises
         ------
@@ -259,6 +272,7 @@ class PlanParams:
             If a setting has a value that is not allowed.
         """
         for name, infinite_ok in (
+            ("seed_min_rate", False),
             ("seed_trial_exponent", False),
             ("seed_second_round_gain", True),
             ("seed_map_merge_px", False),
@@ -1027,7 +1041,8 @@ _PLAN_FIELDS_ADDED = {
     "warp_interp": "linear",
 }
 
-# fields that only the precision map uses: a plan seeded otherwise is written without them
+# the seeding's fields that the precision map uses, and those that the local background uses: a
+# plan is written without the fields that its seeding did not use
 _PRECISION_MAP_FIELDS = (
     "seed_threshold",
     "seed_trial_exponent",
@@ -1036,11 +1051,36 @@ _PRECISION_MAP_FIELDS = (
     "seed_second_round_gain",
     "seed_max_narrow_share",
 )
+_LOCAL_BACKGROUND_FIELDS = ("seed_min_rate", "seed_max_narrow_share")
+_EVENT_FIELDS = {
+    "precision_map": _PRECISION_MAP_FIELDS,
+    "local_background": _LOCAL_BACKGROUND_FIELDS,
+}
+"""Per seeding method, the fields of PlanParams that only the seeding from events uses."""
 
 # fields that plans were once written with and PlanParams no longer has: the null seed
 # thresholds (removed 2026-12-11) and the shoulder test's gain (removed 2026-12-23, replaced by
 # the second round); a plan seeded with them keeps its seeds
 _PLAN_FIELDS_REMOVED = ("seed_acceptance", "seed_false_per_field", "seed_shoulder_gain")
+
+
+def _used_params(params: PlanParams) -> dict:
+    """Return a plan's parameters without those that its seeding did not use.
+
+    Returns
+    -------
+    dict
+        The parameters by field name.
+    """
+    out = asdict(params)
+    used = _EVENT_FIELDS.get(params.peak_method, ())
+    for name in {n for names in _EVENT_FIELDS.values() for n in names}.difference(used):
+        del out[name]
+    if params.peak_method != "wmf":
+        del out["wmf_peak_th"]
+        del out["wmf_dip"]
+        del out["wmf_deblend_th"]
+    return out
 
 
 def _saved_params(text: str) -> dict:
@@ -1463,9 +1503,9 @@ def plan_path(  # noqa: C901
         mean_aligned[t] = warp_trial_image(mean_ims[t], warp, t, method=p.warp_interp, coords=grid)
         del grid
 
-    if p.peak_method == "precision_map" and seeds is None and censor is None:
+    if p.peak_method in EVENT_METHODS and seeds is None and censor is None:
         raise ValueError(
-            "peak_method='precision_map' maps the recorded events of the recording-scope "
+            f"peak_method={p.peak_method!r} seeds from the recorded events of the recording-scope "
             "censor: set localization_censor (not 'none' or 'record') and "
             "localization_censor_scope='recording'"
         )
@@ -1504,6 +1544,22 @@ def plan_path(  # noqa: C901
             merge_px=p.seed_map_merge_px,
             prominence_share=p.seed_prominence_share,
             second_round_gain=p.seed_second_round_gain,
+            max_narrow_share=p.seed_max_narrow_share,
+        )
+    if seeds is None and p.peak_method == "local_background":
+        from .censor import censor_cut
+
+        seeds = background_seeds(
+            table,
+            censor_cut(censor["params"]),
+            act_aligned,
+            valid,
+            [None if t is None else t.discard for t in trials],
+            censor["params"].align_hz,
+            act_im,
+            soma,
+            p.seed_min_rate,
+            seed_info,
             max_narrow_share=p.seed_max_narrow_share,
         )
     if seeds is None and p.peak_method == "wmf":
@@ -1681,15 +1737,7 @@ def write_plan(path: str | Path, plan: ExtractionPlan, group: str = "/") -> None
         g = f if mode == "w" else f.create_group(group)
         g.attrs["format"] = PLAN_FORMAT
         g.attrs["version"] = PLAN_VERSION
-        params = asdict(plan.params)
-        if plan.params.peak_method != "precision_map":
-            for name in _PRECISION_MAP_FIELDS:
-                del params[name]
-        if plan.params.peak_method != "wmf":
-            del params["wmf_peak_th"]
-            del params["wmf_dip"]
-            del params["wmf_deblend_th"]
-        g.attrs["params"] = json.dumps(params)
+        g.attrs["params"] = json.dumps(_used_params(plan.params))
         g.attrs["corr_thresh"] = plan.corr_thresh
         a = g.create_group("alignment")
         a["keep_trials"] = plan.keep_trials.astype(np.uint8)

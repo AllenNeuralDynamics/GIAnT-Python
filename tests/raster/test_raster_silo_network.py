@@ -139,15 +139,22 @@ def test_params_baseline_source() -> None:
     n = SiloParams(baseline_source="network")
     assert n.peak_th == 3.0 and n.localization_baseline == "network"
     assert n.min_source_event_rate == 0 and n.min_source_snr == 0
-    # the precision map's seeding and its censor (2026-12-11); MATLAB's otherwise
+    # the seeding above the local background (2026-12-24) and its censor; MATLAB's otherwise
     assert (n.peak_method, n.localization_censor, n.localization_censor_scope) == (
-        "precision_map",
+        "local_background",
         "both",
         "recording",
     )
     assert (m.peak_method, m.localization_censor) == ("getactimpeaks", "none")
-    assert n.stage_settings("plan")["seed_threshold"] == 1.1
-    assert "seed_threshold" not in m.stage_settings("plan")
+    assert n.stage_settings("plan")["seed_min_rate"] == 2.0
+    assert "seed_min_rate" not in m.stage_settings("plan")
+    # the default until then, given as an option
+    pmap = replace(n, peak_method="precision_map")
+    assert pmap.stage_settings("plan")["seed_threshold"] == 1.1
+    assert not {"seed_threshold", "seed_min_rate"} & set(m.stage_settings("plan"))
+    assert "seed_threshold" not in n.stage_settings("plan")
+    for stage in ("localize", "prepare", "solve", "collect"):
+        assert pmap.stage_settings(stage) == n.stage_settings(stage)
     assert not n.localization_surround and n.localization_null == "bootstrap"
     assert n.localization_variance_floor
     assert n.baseline_mode == "gain" == n.solver_params().baseline_mode
@@ -172,7 +179,7 @@ def test_params_baseline_source() -> None:
     pn = n.to_matlab(2, 80.0)
     assert pn["baselineSource"] == "network" and pn["baselineMode"] == "gain"
     assert pn["peakth"] == 3.0 and pn["localizationNull"] == "bootstrap"
-    assert "minSourceEventRate" not in pn and pn["seedThreshold"] == 1.1
+    assert "minSourceEventRate" not in pn and pn["seedMinRate"] == 2.0
     assert "seedThreshold" not in pm
     with pytest.raises(ValueError, match="baseline_source"):
         SiloParams(baseline_source="spline")
@@ -599,9 +606,7 @@ def test_cli_baseline_default() -> None:
     assert p.baseline_source == "median" and p.peak_th == 3.0
     p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b"))
     assert p.baseline_source == "network" and p.peak_th == 3.0
-    assert p.min_source_event_rate == 0.0 and p.peak_method == "precision_map"
-    p = params_from_args(_args("silo", "t.h5", "--baseline-dir", "b", "--seed-threshold", "1.5"))
-    assert p.seed_threshold == 1.5
+    assert p.min_source_event_rate == 0.0 and p.peak_method == "local_background"
     p = params_from_args(
         _args(
             "silo",
@@ -914,6 +919,41 @@ def test_prediction_follows_the_discard_rule(tmp_path: Path) -> None:
     assert silo_baseline.check_baseline_record(*found, matlab) is not None
 
 
+def test_cli_refuses_the_precision_maps_settings_without_it(tmp_path: Path) -> None:
+    """The network's default seeding is not given the precision map's settings silently.
+
+    They are taken with --set peak_method=precision_map, and from a file that holds every field.
+    """
+    net = ("silo", "t.h5", "--baseline-dir", "b")
+    for option in (
+        ("--seed-threshold", "1.5"),
+        ("--set", "seed_threshold=1.5"),
+        ("--set", "seed_trial_exponent=0"),
+        ("--set", "seed_second_round_gain=Infinity"),
+        ("--set", "seed_map_merge_px=2"),
+        ("--set", "seed_prominence_share=0.25"),
+    ):
+        name = option[1].split("=")[0] if option[0] == "--set" else "seed_threshold"
+        with pytest.raises(ValueError, match=f"{name}.*peak_method=precision_map.*seed_min_rate"):
+            params_from_args(_args(*net, *option))
+        params_from_args(_args("silo", "t.h5", *option))  # the median baseline, as before
+    p = params_from_args(
+        _args(*net, "--set", "peak_method=precision_map", "--seed-threshold", "1.5")
+    )
+    assert (p.peak_method, p.seed_threshold) == ("precision_map", 1.5)
+    p = params_from_args(_args(*net, "--set", "seed_min_rate=4"))
+    assert (p.peak_method, p.seed_min_rate) == ("local_background", 4.0)
+    every = {
+        k: v
+        for k, v in asdict(SiloParams(baseline_source="network")).items()
+        if k in ("baseline_source", "peak_method", "seed_min_rate", "seed_threshold")
+    }
+    file = tmp_path / "params.json"
+    file.write_text(json.dumps(every), encoding="utf-8")
+    p = params_from_args(_args("silo", "t.h5", "--params", str(file)))
+    assert (p.peak_method, p.seed_threshold) == ("local_background", 1.1)
+
+
 def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> None:
     """baseline_source enters the plan and prepare hashes (when it is not MATLAB's).
 
@@ -935,7 +975,7 @@ def test_source_alone_redoes_plan_and_containers(tmp_path: Path, fake: None) -> 
         localization_censor="both",
         localization_censor_scope="recording",
         localization_censor_elongation=True,
-        peak_method="precision_map",
+        peak_method="local_background",
         lam_z=1.5,
         lam_level="law",
         variance_model="law",
@@ -978,7 +1018,7 @@ def test_earlier_network_defaults_are_localized_again(tmp_path: Path, fake: None
 
     Those defaults are peak_th 8, no evidence test, the Gaussian seeding and no censor. The
     files are localized again with the current ones (peak_th is also the per-trial peaks'
-    threshold, the censor records the maxima the precision map seeds from, and every later
+    threshold, the censor records the maxima that the network seeds from, and every later
     stage checks the hash of the one before), so a run never mixes the two; the earlier
     defaults given as options keep the files.
     """

@@ -33,10 +33,13 @@ from .alignment import matlab_round
 from .peaks import _MAD_SCALE, get_act_im_peaks
 
 #: How the plan seeds: at the maxima of the recorded events' precision map
-#: (``"precision_map"``, :mod:`~giant_python.extraction.raster.precision_map`), at Gaussian
-#: peaks of the combined activity image (``"getactimpeaks"``, MATLAB's) or by whitened
-#: matched filtering (``"wmf"``).
-SEEDING_METHODS = ("precision_map", "getactimpeaks", "wmf")
+#: (``"precision_map"``, :mod:`~giant_python.extraction.raster.precision_map`), where these
+#: events exceed their local background (``"local_background"``,
+#: :mod:`~giant_python.extraction.raster.background_seeds`), at Gaussian peaks of the combined
+#: activity image (``"getactimpeaks"``, MATLAB's) or by whitened matched filtering (``"wmf"``).
+SEEDING_METHODS = ("precision_map", "local_background", "getactimpeaks", "wmf")
+#: The methods that seed from the events the recording-scope censor records.
+EVENT_METHODS = ("precision_map", "local_background")
 
 # offsets of the periodic lines of MATLAB's disk decomposition
 _DISK_LINES = {
@@ -207,8 +210,10 @@ def seed_sources(
         "getactimpeaks" (maxima fitted with Gaussians). WMF requires
         the aligned trials, passed to
         :func:`~giant_python.extraction.raster.wmf.find_sources_wmf`; the
-        precision map requires the recorded events, passed to
-        :func:`~giant_python.extraction.raster.precision_map.precision_map_seeds`.
+        precision map and the local background require the recorded events,
+        passed to
+        :func:`~giant_python.extraction.raster.precision_map.precision_map_seeds`
+        and :func:`~giant_python.extraction.raster.background_seeds.background_seeds`.
     fit : {'matlab', 'local'}
         The Gaussian fits (:func:`~giant_python.extraction.raster.peaks.
         get_act_im_peaks`): MATLAB's, or the faster local ones.
@@ -231,7 +236,7 @@ def seed_sources(
     ------
     ValueError
         If method is unknown, "wmf" (which needs the aligned trials) or
-        "precision_map" (which needs the recorded events).
+        one of EVENT_METHODS (which need the recorded events).
     """
     method = str(method).lower()
     if method not in SEEDING_METHODS:
@@ -240,10 +245,11 @@ def seed_sources(
         raise ValueError(
             "WMF needs aligned per-trial activity images; use find_sources_wmf or plan_path"
         )
-    if method == "precision_map":
+    if method in EVENT_METHODS:
         raise ValueError(
-            "the precision map needs the recorded events of the recording-scope censor; use "
-            "precision_map_seeds or plan_path"
+            f"{method} needs the recorded events of the recording-scope censor; use "
+            f"{'precision_map_seeds' if method == 'precision_map' else 'background_seeds'} "
+            "or plan_path"
         )
     act_im = np.asarray(act_im, dtype=np.float64)
     mask = None

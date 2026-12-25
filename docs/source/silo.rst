@@ -9,8 +9,8 @@ same files: ``source_extraction/experiment_summary.h5``,
 ``h5read`` sees them, classes, ``/row_major = 0``). MATLAB's algorithm is the
 default (moving-median localization, the fitted baseline,
 ``getActImPeaks`` seeding, the kinetics test). With the F0 network's
-baselines (``--baseline network``) the plan seeds at the maxima of the
-recorded events' precision map instead (below). The alternative
+baselines (``--baseline network``) the plan seeds where the recorded events
+exceed their local background instead (below). The alternative
 ``peak_method='wmf'`` seeds sources from the aligned trial images with
 MATLAB's whitened matched filter. By default the trials are aligned with
 patchwise displacement fields
@@ -161,11 +161,14 @@ these options existed (with MATLAB's fit); ``seed_fit='matlab'`` with
 :func:`~giant_python.extraction.raster.peaks.get_act_im_peaks`, and the
 standalone per-trial localization, keep MATLAB's fit as their own default.
 
-Seeding from the precision map (the network baseline's default)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Seeding from the precision map
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``peak_method='precision_map'``
-(:mod:`~giant_python.extraction.raster.precision_map`) seeds where the
+(:mod:`~giant_python.extraction.raster.precision_map`; ``--set
+peak_method=precision_map``) was the network baseline's seeding from
+2026-12-11 until 2026-12-24, when the seeding above the local background
+(below) replaced it as the default. It seeds where the
 recording's localized events pile up rather than at the peaks of the
 combined activity image. Its events are the maxima that the shape censor
 records and keeps (below; both rules, decided on the recording, with the
@@ -233,7 +236,9 @@ divide the tails of other trials' events by a small imaging time and seed
 there (with it, the seeds grow 1.2-1.5 times from 5 to 40 trials on two
 recordings, without it 1.5-2.1 times, mostly at the edge).
 
-Four of the map's constants can be set for testing how they trade false
+The map's settings are refused on the command line where another seeding of
+the network baseline would ignore them. Four of the map's constants can be
+set for testing how they trade false
 and split sources against rare real ones (``--set``, plan stage onward):
 ``seed_trial_exponent`` (0.3; 0 is a fixed rate), ``seed_second_round_gain``
 (50; ``Infinity``: first round only), ``seed_map_merge_px`` (1.25 px, also
@@ -257,9 +262,93 @@ the largest groups fell from 83 and 109 sources to 35 and 20, and a trial's
 solve from 3598 to 675 CPU seconds. Plans made before the test were seeded
 without it, and they are made again.
 
+Seeding above the local background (the network baseline's default)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``peak_method='local_background'``
+(:mod:`~giant_python.extraction.raster.background_seeds`), the network
+baseline's default since 2026-12-24, seeds from the same events as the
+precision map and needs the same
+censor, but replaces the map's threshold, its scaling with the trials, the
+prominence rule and the second round's gain by one question: are the events
+here better explained by a source than by a background that is somewhat denser
+here than beside this place?
+
+* The background is local: the events that no source takes, averaged around a
+  pixel (3 px) or on the densest of eight lines through it (1.5-3.5 px away on
+  both sides), whichever is more. A place on a glowing dendrite is compared
+  with the dendrite (after Kort Driessen's own rate, GIAnT-Python#173). It is
+  measured again whenever a source is found, so
+  bright sources do not hide their neighbours.
+* Events count by their strength: those of real sources are stronger than
+  those of noise and glow, by nearly the same distributions in every
+  recording. The background has its own local rate of strong events.
+* A source is kept when its events are 20 times more likely with it than with
+  a background that is denser there by up to ``seed_min_rate`` (2) events per
+  minute, of the strengths found around it (a log-likelihood of 3). This is a
+  test of the excess against the weakest source that counts. A test against no
+  excess at all finds any small one significant once the recording is long
+  enough, so its seeds become more and weaker with the length: at a
+  threshold that leaves as many unconfirmed seeds with half the trials (about
+  11 min), it confirms slightly more seeds there than this one (112 against
+  108 per path), fewer with 2.3 min (80 against 88), and finds fewer of the
+  sources injected in 12-min recordings (68% against 79%; tuning part, seeds
+  judged without refits). The scatter of the counts over the trials, in place
+  of a Poisson process, does not change this.
+* A source of fewer than ``seed_min_rate`` events per minute can still be kept,
+  if its events are stronger than those around it.
+* Two sources within 2.5 px stay two only if they explain their events better,
+  by a log-likelihood of 6, than one source of free shape: large or long
+  sources are not cut in two.
+* The narrow test (``seed_max_narrow_share``, above) counts the narrow and the
+  kept maxima at a seed less what their densities 2.5-5 px around it give
+  there, so that a source in noisy tissue is not taken for noise.
+
+The scores below are ``giant_qc.seedbench``'s (all sets, 2026-12-24; see
+CONTRIBUTING.md), per path:
+
+============================================  =============  ================
+\                                             precision map  local background
+============================================  =============  ================
+real recordings, seeds confirmed by the
+other half of the trials                      92             88
+not confirmed                                 81             23
+the same from 2.3 min: confirmed              84             69
+not confirmed                                 90             7
+seeds within 2.5 px of another                8              7
+injected in GFP, found                        84.5%          83.9%
+injected in real recordings, 2 min, found     94%            89%
+injected in real recordings, 12 min, found    75%            73%
+GFP without activity, 20 min: false seeds     0.8            0.5
+background of real recordings: false seeds    46             1.1
+synthetic glowing dendrites: false seeds      44             0.1
+============================================  =============  ================
+
+The number of seeds levels off with the length: 77, 96, 111 and 124 per path
+at 2.7, 5.7, 11 and 22 min.
+
+The injected sources that only the precision map finds are at the limit of
+what the events can tell (15 events where the background gives 10); it finds
+them at the price of the false seeds. A seed's amplitude in the plan is the
+map's height.
+
+Two whole sessions were extracted with both (21-24 min, 2026-12-24).
+776266_0109b, whose dendrites glow, kept 206 sources instead of 405, and the
+kinetics test rejected 14 instead of 75; 794237_0407b kept 350 instead of 368
+(there against the precision map with the older shoulder test). Sources that
+both kept have the same traces and event sizes (medians within 1%). The
+sources left out had 0.5-1.1 events per minute more than their surroundings,
+those that both kept 2.4-3.6. Their activity does not move to the sources
+that stay, so sums over all sources of a session are smaller (51-95%).
+
+Plans made with the precision map are made again with the new default;
+``--set peak_method=precision_map`` keeps them. The constants (the strengths
+and the spread of real events and of the background) come from iGluSnFR4f
+recordings; other indicators were not tested.
+
 The evidence test (``min_source_event_rate``, below) is off with the
-network baseline since this seeding: the map's threshold is the evidence,
-and the test would remove the rare sources it finds. ``getactimpeaks``
+network baseline since 2026-12-11: the seeding tests each source's evidence
+itself. ``getactimpeaks``
 stays the median baseline's (MATLAB's) seeding, and ``--set
 peak_method=getactimpeaks`` gives it with the network baseline.
 
@@ -301,7 +390,8 @@ baseline (the null seed thresholds, ``seed_acceptance``, were removed on
   3 x 3 neighbourhood of its pixel in the combined image, in the robust
   SDs the threshold counts
   (:func:`~giant_python.extraction.raster.seeding.seed_heights`); stronger
-  seeds are kept whatever their evidence. With the precision map or
+  seeds are kept whatever their evidence. With the local background, the
+  precision map or
   ``peak_method='wmf'``, the test judges every source, including on a path
   that used the four-trial fallback. ``min_source_event_rate`` is off
   (0) by default with both baselines (it was 2 with the network baseline's
@@ -332,7 +422,7 @@ When two sources 3 to 4 px apart are active in the same frame, the
 localization's filtered movie has one maximum between them, and the
 plan can seed a third source there. ``localization_censor`` (``'both'``
 decided on the recording with the elongation test by default with the
-network baseline, whose precision map maps the events it records; off,
+network baseline, whose seeding uses the events it records; off,
 ``'none'``, with the moving median) leaves such maxima out of the activity image
 instead of splitting them
 (:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least

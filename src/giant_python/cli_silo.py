@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING
 
 from .calibration.indicators import DEFAULT_TAU_S, TauResolution, resolve_tau_s
 from .calibration.unmixing import resolve_session_unmixing
-from .models.params import SiloExecution, SiloParams
+from .models.params import PRECISION_MAP_SETTINGS, SiloExecution, SiloParams
 
 if TYPE_CHECKING:
     from .pipeline.silo_session import SiloSession
@@ -143,7 +143,7 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         help="Baseline of the run (SiloParams.baseline_source): MATLAB's "
         "moving median, seeding and baseline fit, or the F0 network's baselines "
         "(no surround, bootstrap null, the shape censor decided on the recording, "
-        "seeds at the maxima of the recorded events' precision map, network "
+        "seeds where the recorded events exceed their local background, network "
         "baseline times one gain per pixel, calibrated event penalty lam_z 1.5 "
         "with the noise law's SD; --set lam_z=0 gives the fixed penalty lam). "
         "Default: network with --baseline-dir or --f0-ckpt, median "
@@ -160,10 +160,11 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         "--seed-threshold",
         type=float,
         default=None,
-        help="Threshold of the precision map's seeds (the network baseline's "
-        "seeding) at five trials, events per px^2 per minute (default 1.1; it "
-        "falls as (5 / trials)^0.3, 0.59 at 40 trials). Lower finds rarer sources "
-        "and more false ones.",
+        help="Threshold of the precision map's seeds (with --set "
+        "peak_method=precision_map) at five trials, events per px^2 per minute "
+        "(default 1.1; it falls as (5 / trials)^0.3, 0.59 at 40 trials). Lower "
+        "finds rarer sources and more false ones. The network baseline's own "
+        "seeding has --set seed_min_rate=RATE (events per minute, default 2).",
     )
     g.add_argument(
         "--min-kinetic-score",
@@ -177,7 +178,7 @@ def _add_science(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Remove sources seeded below peak-th + 2 (evidence_margin) "
         "with fewer kinetics-test events per minute (default 0, off; it was 2 "
-        "with the network's baseline before the precision map's seeding).",
+        "with the network's baseline until 2026-12-11).",
     )
     g.add_argument(
         "--footprint-variance",
@@ -713,6 +714,34 @@ def _table_dirs(args: argparse.Namespace) -> list[Path]:
     return out
 
 
+def _check_seeding_options(values: dict) -> None:
+    """Refuse the precision map's settings where the default seeding would not use them.
+
+    The network baseline seeded from the precision map until 2026-12-24: a command that sets
+    its threshold must not silently get another seeding. With a peak_method given (as in a
+    parameter file that holds every field) nothing is refused.
+
+    Parameters
+    ----------
+    values : dict
+        The settings given, by SiloParams field.
+
+    Raises
+    ------
+    ValueError
+        If the network baseline's default seeding is given a setting of the precision map.
+    """
+    if values.get("baseline_source") != "network" or values.get("peak_method") is not None:
+        return
+    given = sorted(set(values) & set(PRECISION_MAP_SETTINGS))
+    if given:
+        raise ValueError(
+            f"{', '.join(given)}: only the precision map's seeding uses this, and the network "
+            "baseline seeds above the local background since 2026-12-24. Add --set "
+            "peak_method=precision_map, or set seed_min_rate (events per minute) instead."
+        )
+
+
 def params_from_args(args: argparse.Namespace) -> SiloParams:
     """Build SiloParams from --params, --set and the explicit options.
 
@@ -729,7 +758,8 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
     Raises
     ------
     ValueError
-        If a --set item lacks =, or a field name is not a SiloParams field.
+        If a --set item lacks =, a field name is not a SiloParams field, or a setting of the
+        precision map is given for the network's default seeding, which does not use it.
     """
     values: dict = {}
     if getattr(args, "params", None):
@@ -812,6 +842,7 @@ def params_from_args(args: argparse.Namespace) -> SiloParams:
         raise ValueError(
             f"unknown SiloParams fields: {sorted(unknown)}" + (f" ({why})" if why else "")
         )
+    _check_seeding_options(values)
     # what the registry gave and what decided it, for the stages' record (_share_auto_unmixing)
     args._auto_unmix_matrix = auto_mat
     args._auto_unmix_eligible = auto is not False and "unmixing_matrix" not in values

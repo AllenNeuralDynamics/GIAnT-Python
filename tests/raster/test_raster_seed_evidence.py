@@ -83,15 +83,18 @@ def test_silo_params_evidence_margin() -> None:
     assert "evidence_margin" not in m.stage_settings("collect")
     assert "evidenceMargin" not in m.to_matlab(2, 80.0)
     assert not SiloParams(baseline_source="network").evidence_test
-    # the Gaussian seeding with the test on (the network's defaults until the precision map)
+    # the Gaussian seeding with the test on (the network's defaults until 2026-12-11)
     gauss = dict(peak_method="getactimpeaks", min_source_event_rate=2.0)
     net = SiloParams(baseline_source="network", **gauss)
     assert net.evidence_test and net.evidence_judge_below == 5.0
     assert net.stage_settings("collect")["evidence_margin"] == 2.0
     assert net.to_matlab(2, 80.0)["evidenceMargin"] == 2.0
-    # the precision map's seeds are not the activity image's: every source is judged
-    pmap = SiloParams(baseline_source="network", min_source_event_rate=2.0)
-    assert pmap.evidence_test and pmap.evidence_judge_below is None
+    # seeds from the recorded events are not the activity image's: every source is judged
+    for method in (None, "precision_map"):
+        events = SiloParams(
+            baseline_source="network", min_source_event_rate=2.0, peak_method=method
+        )
+        assert events.evidence_test and events.evidence_judge_below is None
     every = SiloParams(baseline_source="network", evidence_margin=None, **gauss)
     assert every.evidence_judge_below is None
     assert every.to_matlab(2, 80.0)["evidenceMargin"] == np.inf

@@ -36,6 +36,10 @@ uv run ruff check --fix
 uv run ruff format
 ```
 
+### Changes to the seeding
+
+Every change to how SILo picks its seeds (a new method, a threshold, the maps they come from) is scored with the standard seeding benchmark, `giant_qc.seedbench` in [giant-integration-tests-prototype](https://github.com/AllenNeuralDynamics/giant-integration-tests-prototype) (`docs/qc/seeding.md` there), against the seeding it replaces. The table goes into the pull request. Choose settings on the benchmark's `tune` part only; the `check` part is for the final comparison. Other evaluations may be added, but not instead.
+
 ### Pull requests
 
 For internal members, please create a branch. For external members, please fork the repository and open a pull request from the fork. We'll primarily use [Angular](https://github.com/angular/angular/blob/main/CONTRIBUTING.md#commit) style for commit messages. Roughly, they should follow the pattern:
