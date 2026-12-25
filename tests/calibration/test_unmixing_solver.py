@@ -13,11 +13,13 @@ from giant_python.extraction.raster.solver_baseline import (
 )
 from giant_python.extraction.raster.solver_setup import SolverParams, Subproblem, temporal_kernel
 from giant_python.numerics.unmixing import (
+    deflate_sd_80hz,
     inflate_sd_80hz,
     invert_mixing_matrix,
     preclean_activity_movie_80hz,
     propagate_unmixed_variance,
     quiet_level_80hz,
+    subtracted_noise_var_80hz,
     unmix_dynamic_pair,
     unmix_traces_1d,
 )
@@ -132,6 +134,27 @@ def test_quiet_level_under_a_transient_longer_than_half_the_window() -> None:
     noisy[~np.isfinite(movie)] = np.nan
     _, _, level = quiet_level_80hz(noisy)
     np.testing.assert_allclose(level.mean(axis=1), 10.0, rtol=0.03)
+
+
+def test_subtracted_noise_is_taken_out_of_sd_again() -> None:
+    """The added variance is estimated under red transients and correlated frames."""
+    rng = np.random.default_rng(4)
+    n_f, gain, alpha = 2000, 9.0, 0.22
+    level = np.full((n_f, 12, 12), 40.0)
+    level[:, 2:5, 2:5] += 200.0 * (np.arange(n_f) % 400 < 60)[:, None, None]
+    # each 80 Hz frame the mean of two samples, one shared with the next frame
+    raw = gain * rng.poisson(np.concatenate([level[:1], level]) / gain)
+    sec = (0.5 * (raw[1:] + raw[:-1])).astype(np.float32)
+    sec[:, 0, 0] = np.nan
+    added = subtracted_noise_var_80hz(sec, alpha)
+    assert np.isnan(added[0, 0])
+    np.testing.assert_allclose(added[6:, 6:], alpha**2 * gain * 40.0 / 2, rtol=0.06)
+    np.testing.assert_allclose(added[2:5, 2:5], alpha**2 * gain * 70.0 / 2, rtol=0.08)
+
+    own = np.full((50, 12, 12), 10.0, np.float32) * np.linspace(0.8, 1.2, 50)[:, None, None]
+    own_var = np.mean(np.square(own), axis=0)
+    seen = own * np.sqrt(1.0 + np.nan_to_num(added) / own_var)
+    np.testing.assert_allclose(deflate_sd_80hz(seen, added), own, rtol=1e-3)
 
 
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:

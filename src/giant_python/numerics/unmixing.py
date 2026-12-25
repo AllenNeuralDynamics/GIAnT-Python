@@ -360,7 +360,9 @@ def preclean_activity_movie_80hz(
 
     Only the secondary channel's excess over its level between transients
     (:func:`quiet_level_80hz`) is subtracted, so the activity channel's static
-    level is kept.
+    level is kept. The secondary channel's noise is subtracted with it: see
+    :func:`subtracted_noise_var_80hz` before a network's ``/sd`` of the
+    cleaned movie is used by an extraction that unmixes the raw samples.
 
     Parameters
     ----------
@@ -400,6 +402,115 @@ def preclean_activity_movie_80hz(
         act = out[t0 : t0 + t.size]
         act[:, imaged] -= np.where(np.isfinite(excess), alpha * excess, 0.0).astype(np.float32)
     return out
+
+
+def subtracted_noise_var_80hz(
+    sec_movie: np.ndarray,
+    alpha_sec_to_act: float,
+    bad_frames: np.ndarray | None = None,
+    align_hz: float = 80.0,
+    lag_s: float = 0.125,
+) -> np.ndarray:
+    """Return the noise variance that the pre-cleaning adds to each pixel.
+
+    :func:`preclean_activity_movie_80hz` subtracts ``alpha`` times the
+    secondary channel, and with it that channel's own noise. An F0 network
+    that reads the cleaned movie counts this noise in its ``/sd``; an
+    extraction that unmixes the raw samples adds it by itself
+    (:func:`propagate_unmixed_variance`), so it must be taken out of ``/sd``
+    before (:func:`deflate_sd_80hz`).
+
+    The secondary channel's noise per frame is a constant times its
+    brightness (photon counts). The constant is one for the whole movie, the
+    median over pixels of half the mean squared difference of frames
+    ``lag_s`` apart over the mean: neighbouring 80 Hz frames share samples,
+    frames 0.1 s apart no longer do, and the median ignores pixels with
+    transients.
+
+    Parameters
+    ----------
+    sec_movie : np.ndarray
+        Secondary-channel movie of shape ``(frames, rows, cols)``.
+    alpha_sec_to_act : float
+        Bleedthrough coefficient subtracted from the activity channel.
+    bad_frames : np.ndarray, optional
+        Boolean mask of frames to leave out.
+    align_hz : float
+        Frame rate in Hz.
+    lag_s : float
+        Distance of the compared frames in seconds.
+
+    Returns
+    -------
+    np.ndarray
+        Variance per frame, ``(rows, cols)``, float32; NaN at pixels never
+        imaged, 0 where the secondary channel's mean is not positive.
+    """
+    n_f, n_r, n_c = sec_movie.shape
+    good = np.ones(n_f, dtype=bool) if bad_frames is None else ~np.asarray(bad_frames, dtype=bool)
+    lag = max(1, int(round(lag_s * align_hz)))
+    pairs = np.flatnonzero(good[lag:] & good[:-lag]) if n_f > lag else np.empty(0, dtype=np.int64)
+    mean = np.full((n_r, n_c), np.nan)
+    ratios = []
+    strip = 64
+    for r0 in range(0, n_r, strip):
+        rows = np.asarray(sec_movie[:, r0 : r0 + strip], dtype=np.float32)
+        px = np.isfinite(rows[good]).any(axis=0)
+        if not px.any():
+            continue
+        v = rows[:, px]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            m = np.nanmean(v[good], axis=0, dtype=np.float64)
+            d = v[pairs + lag] - v[pairs]
+            q = 0.5 * np.nanmean(d * d, axis=0, dtype=np.float64)
+        mean[r0 : r0 + strip][px] = m
+        use = np.isfinite(q) & (m > 0) & (np.isfinite(d).sum(axis=0) >= max(1, pairs.size // 2))
+        ratios.append(q[use] / m[use])
+    r = np.concatenate(ratios) if ratios else np.empty(0)
+    per_count = float(np.median(r)) if r.size else 0.0
+    var = float(alpha_sec_to_act) ** 2 * per_count * np.maximum(mean, 0.0)
+    return var.astype(np.float32)
+
+
+def deflate_sd_80hz(sd_clean: np.ndarray, added_var: np.ndarray) -> np.ndarray:
+    """Take the pre-cleaning's added noise out of an 80 Hz ``/sd`` stack.
+
+    Every pixel's SD is scaled by one factor, so that its variance, averaged
+    over the frames, falls by ``added_var``. At most three quarters of the
+    variance are taken out.
+
+    Parameters
+    ----------
+    sd_clean : np.ndarray
+        ``/sd`` of a network that read the cleaned movie, frames first.
+    added_var : np.ndarray
+        :func:`subtracted_noise_var_80hz`'s map, in the frames' axis order.
+
+    Returns
+    -------
+    np.ndarray
+        The activity channel's own noise SD (float32, same shape).
+    """
+    sd = np.asarray(sd_clean, dtype=np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        mean_var = np.nanmean(np.square(sd, dtype=np.float64), axis=0)
+    return sd * _deflation(mean_var, added_var)
+
+
+def _deflation(mean_var: np.ndarray, added_var: np.ndarray) -> np.ndarray:
+    """Return the factor on the SD that lowers mean_var by added_var (0.5 to 1).
+
+    Returns
+    -------
+    np.ndarray
+        The factor per pixel (float32); 1 where either map is not usable.
+    """
+    var = np.asarray(added_var, dtype=np.float64)
+    usable = np.isfinite(mean_var) & (mean_var > 0) & np.isfinite(var) & (var > 0)
+    share = np.where(usable, var / np.where(usable, mean_var, 1.0), 0.0)
+    return np.sqrt(np.clip(1.0 - share, 0.25, 1.0)).astype(np.float32)
 
 
 def inflate_sd_80hz(
