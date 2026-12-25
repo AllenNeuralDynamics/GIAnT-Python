@@ -16,9 +16,10 @@ analytically through the squared entries of ``M^{-1}``.
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
-from scipy.special import ndtri
+from scipy.ndimage import uniform_filter
 
 from ..calibration.estimate import slow_baseline_rows
 
@@ -190,6 +191,122 @@ def unmix_traces_1d(
     return (u1[0], u2[0]) if squeeze else (u1, u2)
 
 
+def _quiet_bins(pooled: np.ndarray, passes: int = 8, z: float = 2.5) -> np.ndarray:
+    """Mark the time bins without a transient in locally pooled traces.
+
+    Per column, bins above the quiet level (the median of the bins still
+    marked) by ``z`` SDs, the SD taken from the bins below that level, are
+    dropped, with the bin after each, until nothing changes.
+
+    Parameters
+    ----------
+    pooled : np.ndarray
+        Traces of shape ``(bins, pixels)``, NaN where not measured.
+    passes : int
+        Most rounds.
+    z : float
+        Threshold in SDs.
+
+    Returns
+    -------
+    np.ndarray
+        Bool of the same shape, True at quiet bins.
+    """
+    quiet = np.isfinite(pooled)
+    for _ in range(passes):
+        with warnings.catch_warnings(), np.errstate(invalid="ignore"):
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mid = np.nanmedian(np.where(quiet, pooled, np.nan), axis=0)
+            low = np.where(pooled < mid, mid - pooled, np.nan)
+            sd = np.nanmedian(low, axis=0) / 0.6744897501960817
+        high = pooled > mid + z * np.nan_to_num(sd)
+        high[1:] |= high[:-1].copy()
+        new = np.isfinite(pooled) & ~high
+        # a column without a quiet bin keeps the last round's
+        new = np.where(new.any(axis=0), new, quiet)
+        if np.array_equal(new, quiet):
+            break
+        quiet = new
+    return quiet
+
+
+def quiet_level_80hz(
+    movie: np.ndarray,
+    bad_frames: np.ndarray | None = None,
+    align_hz: float = 80.0,
+    window_s: float = 20.0,
+    bin_s: float = 0.25,
+    pool_px: int = 5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Estimate each pixel's slow level between transients in an 80 Hz movie.
+
+    The level is a plain mean of the pixel's samples over the quiet time bins
+    of a sliding window. Which bins are quiet is decided on traces pooled
+    over ``pool_px`` x ``pool_px`` pixels, not on the pixel's own samples: at
+    a fraction of a photon per sample a quantile or a clipped mean of the
+    samples lies far below their mean, while a mean over bins chosen from
+    the neighbourhood is right at any count.
+
+    Parameters
+    ----------
+    movie : np.ndarray
+        Movie of shape ``(frames, rows, cols)``, NaN where not imaged.
+    bad_frames : np.ndarray, optional
+        Boolean mask of frames to leave out.
+    align_hz : float
+        Frame rate in Hz.
+    window_s, bin_s : float
+        Sliding window and time bin in seconds.
+    pool_px : int
+        Side of the pooling square (odd).
+
+    Returns
+    -------
+    knots : np.ndarray
+        Frames (float) at which the level is given, ``(k,)``.
+    level : np.ndarray
+        The level at the knots, ``(k, rows, cols)``; NaN at pixels never imaged.
+    """
+    n_f, n_r, n_c = movie.shape
+    good = np.ones(n_f, dtype=bool) if bad_frames is None else ~np.asarray(bad_frames, dtype=bool)
+    nb = max(1, int(round(bin_s * align_hz)))
+    n_bin = max(1, n_f // nb)
+    total = np.zeros((n_bin, n_r, n_c), dtype=np.float64)
+    count = np.zeros((n_bin, n_r, n_c), dtype=np.float64)
+    for k in range(n_bin):
+        stop = n_f if k == n_bin - 1 else (k + 1) * nb  # the last bin takes the rest
+        block = movie[k * nb : stop][good[k * nb : stop]]
+        fin = np.isfinite(block)
+        total[k] = np.where(fin, block, 0.0).sum(axis=0, dtype=np.float64)
+        count[k] = fin.sum(axis=0)
+    imaged = count.sum(axis=0) > 0
+    # each pixel relative to its own mean, so that a pixel missing in some
+    # bins does not move the pooled trace
+    mean = np.where(imaged, total.sum(axis=0) / np.maximum(count.sum(axis=0), 1.0), 0.0)
+    size = (1, int(pool_px), int(pool_px))
+    pooled_n = uniform_filter(count, size=size, mode="constant")
+    pooled = uniform_filter(total - count * mean, size=size, mode="constant")
+    tot_v, cnt_v = total[:, imaged], count[:, imaged]
+    seen = pooled_n[:, imaged] > 1e-9
+    pool_v = np.where(seen, pooled[:, imaged] / np.where(seen, pooled_n[:, imaged], 1.0), np.nan)
+
+    w = max(4, min(int(round(window_s / bin_s)), n_bin))
+    half, step = w // 2, max(1, w // 4)
+    centers = np.unique(np.concatenate([np.arange(0, n_bin, step), [n_bin - 1]]))
+    level_v = np.empty((centers.size, tot_v.shape[1]))
+    for i, c in enumerate(centers):
+        # a full window at the movie's ends too
+        lo = int(np.clip(c - half, 0, max(0, n_bin - w)))
+        sl = slice(lo, min(n_bin, lo + w))
+        quiet = _quiet_bins(pool_v[sl])
+        n = (cnt_v[sl] * quiet).sum(axis=0)
+        q = (tot_v[sl] * quiet).sum(axis=0)
+        level_v[i] = np.where(n > 0, q / np.maximum(n, 1.0), mean[imaged])
+    level = np.full((centers.size, n_r, n_c), np.nan)
+    level[:, imaged] = level_v
+    return (centers + 0.5) * nb - 0.5, level
+
+
 def preclean_activity_movie_80hz(
     act_movie: np.ndarray,
     sec_movie: np.ndarray,
@@ -197,16 +314,19 @@ def preclean_activity_movie_80hz(
     bad_frames: np.ndarray | None = None,
     align_hz: float = 80.0,
     sec_baseline_window_s: float = 20.0,
-    sec_baseline_quantile: float = 0.15,
 ) -> np.ndarray:
     """Subtract dynamic secondary-channel bleedthrough from an 80 Hz activity movie.
 
-    Designed to run **before** ``slap2-f0`` (``s8_ft``) and localization when
-    ``secondary_role == 'calcium'``: removing slow red calcium spikes from the
-    green movie prevents them from leaking into ``s8_ft``'s +/-100 ms blind
-    window while preserving the activity channel's raw static baseline.
+    Designed to run **before** ``slap2-f0`` and localization when
+    ``secondary_role == 'calcium'``. The F0 network reads channel 1 as
+    recorded; red transients outlast its +/-100 ms blind window, so it takes
+    part of them into its baseline, and unmixing around that baseline then
+    subtracts this part a second time. Without the red transients the
+    baseline is the activity channel's own.
 
-    Operates only on imaged pixels (sparse multi-ROI frames are mostly NaN).
+    Only the secondary channel's excess over its level between transients
+    (:func:`quiet_level_80hz`) is subtracted, so the activity channel's static
+    level is kept.
 
     Parameters
     ----------
@@ -219,9 +339,7 @@ def preclean_activity_movie_80hz(
     align_hz : float
         Registered movie frame rate in Hz (default 80.0).
     sec_baseline_window_s : float
-        Slow rolling baseline window for ``sec_movie`` in seconds.
-    sec_baseline_quantile : float
-        Low quantile used for ``sec_movie``'s slow baseline.
+        Sliding window for ``sec_movie``'s level in seconds.
 
     Returns
     -------
@@ -229,78 +347,24 @@ def preclean_activity_movie_80hz(
         Cleaned activity movie (float32, same shape and NaN mask as
         ``act_movie``).
     """
-    act = np.asarray(act_movie, dtype=np.float32)
+    out = np.array(act_movie, dtype=np.float32)
     alpha = float(alpha_sec_to_act)
-    if not math.isfinite(alpha) or alpha == 0.0:
-        return act.copy()
-
-    sec = np.asarray(sec_movie, dtype=np.float32)
-    n_f = act.shape[0]
-    ok_f = np.ones(n_f, dtype=bool) if bad_frames is None else ~np.asarray(bad_frames, dtype=bool)
-    valid_px = np.any(np.isfinite(act[ok_f]) & np.isfinite(sec[ok_f]), axis=0)
-    out = act.copy()
-    if not valid_px.any():
+    if not math.isfinite(alpha) or alpha == 0.0 or out.shape[0] == 0:
         return out
-
-    w = max(16, min(int(round(sec_baseline_window_s * align_hz)), n_f))
-    half = w // 2
-    step = max(1, w // 8)
-    knots = np.unique(np.concatenate([np.arange(0, n_f, step), [n_f - 1]]))
-
-    sec_v = sec[:, valid_px].astype(np.float64)
-    if bad_frames is not None:
-        sec_v[~ok_f] = np.nan
-
-    if n_f >= 2:
-        diffs = np.abs(np.diff(sec_v, axis=0))
-        with np.errstate(invalid="ignore"):
-            mad_diff = np.nanmedian(diffs, axis=0)
-        sd_px = np.where(
-            np.isfinite(mad_diff),
-            mad_diff / (0.6744897501960817 * math.sqrt(2.0)),
-            0.0,
+    sec = np.asarray(sec_movie, dtype=np.float32)
+    knots, level = quiet_level_80hz(sec, bad_frames, align_hz, sec_baseline_window_s)
+    n_f, block = out.shape[0], 256
+    for t0 in range(0, n_f, block):
+        t = np.arange(t0, min(n_f, t0 + block), dtype=np.float64)
+        x = np.interp(t, knots, np.arange(knots.size, dtype=np.float64))
+        i0 = np.minimum(x.astype(np.int64), max(0, knots.size - 2))
+        i1 = np.minimum(i0 + 1, knots.size - 1)
+        frac = (x - i0)[:, None, None]
+        excess = sec[t0 : t0 + t.size] - ((1.0 - frac) * level[i0] + frac * level[i1])
+        # only where both channels are finite
+        out[t0 : t0 + t.size] -= np.where(np.isfinite(excess), alpha * excess, 0.0).astype(
+            np.float32
         )
-    else:
-        sd_px = np.zeros(sec_v.shape[1], dtype=np.float64)
-
-    z_q = float(ndtri(np.clip(sec_baseline_quantile, 1e-6, 1.0 - 1e-6)))
-    knot_vals = np.full((knots.size, sec_v.shape[1]), np.nan, dtype=np.float64)
-    for i, k in enumerate(knots):
-        lo = max(0, int(k) - half)
-        hi = min(n_f, int(k) + half + 1)
-        seg = sec_v[lo:hi]
-        with np.errstate(invalid="ignore"):
-            q_lo = np.nanquantile(seg, sec_baseline_quantile, axis=0)
-        b_init = q_lo - z_q * sd_px
-        # Refine with a symmetric quiet-band mean around b_init so stationary
-        # Gaussian noise has zero baseline bias while positive spikes are excluded.
-        in_band = np.isfinite(seg) & (np.abs(seg - b_init[None, :]) <= 2.5 * sd_px[None, :])
-        cnt = in_band.sum(axis=0)
-        band_sum = np.where(in_band, seg, 0.0).sum(axis=0)
-        knot_vals[i] = np.where(
-            (sd_px > 0.0) & (cnt >= 3),
-            band_sum / np.maximum(cnt, 1),
-            b_init,
-        )
-
-    # Interpolate knot values per pixel across frames
-    t_all = np.arange(n_f, dtype=np.float64)
-    t_knots = knots.astype(np.float64)
-    b_sec = np.empty_like(sec_v)
-    for j in range(sec_v.shape[1]):
-        col = knot_vals[:, j]
-        ok = np.isfinite(col)
-        if ok.any():
-            b_sec[:, j] = np.interp(t_all, t_knots[ok], col[ok])
-        else:
-            b_sec[:, j] = 0.0
-
-    # Subtract dynamic secondary component only where both channels are finite
-    sec_raw_v = sec[:, valid_px].astype(np.float64)
-    act_v = act[:, valid_px].astype(np.float64)
-    both = np.isfinite(act_v) & np.isfinite(sec_raw_v)
-    cleaned_v = np.where(both, act_v - alpha * (sec_raw_v - b_sec), act_v)
-    out[:, valid_px] = cleaned_v.astype(np.float32)
     return out
 
 

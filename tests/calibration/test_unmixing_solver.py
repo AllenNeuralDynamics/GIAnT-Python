@@ -74,6 +74,34 @@ def test_preclean_80hz_removes_slow_red_bleedthrough_and_inflates_sd() -> None:
     assert sd[4, 4] == pytest.approx(np.sqrt(16.0 + 1.0), rel=1e-5)
 
 
+def test_preclean_80hz_keeps_the_level_of_photon_counting_movies() -> None:
+    """At a fraction of a photon per sample the static level stays and only transients go."""
+    hz, alpha, gain = 80.0, 0.2241, 9.0
+    rng = np.random.default_rng(3)
+    n_f, h, w = 2400, 24, 24
+    t = np.arange(n_f) / hz
+    ca = np.zeros(n_f)
+    for t0 in (3.0, 9.0, 14.0, 15.0, 22.0, 27.0):
+        ca += np.exp(-np.maximum(0.0, t - t0) / 0.5) * (t >= t0)
+    level = np.full((h, w), 2.4)  # raw units: 0.27 photons per sample
+    level[:, 12:] = 0.8
+    red = np.zeros((n_f, h, w))
+    red[:, 8:16, 4:20] = 6.0 * ca[:, None, None]
+    sec = gain * rng.poisson((level + red) / gain).astype(np.float32)
+    act = (5.0 + alpha * red).astype(np.float32)
+    # multi-ROI frames: some rows are missing in some frames
+    sec[::7, :4] = np.nan
+    cleaned = preclean_activity_movie_80hz(act, sec, alpha, align_hz=hz)
+    # without red transients: the level within 1% (it was 10% too low)
+    still = cleaned[:, :6].mean(axis=(0, 1))
+    np.testing.assert_allclose([still[:12].mean(), still[12:].mean()], 5.0, rtol=0.01)
+    # with them: the level within 1%, and the transients' time course gone
+    trace = cleaned[:, 9:15, 5:19].mean(axis=(1, 2))
+    assert trace.mean() == pytest.approx(5.0, rel=0.01)
+    assert abs(np.dot(trace - trace.mean(), ca - ca.mean()) / np.var(ca) / n_f) < 0.03 * 6 * alpha
+    assert np.all(np.isfinite(cleaned))
+
+
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
     """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""
     rng = np.random.default_rng(5)
