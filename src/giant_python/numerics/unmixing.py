@@ -196,7 +196,9 @@ def _quiet_bins(pooled: np.ndarray, passes: int = 8, z: float = 2.5) -> np.ndarr
 
     Per column, bins above the quiet level (the median of the bins still
     marked) by ``z`` SDs, the SD taken from the bins below that level, are
-    dropped, with the bin after each, until nothing changes.
+    dropped, with the bin after each, until nothing changes. The first round
+    takes level and SD from the 25th and 10th percentiles, so that transients
+    may fill up to about two thirds of the window.
 
     Parameters
     ----------
@@ -213,12 +215,17 @@ def _quiet_bins(pooled: np.ndarray, passes: int = 8, z: float = 2.5) -> np.ndarr
         Bool of the same shape, True at quiet bins.
     """
     quiet = np.isfinite(pooled)
-    for _ in range(passes):
+    for k in range(passes):
         with warnings.catch_warnings(), np.errstate(invalid="ignore"):
             warnings.simplefilter("ignore", RuntimeWarning)
-            mid = np.nanmedian(np.where(quiet, pooled, np.nan), axis=0)
-            low = np.where(pooled < mid, mid - pooled, np.nan)
-            sd = np.nanmedian(low, axis=0) / 0.6744897501960817
+            if k == 0:
+                q10, q25 = np.nanpercentile(pooled, [10, 25], axis=0)
+                sd = (q25 - q10) / (1.2815515655446004 - 0.6744897501960817)
+                mid = q25 + 0.6744897501960817 * sd
+            else:
+                mid = np.nanmedian(np.where(quiet, pooled, np.nan), axis=0)
+                low = np.where(pooled < mid, mid - pooled, np.nan)
+                sd = np.nanmedian(low, axis=0) / 0.6744897501960817
         high = pooled > mid + z * np.nan_to_num(sd)
         high[1:] |= high[:-1].copy()
         new = np.isfinite(pooled) & ~high
@@ -247,7 +254,9 @@ def quiet_level_80hz(
     itself: at a fraction of a photon per sample a quantile or a clipped mean
     of the pixel's own samples lies far below their mean, while a mean over
     bins chosen from other pixels is right at any count. A pixel with too few
-    measured neighbours takes the mean of all its samples in the window.
+    measured neighbours takes the mean of all its samples in the window. A
+    signal of one pixel alone, narrower than the microscope's focus, is not
+    recognized as a transient.
 
     Parameters
     ----------
@@ -278,48 +287,57 @@ def quiet_level_80hz(
     good = np.ones(n_f, dtype=bool) if bad_frames is None else ~np.asarray(bad_frames, dtype=bool)
     nb = max(1, int(round(bin_s * align_hz)))
     n_bin = max(1, n_f // nb)
-    total = np.zeros((n_bin, n_r, n_c), dtype=np.float64)
-    count = np.zeros((n_bin, n_r, n_c), dtype=np.float64)
-    for k in range(n_bin):
-        stop = n_f if k == n_bin - 1 else (k + 1) * nb  # the last bin takes the rest
-        block = movie[k * nb : stop][good[k * nb : stop]]
-        fin = np.isfinite(block)
-        total[k] = np.where(fin, block, 0.0).sum(axis=0, dtype=np.float64)
-        count[k] = fin.sum(axis=0)
-    imaged = count.sum(axis=0) > 0
-    # each pixel relative to its own mean, so that a pixel missing in some
-    # bins does not move the pooled trace
-    mean = np.where(imaged, total.sum(axis=0) / np.maximum(count.sum(axis=0), 1.0), 0.0)
-    size = (1, int(pool_px), int(pool_px))
-    n_pool = float(int(pool_px) ** 2)
-    excess = total - count * mean
-    tot_v, cnt_v = total[:, imaged], count[:, imaged]
-    # the neighbours alone (rounding leaves no exact zeros)
-    pool_n = uniform_filter(count, size=size, mode="constant")[:, imaged] * n_pool - cnt_v
-    pool_y = uniform_filter(excess, size=size, mode="constant")[:, imaged] * n_pool
-    pool_y -= excess[:, imaged]
-    del total, count, excess
-    seen = pool_n > 0.5
-    pool_v = np.where(seen, pool_y / np.where(seen, pool_n, 1.0), np.nan)
-
     w = max(4, min(int(round(window_s / bin_s)), n_bin))
     half, step = w // 2, max(1, w // 4)
     centers = np.unique(np.concatenate([np.arange(0, n_bin, step), [n_bin - 1]]))
-    level_v = np.empty((centers.size, tot_v.shape[1]))
-    for i, c in enumerate(centers):
-        # a full window at the movie's ends too
-        lo = int(np.clip(c - half, 0, max(0, n_bin - w)))
-        sl = slice(lo, min(n_bin, lo + w))
-        own = cnt_v[sl].sum(axis=0)
-        enough = pool_n[sl].sum(axis=0) >= min_neighbors * np.maximum(own, 1.0)
-        # a bin without a neighbour's sample cannot be judged: left out
-        quiet = np.where(enough, _quiet_bins(pool_v[sl]), True)
-        n = (cnt_v[sl] * quiet).sum(axis=0)
-        none = (n == 0) & (own > 0)
-        quiet |= none
-        n = np.where(none, own, n)
-        q = (tot_v[sl] * quiet).sum(axis=0)
-        level_v[i] = np.where(n > 0, q / np.maximum(n, 1.0), mean[imaged])
+    halo, strip = int(pool_px) // 2, 64
+    size, n_pool = (1, int(pool_px), int(pool_px)), float(int(pool_px) ** 2)
+    imaged = np.zeros((n_r, n_c), dtype=bool)
+    levels = []
+    # strips of rows, with the neighbours' rows, bound the memory
+    for r0 in range(0, n_r, strip):
+        r1 = min(n_r, r0 + strip)
+        a0, a1 = max(0, r0 - halo), min(n_r, r1 + halo)
+        total = np.zeros((n_bin, a1 - a0, n_c), dtype=np.float64)
+        count = np.zeros_like(total)
+        for k in range(n_bin):
+            stop = n_f if k == n_bin - 1 else (k + 1) * nb  # the last bin takes the rest
+            block = movie[k * nb : stop, a0:a1][good[k * nb : stop]]
+            fin = np.isfinite(block)
+            total[k] = np.where(fin, block, 0.0).sum(axis=0, dtype=np.float64)
+            count[k] = fin.sum(axis=0)
+        n_all = count.sum(axis=0)
+        px = n_all > 0
+        px[: r0 - a0] = px[r1 - a0 :] = False
+        imaged[r0:r1] = px[r0 - a0 : r1 - a0]
+        if not px.any():
+            continue
+        # each pixel relative to its own mean, so that a pixel missing in some
+        # bins does not move the pooled trace
+        mean = total.sum(axis=0) / np.maximum(n_all, 1.0)
+        excess = total - count * mean
+        tot_v, cnt_v = total[:, px], count[:, px]
+        # the neighbours alone (rounding leaves no exact zeros)
+        pool_n = uniform_filter(count, size=size, mode="constant")[:, px] * n_pool - cnt_v
+        pool_y = uniform_filter(excess, size=size, mode="constant")[:, px] * n_pool
+        pool_y -= excess[:, px]
+        seen = pool_n > 0.5
+        pool_v = np.where(seen, pool_y / np.where(seen, pool_n, 1.0), np.nan)
+        level = np.empty((centers.size, tot_v.shape[1]))
+        for i, c in enumerate(centers):
+            # a full window at the movie's ends too
+            lo = int(np.clip(c - half, 0, max(0, n_bin - w)))
+            sl = slice(lo, min(n_bin, lo + w))
+            own = cnt_v[sl].sum(axis=0)
+            enough = pool_n[sl].sum(axis=0) >= min_neighbors * np.maximum(own, 1.0)
+            # a bin without a neighbour's sample cannot be judged: left out
+            quiet = np.where(enough, _quiet_bins(pool_v[sl]), True)
+            quiet |= ((cnt_v[sl] * quiet).sum(axis=0) == 0) & (own > 0)
+            n = (cnt_v[sl] * quiet).sum(axis=0)
+            q = (tot_v[sl] * quiet).sum(axis=0)
+            level[i] = np.where(n > 0, q / np.maximum(n, 1.0), mean[px])
+        levels.append(level)
+    level_v = np.concatenate(levels, axis=1) if levels else np.empty((centers.size, 0))
     return (centers + 0.5) * nb - 0.5, imaged, level_v
 
 

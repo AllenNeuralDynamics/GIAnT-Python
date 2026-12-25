@@ -119,6 +119,21 @@ def test_quiet_level_does_not_read_the_pixels_own_counts() -> None:
     np.testing.assert_allclose(full[:, 6:11, 6:11].mean(axis=(1, 2)), 0.9, rtol=0.03)
 
 
+def test_quiet_level_under_a_transient_longer_than_half_the_window() -> None:
+    """A transient of 12 of 20 s does not become the level; strips of rows join up."""
+    rng = np.random.default_rng(2)
+    movie = np.full((1600, 140, 6), np.nan, dtype=np.float32)
+    movie[:, 60:70] = 100.0
+    movie[320:1280, 60:70] = 200.0
+    _, imaged, level = quiet_level_80hz(movie)
+    assert np.array_equal(np.flatnonzero(imaged.any(axis=1)), np.arange(60, 70))
+    np.testing.assert_allclose(level, 100.0)
+    noisy = 9.0 * rng.poisson(np.nan_to_num(movie) / 90.0).astype(np.float32)
+    noisy[~np.isfinite(movie)] = np.nan
+    _, _, level = quiet_level_80hz(noisy)
+    np.testing.assert_allclose(level.mean(axis=1), 10.0, rtol=0.03)
+
+
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
     """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""
     rng = np.random.default_rng(5)
