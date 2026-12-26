@@ -2184,17 +2184,11 @@ def _submit(
         results = solve_subproblems(subs, sp, options)
         done.add()
         return [], results
-    order = np.argsort(
-        [-s.n_pixels * s.n_frames * (s.n_sources + 1) for s in subs],
-        kind="stable",
-    )
+    from ..extraction.raster.split import submit_split
+
     done.n = len(subs)
-    by_index = {}
-    for i in order:
-        f = pool.submit(_solve_one, subs[i], sp, options)
-        f.add_done_callback(done.add)
-        by_index[int(i)] = f
-    return [by_index[i] for i in range(len(subs))], []
+    # largest first; subproblems above sp.split_max_sources go as their parts
+    return submit_split(pool, subs, sp, _solve_one, options, on_done=done.add), []
 
 
 def _save_container(

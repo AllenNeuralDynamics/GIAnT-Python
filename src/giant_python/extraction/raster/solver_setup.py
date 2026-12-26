@@ -615,6 +615,15 @@ class SolverParams:
     ch2_shared_drift : bool
         Transfer channel 1's median relative baseline drift as a shared
         motion/defocus predictor into channel 2's B-spline baseline fit.
+    split_max_sources : int
+        0 (the default) solves every subproblem whole. Above 0, a subproblem
+        with more sources is solved as overlapping parts and fused
+        (:mod:`~giant_python.extraction.raster.split`): cores of at most this
+        many sources, each with the sources within ``split_halo_px`` as a
+        halo; each source's result comes from its own core.
+    split_halo_px : float
+        Halo radius of the split parts, pixels (centre to centre; 6 by
+        default, where two footprints overlap by about 3% of their norm).
     """
 
     analyze_hz: float = 200.0
@@ -660,6 +669,8 @@ class SolverParams:
     baseline_window_ch2_s: float = 15.0
     ch2_fit_shaft: bool = False
     ch2_shared_drift: bool = False
+    split_max_sources: int = 0
+    split_halo_px: float = 6.0
 
     def __post_init__(self) -> None:
         """Reject values the solver cannot run with.
@@ -704,6 +715,15 @@ class SolverParams:
                 )
         _check_numbers(self)
         _check_lam_level(self)
+        k = self.split_max_sources
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or k < 0:
+            raise ValueError(f"split_max_sources must be a non-negative integer, not {k!r}")
+        if isinstance(self.split_halo_px, bool) or not (
+            self.split_halo_px >= 0 and math.isfinite(self.split_halo_px)
+        ):
+            raise ValueError(
+                f"split_halo_px must be finite and not negative, not {self.split_halo_px!r}"
+            )
         if self.lp_factor < 2:
             # splitFreq takes a low order statistic over this many pages
             raise ValueError(
