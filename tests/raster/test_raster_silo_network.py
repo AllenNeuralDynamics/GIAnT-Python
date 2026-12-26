@@ -912,14 +912,18 @@ def test_prediction_without_the_other_channels_bleedthrough(
         silo_baseline.predict_baselines(s, red, bdir, ckpt)
     with pytest.raises(ValueError, match="should not mix them"):  # also for that trial alone
         silo_baseline.predict_baselines(s, red, bdir, ckpt, units=[(1, 2)])
-    # also where another trial's movie is not here (a partial registration asset)
+    # also where the only other baseline's movie is not here (a partial registration asset)
     movie = s.movie
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    name = "E1T1DMD1_BASELINE-80Hz.h5"
+    (alone / name).write_bytes((bdir / name).read_bytes())
     with monkeypatch.context() as mp:
         mp.setattr(s, "movie", lambda d, t: None if (d, t) == (0, 0) else movie(d, t))
         with pytest.raises(ValueError, match="should not mix them"):
-            silo_baseline.predict_baselines(s, red, bdir, ckpt, units=[(1, 2)])
-        with pytest.warns(UserWarning, match="4 of 4 F0 baseline files"):
-            silo_baseline.check_baseline_unmixing(s, red, bdir)
+            silo_baseline.predict_baselines(s, red, alone, ckpt, units=[(1, 2)])
+        with pytest.warns(UserWarning, match="1 of 1 F0 baseline files"):
+            silo_baseline.check_baseline_unmixing(s, red, alone)
 
     # an old slap2-f0 without the option exits with argparse's 2
     (tmp_path / "new").mkdir()

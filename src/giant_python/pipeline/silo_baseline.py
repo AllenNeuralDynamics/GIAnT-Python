@@ -41,7 +41,7 @@ import subprocess
 import time
 import warnings
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from ..models.params import SiloParams
 from .silo_session import SiloSession
@@ -595,11 +595,13 @@ def _existing_baselines(
     Returns
     -------
     list of Path
-        The files; none for a trial-path without a registered movie, which a
-        session opened with inputs='collect' may have.
+        The files, found by the names in the trial table: the registered
+        movie itself need not be there (inputs='collect').
     """
-    movies = [session.movie(d, t) for d, t in _units(session, units)]
-    files = [baseline_path(baseline_dir, m) for m in movies if m is not None]
+    names = [str(session.fn_reg_ds[d, t] or "") for d, t in _units(session, units)]
+    files = [
+        baseline_path(baseline_dir, Path(PurePath(n.replace("\\", "/")).name)) for n in names if n
+    ]
     return [f for f in files if f.is_file()]
 
 
