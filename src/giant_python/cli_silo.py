@@ -1337,16 +1337,18 @@ def run_silo_command(args: argparse.Namespace) -> int:
                 args.f0_out_frames,
                 workers=ex.workers,
             )
-        if params.needs_network_baseline and _recording_indicator(args) is not None:
-            from .pipeline.silo_baseline import check_session_baseline_indicator
-
-            check_session_baseline_indicator(
-                session,
-                silo.baseline_folder(session, args.baseline_dir),
-                _recording_indicator(args),
-                args.f0_ckpt,
-                units,
+        if params.needs_network_baseline:
+            from .pipeline.silo_baseline import (
+                check_baseline_unmixing,
+                check_session_baseline_indicator,
             )
+
+            folder = silo.baseline_folder(session, args.baseline_dir)
+            check_baseline_unmixing(session, params, folder, units)
+            if _recording_indicator(args) is not None:
+                check_session_baseline_indicator(
+                    session, folder, _recording_indicator(args), args.f0_ckpt, units
+                )
         done = silo.localize(session, params, ex, units, args.baseline_dir)
         _publish_indicator_kinetics(args, params, session.work_dir)
         _print({**report, "localize": done} if report else done)
@@ -1366,15 +1368,19 @@ def run_silo_command(args: argparse.Namespace) -> int:
             )
         )
     elif args.command == "silo-prepare":
-        if params.needs_network_baseline and _recording_indicator(args) is not None:
-            from .pipeline.silo_baseline import check_session_baseline_indicator
-
-            check_session_baseline_indicator(
-                session,
-                silo.baseline_folder(session, args.baseline_dir),
-                _recording_indicator(args),
-                units=_selected_units(session, args),
+        if params.needs_network_baseline:
+            from .pipeline.silo_baseline import (
+                check_baseline_unmixing,
+                check_session_baseline_indicator,
             )
+
+            folder = silo.baseline_folder(session, args.baseline_dir)
+            units = _selected_units(session, args)
+            check_baseline_unmixing(session, params, folder, units)
+            if _recording_indicator(args) is not None:
+                check_session_baseline_indicator(
+                    session, folder, _recording_indicator(args), units=units
+                )
         _print(
             silo.prepare(
                 session,

@@ -15,6 +15,7 @@ import subprocess
 import warnings
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NoReturn
 
 import h5py
@@ -838,6 +839,104 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         silo_baseline.predict_baselines(s, params, bdir, ckpt)
     with pytest.raises(FileNotFoundError, match="no checkpoint"):
         silo_baseline.predict_baselines(s, params, bdir, tmp_path / "x.pt")
+
+
+def test_prediction_without_the_other_channels_bleedthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A two-colour recording's baselines are predicted without the bleed-through.
+
+    The slope comes from the unmixing matrix; one channel, no matrix or
+    f0_unmix=False keep the command as it was. Files predicted otherwise are
+    used with a warning, but not mixed with new ones in one session.
+    """
+    root = tmp_path / "s"
+    s = SiloSession.open(make_session(root))
+    todo = [(0, 0, s.movie(0, 0))]
+    plain = SiloParams(baseline_source="network")
+    red = replace(plain, unmixing_matrix=((1.0, 0.3), (0.1, 1.5)))
+
+    def command(params: SiloParams) -> list:
+        """Return the prediction's command line.
+
+        Returns
+        -------
+        list
+            The command and its arguments.
+        """
+        return silo_baseline._predict_args("f0", s, params, "c.pt", tmp_path, todo, "cpu", None)
+
+    s.num_channels = 1
+    assert "--unmix_alpha" not in command(red)
+    s.num_channels = 2
+    args = command(red)
+    assert float(args[args.index("--unmix_alpha") + 1]) == pytest.approx(0.2)
+    assert red.bleedthrough_slope() == pytest.approx(0.2)
+    kept_as_is = replace(red, f0_unmix=False)
+    identity = replace(plain, unmixing_matrix=((1.0, 0.0), (0.0, 1.0)))
+    for params in (plain, kept_as_is, identity):
+        assert command(params) == [a for a in args if a not in ("--unmix_alpha", repr(0.3 / 1.5))]
+    assert silo_baseline.f0_unmix_alpha(s, SimpleNamespace()) == 0.0  # an older caller's settings
+    with pytest.raises(ValueError, match="f0_unmix must be a bool"):
+        SiloParams(f0_unmix=1)
+
+    # neither the records' settings nor the stages' hashes know of it: the files say it
+    assert silo_baseline.prediction_settings(red) == silo_baseline.prediction_settings(plain)
+    for stage in ("localize", "plan", "prepare", "solve", "collect"):
+        assert red.stage_settings(stage) == kept_as_is.stage_settings(stage)
+    assert "f0Unmix" not in plain.to_matlab(2, 80.0)
+    assert red.to_matlab(2, 80.0)["f0Unmix"] == np.bool_(True)
+    assert kept_as_is.to_matlab(2, 80.0)["f0Unmix"] == np.bool_(False)
+
+    # baselines as recorded (no attribute): a warning, once per run
+    bdir = tmp_path / "b"
+    write_baselines(root, bdir)
+    with pytest.warns(UserWarning, match="6 of 6 F0 baseline files .* as recorded"):
+        text = silo_baseline.check_baseline_unmixing(s, red, bdir)
+    assert "--unmix_alpha 0.2" in text
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert silo_baseline.check_baseline_unmixing(s, plain, bdir) is None
+        assert silo_baseline.check_baseline_unmixing(s, kept_as_is, bdir) is None
+        assert silo_baseline.check_baseline_unmixing(s, red, tmp_path / "none") is None
+
+    # a missing one predicted beside them: refused
+    ckpt = tmp_path / "s8_test.pt"
+    ckpt.write_bytes(b"weights")
+    monkeypatch.setattr(silo_baseline.shutil, "which", lambda c: "/bin/slap2-f0")
+    (bdir / "E1T3DMD2_BASELINE-80Hz.h5").unlink()
+    with pytest.raises(ValueError, match="should not mix them"):
+        silo_baseline.predict_baselines(s, red, bdir, ckpt)
+
+    # an old slap2-f0 without the option exits with argparse's 2
+    (tmp_path / "new").mkdir()
+    monkeypatch.setattr(
+        silo_baseline.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 2)
+    )
+    with pytest.raises(RuntimeError, match="without --unmix_alpha"):
+        silo_baseline.predict_baselines(s, red, tmp_path / "new", ckpt)
+
+    # files predicted without the bleed-through
+    for f in bdir.glob("*.h5"):
+        with h5py.File(f, "a") as h:
+            h.attrs["unmix_alpha"] = 0.2
+    base = bdir / "E1T1DMD1_BASELINE-80Hz.h5"
+    assert silo.baseline_provenance(base)["network"]["unmix_alpha"] == pytest.approx(0.2)
+    assert silo_baseline.check_baseline_unmixing(s, red, bdir) is None
+    with pytest.warns(UserWarning, match="does not unmix"):
+        silo_baseline.check_baseline_unmixing(s, plain, bdir)
+    other = replace(plain, unmixing_matrix=((1.0, 0.25), (0.1, 1.0)))
+    with pytest.warns(UserWarning, match="predict them again"):
+        silo_baseline.check_baseline_unmixing(s, other, bdir)
+
+    # and from a pre-cleaned movie, whose slope the file does not say
+    with h5py.File(base, "a") as h:
+        del h.attrs["unmix_alpha"]
+        if "sd" not in h:
+            h["sd"] = np.ones_like(h["baseline"][()])
+        h["sd"].attrs["preclean_noise_removed"] = True
+    assert np.isnan(silo_baseline.baseline_unmix_alpha(base))
+    assert silo_baseline.check_baseline_unmixing(s, red, bdir) is None
 
 
 def test_prediction_follows_the_discard_rule(tmp_path: Path) -> None:
