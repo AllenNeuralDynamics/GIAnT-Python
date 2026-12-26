@@ -208,6 +208,22 @@ def test_subtracted_noise_of_a_small_dim_sparse_patch() -> None:
     np.testing.assert_allclose(added, 0.22**2 * 81.0 * 0.09, rtol=0.1)
 
 
+def test_subtracted_noise_counts_the_activity_channels_frames() -> None:
+    """The variance is the mean over the kept frames in which channel 1 is measured."""
+    rng = np.random.default_rng(8)
+    level = np.where(np.arange(4000) < 2000, 40.0, 240.0)[:, None, None]
+    sec = (9.0 * rng.poisson(level / 9.0, (4000, 8, 8))).astype(np.float32)
+    act = np.ones_like(sec)
+    act[2000:, :4] = np.nan  # measured in the dim half only
+    sec[1000:2000, 4:] = np.nan  # nothing subtracted there
+    bad = np.zeros(4000, dtype=bool)
+    bad[:500] = True
+    act[bad, :4] = np.nan
+    added = subtracted_noise_var_80hz(sec, 0.22, bad, act_movie=act) / (0.22**2 * 9.0)
+    np.testing.assert_allclose(added[:4].mean(), 40.0, rtol=0.05)
+    np.testing.assert_allclose(added[4:].mean(), (500 * 40 + 2000 * 240) / 3500, rtol=0.05)
+
+
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
     """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""
     rng = np.random.default_rng(5)

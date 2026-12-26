@@ -417,6 +417,7 @@ def subtracted_noise_var_80hz(
     bad_frames: np.ndarray | None = None,
     align_hz: float = 80.0,
     lag_s: float = 0.125,
+    act_movie: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return the noise variance that the pre-cleaning adds to each pixel.
 
@@ -448,6 +449,9 @@ def subtracted_noise_var_80hz(
         Frame rate in Hz.
     lag_s : float
         Distance of the compared frames in seconds.
+    act_movie : np.ndarray, optional
+        The activity channel's movie. The variance is then the mean over the
+        frames where it is measured, 0 in those without the secondary channel.
 
     Returns
     -------
@@ -467,7 +471,7 @@ def subtracted_noise_var_80hz(
     pairs = np.flatnonzero(good[lag:] & good[:-lag]) if n_f > lag else np.empty(0, dtype=np.int64)
     blocks = pairs // max(1, int(round(0.25 * align_hz)))
     n_block = int(blocks[-1]) + 1 if pairs.size else 0
-    mean = np.full((n_r, n_c), np.nan)
+    mean, added = np.full((n_r, n_c), np.nan), np.full((n_r, n_c), np.nan)
     strips = [slice(r0, r0 + 64) for r0 in range(0, n_r, 64)]
 
     def half_squares(rows: slice, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -491,6 +495,12 @@ def subtracted_noise_var_80hz(
         n = fin.sum(axis=0)
         total = np.where(fin, v, 0.0).sum(axis=0, dtype=np.float64)
         mean[rows] = np.where(n > 0, total / np.maximum(n, 1), np.nan)
+        if act_movie is None:
+            added[rows] = mean[rows]
+        else:
+            seen = np.isfinite(act_movie[good, rows])
+            total = np.where(fin & seen, v, 0.0).sum(axis=0, dtype=np.float64)
+            added[rows] = np.where(n > 0, total / np.maximum(seen.sum(axis=0), 1), np.nan)
         if pairs.size:
             level = np.maximum(np.nan_to_num(mean[rows]), 0.0)
             sq, fin = half_squares(rows, pairs)
@@ -530,7 +540,7 @@ def subtracted_noise_var_80hz(
             RuntimeWarning,
             stacklevel=2,
         )
-    var = float(alpha_sec_to_act) ** 2 * per_count * np.maximum(mean, 0.0)
+    var = float(alpha_sec_to_act) ** 2 * per_count * np.maximum(added, 0.0)
     return var.astype(np.float32)
 
 
