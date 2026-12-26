@@ -1768,10 +1768,15 @@ class SiloParams:
         Returns
         -------
         float
-            The slope; 0 without a matrix (or with the identity).
+            The slope; 0 without a matrix (or with the identity), and for a
+            matrix whose second indicator does not show in its own channel
+            (a zero lower-right entry): that channel then does not say how
+            much of it bleeds through.
         """
         m = _effective_roi_unmixing(self.unmixing_matrix)
-        return 0.0 if m is None else float(m[0][1]) / float(m[1][1])
+        if m is None or float(m[1][1]) == 0.0:
+            return 0.0
+        return float(m[0][1]) / float(m[1][1])
 
     def focus_rule(self) -> FocusRule | None:
         """Return the focal-shift discards' thresholds, or None for recNegErr's rule.

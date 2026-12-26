@@ -876,6 +876,9 @@ def test_prediction_without_the_other_channels_bleedthrough(
     identity = replace(plain, unmixing_matrix=((1.0, 0.0), (0.0, 1.0)))
     for params in (plain, kept_as_is, identity):
         assert command(params) == [a for a in args if a not in ("--unmix_alpha", repr(0.3 / 1.5))]
+    blank = replace(red, unmixing_matrix=((1.0, 0.3), (0.1, 0.0)))  # no slope to be had
+    assert blank.bleedthrough_slope() == 0.0 and "--unmix_alpha" not in command(blank)
+    assert "f0Unmix" not in blank.to_matlab(2, 80.0)
     assert silo_baseline.f0_unmix_alpha(s, SimpleNamespace()) == 0.0  # an older caller's settings
     with pytest.raises(ValueError, match="f0_unmix must be a bool"):
         SiloParams(f0_unmix=1)
@@ -907,6 +910,8 @@ def test_prediction_without_the_other_channels_bleedthrough(
     (bdir / "E1T3DMD2_BASELINE-80Hz.h5").unlink()
     with pytest.raises(ValueError, match="should not mix them"):
         silo_baseline.predict_baselines(s, red, bdir, ckpt)
+    with pytest.raises(ValueError, match="should not mix them"):  # also for that trial alone
+        silo_baseline.predict_baselines(s, red, bdir, ckpt, units=[(1, 2)])
 
     # an old slap2-f0 without the option exits with argparse's 2
     (tmp_path / "new").mkdir()
@@ -925,6 +930,8 @@ def test_prediction_without_the_other_channels_bleedthrough(
     assert silo_baseline.check_baseline_unmixing(s, red, bdir) is None
     with pytest.warns(UserWarning, match="does not unmix"):
         silo_baseline.check_baseline_unmixing(s, plain, bdir)
+    with pytest.warns(UserWarning, match="f0_unmix=False"):
+        silo_baseline.check_baseline_unmixing(s, kept_as_is, bdir)
     other = replace(plain, unmixing_matrix=((1.0, 0.25), (0.1, 1.0)))
     with pytest.warns(UserWarning, match="predict them again"):
         silo_baseline.check_baseline_unmixing(s, other, bdir)

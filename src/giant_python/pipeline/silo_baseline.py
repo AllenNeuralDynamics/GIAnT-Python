@@ -306,7 +306,13 @@ def check_baseline_unmixing(
     if not other:
         return None
     n = f"{len(other)} of {len(made)} F0 baseline files"
-    if given == 0.0:
+    if given == 0.0 and params.bleedthrough_slope() != 0.0:  # f0_unmix=False
+        text = (
+            f"{n} were predicted without the other channel's bleed-through, but this run "
+            "asks for the activity channel as recorded (f0_unmix=False). They fit the "
+            "unmixing: leave f0_unmix at its default, or predict them again"
+        )
+    elif given == 0.0:
         text = (
             f"{n} were predicted without the other channel's bleed-through, but this run "
             "does not unmix the channels: F0 lacks the bleed-through that the activity "
@@ -655,8 +661,9 @@ def _check_kept(
     (:func:`check_baseline_record`), and the checkpoint they were predicted
     with must be this one (by its SHA-256), so that one run does not mix
     the predictions of two models. When others are predicted now (todo),
-    the kept ones must have been predicted from the activity channel with
-    the same bleed-through taken out (:func:`f0_unmix_alpha`).
+    all files of the session, also of trials that are not in units, must have
+    been predicted from the activity channel with the same bleed-through
+    taken out (:func:`f0_unmix_alpha`).
 
     Raises
     ------
@@ -664,7 +671,6 @@ def _check_kept(
         If a kept baseline file was predicted with another checkpoint, or
         with another bleed-through than the missing ones will be.
     """
-    alpha = f0_unmix_alpha(session, params)
     for d, t in _units(session, units):
         if (d, t) in todo:
             continue
@@ -679,7 +685,14 @@ def _check_kept(
                 "remove it and its record to predict it again, or give "
                 "that checkpoint"
             )
-        had = baseline_unmix_alpha(base) if todo else alpha
+    if not todo:
+        return
+    alpha = f0_unmix_alpha(session, params)
+    for d, t in _units(session):  # the whole session, also when only some trials are predicted
+        base = baseline_path(baseline_dir, session.movie(d, t))
+        if (d, t) in todo or not base.exists():
+            continue
+        had = baseline_unmix_alpha(base)
         if not _same_alpha(had, alpha):
             raise ValueError(
                 f"{base.name} was predicted with a bleed-through of {had:g} taken out of "
