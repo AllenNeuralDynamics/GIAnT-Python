@@ -324,7 +324,7 @@ def check_baseline_unmixing(
             "channel's bleed-through: F0 is too high where that channel is active, and "
             "the unmixing takes the same signal out again, so events there come out too "
             "small. Predict them again (remove them; --f0-ckpt, or slap2-f0 "
-            f"predict-registered --unmix_alpha {given:.6g}), or --set f0_unmix=false to "
+            f"predict-registered --unmix_alpha {given!r}), or --set f0_unmix=false to "
             "accept them"
         )
     else:
