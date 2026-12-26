@@ -1488,7 +1488,8 @@ def baseline_provenance(base: Path) -> dict:
     """Return a baseline file's identity and its network.
 
     The network is the checkpoint's path
-    and step that slap2-f0 records, and its identity at prediction time
+    and step that slap2-f0 records (with the bleed-through slope it took out
+    of the activity channel, unmix_alpha), and its identity at prediction time
     from the file's record (when it was predicted here).
 
     Returns
@@ -1499,7 +1500,7 @@ def baseline_provenance(base: Path) -> dict:
     from .silo_baseline import record_path
 
     network = {}
-    for name in ("checkpoint", "step"):
+    for name in ("checkpoint", "step", "unmix_alpha"):
         v = _attr(base, name)
         if isinstance(v, bytes):
             v = v.decode()
@@ -3170,10 +3171,12 @@ def run_silo(
             workers=ex.workers,
         )
         timer["predict"] = timer["predict_detail"]["seconds"]
-    if recording_indicator is not None and params.needs_network_baseline:
-        from .silo_baseline import check_session_baseline_indicator
+    if params.needs_network_baseline:
+        from .silo_baseline import check_baseline_unmixing, check_session_baseline_indicator
 
-        check_session_baseline_indicator(session, bdir, recording_indicator, f0_ckpt)
+        check_baseline_unmixing(session, params, bdir)
+        if recording_indicator is not None:
+            check_session_baseline_indicator(session, bdir, recording_indicator, f0_ckpt)
 
     focus_stats = ensure_focus_statistics(session, params, ex.workers)
     if focus_stats:

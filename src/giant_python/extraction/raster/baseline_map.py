@@ -705,7 +705,7 @@ MIN_WEIGHT = 0.5
 """Least share of a pixel's bilinear weight on pixels with a network value
 (:func:`sample_bilinear`) in the pipeline."""
 
-_IDENTITY_ATTRS = ("checkpoint", "step", "gain", "n_frames", "source")
+_IDENTITY_ATTRS = ("checkpoint", "step", "gain", "n_frames", "source", "unmix_alpha")
 
 
 @dataclass

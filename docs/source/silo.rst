@@ -741,6 +741,18 @@ movies, which slap2-f0 then reads), on the GPU
 (about three times faster, with the same baselines to float16 rounding);
 giving ``--f0-out-frames 512`` instead uses fixed-size tiles (for example
 on an 8 GB display GPU when running the tiled engine).
+In a two-colour recording that the run unmixes (``unmixing_matrix``, set or
+found from the recording's metadata), the network reads the activity channel
+without the other channel's bleed-through (``--unmix_alpha``, the matrix's
+:math:`M_{01}/M_{11}`; needs a slap2-f0 from December 2026 on). As recorded,
+the network takes the bleed-through into F0, and the unmixing then
+subtracts it from the events a second time. ``f0_unmix=false`` keeps the
+channel as recorded. The baseline files say how they were made (attribute
+``unmix_alpha``): files predicted otherwise than the run unmixes are used
+with a warning, and one session does not mix the two. A prediction made
+separately needs the option too: ``slap2-f0 predict-registered
+--unmix_alpha 0.224``.
+
 GIAnT-Python does not import slap2-f0. Beside each file it predicts it
 writes a record (``<trial>_BASELINE-80Hz.json``: those settings, the movie,
 alignment and baseline files, the checkpoint's SHA-256 at prediction

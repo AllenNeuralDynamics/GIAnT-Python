@@ -22,6 +22,13 @@ with digests=True also holds each file's SHA-256, so that it still
 identifies the files after they are copied or moved (a Code Ocean data
 asset's files carry their upload times): a file whose modification time
 differs is then accepted if its content has the recorded SHA-256.
+
+In a two-colour recording that the run unmixes, the prediction reads the
+activity channel without the other channel's bleed-through
+(:func:`f0_unmix_alpha`, slap2-f0's --unmix_alpha). The files say so
+themselves (attribute unmix_alpha), so it is not in the record: baselines
+predicted from the channel as recorded are used with a warning
+(:func:`check_baseline_unmixing`), but one session does not mix the two.
 """
 
 from __future__ import annotations
@@ -34,7 +41,7 @@ import subprocess
 import time
 import warnings
 from collections.abc import Iterable
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from ..models.params import SiloParams
 from .silo_session import SiloSession
@@ -212,6 +219,120 @@ def prediction_settings(params: SiloParams) -> dict:
     if params.focus_rule() is not None:
         out.update({n: getattr(params, n) for n in _FOCUS_SETTINGS})
     return out
+
+
+def f0_unmix_alpha(session: SiloSession, params: SiloParams) -> float:
+    """Return the bleed-through slope that the F0 prediction takes out of the activity channel.
+
+    Returns
+    -------
+    float
+        :meth:`~giant_python.models.params.SiloParams.bleedthrough_slope`
+        in a two-channel recording; 0 (the channel as recorded) without a
+        matrix, with another number of channels, with f0_unmix=False, or for
+        settings without f0_unmix (slap2-F0-network's Code Ocean step before
+        December 2026 passes its own).
+    """
+    if not getattr(params, "f0_unmix", False) or session.num_channels != 2:
+        return 0.0
+    return params.bleedthrough_slope()
+
+
+def baseline_unmix_alpha(baseline: str | Path) -> float:
+    """Return the bleed-through slope taken out before a baseline file was predicted.
+
+    Returns
+    -------
+    float
+        slap2-f0's attribute unmix_alpha; 0 for a file without it (the
+        channel as recorded); NaN for one predicted from a pre-cleaned movie
+        (:func:`restore_channel_noise`), which does not say the slope.
+    """
+    import h5py
+
+    with h5py.File(baseline, "r") as f:
+        alpha = float(_plain(f.attrs.get("unmix_alpha", 0.0)))
+        if alpha == 0.0 and "sd" in f and "preclean_noise_removed" in f["sd"].attrs:
+            return float("nan")
+    return alpha
+
+
+def _same_alpha(made: float, given: float) -> bool:
+    """Return whether a baseline file's bleed-through slope is the run's.
+
+    Returns
+    -------
+    bool
+        True for equal slopes (to 1e-6 of them), and for a pre-cleaned movie's
+        unknown one (NaN) when the run's is not 0.
+    """
+    if made != made:
+        return given != 0.0
+    return abs(made - given) <= 1e-6 * max(abs(made), abs(given))
+
+
+def check_baseline_unmixing(
+    session: SiloSession,
+    params: SiloParams,
+    baseline_dir: str | Path,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> str | None:
+    """Warn when baselines were not predicted from the channel as this run unmixes it.
+
+    Two cases matter: the run unmixes, and the network read the activity
+    channel with the other channel's bleed-through (F0 is then too high
+    where that channel is active, and the unmixing subtracts the same signal
+    again); or the network read it without, and the run does not unmix.
+    Only warns: the run goes on with the files as they are.
+
+    Parameters
+    ----------
+    session : SiloSession
+    params : SiloParams
+    baseline_dir : str or Path
+        The baselines' folder.
+    units : iterable of (int, int), optional
+        Zero-based (path, trial) pairs (default: every kept one).
+
+    Returns
+    -------
+    str or None
+        The warning; None without a mismatch.
+    """
+    given = f0_unmix_alpha(session, params)
+    made = [baseline_unmix_alpha(f) for f in _existing_baselines(session, baseline_dir, units)]
+    other = [a for a in made if not _same_alpha(a, given)]
+    if not other:
+        return None
+    n = f"{len(other)} of {len(made)} F0 baseline files"
+    if given == 0.0 and params.bleedthrough_slope() != 0.0:  # f0_unmix=False
+        text = (
+            f"{n} were predicted without the other channel's bleed-through, but this run "
+            "asks for the activity channel as recorded (f0_unmix=False). They fit the "
+            "unmixing: leave f0_unmix at its default, or predict them again"
+        )
+    elif given == 0.0:
+        text = (
+            f"{n} were predicted without the other channel's bleed-through, but this run "
+            "does not unmix the channels: F0 lacks the bleed-through that the activity "
+            "channel still has. Set the unmixing_matrix, or predict them again"
+        )
+    elif any(a == 0.0 for a in other):
+        text = (
+            f"{n} were predicted from the activity channel as recorded, with the other "
+            "channel's bleed-through: F0 is too high where that channel is active, and "
+            "the unmixing takes the same signal out again, so events there come out too "
+            "small. Predict them again (remove them; --f0-ckpt, or slap2-f0 "
+            f"predict-registered --unmix_alpha {given!r}), or --set f0_unmix=false to "
+            "accept them"
+        )
+    else:
+        text = (
+            f"{n} were predicted with a bleed-through of {sorted(set(other))}, this run's "
+            f"unmixing_matrix has {given:.6g}: predict them again"
+        )
+    warnings.warn(text, stacklevel=2)
+    return text
 
 
 def _file_discards(baseline: Path) -> dict | None:
@@ -464,6 +585,26 @@ def _units(session: SiloSession, units: Iterable[tuple[int, int]] | None = None)
     return kept_units(session, units)
 
 
+def _existing_baselines(
+    session: SiloSession,
+    baseline_dir: str | Path,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> list:
+    """Return the baseline files that exist of units or all kept trial-paths.
+
+    Returns
+    -------
+    list of Path
+        The files, found by the names in the trial table: the registered
+        movie itself need not be there (inputs='collect').
+    """
+    names = [str(session.fn_reg_ds[d, t] or "") for d, t in _units(session, units)]
+    files = [
+        baseline_path(baseline_dir, Path(PurePath(n.replace("\\", "/")).name)) for n in names if n
+    ]
+    return [f for f in files if f.is_file()]
+
+
 def missing_baselines(
     session: SiloSession,
     baseline_dir: str | Path,
@@ -538,12 +679,16 @@ def _check_kept(
     Their records
     (:func:`check_baseline_record`), and the checkpoint they were predicted
     with must be this one (by its SHA-256), so that one run does not mix
-    the predictions of two models.
+    the predictions of two models. When others are predicted now (todo),
+    all files of the session, also of trials that are not in units, must have
+    been predicted from the activity channel with the same bleed-through
+    taken out (:func:`f0_unmix_alpha`).
 
     Raises
     ------
     ValueError
-        If a kept baseline file was predicted with another checkpoint.
+        If a kept baseline file was predicted with another checkpoint, or
+        with another bleed-through than the missing ones will be.
     """
     for d, t in _units(session, units):
         if (d, t) in todo:
@@ -558,6 +703,24 @@ def _check_kept(
                 f"than {identity['name']} ({identity['sha256'][:12]}...): "
                 "remove it and its record to predict it again, or give "
                 "that checkpoint"
+            )
+    if not todo:
+        return
+    alpha = f0_unmix_alpha(session, params)
+    # the whole session, also when only some trials are predicted
+    for base in _existing_baselines(session, baseline_dir):
+        had = baseline_unmix_alpha(base)
+        if not _same_alpha(had, alpha):
+            raise ValueError(
+                f"{base.name} was predicted with a bleed-through of {had:g} taken out of "
+                f"the activity channel, the missing baselines would be with {alpha:g}: "
+                "one session should not mix them. Remove it and its record to predict "
+                "it again"
+                + (
+                    ", or keep the channel as recorded for all (--set f0_unmix=false)"
+                    if had == 0.0
+                    else ""
+                )
             )
 
 
@@ -878,6 +1041,9 @@ def _predict_args(
             "--focus_z_thresh",
             repr(float(rule.z_thresh)),
         ]
+    alpha = f0_unmix_alpha(session, params)
+    if alpha != 0.0:  # an option of slap2-f0 since December 2026
+        args += ["--unmix_alpha", repr(alpha)]
     args += [
         "--device",
         device,
@@ -913,7 +1079,10 @@ def predict_baselines(
     the loss of in-focus structure of trial-paths registered without it
     is first saved beside their movies
     (:func:`~giant_python.pipeline.silo.ensure_focus_statistics`), so that
-    slap2-f0 reads it instead of computing it.
+    slap2-f0 reads it instead of computing it. A two-colour recording that
+    the run unmixes is predicted from the activity channel without the other
+    channel's bleed-through (:func:`f0_unmix_alpha`; f0_unmix=False: as
+    recorded).
 
     Parameters
     ----------
@@ -1026,6 +1195,12 @@ def predict_baselines(
         raise RuntimeError(
             f"slap2-f0 predict-registered exited with {proc.returncode}"
             + ("" if verbose else f" (see {log})")
+            + (
+                "; a slap2-f0 without --unmix_alpha (before December 2026) cannot take the "
+                "other channel's bleed-through out: update it, or --set f0_unmix=false"
+                if "--unmix_alpha" in args and proc.returncode == 2
+                else ""
+            )
         )
     left = missing_baselines(session, baseline_dir, units)
     if left:

@@ -801,6 +801,14 @@ class SiloParams:
         Use /sd from ``*_BASELINE-80Hz.h5`` (scaled by
         sqrt(varFacDS_t / mean_t(varFacDS))) in localization when
         present (default True; False keeps the fitted Vk slope).
+    f0_unmix : bool
+        Predict the F0 network's baselines from the activity channel
+        without the other channel's bleed-through, in a two-colour
+        recording with an unmixing_matrix (default True; giant silo
+        --f0-ckpt). As recorded, the network takes the bleed-through into
+        F0, and the unmixing subtracts it a second time. Without a matrix,
+        with one channel or for baselines made beforehand it changes
+        nothing.
     localization_censor, localization_censor_u, localization_censor_wide_u,
     localization_censor_level, localization_censor_calibration,
     localization_censor_thresholds, localization_censor_sharp,
@@ -1102,6 +1110,7 @@ class SiloParams:
     localization_soft_th: float = 2.0
     localization_peak_th: float | None = None
     localization_sd: bool = True
+    f0_unmix: bool = True
     localization_censor: str | None = None
     localization_censor_u: float = 6.0
     localization_censor_wide_u: float = 8.0
@@ -1460,6 +1469,8 @@ class SiloParams:
         )
         if not isinstance(self.localization_sd, bool):
             raise ValueError("localization_sd must be a bool")
+        if not isinstance(self.f0_unmix, bool):
+            raise ValueError("f0_unmix must be a bool")
         if not self.localization_variance_floor and self.localization_baseline != "network":
             # localization needs an external baseline without the floor
             raise ValueError(
@@ -1746,6 +1757,26 @@ class SiloParams:
         That is localization, or the solver's baseline mode.
         """
         return self.localization_baseline == "network" or self.baseline_mode != "fit"
+
+    def bleedthrough_slope(self) -> float:
+        """Return the other channel's bleed-through into the activity channel, per its own signal.
+
+        The unmixing_matrix's rows are the channels (the activity channel
+        first) and its columns the indicators, so this is the second
+        indicator's share in the activity channel over its share in its own.
+
+        Returns
+        -------
+        float
+            The slope; 0 without a matrix (or with the identity), and for a
+            matrix whose second indicator does not show in its own channel
+            (a zero lower-right entry): that channel then does not say how
+            much of it bleeds through.
+        """
+        m = _effective_roi_unmixing(self.unmixing_matrix)
+        if m is None or float(m[1][1]) == 0.0:
+            return 0.0
+        return float(m[0][1]) / float(m[1][1])
 
     def focus_rule(self) -> FocusRule | None:
         """Return the focal-shift discards' thresholds, or None for recNegErr's rule.
@@ -2082,6 +2113,8 @@ class SiloParams:
             return self.peak_method == "precision_map"
         if name in ("focus_loss_thresh", "focus_z_thresh"):
             return self.motion_discards == "focus"
+        if name == "f0_unmix":
+            return self.needs_network_baseline and self.bleedthrough_slope() != 0.0
         return True
 
 
@@ -2364,6 +2397,7 @@ _PYTHON_ONLY = {
     "localization_soft_th": ("localizationSoftTh", 2.0),
     "localization_peak_th": ("localizationPeakth", None),
     "localization_sd": ("localizationSd", True),
+    "f0_unmix": ("f0Unmix", None),
     "trial_peaks": ("trialPeaks", True),
     "baseline_knot_factor": ("baselineKnotFactor", 0.5),
     "baseline_penalty": ("baselinePenalty", 30.0),
