@@ -119,6 +119,20 @@ def test_quiet_level_does_not_read_the_pixels_own_counts() -> None:
     np.testing.assert_allclose(full[:, 6:11, 6:11].mean(axis=(1, 2)), 0.9, rtol=0.03)
 
 
+def test_quiet_level_with_counts_shared_between_adjacent_pixels() -> None:
+    """Bilinear registration spreads a count over 2 x 2 pixels; the level stays the mean."""
+    rng = np.random.default_rng(5)
+    raw = 9.0 * rng.poisson(0.09, (400, 17, 17)).astype(np.float32)
+    rows = 0.5 * (raw[:, 1:] + raw[:, :-1])
+    movie = np.full((8000, 16, 16), np.nan, dtype=np.float32)
+    movie[::20] = 0.5 * (rows[:, :, 1:] + rows[:, :, :-1])  # one sample per 0.25 s bin
+    _, _, level = quiet_level_80hz(movie)
+    assert level.mean() / np.nanmean(movie) == pytest.approx(1.0, abs=0.03)
+    # the direct neighbours alone would have chosen bins by the pixel's own counts
+    _, _, near = quiet_level_80hz(movie, skip_px=1)
+    assert near.mean() / np.nanmean(movie) < 0.95
+
+
 def test_quiet_level_under_a_transient_longer_than_half_the_window() -> None:
     """A transient of 12 of 20 s does not become the level; strips of rows join up."""
     rng = np.random.default_rng(2)

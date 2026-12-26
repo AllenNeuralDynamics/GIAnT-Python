@@ -244,19 +244,22 @@ def quiet_level_80hz(
     window_s: float = 20.0,
     bin_s: float = 0.25,
     pool_px: int = 5,
+    skip_px: int = 3,
     min_neighbors: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Estimate each pixel's slow level between transients in an 80 Hz movie.
 
     The level is a plain mean of the pixel's samples over the quiet time bins
-    of a sliding window. Which bins are quiet is decided on its neighbours'
-    traces, pooled over ``pool_px`` x ``pool_px`` pixels without the pixel
-    itself: at a fraction of a photon per sample a quantile or a clipped mean
-    of the pixel's own samples lies far below their mean, while a mean over
-    bins chosen from other pixels is right at any count. A pixel with too few
-    measured neighbours takes the mean of all its samples in the window. A
-    signal of one pixel alone, narrower than the microscope's focus, is not
-    recognized as a transient.
+    of a sliding window. Which bins are quiet is decided on the traces of the
+    ring around it, ``pool_px`` x ``pool_px`` pixels without the inner
+    ``skip_px`` x ``skip_px``: registration spreads each count over adjacent
+    pixels, so the direct neighbours hold counts of the pixel itself. At a
+    fraction of a photon per sample a quantile or a clipped mean of the
+    pixel's own samples lies far below their mean, while a mean over bins
+    chosen from other counts is right at any count. A pixel with too few
+    measured pixels in its ring takes the mean of all its samples in the
+    window. A signal that does not reach the ring, narrower than the
+    microscope's focus, is not recognized as a transient.
 
     Parameters
     ----------
@@ -270,8 +273,10 @@ def quiet_level_80hz(
         Sliding window and time bin in seconds.
     pool_px : int
         Side of the pooling square (odd).
+    skip_px : int
+        Side of the square left out around the pixel (odd, below ``pool_px``).
     min_neighbors : float
-        Least number of neighbours measured in the window's bins, on average
+        Least number of the ring's pixels measured in the window's bins, on average
         and in units of the pixel's own samples, to choose quiet bins.
 
     Returns
@@ -292,9 +297,10 @@ def quiet_level_80hz(
     centers = np.unique(np.concatenate([np.arange(0, n_bin, step), [n_bin - 1]]))
     halo, strip = int(pool_px) // 2, 64
     size, n_pool = (1, int(pool_px), int(pool_px)), float(int(pool_px) ** 2)
+    core, n_core = (1, int(skip_px), int(skip_px)), float(int(skip_px) ** 2)
     imaged = np.zeros((n_r, n_c), dtype=bool)
     levels = []
-    # strips of rows, with the neighbours' rows, bound the memory
+    # strips of rows, with the rings' rows, bound the memory
     for r0 in range(0, n_r, strip):
         r1 = min(n_r, r0 + strip)
         a0, a1 = max(0, r0 - halo), min(n_r, r1 + halo)
@@ -317,10 +323,11 @@ def quiet_level_80hz(
         mean = total.sum(axis=0) / np.maximum(n_all, 1.0)
         excess = total - count * mean
         tot_v, cnt_v = total[:, px], count[:, px]
-        # the neighbours alone (rounding leaves no exact zeros)
-        pool_n = uniform_filter(count, size=size, mode="constant")[:, px] * n_pool - cnt_v
+        # the ring alone (rounding leaves no exact zeros)
+        pool_n = uniform_filter(count, size=size, mode="constant")[:, px] * n_pool
+        pool_n -= uniform_filter(count, size=core, mode="constant")[:, px] * n_core
         pool_y = uniform_filter(excess, size=size, mode="constant")[:, px] * n_pool
-        pool_y -= excess[:, px]
+        pool_y -= uniform_filter(excess, size=core, mode="constant")[:, px] * n_core
         seen = pool_n > 0.5
         pool_v = np.where(seen, pool_y / np.where(seen, pool_n, 1.0), np.nan)
         level = np.empty((centers.size, tot_v.shape[1]))
@@ -330,7 +337,7 @@ def quiet_level_80hz(
             sl = slice(lo, min(n_bin, lo + w))
             own = cnt_v[sl].sum(axis=0)
             enough = pool_n[sl].sum(axis=0) >= min_neighbors * np.maximum(own, 1.0)
-            # a bin without a neighbour's sample cannot be judged: left out
+            # a bin without a sample in the ring cannot be judged: left out
             quiet = np.where(enough, _quiet_bins(pool_v[sl]), True)
             quiet |= ((cnt_v[sl] * quiet).sum(axis=0) == 0) & (own > 0)
             n = (cnt_v[sl] * quiet).sum(axis=0)
