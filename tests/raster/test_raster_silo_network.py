@@ -896,7 +896,7 @@ def test_prediction_without_the_other_channels_bleedthrough(
     write_baselines(root, bdir)
     with pytest.warns(UserWarning, match="6 of 6 F0 baseline files .* as recorded"):
         text = silo_baseline.check_baseline_unmixing(s, red, bdir)
-    assert "--unmix_alpha 0.2" in text
+    assert f"--unmix_alpha {red.bleedthrough_slope()!r})" in text  # not rounded
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert silo_baseline.check_baseline_unmixing(s, plain, bdir) is None
