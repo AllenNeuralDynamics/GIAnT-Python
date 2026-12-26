@@ -431,8 +431,9 @@ def subtracted_noise_var_80hz(
     brightness (photon counts). The constant is one for the whole movie, the
     median over pixels of half the mean squared difference of frames
     ``lag_s`` apart over the mean: neighbouring 80 Hz frames share samples,
-    frames 0.1 s apart no longer do, and the median ignores pixels with
-    transients.
+    frames 0.1 s apart no longer do. The median ignores pixels with
+    transients. For transients of the whole field, the movie's 0.25 s blocks
+    whose squared differences, pooled over all pixels, stand out are left out.
 
     Parameters
     ----------
@@ -452,30 +453,70 @@ def subtracted_noise_var_80hz(
     np.ndarray
         Variance per frame, ``(rows, cols)``, float32; NaN at pixels never
         imaged, 0 where the secondary channel's mean is not positive.
+
+    Warns
+    -----
+    RuntimeWarning
+        If no pixel is measured in two frames ``lag_s`` apart; the variance is
+        then 0.
     """
     n_f, n_r, n_c = sec_movie.shape
     good = np.ones(n_f, dtype=bool) if bad_frames is None else ~np.asarray(bad_frames, dtype=bool)
     lag = max(1, int(round(lag_s * align_hz)))
     pairs = np.flatnonzero(good[lag:] & good[:-lag]) if n_f > lag else np.empty(0, dtype=np.int64)
+    blocks = pairs // max(1, int(round(0.25 * align_hz)))
+    n_block = int(blocks[-1]) + 1 if pairs.size else 0
     mean = np.full((n_r, n_c), np.nan)
-    ratios = []
-    strip = 64
-    for r0 in range(0, n_r, strip):
-        rows = np.asarray(sec_movie[:, r0 : r0 + strip], dtype=np.float32)
-        px = np.isfinite(rows[good]).any(axis=0)
-        if not px.any():
-            continue
-        v = rows[:, px]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            m = np.nanmean(v[good], axis=0, dtype=np.float64)
-            d = v[pairs + lag] - v[pairs]
-            q = 0.5 * np.nanmean(d * d, axis=0, dtype=np.float64)
-        mean[r0 : r0 + strip][px] = m
-        use = np.isfinite(q) & (m > 0) & (np.isfinite(d).sum(axis=0) >= max(1, pairs.size // 2))
-        ratios.append(q[use] / m[use])
-    r = np.concatenate(ratios) if ratios else np.empty(0)
-    per_count = float(np.median(r)) if r.size else 0.0
+    strips = [slice(r0, r0 + 64) for r0 in range(0, n_r, 64)]
+
+    def half_squares(rows: slice, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return the pixels' half squared differences (0 where missing) and what is measured.
+
+        Returns
+        -------
+        tuple of np.ndarray
+            Two arrays ``(pairs, rows, cols)``.
+        """
+        d = np.asarray(sec_movie[at + lag, rows], dtype=np.float32) - sec_movie[at, rows]
+        fin = np.isfinite(d)
+        return 0.5 * np.square(np.where(fin, d, 0.0), dtype=np.float32), fin
+
+    # the squared differences of the whole field, by time block
+    num, den = np.zeros(n_block), np.zeros(n_block)
+    for rows in strips:
+        v = np.asarray(sec_movie[good, rows], dtype=np.float32)
+        fin = np.isfinite(v)
+        n = fin.sum(axis=0)
+        total = np.where(fin, v, 0.0).sum(axis=0, dtype=np.float64)
+        mean[rows] = np.where(n > 0, total / np.maximum(n, 1), np.nan)
+        if pairs.size:
+            level = np.maximum(np.nan_to_num(mean[rows]), 0.0)
+            sq, fin = half_squares(rows, pairs)
+            num += np.bincount(blocks, sq.sum(axis=(1, 2), dtype=np.float64), n_block)
+            den += np.bincount(blocks, (fin * level).sum(axis=(1, 2)), n_block)
+    ratios, counts = [], []
+    if np.any(den > 0):
+        pooled = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
+        still = pairs[_quiet_bins(pooled[:, None])[blocks, 0]]
+        for rows in strips:
+            sq, fin = half_squares(rows, still)
+            v = 0.5 * (np.asarray(sec_movie[still + lag, rows]) + sec_movie[still, rows])
+            level = np.where(fin, v, 0.0).sum(axis=0, dtype=np.float64)
+            use = level > 0
+            ratios.append(sq.sum(axis=0, dtype=np.float64)[use] / level[use])
+            counts.append(fin.sum(axis=0)[use])
+    per_count = 0.0
+    if sum(map(len, ratios)):
+        # pixels measured less often than half the best one have uncertain ratios
+        n = np.concatenate(counts)
+        per_count = float(np.median(np.concatenate(ratios)[n >= 0.5 * n.max()]))
+    elif np.any(mean > 0):
+        warnings.warn(
+            f"no pixel of the secondary channel is measured in two frames {lag} apart: "
+            "its noise is not estimated",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     var = float(alpha_sec_to_act) ** 2 * per_count * np.maximum(mean, 0.0)
     return var.astype(np.float32)
 

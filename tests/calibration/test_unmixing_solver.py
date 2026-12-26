@@ -171,6 +171,25 @@ def test_subtracted_noise_is_taken_out_of_sd_again() -> None:
     np.testing.assert_allclose(deflate_sd_80hz(seen, added), own, rtol=1e-3)
 
 
+def test_subtracted_noise_ignores_transients_of_the_whole_field() -> None:
+    """Transients shared by all pixels are not noise; intermittent samples suffice."""
+    alpha, n_f = 0.22, 2000
+    pulse = 200.0 * (np.arange(n_f) % 400 < 60)[:, None, None]
+    level = np.full((n_f, 12, 12), 40.0) + pulse
+    np.testing.assert_array_equal(subtracted_noise_var_80hz(level.astype(np.float32), alpha), 0.0)
+
+    rng = np.random.default_rng(6)
+    sec = (9.0 * rng.poisson(level / 9.0)).astype(np.float32)
+    sec[rng.random(sec.shape) < 0.6] = np.nan  # a sixth of the comparisons is left
+    added = subtracted_noise_var_80hz(sec, alpha)
+    np.testing.assert_allclose(added.mean(), alpha**2 * 9.0 * 70.0, rtol=0.08)
+
+    sec[1::2] = np.nan
+    with pytest.warns(RuntimeWarning, match="not estimated"):
+        added = subtracted_noise_var_80hz(sec, alpha, lag_s=0.1125)
+    np.testing.assert_array_equal(added, 0.0)
+
+
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
     """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""
     rng = np.random.default_rng(5)
