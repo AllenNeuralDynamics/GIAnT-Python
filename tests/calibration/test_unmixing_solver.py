@@ -200,6 +200,13 @@ def test_subtracted_noise_of_a_small_dim_sparse_patch() -> None:
         added.append(subtracted_noise_var_80hz(sec, 0.22).mean())
     np.testing.assert_allclose(np.mean(added), 0.22**2 * 81.0 * 0.09, rtol=0.1)
 
+    # the whole field first, the patch alone afterwards
+    sec = np.full((8000, 12, 12), np.nan, dtype=np.float32)
+    sec[:4000] = 9.0 * rng.poisson(0.09, (4000, 12, 12))
+    sec[4000::10, :2, :2] = 9.0 * rng.poisson(0.09, (400, 2, 2))
+    added = subtracted_noise_var_80hz(sec, 0.22).mean()
+    np.testing.assert_allclose(added, 0.22**2 * 81.0 * 0.09, rtol=0.1)
+
 
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
     """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""

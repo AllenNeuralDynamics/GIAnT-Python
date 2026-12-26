@@ -483,7 +483,8 @@ def subtracted_noise_var_80hz(
         return 0.5 * np.square(np.where(fin, d, 0.0), dtype=np.float32), fin
 
     # the squared differences of the whole field, by time block
-    num, den, n_cmp = np.zeros(n_block), np.zeros(n_block), 0
+    num, den = np.zeros(n_block), np.zeros(n_block)
+    n_cmp = np.zeros(n_block, dtype=np.int64)
     for rows in strips:
         v = np.asarray(sec_movie[good, rows], dtype=np.float32)
         fin = np.isfinite(v)
@@ -495,18 +496,19 @@ def subtracted_noise_var_80hz(
             sq, fin = half_squares(rows, pairs)
             num += np.bincount(blocks, sq.sum(axis=(1, 2), dtype=np.float64), n_block)
             den += np.bincount(blocks, (fin * level).sum(axis=(1, 2)), n_block)
-            n_cmp += int(fin.sum())
+            n_cmp += np.bincount(blocks, fin.sum(axis=(1, 2)), n_block).astype(np.int64)
     ratios, counts = [], []
     if np.any(den > 0):
-        # blocks of 256 comparisons or more on average: with fewer, most blocks of a
+        # blocks joined until each holds 256 comparisons: with fewer, most blocks of a
         # dim movie hold no photon, and the others would stand out
-        merge = -(-256 * n_block // n_cmp)
-        starts = np.arange(0, n_block, merge)
-        num, den, blocks = (
-            np.add.reduceat(num, starts),
-            np.add.reduceat(den, starts),
-            blocks // merge,
-        )
+        group, held = np.zeros(n_block, dtype=np.int64), 0
+        for k in range(1, n_block):
+            held += n_cmp[k - 1]
+            group[k] = group[k - 1] + (held >= 256)
+            held *= held < 256
+        if n_cmp[group == group[-1]].sum() < 256:  # the rest joins the block before it
+            group = np.minimum(group, max(0, group[-1] - 1))
+        num, den, blocks = np.bincount(group, num), np.bincount(group, den), group[blocks]
         pooled = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
         still = pairs[_quiet_bins(pooled[:, None])[blocks, 0]]
         for rows in strips:

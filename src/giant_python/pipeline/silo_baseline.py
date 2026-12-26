@@ -1126,6 +1126,10 @@ def preclean_movie_file(
     noise_var = subtracted_noise_var_80hz(
         stack[:, sec_idx], float(alpha_sec_to_act), bad_frames=disc, align_hz=align["align_hz"]
     )
+    # nothing is subtracted, and no noise added, where only the activity channel is measured
+    act_seen = np.isfinite(stack[:, 1 - sec_idx])
+    both = (act_seen & np.isfinite(stack[:, sec_idx])).sum(axis=0)
+    noise_var *= (both / np.maximum(act_seen.sum(axis=0), 1)).astype(np.float32)
 
     # Write interleaved (frames * 2, cols, rows) in 256-frame blocks to avoid
     # copying the full non-contiguous transposed 2-channel array in RAM.

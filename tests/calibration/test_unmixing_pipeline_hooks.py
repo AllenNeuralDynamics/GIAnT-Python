@@ -164,6 +164,7 @@ def test_restore_channel_noise(tmp_path: Path) -> None:
     data = np.empty((2 * n_f, w, h), np.float32)
     data[0::2] = 9.0 * rng.poisson(60 / 9, (n_f, w, h))
     data[1::2] = 9.0 * rng.poisson(200 / 9, (n_f, w, h))
+    data[1::4, 0, 0] = np.nan  # channel 2 missing in half of the frames
     stem = "E1T1DMD1"
     movie, ad = tmp_path / f"{stem}_REGISTERED_DOWNSAMPLED-80Hz.h5", tmp_path / f"{stem}_AD.h5"
     with h5py.File(movie, "w") as f:
@@ -177,7 +178,8 @@ def test_restore_channel_noise(tmp_path: Path) -> None:
         added = f["preclean_noise_var"][()]
         seen = np.std(f["data"][0::2], axis=0)
     assert added.shape == (w, h)
-    np.testing.assert_allclose(added, alpha**2 * 9 * 200, rtol=0.15)
+    np.testing.assert_allclose(added.ravel()[1:], alpha**2 * 9 * 200, rtol=0.15)
+    np.testing.assert_allclose(added[0, 0], alpha**2 * 9 * 200 / 2, rtol=0.15)
 
     base, out = tmp_path / f"{stem}_BASELINE-80Hz.h5", tmp_path / "own" / f"{stem}_BASELINE-80Hz.h5"
     with h5py.File(base, "w") as f:
