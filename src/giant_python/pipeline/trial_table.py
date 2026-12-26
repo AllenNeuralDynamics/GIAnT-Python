@@ -285,8 +285,16 @@ def matlab_linspace(d1: float, d2: float, n: int) -> np.ndarray:
     return y
 
 
+_TIFF_SUFFIXES = (".tif", ".tiff")
+"""Suffixes of reference stack files (sidecars beside them are passed over)."""
+
+
 def _find_reference(dat_dir: Path, dmd: int) -> Path:
     """Find the reference stack TIFF of one path, searched under dat_dir.
+
+    Only TIFF files count: the SLAP2 software writes sidecars beside the
+    stack, such as ``<stack>-REFERENCE.tif.status.json`` (sessions from
+    December 2026 on), which the name patterns match as well.
 
     Returns
     -------
@@ -311,7 +319,9 @@ def _find_reference(dat_dir: Path, dmd: int) -> Path:
         list of Path
             The matching files, sorted.
         """
-        return sorted(p for p in dat_dir.rglob(pattern) if p.is_file())
+        return sorted(
+            p for p in dat_dir.rglob(pattern) if p.is_file() and p.suffix.lower() in _TIFF_SUFFIXES
+        )
 
     found = find(f"*DMD{dmd}*_CONFIG1-REFERENCE*") or find(f"*DMD{dmd}*-REFERENCE*")
     if not found:

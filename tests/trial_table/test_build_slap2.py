@@ -393,6 +393,20 @@ def test_reference_stack(session: FakeSession, tmp_path: Path) -> None:
         assert ref["IM"].dtype == np.float32
 
 
+def test_reference_stack_beside_status_sidecar(session: FakeSession, tmp_path: Path) -> None:
+    """A reference stack's status sidecar (``-REFERENCE.tif.status.json``) is not a second stack."""
+    session.triggered([100000], [100000])
+    session.references()
+    ref = session.dir / "reference"
+    for dmd in (1, 2):
+        stack = ref / f"refStack_20261223_155920_DMD{dmd}-REFERENCE.tif"
+        (ref / f"acq_DMD{dmd}_CONFIG1-REFERENCE.tif").rename(stack)
+        Path(f"{stack}.status.json").write_text('{"status": "done"}')
+    t = session.build(tmp_path / "out")
+    for path in ("Path1", "Path2"):
+        np.testing.assert_array_equal(t["slap2_info"]["ref_stack"][path]["Zs"], [0, 1, 2])
+
+
 def test_write_trial_table_h5(session: FakeSession, tmp_path: Path) -> None:
     """The written trial_table.h5 holds the table in MATLAB's column-major layout."""
     dmd1, dmd2 = session.triggered([100000, 120000], [100000, 120000])
