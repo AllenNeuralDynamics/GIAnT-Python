@@ -1054,7 +1054,11 @@ def preclean_movie_file(
     :func:`~giant_python.numerics.unmixing.preclean_activity_movie_80hz`
     (preserving static baselines, NaN masks, and the secondary channel), and
     writes an interleaved HDF5 movie ``/data`` (pages x MATLAB col x row)
-    ready for ``slap2-f0 predict-registered``.
+    ready for ``slap2-f0 predict-registered``. The noise variance that the
+    subtraction adds per pixel is stored as ``/preclean_noise_var`` (MATLAB
+    col x row). The network's ``/sd`` contains it, and ``giant silo`` with an
+    ``unmixing_matrix`` adds the same noise again, so give the baselines to
+    :func:`restore_channel_noise` before extraction.
 
     Parameters
     ----------
@@ -1088,7 +1092,7 @@ def preclean_movie_file(
 
     from ..calibration.estimate import _read_alignment, _read_two_channel_movie
     from ..extraction.raster.trial import discard_frames
-    from ..numerics.unmixing import preclean_activity_movie_80hz
+    from ..numerics.unmixing import preclean_activity_movie_80hz, subtracted_noise_var_80hz
 
     if activity_channel not in (1, 2):
         raise ValueError(f"activity_channel must be 1 or 2, not {activity_channel!r}")
@@ -1119,6 +1123,13 @@ def preclean_movie_file(
         bad_frames=disc,
         align_hz=align["align_hz"],
     )
+    noise_var = subtracted_noise_var_80hz(
+        stack[:, sec_idx],
+        float(alpha_sec_to_act),
+        bad_frames=disc,
+        align_hz=align["align_hz"],
+        act_movie=stack[:, act_idx],
+    )
 
     # Write interleaved (frames * 2, cols, rows) in 256-frame blocks to avoid
     # copying the full non-contiguous transposed 2-channel array in RAM.
@@ -1145,8 +1156,108 @@ def preclean_movie_file(
                     dtype=np.float32,
                 )
                 ds[a * 2 : b * 2] = chunk
+            # sorts after "data": readers take the file's first dataset
+            f.create_dataset("preclean_noise_var", data=noise_var.T)
             f.attrs["preclean_activity_channel"] = int(activity_channel)
             f.attrs["preclean_alpha_sec_to_act"] = float(alpha_sec_to_act)
+        os.replace(tmp_name, dst)
+    except BaseException:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+    return dst
+
+
+def restore_channel_noise(
+    baseline_path: str | Path, movie_path: str | Path, out_path: str | Path
+) -> Path:
+    """Write a baseline file whose ``/sd`` is the activity channel's own noise.
+
+    For a baseline that ``slap2-f0`` predicted from a pre-cleaned movie
+    (:func:`preclean_movie_file`). Its ``/sd`` contains the secondary
+    channel's noise that the cleaning subtracted, which ``giant silo`` with an
+    ``unmixing_matrix`` adds again from the raw samples: the noise counted
+    twice raises the event penalty, and small events are lost. ``/baseline``
+    and everything else is copied unchanged.
+
+    Parameters
+    ----------
+    baseline_path : str or Path
+        ``<trial>_BASELINE-80Hz.h5`` predicted from the cleaned movie.
+    movie_path : str or Path
+        The cleaned movie, with ``/preclean_noise_var``.
+    out_path : str or Path
+        Destination, another file than ``baseline_path`` (a record beside
+        that file identifies its content).
+
+    Returns
+    -------
+    Path
+        Path to the written baseline file.
+
+    Raises
+    ------
+    ValueError
+        If ``out_path`` is ``baseline_path``, the movie has no
+        ``/preclean_noise_var``, the baseline no ``/sd`` or one that was
+        restored already, or their pixels do not agree.
+    """
+    import tempfile
+
+    import h5py
+    import numpy as np
+
+    from ..numerics.unmixing import _deflation
+
+    src, dst = Path(baseline_path), Path(out_path)
+    if src.resolve() == dst.resolve():
+        raise ValueError(f"out_path must be another file than {src}")
+    with h5py.File(movie_path, "r") as f:
+        if "preclean_noise_var" not in f:
+            raise ValueError(f"{movie_path} has no /preclean_noise_var: not a pre-cleaned movie")
+        added = np.asarray(f["preclean_noise_var"][()], dtype=np.float64)
+    with h5py.File(src, "r") as f:
+        if "sd" not in f:
+            raise ValueError(f"{src} has no /sd")
+        if "preclean_noise_removed" in f["sd"].attrs:
+            raise ValueError(f"{src}: the pre-cleaning's noise is already taken out of /sd")
+        if f["sd"].shape[1:] != added.shape:
+            raise ValueError(f"{src}: /sd is {f['sd'].shape}, {movie_path} {added.shape}")
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst.parent), prefix=f".{dst.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with h5py.File(src, "r") as f, h5py.File(tmp_name, "w") as g:
+            for key in f:
+                if key != "sd":
+                    f.copy(key, g)
+            for key, value in f.attrs.items():
+                g.attrs[key] = value
+            sd = f["sd"]
+            n_f, block = sd.shape[0], (sd.chunks[0] if sd.chunks else 256)
+            total = np.zeros(sd.shape[1:], dtype=np.float64)
+            count = np.zeros(sd.shape[1:], dtype=np.int64)
+            for a in range(0, n_f, block):
+                x = np.square(sd[a : a + block], dtype=np.float64)
+                fin = np.isfinite(x)
+                total += np.where(fin, x, 0.0).sum(axis=0)
+                count += fin.sum(axis=0)
+            factor = _deflation(total / np.maximum(count, 1), added)
+            out = g.create_dataset(
+                "sd",
+                shape=sd.shape,
+                dtype=sd.dtype,
+                chunks=sd.chunks,
+                compression=sd.compression,
+                compression_opts=sd.compression_opts,
+                shuffle=sd.shuffle,
+            )
+            for key, value in sd.attrs.items():
+                out.attrs[key] = value
+            out.attrs["preclean_noise_removed"] = True
+            for a in range(0, n_f, block):
+                out[a : a + block] = sd[a : a + block] * factor
         os.replace(tmp_name, dst)
     except BaseException:
         if os.path.exists(tmp_name):

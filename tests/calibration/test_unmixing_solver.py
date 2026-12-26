@@ -13,10 +13,13 @@ from giant_python.extraction.raster.solver_baseline import (
 )
 from giant_python.extraction.raster.solver_setup import SolverParams, Subproblem, temporal_kernel
 from giant_python.numerics.unmixing import (
+    deflate_sd_80hz,
     inflate_sd_80hz,
     invert_mixing_matrix,
     preclean_activity_movie_80hz,
     propagate_unmixed_variance,
+    quiet_level_80hz,
+    subtracted_noise_var_80hz,
     unmix_dynamic_pair,
     unmix_traces_1d,
 )
@@ -72,6 +75,153 @@ def test_preclean_80hz_removes_slow_red_bleedthrough_and_inflates_sd() -> None:
 
     sd = inflate_sd_80hz(np.full((h, w), 4.0, np.float32), np.full((h, w), 100.0, np.float32), 0.1)
     assert sd[4, 4] == pytest.approx(np.sqrt(16.0 + 1.0), rel=1e-5)
+
+
+def test_preclean_80hz_keeps_the_level_of_photon_counting_movies() -> None:
+    """At a fraction of a photon per sample the static level stays and only transients go."""
+    hz, alpha, gain = 80.0, 0.2241, 9.0
+    rng = np.random.default_rng(3)
+    n_f, h, w = 2400, 24, 24
+    t = np.arange(n_f) / hz
+    ca = np.zeros(n_f)
+    for t0 in (3.0, 9.0, 14.0, 15.0, 22.0, 27.0):
+        ca += np.exp(-np.maximum(0.0, t - t0) / 0.5) * (t >= t0)
+    level = np.full((h, w), 2.4)  # raw units: 0.27 photons per sample
+    level[:, 12:] = 0.8
+    red = np.zeros((n_f, h, w))
+    red[:, 8:16, 4:20] = 6.0 * ca[:, None, None]
+    sec = gain * rng.poisson((level + red) / gain).astype(np.float32)
+    act = (5.0 + alpha * red).astype(np.float32)
+    # multi-ROI frames: some rows are missing in some frames
+    sec[::7, :4] = np.nan
+    cleaned = preclean_activity_movie_80hz(act, sec, alpha, align_hz=hz)
+    # without red transients: the level within 1% (it was 10% too low)
+    still = cleaned[:, :6].mean(axis=(0, 1))
+    np.testing.assert_allclose([still[:12].mean(), still[12:].mean()], 5.0, rtol=0.01)
+    # with them: the level within 1%, and the transients' time course gone
+    trace = cleaned[:, 9:15, 5:19].mean(axis=(1, 2))
+    assert trace.mean() == pytest.approx(5.0, rel=0.01)
+    assert abs(np.dot(trace - trace.mean(), ca - ca.mean()) / np.var(ca) / n_f) < 0.03 * 6 * alpha
+    assert np.all(np.isfinite(cleaned))
+
+
+def test_quiet_level_does_not_read_the_pixels_own_counts() -> None:
+    """Isolated and sparsely measured pixels keep the mean of their samples."""
+    movie = np.full((1600, 12, 12), np.nan, dtype=np.float32)
+    # one sample per 0.25 s bin, one photon (9) in a quarter of the bins, no neighbour
+    movie[::20, 2, 2] = np.where(np.arange(80) % 4 == 0, 9.0, 0.0)
+    # a patch measured in every frame, a photon in a tenth of the samples
+    rng = np.random.default_rng(1)
+    movie[:, 6:11, 6:11] = 9.0 * (rng.random((1600, 5, 5)) < 0.1)
+    _, imaged, level = quiet_level_80hz(movie)
+    assert imaged.sum() == 26 and level.shape[1] == 26
+    full = np.full((level.shape[0], 12, 12), np.nan)
+    full[:, imaged] = level
+    np.testing.assert_allclose(full[:, 2, 2], 2.25)
+    np.testing.assert_allclose(full[:, 6:11, 6:11].mean(axis=(1, 2)), 0.9, rtol=0.03)
+
+
+def test_quiet_level_with_counts_shared_between_adjacent_pixels() -> None:
+    """Bilinear registration spreads a count over 2 x 2 pixels; the level stays the mean."""
+    rng = np.random.default_rng(5)
+    raw = 9.0 * rng.poisson(0.09, (400, 17, 17)).astype(np.float32)
+    rows = 0.5 * (raw[:, 1:] + raw[:, :-1])
+    movie = np.full((8000, 16, 16), np.nan, dtype=np.float32)
+    movie[::20] = 0.5 * (rows[:, :, 1:] + rows[:, :, :-1])  # one sample per 0.25 s bin
+    _, _, level = quiet_level_80hz(movie)
+    assert level.mean() / np.nanmean(movie) == pytest.approx(1.0, abs=0.03)
+    # the direct neighbours alone would have chosen bins by the pixel's own counts
+    _, _, near = quiet_level_80hz(movie, skip_px=1)
+    assert near.mean() / np.nanmean(movie) < 0.95
+
+
+def test_quiet_level_under_a_transient_longer_than_half_the_window() -> None:
+    """A transient of 12 of 20 s does not become the level; strips of rows join up."""
+    rng = np.random.default_rng(2)
+    movie = np.full((1600, 140, 6), np.nan, dtype=np.float32)
+    movie[:, 60:70] = 100.0
+    movie[320:1280, 60:70] = 200.0
+    _, imaged, level = quiet_level_80hz(movie)
+    assert np.array_equal(np.flatnonzero(imaged.any(axis=1)), np.arange(60, 70))
+    np.testing.assert_allclose(level, 100.0)
+    noisy = 9.0 * rng.poisson(np.nan_to_num(movie) / 90.0).astype(np.float32)
+    noisy[~np.isfinite(movie)] = np.nan
+    _, _, level = quiet_level_80hz(noisy)
+    np.testing.assert_allclose(level.mean(axis=1), 10.0, rtol=0.03)
+
+
+def test_subtracted_noise_is_taken_out_of_sd_again() -> None:
+    """The added variance is estimated under red transients and correlated frames."""
+    rng = np.random.default_rng(4)
+    n_f, gain, alpha = 2000, 9.0, 0.22
+    level = np.full((n_f, 12, 12), 40.0)
+    level[:, 2:5, 2:5] += 200.0 * (np.arange(n_f) % 400 < 60)[:, None, None]
+    # each 80 Hz frame the mean of two samples, one shared with the next frame
+    raw = gain * rng.poisson(np.concatenate([level[:1], level]) / gain)
+    sec = (0.5 * (raw[1:] + raw[:-1])).astype(np.float32)
+    sec[:, 0, 0] = np.nan
+    added = subtracted_noise_var_80hz(sec, alpha)
+    assert np.isnan(added[0, 0])
+    np.testing.assert_allclose(added[6:, 6:], alpha**2 * gain * 40.0 / 2, rtol=0.06)
+    np.testing.assert_allclose(added[2:5, 2:5], alpha**2 * gain * 70.0 / 2, rtol=0.08)
+
+    own = np.full((50, 12, 12), 10.0, np.float32) * np.linspace(0.8, 1.2, 50)[:, None, None]
+    own_var = np.mean(np.square(own), axis=0)
+    seen = own * np.sqrt(1.0 + np.nan_to_num(added) / own_var)
+    np.testing.assert_allclose(deflate_sd_80hz(seen, added), own, rtol=1e-3)
+
+
+def test_subtracted_noise_ignores_transients_of_the_whole_field() -> None:
+    """Transients shared by all pixels are not noise; intermittent samples suffice."""
+    alpha, n_f = 0.22, 2000
+    pulse = 200.0 * (np.arange(n_f) % 400 < 60)[:, None, None]
+    level = np.full((n_f, 12, 12), 40.0) + pulse
+    np.testing.assert_array_equal(subtracted_noise_var_80hz(level.astype(np.float32), alpha), 0.0)
+
+    rng = np.random.default_rng(6)
+    sec = (9.0 * rng.poisson(level / 9.0)).astype(np.float32)
+    sec[rng.random(sec.shape) < 0.6] = np.nan  # a sixth of the comparisons is left
+    added = subtracted_noise_var_80hz(sec, alpha)
+    np.testing.assert_allclose(added.mean(), alpha**2 * 9.0 * 70.0, rtol=0.08)
+
+    sec[1::2] = np.nan
+    with pytest.warns(RuntimeWarning, match="not estimated"):
+        added = subtracted_noise_var_80hz(sec, alpha, lag_s=0.1125)
+    np.testing.assert_array_equal(added, 0.0)
+
+
+def test_subtracted_noise_of_a_small_dim_sparse_patch() -> None:
+    """Few comparisons at 0.09 photons per sample: photon noise is not a transient."""
+    sec = np.full((8000, 2, 2), np.nan, dtype=np.float32)
+    rng = np.random.default_rng(7)
+    added = []
+    for _ in range(10):
+        sec[::10] = 9.0 * rng.poisson(0.09, (800, 2, 2))
+        added.append(subtracted_noise_var_80hz(sec, 0.22).mean())
+    np.testing.assert_allclose(np.mean(added), 0.22**2 * 81.0 * 0.09, rtol=0.1)
+
+    # the whole field first, the patch alone afterwards
+    sec = np.full((8000, 12, 12), np.nan, dtype=np.float32)
+    sec[:4000] = 9.0 * rng.poisson(0.09, (4000, 12, 12))
+    sec[4000::10, :2, :2] = 9.0 * rng.poisson(0.09, (400, 2, 2))
+    added = subtracted_noise_var_80hz(sec, 0.22).mean()
+    np.testing.assert_allclose(added, 0.22**2 * 81.0 * 0.09, rtol=0.1)
+
+
+def test_subtracted_noise_counts_the_activity_channels_frames() -> None:
+    """The variance is the mean over the kept frames in which channel 1 is measured."""
+    rng = np.random.default_rng(8)
+    level = np.where(np.arange(4000) < 2000, 40.0, 240.0)[:, None, None]
+    sec = (9.0 * rng.poisson(level / 9.0, (4000, 8, 8))).astype(np.float32)
+    act = np.ones_like(sec)
+    act[2000:, :4] = np.nan  # measured in the dim half only
+    sec[1000:2000, 4:] = np.nan  # nothing subtracted there
+    bad = np.zeros(4000, dtype=bool)
+    bad[:500] = True
+    act[bad, :4] = np.nan
+    added = subtracted_noise_var_80hz(sec, 0.22, bad, act_movie=act) / (0.22**2 * 9.0)
+    np.testing.assert_allclose(added[:4].mean(), 40.0, rtol=0.05)
+    np.testing.assert_allclose(added[4:].mean(), (500 * 40 + 2000 * 240) / 3500, rtol=0.05)
 
 
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
