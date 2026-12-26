@@ -190,6 +190,17 @@ def test_subtracted_noise_ignores_transients_of_the_whole_field() -> None:
     np.testing.assert_array_equal(added, 0.0)
 
 
+def test_subtracted_noise_of_a_small_dim_sparse_patch() -> None:
+    """Few comparisons at 0.09 photons per sample: photon noise is not a transient."""
+    sec = np.full((8000, 2, 2), np.nan, dtype=np.float32)
+    rng = np.random.default_rng(7)
+    added = []
+    for _ in range(10):
+        sec[::10] = 9.0 * rng.poisson(0.09, (800, 2, 2))
+        added.append(subtracted_noise_var_80hz(sec, 0.22).mean())
+    np.testing.assert_allclose(np.mean(added), 0.22**2 * 81.0 * 0.09, rtol=0.1)
+
+
 def test_ch2_bspline_baseline_unbiased_and_tracks_shared_drift() -> None:
     """Penalized B-spline baseline resists calcium bursts and tracks shared Ch1 motion drift."""
     rng = np.random.default_rng(5)

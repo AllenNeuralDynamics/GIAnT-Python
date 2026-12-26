@@ -433,7 +433,8 @@ def subtracted_noise_var_80hz(
     ``lag_s`` apart over the mean: neighbouring 80 Hz frames share samples,
     frames 0.1 s apart no longer do. The median ignores pixels with
     transients. For transients of the whole field, the movie's 0.25 s blocks
-    whose squared differences, pooled over all pixels, stand out are left out.
+    whose squared differences, pooled over all pixels, stand out are left out
+    (longer blocks where few pixels are measured).
 
     Parameters
     ----------
@@ -482,7 +483,7 @@ def subtracted_noise_var_80hz(
         return 0.5 * np.square(np.where(fin, d, 0.0), dtype=np.float32), fin
 
     # the squared differences of the whole field, by time block
-    num, den = np.zeros(n_block), np.zeros(n_block)
+    num, den, n_cmp = np.zeros(n_block), np.zeros(n_block), 0
     for rows in strips:
         v = np.asarray(sec_movie[good, rows], dtype=np.float32)
         fin = np.isfinite(v)
@@ -494,8 +495,18 @@ def subtracted_noise_var_80hz(
             sq, fin = half_squares(rows, pairs)
             num += np.bincount(blocks, sq.sum(axis=(1, 2), dtype=np.float64), n_block)
             den += np.bincount(blocks, (fin * level).sum(axis=(1, 2)), n_block)
+            n_cmp += int(fin.sum())
     ratios, counts = [], []
     if np.any(den > 0):
+        # blocks of 256 comparisons or more on average: with fewer, most blocks of a
+        # dim movie hold no photon, and the others would stand out
+        merge = -(-256 * n_block // n_cmp)
+        starts = np.arange(0, n_block, merge)
+        num, den, blocks = (
+            np.add.reduceat(num, starts),
+            np.add.reduceat(den, starts),
+            blocks // merge,
+        )
         pooled = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
         still = pairs[_quiet_bins(pooled[:, None])[blocks, 0]]
         for rows in strips:
