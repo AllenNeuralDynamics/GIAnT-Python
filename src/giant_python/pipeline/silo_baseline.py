@@ -300,8 +300,7 @@ def check_baseline_unmixing(
         The warning; None without a mismatch.
     """
     given = f0_unmix_alpha(session, params)
-    files = [baseline_path(baseline_dir, session.movie(d, t)) for d, t in _units(session, units)]
-    made = [baseline_unmix_alpha(f) for f in files if f.is_file()]
+    made = [baseline_unmix_alpha(f) for f in _existing_baselines(session, baseline_dir, units)]
     other = [a for a in made if not _same_alpha(a, given)]
     if not other:
         return None
@@ -586,6 +585,24 @@ def _units(session: SiloSession, units: Iterable[tuple[int, int]] | None = None)
     return kept_units(session, units)
 
 
+def _existing_baselines(
+    session: SiloSession,
+    baseline_dir: str | Path,
+    units: Iterable[tuple[int, int]] | None = None,
+) -> list:
+    """Return the baseline files that exist of units or all kept trial-paths.
+
+    Returns
+    -------
+    list of Path
+        The files; none for a trial-path without a registered movie, which a
+        session opened with inputs='collect' may have.
+    """
+    movies = [session.movie(d, t) for d, t in _units(session, units)]
+    files = [baseline_path(baseline_dir, m) for m in movies if m is not None]
+    return [f for f in files if f.is_file()]
+
+
 def missing_baselines(
     session: SiloSession,
     baseline_dir: str | Path,
@@ -688,10 +705,8 @@ def _check_kept(
     if not todo:
         return
     alpha = f0_unmix_alpha(session, params)
-    for d, t in _units(session):  # the whole session, also when only some trials are predicted
-        base = baseline_path(baseline_dir, session.movie(d, t))
-        if (d, t) in todo or not base.exists():
-            continue
+    # the whole session, also when only some trials are predicted
+    for base in _existing_baselines(session, baseline_dir):
         had = baseline_unmix_alpha(base)
         if not _same_alpha(had, alpha):
             raise ValueError(
