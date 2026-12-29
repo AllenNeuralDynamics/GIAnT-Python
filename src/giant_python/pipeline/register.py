@@ -706,7 +706,8 @@ def register_multiroi(
     execution : ExecutionOptions, dict or None
         device selects CPU or CUDA. On the CPU, up to max_workers
         trials run in parallel processes; on CUDA, gpu_workers (one at
-        a time by default). max_trials is ignored.
+        a time by default). max_trials is ignored. input_dir and
+        output_dir, when set, replace the table's datadr and savedr.
     stats : bool
         Also write each registered trial's summary statistics
         (<stem>_REGSTATS-<hz>Hz.h5 next to its movie, see
@@ -747,7 +748,8 @@ def register_multiroi(
     epoch = np.asarray(tt.epoch, dtype=float).reshape(n_dmd, n_trials)
     first = np.asarray(tt.slap2_info.first_line, dtype=float).reshape(n_dmd, n_trials)
     last = np.asarray(tt.slap2_info.last_line, dtype=float).reshape(n_dmd, n_trials)
-    moco = Path(tt.savedr) / "motion_correction"
+    datadr = Path(execution.input_dir or tt.datadr)
+    moco = Path(execution.output_dir or tt.savedr) / "motion_correction"
     device = resolve_device(execution.device)
     settings = settings_record(params)
     fn_reg = np.full((n_dmd, n_trials), "", dtype=object)
@@ -775,7 +777,7 @@ def register_multiroi(
                         )
                     ):
                         reused_jobs.append({
-                            "dat": Path(tt.datadr) / str(files[d, t]),
+                            "dat": datadr / str(files[d, t]),
                             "first": float(first[d, t]),
                             "last": float(last[d, t]),
                             "movie": moco / movie,
@@ -785,7 +787,7 @@ def register_multiroi(
                         })
                     continue
             jobs.append({
-                "dat": Path(tt.datadr) / str(files[d, t]),
+                "dat": datadr / str(files[d, t]),
                 # fractional for continuous recordings; MATLAB keeps
                 # them unrounded (ceil(first:dt:last))
                 "first": float(first[d, t]),
