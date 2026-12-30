@@ -862,7 +862,8 @@ def apply_censor(
     else:
         u = strength(v, state["sd_u"] * law.sd[r, c], law.skew[r, c], law.looks_hz)
         k = np.flatnonzero(u >= censor_cut(params))
-        u[k[on_a_flank(f[k], np.stack([r[k], c[k]], 1).astype(float), v[k], params)]] = 0
+        at = np.stack([r[k], c[k]], 1).astype(float)
+        u[k[on_a_flank(f[k], at, v[k], u[k], params)]] = 0
     wide_on = params.censor in ("wide", "both")
     # recording scope: only the record here; the plan stage decides on the
     # recording's pooled maxima (censor_recording.py)

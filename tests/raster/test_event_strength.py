@@ -269,9 +269,24 @@ def test_a_maximum_that_a_stronger_event_mostly_explains_is_on_its_flank() -> No
     value[1] = 30 * np.exp(-18 / tau - 1 / wide) + 8  # an event of 8, more than half of the value
     value[2] = 30 * np.exp(-12 / tau - 4 / wide) + 8 * np.exp(-6 / tau - 5 / wide) + 1
     value[5] = 0.9 * 30 * np.exp(-6 / tau - 1 / wide)  # less than what is left there
-    flank = on_a_flank(frame, at, value, p)
+    flank = on_a_flank(frame, at, value, value, p)
     np.testing.assert_array_equal(flank, [False, False, True, False, False, True])
-    assert on_a_flank(frame[:0], at[:0], value[:0], p).size == 0
+    assert on_a_flank(frame[:0], at[:0], value[:0], value[:0], p).size == 0
+
+
+def test_weaker_maxima_do_not_change_which_are_on_a_flank() -> None:
+    """So a plan may use records made from a lower strength on."""
+    rng = np.random.default_rng(5)
+    p = RasterLocalizationParams(tau_s=0.153, align_hz=80.0, surround=False)
+    n = 600
+    frame, at = np.sort(rng.integers(0, 900, n)), rng.uniform(0, 25, (n, 2))
+    u = rng.uniform(3.0, 9.0, n)
+    value = u * rng.uniform(0.5, 2.0, n)  # the noise differs between the pixels
+    strong = u >= 4
+    all_of_them = on_a_flank(frame, at, value, u, p)[strong]
+    alone = on_a_flank(frame[strong], at[strong], value[strong], u[strong], p)
+    assert 0.1 < alone.mean() < 0.9
+    np.testing.assert_array_equal(all_of_them, alone)
 
 
 def test_a_slow_sensors_large_events_give_one_event_each() -> None:

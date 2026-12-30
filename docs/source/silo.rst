@@ -404,14 +404,14 @@ both paths, false seeds in brackets):
 \                                              strength in SDs  calibrated
 =============================================  ===============  ===============
 iGluSnFR4s, small events, 890919 (tuning)      21 of 120 (1)    46 of 120 (1)
-iGluSnFR4s, small events, 895958               70 of 120 (0)    90 of 120 (0)
+iGluSnFR4s, small events, 895958               70 of 120 (0)    89 of 120 (0)
 iGluSnFR4s, events of all sizes, two mice      238 of 240 (1)   238 of 240 (1)
 iGluSnFR4f in GFP: bright sources (tuning)     120 of 120 (0)   120 of 120 (0)
 dim sources (tuning)                           143 of 219 (0)   142 of 219 (0)
 pairs 2-5 px apart                             208 of 226 (0)   207 of 226 (0)
 co-active pairs, two designs                   446 of 455 (0)   441 of 455 (0)
 270 sources of all sizes                       114 of 540 (0)   114 of 540 (0)
-iGluSnFR4f in 780125, trials 1-5 (tuning)      61 of 80         61 of 80
+iGluSnFR4f in 780125, trials 1-5 (tuning)      61 of 80         60 of 80
 iGluSnFR4f in 780125, trials 20-24             70 of 80         70 of 80
 iGluSnFR4f in 885233 (tuning)                  29 of 80         33 of 80
 iGluSnFR4f in a recording of another rig       58 of 80         58 of 80
@@ -420,15 +420,15 @@ no events, iGluSnFR4f's filter, three mice     0                0
 =============================================  ===============  ===============
 
 The seeds of 780125 that are not injected are its own sources. Of those from
-trials 1-5, trials 20-24 confirm 199 of 227 in SDs and 196 of 234 in this unit;
-the other way round it is 205 of 236 and 198 of 228. (Confirmed: the other
+trials 1-5, trials 20-24 confirm 199 of 227 in SDs and 195 of 233 in this unit;
+the other way round it is 205 of 236 and 200 of 233. (Confirmed: the other
 trials' events within 1.5 px exceed what the surroundings give by 2 SDs and by 2
 per minute.)
 
 In a real iGluSnFR4s mouse (837962, 65 trials, 50 min) the two seedings are
 level. Seeded on every other trial and tested on the others with the benchmark's
 ``confirm``, both halves and paths together, 219 of 265 seeds are confirmed in
-SDs and 222 of 274 in this unit. In that recording a strength of 4 is 5.4 SDs,
+SDs and 224 of 272 in this unit. In that recording a strength of 4 is 5.4 SDs,
 so the cut loosens less than in GFP, and an event that makes several maxima
 counts once, so sources with fewer than 2 events a minute are not seeded.
 

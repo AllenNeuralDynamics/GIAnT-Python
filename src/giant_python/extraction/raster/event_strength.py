@@ -422,16 +422,21 @@ def normal_score(u: np.ndarray, skew: np.ndarray) -> np.ndarray:
 
 
 def on_a_flank(
-    frame: np.ndarray, position: np.ndarray, value: np.ndarray, params: RasterLocalizationParams
+    frame: np.ndarray,
+    position: np.ndarray,
+    value: np.ndarray,
+    u: np.ndarray,
+    params: RasterLocalizationParams,
 ) -> np.ndarray:
     """Return which maxima are mostly the flank of stronger ones around them.
 
     An event leaves a known shape in the filtered movie: the filter's exponential on both sides of
     its peak in time (an event with the sensor's decay seen through the filter of that decay), and
     in space a Gaussian of twice the filter's variance (a spot of the filter's width seen through
-    it). The maxima are taken from the largest down; from each value, what the larger ones leave at
-    its place and time is subtracted, and the rest is the event's own. A maximum is on a flank if
-    less than ``1 - FLANK_SHARE`` of its value is its own.
+    it). The maxima are taken from the strongest down; from each value, what the stronger ones leave
+    at its place and time is subtracted, and the rest is the event's own. A maximum is on a flank if
+    less than ``1 - FLANK_SHARE`` of its value is its own. Weaker maxima have no say, so the outcome
+    does not depend on the strength from which on they are recorded.
 
     Parameters
     ----------
@@ -441,6 +446,8 @@ def on_a_flank(
         Their rows and columns.
     value : ndarray of shape (n,)
         Their values in the filtered movie.
+    u : ndarray of shape (n,)
+        Their strengths.
     params : RasterLocalizationParams
         The localization's filters.
 
@@ -460,7 +467,7 @@ def on_a_flank(
         [position / (4.5 * params.sigma_px), frame / (7 * params.tau_frames)]
     )
     near = cKDTree(place).query_ball_point(place, 1.0)
-    order = np.argsort(-own, kind="stable")
+    order = np.argsort(-np.asarray(u), kind="stable")
     rank = np.empty(own.size, int)
     rank[order] = np.arange(own.size)
     for i in order:
