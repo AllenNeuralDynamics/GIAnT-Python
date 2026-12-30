@@ -1,6 +1,7 @@
 """Depth of registered frames in the reference stack (registration.depth)."""
 
 import os
+import weakref
 from pathlib import Path
 
 import h5py
@@ -169,6 +170,35 @@ def test_make_stack_sorts_planes_and_refuses_unusable_ones() -> None:
         depth.make_stack(STACK.images, Z**2, (1, 2))
 
 
+def test_planes_of_slightly_uneven_spacing_are_used_at_their_own_depth() -> None:
+    """Interpolating planes that vary linearly with depth gives the depth, to the last plane."""
+    z = np.concatenate([[0.0], 1.005 + np.arange(200.0)])
+    stack = depth.make_stack(np.broadcast_to(z[None, :, None, None], (1, z.size, 2, 2)), z, (1,))
+    for at in (0.0, 1.005, 20.505, 150.005, 198.7, z[-1]):
+        np.testing.assert_allclose(depth._at(stack.images, stack.z, at), at, atol=0.02)
+    np.testing.assert_allclose(depth._at(stack.images, stack.z, 1e3), z[-1])
+
+
+def test_one_chunk_model_is_held_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chunk's model is made with its first block and freed with the next chunk's."""
+    alive, most = weakref.WeakSet(), []
+
+    class Counted(depth._ChunkModel):
+        """A model that is counted."""
+
+        def __init__(self, *args: object) -> None:
+            """Count the models alive."""
+            alive.add(self)
+            most.append(len(alive))
+            super().__init__(*args)
+
+    monkeypatch.setattr(depth, "_ChunkModel", Counted)
+    movie = _frames(np.full(320, 17.0))
+    d = depth.stack_depth(movie, 2, 8.0, STACK, ORIGIN)  # chunks of 80 frames
+    assert d.chunk_start.size == 4 and np.isfinite(d.z).all()
+    assert most == [1] * 4
+
+
 def _write_table(path: Path, stacks: dict[int, depth.ReferenceStack], **fields: object) -> Path:
     """Write a trial table with the paths' reference stacks as MATLAB saves them.
 
@@ -257,6 +287,31 @@ def test_sidecars_follow_the_registration_and_the_stack(tmp_path: Path) -> None:
     _write_trial(tmp_path, "E1T1DMD1", movie, motion=0.5)
     assert depth.read_depth(tmp_path, "E1T1DMD1") is None
     assert not list(tmp_path.glob("*.partial"))
+
+
+def test_a_movie_replaced_while_it_is_read_leaves_no_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The estimate of frames that are no longer the movie's is not saved as the movie's."""
+    _write_trial(tmp_path, "E1T1DMD1", _frames(_depths(200)[0]))
+    real = depth.stack_depth
+
+    def replaced(movie: Path, *args: object) -> depth.StackDepth:
+        """Estimate, with the movie written again meanwhile.
+
+        Returns
+        -------
+        StackDepth
+            The old movie's.
+        """
+        out = real(movie, *args)
+        os.utime(movie, ns=(10**18, 10**18))
+        return out
+
+    monkeypatch.setattr(depth, "stack_depth", replaced)
+    with pytest.raises(OSError, match="replaced"):
+        depth.write_sidecar(tmp_path, "E1T1DMD1", STACK)
+    assert not list(tmp_path.glob("*STACKDEPTH*"))
 
 
 def test_the_alignment_files_estimate_is_used_for_its_stack(tmp_path: Path) -> None:

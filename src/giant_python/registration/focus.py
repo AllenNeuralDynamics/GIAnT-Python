@@ -450,6 +450,7 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
     with h5py.File(adata, "r") as f:
         nc = int(np.asarray(f["numChannels"]).ravel()[0])
         digest = _digest(f)
+    identity = _movie_identity(movie)  # of the movie that is read, not of a later one
     gain, loss = focus_statistics(movie, nc, hz)
     from ..io.hdf5 import write_matlab_value
 
@@ -463,7 +464,7 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
             mark_version(f)
             f.attrs["alignment"] = adata.name
             f.attrs["alignment_digest"] = digest
-            f.attrs["movie_identity"] = _movie_identity(movie)
+            f.attrs["movie_identity"] = identity
             f.attrs["numChannels"] = nc
         try:
             os.replace(tmp, out)

@@ -339,7 +339,7 @@ def _plane_weights(z: np.ndarray, depth: float) -> np.ndarray:
         (planes,).
     """
     last = z.size - 1
-    x = float(np.clip((depth - z[0]) / (z[1] - z[0]), 0, last))
+    x = float(np.interp(depth, z, np.arange(z.size)))
     i = min(int(x), last - 1)
     out = np.zeros(z.size)
     for j, w in enumerate(_cubic(x - i)):
@@ -454,7 +454,7 @@ class _Template:
         k = int(np.argmax(p))
         i = min(max(k, 1), p.size - 2)
         off = _sub_step(p[i - 1 : i + 2]) if k == i else 0.0
-        return float(z[k] + off * (z[1] - z[0])), float(p[k])
+        return float(np.interp(k + off, np.arange(z.size), z)), float(p[k])
 
     def offset(self, plane: np.ndarray) -> tuple[float, float]:
         """How far the image lies from a plane (channels, rows, cols): (rows, cols).
@@ -692,6 +692,9 @@ class _ChunkModel:
 class DepthEstimator:
     """Depth of a trial's frames, given to it in blocks (:func:`stack_depth`).
 
+    Blocks of one chunk should come one after the other: only the model of the
+    last block's chunk is kept, as each takes about 100 MB.
+
     Parameters
     ----------
     stack : ReferenceStack
@@ -744,17 +747,39 @@ class DepthEstimator:
         n = len(self.bounds)
         self.chunk_z, self.chunk_corr = np.full(n, np.nan), np.full(n, np.nan)
         self.z_fast, self.z_sd = np.full(n_frames, np.nan), np.full(n_frames, np.nan)
-        flat = planes.swapaxes(2, 3).reshape(*planes.shape[:2], -1)
-        self.models: list[_ChunkModel | None] = [None] * n
-        for i, (a, b) in enumerate(self.bounds):
-            mean = self._mean(total[i], count[i], b - a)
-            template = _Template(mean.swapaxes(1, 2), planes)
-            if not template.parts:
-                continue
-            self.chunk_z[i], self.chunk_corr[i] = template.depth(planes, stack.z)
-            self.models[i] = _ChunkModel(
-                mean.reshape(len(self.use), -1), flat, stack.z, self.chunk_z[i]
-            )
+        for i in range(n):
+            template = _Template(self._chunk_mean(sums, i).swapaxes(1, 2), planes)
+            if template.parts:
+                self.chunk_z[i], self.chunk_corr[i] = template.depth(planes, stack.z)
+        self._sums, self._z = sums, stack.z
+        self._planes = planes.swapaxes(2, 3).reshape(*planes.shape[:2], -1)
+        self._model: tuple[int, _ChunkModel | None] = (-1, None)
+
+    def _chunk_mean(self, sums: tuple[np.ndarray, np.ndarray], i: int) -> np.ndarray:
+        """Mean images of a chunk's used channels.
+
+        Returns
+        -------
+        ndarray
+            (channels, cols, rows).
+        """
+        a, b = self.bounds[i]
+        return self._mean(sums[0][i], sums[1][i], b - a)
+
+    def _chunk_model(self, i: int) -> _ChunkModel | None:
+        """Return the model of a chunk, made when its first block comes.
+
+        Returns
+        -------
+        _ChunkModel or None
+            None if the chunk has no depth.
+        """
+        if self._model[0] != i:
+            self._model = (i, None)  # frees the last chunk's before the next is made
+            if np.isfinite(self.chunk_z[i]):
+                mean = self._chunk_mean(self._sums, i).reshape(len(self.use), -1)
+                self._model = (i, _ChunkModel(mean, self._planes, self._z, self.chunk_z[i]))
+        return self._model[1]
 
     def _mean(self, total: np.ndarray, count: np.ndarray, n_frames: int) -> np.ndarray:
         """Mean images of the used channels, NaN where too many frames have no sample.
@@ -780,7 +805,7 @@ class DepthEstimator:
             (frames, channels, pixels) of the movie.
         """
         i = next(k for k, (a, b) in enumerate(self.bounds) if a <= first < b)
-        model = self.models[i]
+        model = self._chunk_model(i)
         if model is not None:
             here = slice(first, first + frames.shape[0])
             self.z_fast[here], self.z_sd[here] = model.fit(frames[:, self.use])
@@ -1031,7 +1056,8 @@ def write_sidecar(
     Raises
     ------
     OSError
-        If the sidecar cannot be put in place and no up-to-date one is there.
+        If the sidecar cannot be put in place and no up-to-date one is there,
+        or the movie was replaced while it was read.
     """
     moco_dir = Path(moco_dir)
     adata = moco_dir / f"{stem}_ALIGNMENTDATA.h5"
@@ -1048,7 +1074,10 @@ def write_sidecar(
     out = sidecar_path(movie)
     if not overwrite and _read_sidecar(out, adata, movie, stack.digest) is not None:
         return out
+    identity = _movie_identity(movie)
     depth = stack_depth(movie, int(nc), hz, stack, (row - 1, col - 1))
+    if _movie_identity(movie) != identity:
+        raise OSError(f"{movie.name} was replaced while its depths were estimated")
     from ..io.hdf5 import write_matlab_value
 
     # a temporary file of this writer's own, as the focus sidecar's
@@ -1058,7 +1087,7 @@ def write_sidecar(
             write_matlab_value(f, DEPTH_GROUP, depth_fields(depth, stack))
             f.attrs["alignment"] = adata.name
             f.attrs["alignment_digest"] = digest
-            f.attrs["movie_identity"] = _movie_identity(movie)
+            f.attrs["movie_identity"] = identity
         try:
             os.replace(tmp, out)
         except OSError:
