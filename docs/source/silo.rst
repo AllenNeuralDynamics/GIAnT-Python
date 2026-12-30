@@ -432,8 +432,33 @@ SDs and 224 of 272 in this unit. In that recording a strength of 4 is 5.4 SDs,
 so the cut loosens less than in GFP, and an event that makes several maxima
 counts once, so sources with fewer than 2 events a minute are not seeded.
 
-The other sets have 3 to 20 trials; the scores of long recordings above were not
-repeated in this unit.
+On long iGluSnFR4f recordings the two are level as well. All recordings of the
+benchmark were localized again in this unit (2026-12-30), and both seedings
+were scored in full, per path:
+
+============================================  ===============  ===============
+\                                             strength in SDs  calibrated
+============================================  ===============  ===============
+real recordings, seeds confirmed by the
+other half of the trials                      88               88
+not confirmed                                 23               25
+seeds within 2.5 px of another                7.3              9.5
+the same from 2.3 min: confirmed              69               68
+not confirmed                                 7                8
+injected in GFP, found                        83.9%            83.4%
+injected in real recordings, 2 min, found     89%              89%
+injected in real recordings, 12 min, found    73%              72%
+GFP without activity, 20 min: false seeds     0.5              0.6
+background of real recordings: false seeds    1.1              0.5
+synthetic glowing dendrites: false seeds      0.1              0.0
+============================================  ===============  ===============
+
+Single recordings change, because the cut moves with their brightness and noise.
+Where a strength of 4 is stricter than 6 SDs (0.7-0.8 times as many events pass:
+two sessions of 776270, 885233, 776266_0109b), 5-12% fewer seeds are confirmed;
+where it is looser (1.3-1.5 times as many: three sessions of 794237), 4-16% more
+are. (Confirmed with the events in SDs. With those of this unit the changes are
+-10 to +3% and +6 to +19%.)
 
 The unit applies to the seeding above the local background. The precision map and
 the median baseline keep SDs (cuts 6 and 8), and so does a run that sets
