@@ -115,10 +115,18 @@ Accuracy (30 December 2026, two-channel recording 885233 unless noted):
   1.5 µm over a trial was measured with a slope of 0.8 to 1.3.
 * **Noise.** 0.02 to 0.06 µm per frame at 80 Hz in 885233, 847983 and 780125
   (from the differences between neighboring frames).
-* **Brightness and activity.** Dimming frames by 20% or shifting them by 1
-  pixel in the image plane read as about 0 µm. Injected synaptic events
+* **Brightness, matching errors and activity.** Frames dimmed or brightened by
+  20% read 0.00 to 0.01 µm from their depth, frames shifted by 1 pixel in the
+  image plane up to 0.1 µm (means of 40 frames). Injected synaptic events
   (847983, 780125) moved the trial's depth by at most 0.013 µm and single
   frames by 0.002 to 0.016 µm (SD).
+
+Registration takes about 1 to 2 s longer per trial-path (1,406 frames of
+734 x 312 pixels, two channels), because the estimate shares the reading of
+the movie with ``focusLoss``. A sidecar reads the movie twice and took 20 to
+60 s per trial-path of 1,400 to 2,250 frames on a busy workstation; ``giant
+register`` runs ``--max-workers`` of them at once for the trials it keeps, the
+first time it runs with this version.
 
 The absolute depth of a trial depends on how well the stack matches the trial,
 so ``chunkCorr`` and ``placementCorr`` are worth checking where trials are
