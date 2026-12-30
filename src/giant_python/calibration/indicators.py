@@ -72,7 +72,7 @@ NO_EVENT_INDICATORS = frozenset({"GFP", "EGFP"})
 """Structural green indicators: no events, so any decay fits (default, no warning)."""
 
 RELEASED_F0_INDICATOR = "iGluSnFR4f"
-"""The indicator of every released F0 checkpoint (and of baselines without an indicator)."""
+"""The indicator of baselines and checkpoints without an indicator record (s8_ft, s7_ft, s6_ft)."""
 
 
 def indicator_kinetics(name: str | None) -> IndicatorKinetics | None:
@@ -268,8 +268,8 @@ def resolve_tau_s(candidates: Iterable[str | Path]) -> TauResolution:
 def baseline_indicator_mismatch(baseline: str | None, recording: str | None) -> bool:
     """Return whether an F0 baseline was made for another indicator than the recording's.
 
-    A baseline (or checkpoint) without an indicator was made by a released
-    checkpoint, all of which are iGluSnFR4f's; a recording without a green
+    A baseline (or checkpoint) without an indicator was made by one of the first
+    released checkpoints, which are all iGluSnFR4f's; a recording without a green
     indicator is taken as iGluSnFR4f, as SILo's default decay is. Recordings
     of a structural indicator (GFP) have no events, so any baseline fits them.
 
