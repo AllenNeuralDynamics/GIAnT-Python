@@ -788,9 +788,11 @@ The F0 network's baseline
 extracts with the baselines of the F0 network (slap2-F0-network,
 ``slap2-f0 predict-registered``: one ``<trial>_BASELINE-80Hz.h5`` per
 registered trial-path, on its registered 80 Hz frame, in movie counts)
-instead of MATLAB's moving median and baseline fit. The current checkpoint,
-``iGluSnFR4f_80Hz_v2``
-(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/iGluSnFR4f_80Hz_v2),
+instead of MATLAB's moving median and baseline fit. The current checkpoints,
+``iGluSnFR4f_80Hz_v2`` for iGluSnFR4f
+(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/iGluSnFR4f_80Hz_v2)
+and ``iGluSnFR4s_80Hz_v1`` for iGluSnFR4s
+(https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/iGluSnFR4s_80Hz_v1),
 and the earlier ``iGluSnFR4f_80Hz_v1``
 (https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/iGluSnFR4f_80Hz_v1), ``s8_ft``
 (https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s8_ft), ``s7_ft``
@@ -798,18 +800,19 @@ and ``s6_ft``
 (https://github.com/AllenNeuralDynamics/slap2-F0-network/releases/tag/s7_ft)
 are public; ``slap2-f0 checkpoint iGluSnFR4f_80Hz_v2`` downloads one once,
 checks its SHA-256 and prints its path (``iGluSnFR4f_80Hz_v2``,
-``iGluSnFR4f_80Hz_v1`` and ``s8_ft`` read each trial's
+``iGluSnFR4s_80Hz_v1``, ``iGluSnFR4f_80Hz_v1`` and ``s8_ft`` read each trial's
 ``<stem>_REGSTATS-80Hz.h5``, written by ``giant register`` or
-``giant reg-stats``; ``iGluSnFR4f_80Hz_v2`` also reads those of the other
-trials of the same epoch and path, so keep them all beside the registered
-movies; ``s7_ft`` needs only the movie and alignment file).
-All five are built for SLAP2 multi-ROI recordings of iGluSnFR4f at 80 Hz
+``giant reg-stats``; ``iGluSnFR4f_80Hz_v2`` and ``iGluSnFR4s_80Hz_v1`` also
+read those of the other trials of the same epoch and path, so keep them
+all beside the registered movies; ``s7_ft`` needs only the movie and alignment file).
+All are built for SLAP2 multi-ROI recordings at 80 Hz, the iGluSnFR4f ones
 with a blind window of 8 frames on each side (``gap`` 8: the baseline at
 frame t never sees frames t - 8 to t + 8, 212.5 ms, at the pixel and at
 the pixels within 4 rows and columns, ``box_radius`` 4); with a slower
-indicator the events outlast the window and leak into the baseline
-(slap2-F0-network#32). ``giant silo``, ``silo-localize`` and ``silo-prepare``
-therefore compare the indicator a baseline was made for with the
+indicator the events outlast the window and leak into the baseline.
+``iGluSnFR4s_80Hz_v1`` hides 46 frames on each side (+-575 ms;
+slap2-F0-network#32); use it for iGluSnFR4s recordings only. ``giant silo``,
+``silo-localize`` and ``silo-prepare`` therefore compare the indicator a baseline was made for with the
 recording's green-channel indicator (above) and print a prominent warning
 when they differ (the run goes on): slap2-f0 records it in each baseline
 file (attributes ``f0_indicator``, ``f0_tau_s``, ``f0_gap``,
@@ -826,6 +829,8 @@ default when the baselines are given:
    # or predicted here for the trial-paths without one (needs slap2-f0;
    # passes --sd and --fast automatically)
    giant silo path/to/trial_table.h5 --f0-ckpt "$(slap2-f0 checkpoint iGluSnFR4f_80Hz_v2)"
+   # an iGluSnFR4s recording takes its own checkpoint
+   giant silo path/to/trial_table.h5 --f0-ckpt "$(slap2-f0 checkpoint iGluSnFR4s_80Hz_v1)"
    # or predicted separately first (e.g. with --prefetch 2), then SILo
    slap2-f0 predict-registered path/to/motion_correction \
        --ckpt iGluSnFR4f_80Hz_v2 --out path/to/baselines --sd --fast --prefetch 2 --channel 1

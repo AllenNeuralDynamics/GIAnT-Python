@@ -842,7 +842,7 @@ def _indicator_text(info: dict) -> str:
     if not name:
         return (
             f"{RELEASED_F0_INDICATOR} (no indicator recorded: every released F0 "
-            f"checkpoint is {RELEASED_F0_INDICATOR}'s, 80 Hz, an 8-frame blind window)"
+            f"checkpoint without one is {RELEASED_F0_INDICATOR}'s, 80 Hz, an 8-frame blind window)"
         )
     extra = []
     if info.get("tau_s") is not None:
