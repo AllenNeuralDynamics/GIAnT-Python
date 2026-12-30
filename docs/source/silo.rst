@@ -425,7 +425,14 @@ the other way round it is 205 of 236 and 198 of 228. (Confirmed: the other
 trials' events within 1.5 px exceed what the surroundings give by 2 SDs and by 2
 per minute.)
 
-These sets have 3 to 20 trials; the scores of long recordings above were not
+In a real iGluSnFR4s mouse (837962, 65 trials, 50 min) the two seedings are
+level. Seeded on every other trial and tested on the others with the benchmark's
+``confirm``, both halves and paths together, 219 of 265 seeds are confirmed in
+SDs and 222 of 274 in this unit. In that recording a strength of 4 is 5.4 SDs,
+so the cut loosens less than in GFP, and an event that makes several maxima
+counts once, so sources with fewer than 2 events a minute are not seeded.
+
+The other sets have 3 to 20 trials; the scores of long recordings above were not
 repeated in this unit.
 
 The unit applies to the seeding above the local background. The precision map and
