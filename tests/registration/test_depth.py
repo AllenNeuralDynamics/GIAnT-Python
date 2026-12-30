@@ -3,6 +3,7 @@
 import os
 import weakref
 from pathlib import Path
+from types import ModuleType
 
 import h5py
 import numpy as np
@@ -10,7 +11,7 @@ import pytest
 from scipy.ndimage import gaussian_filter, map_coordinates
 
 from giant_python.io.hdf5 import save_struct_h5, write_matlab_value
-from giant_python.registration import depth
+from giant_python.registration import depth, focus
 
 HZ = 80.0
 SHAPE = (80, 64)  # rows, cols of the registered frames
@@ -168,6 +169,8 @@ def test_make_stack_sorts_planes_and_refuses_unusable_ones() -> None:
         depth.make_stack(STACK.images[:, :4], Z[:4], (1, 2))
     with pytest.raises(ValueError, match="evenly"):
         depth.make_stack(STACK.images, Z**2, (1, 2))
+    with pytest.raises(ValueError, match="spans 1.4 um"):
+        depth.make_stack(STACK.images, Z / 10, (1, 2))
 
 
 def test_planes_of_slightly_uneven_spacing_are_used_at_their_own_depth() -> None:
@@ -289,6 +292,19 @@ def test_sidecars_follow_the_registration_and_the_stack(tmp_path: Path) -> None:
     assert not list(tmp_path.glob("*.partial"))
 
 
+def test_a_movie_of_another_rate_is_refused(tmp_path: Path) -> None:
+    """A movie whose frames are not the alignment's gets no sidecar."""
+    movie = _frames(_depths(200)[0])
+    _write_trial(tmp_path, "E1T1DMD1", movie)
+    name = "E1T1DMD1_REGISTERED_DOWNSAMPLED"
+    (tmp_path / f"{name}-80Hz.h5").unlink()
+    with h5py.File(tmp_path / f"{name}-40Hz.h5", "w") as f:
+        f["data"] = movie[::2].reshape(-1, *movie.shape[2:])
+    with pytest.raises(ValueError, match="100 frames, its alignment 200"):
+        depth.write_sidecar(tmp_path, "E1T1DMD1", STACK)
+    assert not list(tmp_path.glob("*STACKDEPTH*"))
+
+
 def test_a_movie_replaced_while_it_is_read_leaves_no_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -328,6 +344,20 @@ def test_the_alignment_files_estimate_is_used_for_its_stack(tmp_path: Path) -> N
     assert depth.read_depth(tmp_path, "E1T1DMD1", other.digest) is None
     assert depth.write_sidecar(tmp_path, "E1T1DMD1", other) is not None
     np.testing.assert_allclose(depth.read_depth(tmp_path, "E1T1DMD1").z, ref.z + 1, atol=1e-4)
+
+
+@pytest.mark.parametrize("module", [depth, focus])
+def test_worker_count_respects_the_platforms_limit(
+    module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pool's size goes through pool_workers (Windows allows 61 processes)."""
+    asked = []
+    monkeypatch.setattr(module, "pool_workers", lambda n: asked.append(n) or 1)
+    monkeypatch.setattr(module, "_sidecar_job", lambda job: (job[1], None, None))
+    stems = [f"E1T{t}DMD1" for t in range(1, 71)]
+    args = (tmp_path / "trial_table.h5", tmp_path) if module is depth else (tmp_path,)
+    done = module.write_sidecars(*args, workers=64, stems=stems)
+    assert asked == [64] and len(done) == 70
 
 
 def test_stack_depth_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

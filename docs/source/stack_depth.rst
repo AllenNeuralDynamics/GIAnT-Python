@@ -50,7 +50,7 @@ are searched, and the best is refined to a fraction of a pixel together with
 the depth. Pixels are weighted by ``1 / (T + 0.5)``, as photon counts, and
 each channel by its own noise. A movie channel is compared with the stack's
 channel of the same number; channels that the stack lacks are not used. The
-stack needs at least 5 evenly spaced planes.
+stack needs at least 5 evenly spaced planes that span at least 2 µm.
 
 Fields
 ------

@@ -39,6 +39,8 @@ import h5py
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
+from ..parallel import pool_workers
+
 log = logging.getLogger(__name__)
 
 SCALE_PX = 8.0
@@ -613,11 +615,11 @@ def write_sidecars(
             p.name[: -len("_ALIGNMENTDATA.h5")] for p in moco_dir.glob("*_ALIGNMENTDATA.h5")
         )
     jobs = [(str(moco_dir), s, bool(overwrite)) for s in stems]
-    if int(workers) <= 1 or len(jobs) <= 1:
+    n = pool_workers(min(int(workers), len(jobs)))
+    if n <= 1:
         return [_sidecar_job(j) for j in jobs]
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
-    n = min(int(workers), len(jobs))
     with ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn")) as ex:
         return list(ex.map(_sidecar_job, jobs))

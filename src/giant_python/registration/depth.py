@@ -35,6 +35,7 @@ import math
 import os
 import uuid
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +45,7 @@ import numpy as np
 from scipy.fft import irfft2, next_fast_len, rfft2
 from scipy.ndimage import gaussian_filter
 
+from ..parallel import pool_workers
 from .focus import (
     TEMPLATE_NAN_FRACTION,
     _blocks,
@@ -78,6 +80,9 @@ FAST_STEP_UM = 0.25
 
 MIN_PLANES = 5
 """Fewest planes of a usable stack."""
+
+MIN_SPAN_UM = 2.0
+"""Smallest depth range of a usable stack."""
 
 MIN_PIXELS = 256
 """Fewest pixels of a channel that is used."""
@@ -185,7 +190,8 @@ def make_stack(images: np.ndarray, z: Sequence[float], channels: Sequence[int]) 
     Raises
     ------
     ValueError
-        If the stack has too few planes or they are not evenly spaced.
+        If the stack has too few planes, they are not evenly spaced, or they
+        span too little depth.
     """
     z = np.asarray(z, np.float64).ravel()
     order = np.argsort(z)
@@ -195,6 +201,10 @@ def make_stack(images: np.ndarray, z: Sequence[float], channels: Sequence[int]) 
     step = np.diff(z)
     if not (step.min() > 0 and np.ptp(step) <= 0.01 * step.mean()):
         raise ValueError("the reference stack's planes are not evenly spaced")
+    if np.ptp(z) < MIN_SPAN_UM:
+        raise ValueError(
+            f"the reference stack spans {np.ptp(z):.2g} um in depth; {MIN_SPAN_UM:g} are needed"
+        )
     images = np.ascontiguousarray(np.asarray(images)[:, order])
     digest = hashlib.sha256(np.ascontiguousarray(z).tobytes())
     digest.update(np.asarray(channels, np.int64).tobytes())
@@ -1058,6 +1068,9 @@ def write_sidecar(
     OSError
         If the sidecar cannot be put in place and no up-to-date one is there,
         or the movie was replaced while it was read.
+    ValueError
+        If the movie does not have the alignment's frames (one of another
+        frame rate, for example).
     """
     moco_dir = Path(moco_dir)
     adata = moco_dir / f"{stem}_ALIGNMENTDATA.h5"
@@ -1067,7 +1080,7 @@ def write_sidecar(
             for key in ("alignHz", "numChannels", "slap2/cropRow", "slap2/cropCol")
         )
         saved = _stack_digest(f) == stack.digest and _read_group(f) is not None
-        digest = _digest(f)
+        digest, n_frames = _digest(f), f["DSframes"].size
     movie = registered_movie(moco_dir, stem, hz)
     if movie is None or saved:
         return None
@@ -1075,6 +1088,9 @@ def write_sidecar(
     if not overwrite and _read_sidecar(out, adata, movie, stack.digest) is not None:
         return out
     identity = _movie_identity(movie)
+    with closing(_Movie(movie, int(nc))) as mv:
+        if mv.n_frames != n_frames:
+            raise ValueError(f"{movie.name} has {mv.n_frames} frames, its alignment {n_frames}")
     depth = stack_depth(movie, int(nc), hz, stack, (row - 1, col - 1))
     if _movie_identity(movie) != identity:
         raise OSError(f"{movie.name} was replaced while its depths were estimated")
@@ -1175,7 +1191,7 @@ def write_sidecars(
     # path by path: each process then reads a stack once
     stems = sorted(stems, key=lambda s: (s.rpartition("DMD")[2], s))
     jobs = [(str(moco_dir), s, str(trial_table), bool(overwrite)) for s in stems]
-    n = min(int(workers), len(jobs))
+    n = pool_workers(min(int(workers), len(jobs)))
     if n <= 1:
         return [_sidecar_job(j) for j in jobs]
     import multiprocessing
