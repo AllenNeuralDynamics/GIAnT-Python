@@ -192,6 +192,7 @@ not consumed by BandSILo::
    ├── recNegErr            (StripRegistration and MultiRoiRegistration)
    ├── focusGain            (GIAnT-Python MultiRoiRegistration, December 2026 on)
    ├── focusLoss            (GIAnT-Python MultiRoiRegistration, December 2026 on)
+   ├── stackDepth           (GIAnT-Python MultiRoiRegistration with a reference stack)
    ├── motionC              (StripRegistration / Bergamo only)
    ├── motionR              (StripRegistration / Bergamo only)
    ├── motionZ              (reserved; not written by current external scripts)
@@ -590,6 +591,15 @@ BandRegistration-only. The ``slap2`` group is populated only for SLAP2.
        ``focus_version`` and ``scale_px``. Trials registered without them
        can get them in a ``<trial>_FOCUS-80Hz.h5`` sidecar
        (``giant focus-stats``).
+   * - ``stackDepth``
+     - struct
+     - struct
+     - GIAnT-Python only, when the trial table has a reference stack. Depth
+       of the registered frames in that stack, estimated after registration;
+       see :doc:`stack_depth` for its fields. Trials registered without it
+       can get it in a ``<trial>_STACKDEPTH-80Hz.h5`` sidecar
+       (``giant stack-depth``). Not to be confused with ``motionDSz``, a
+       plane index.
    * - ``brightnessDS``
      - nDSframes x channels
      - numeric

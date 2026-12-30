@@ -5,7 +5,8 @@ giant register registers raster recordings (MultiRoiRegistration) and
 computes each trial's summary statistics; giant reg-stats computes them
 for trials registered earlier (GIAnT-MATLAB's included); giant
 focus-stats saves the loss of in-focus structure (SILo's motion
-discards) beside trials registered before December 2026;
+discards) beside trials registered before December 2026, and giant
+stack-depth the depth of their frames in the reference stack;
 giant silo extracts sources from them (raster SILo; its stages also run
 on their own as giant silo-localize, silo-plan, silo-prepare,
 silo-dispatch, silo-solve and silo-collect, see
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy.typing as npt
 
@@ -230,6 +232,13 @@ def _add_register_options(parser: argparse.ArgumentParser) -> None:
         "(<stem>_REGSTATS-<hz>Hz.h5 next to each movie).",
     )
     parser.add_argument(
+        "--no-stack-depth",
+        dest="stack_depth",
+        action="store_false",
+        help="Do not estimate the registered frames' depth in the trial table's reference "
+        "stack (stackDepth in the alignment files).",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Print progress messages.",
@@ -303,6 +312,30 @@ def _add_focus_stats_command(
     )
 
 
+def _add_stack_depth_command(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """``giant stack-depth``: depth in the reference stack of trials registered earlier."""
+    depth = subparsers.add_parser(
+        "stack-depth",
+        help="Estimate the depth of registered frames in the trial table's reference stack "
+        "(<stem>_STACKDEPTH-<hz>Hz.h5 next to each movie) for trials registered without it; "
+        "registration saves it in the alignment files of new ones.",
+    )
+    depth.add_argument("trial_table", help="Path to trial_table.h5 (with the reference stacks).")
+    depth.add_argument(
+        "--moco",
+        default=None,
+        help="Motion-correction folder (default: <savedr>/motion_correction).",
+    )
+    depth.add_argument(
+        "--overwrite", action="store_true", help="Compute sidecars that are up to date again."
+    )
+    depth.add_argument(
+        "--max-workers", type=int, default=1, help="Parallel trial-paths (default: 1)."
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the giant argument parser.
 
@@ -310,7 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
     -------
     argparse.ArgumentParser
         Parser with trial-table, register, reg-stats, focus-stats,
-        annotate, extract, the SILo subcommands (silo,
+        stack-depth, annotate, extract, the SILo subcommands (silo,
         silo-localize, silo-plan, silo-prepare,
         silo-dispatch, silo-solve, silo-collect) and
         view. Each
@@ -338,6 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_register_options(register)
     _add_reg_stats_command(subparsers)
     _add_focus_stats_command(subparsers)
+    _add_stack_depth_command(subparsers)
 
     annotate = subparsers.add_parser("annotate", help="Draw / save user ROIs (standalone step).")
     annotate.add_argument("trial_table", help="Path to trial_table.h5.")
@@ -601,6 +635,7 @@ def _cmd_register(args: argparse.Namespace) -> int:
             gpu_mps=args.mps,
         ),
         stats=args.stats,
+        stack_depth=args.stack_depth,
     )
     present = recorded_cells(read_trial_table(args.trial_table).filename)
     return _report_registration(fields, present)
@@ -654,6 +689,36 @@ def _cmd_focus_stats(args: argparse.Namespace) -> int:
     print(
         f"giant focus-stats: {len(written)} sidecars up to date, "
         f"{len(results) - len(written) - len(failed)} trial-paths with the statistics "
+        f"in their alignment files or without a movie, {len(failed)} failed."
+    )
+    for stem, _, err in failed:
+        print(f"  failed: {stem}: {err}")
+    return 1 if failed else 0
+
+
+def _cmd_stack_depth(args: argparse.Namespace) -> int:
+    """Handle giant stack-depth; nonzero if a trial-path failed.
+
+    Returns
+    -------
+    int
+        Exit code: 1 if any trial-path failed or there was none, else 0.
+    """
+    from .io.trial_table import read_trial_table
+    from .registration.depth import write_sidecars
+
+    moco = args.moco
+    if moco is None:
+        moco = Path(read_trial_table(args.trial_table).savedr) / "motion_correction"
+    results = write_sidecars(args.trial_table, moco, args.overwrite, args.max_workers)
+    if not results:
+        print(f"giant stack-depth: no registered trials in {moco}")
+        return 1
+    failed = [r for r in results if r[2] is not None]
+    written = [r for r in results if r[1] is not None]
+    print(
+        f"giant stack-depth: {len(written)} sidecars up to date, "
+        f"{len(results) - len(written) - len(failed)} trial-paths with the estimate "
         f"in their alignment files or without a movie, {len(failed)} failed."
     )
     for stem, _, err in failed:
@@ -764,6 +829,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "register": _cmd_register,
         "reg-stats": _cmd_reg_stats,
         "focus-stats": _cmd_focus_stats,
+        "stack-depth": _cmd_stack_depth,
         "annotate": _cmd_annotate,
         "extract": _cmd_extract,
         "view": _cmd_view,

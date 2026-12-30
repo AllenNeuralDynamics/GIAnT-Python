@@ -31,6 +31,7 @@ from ..io.slap2_raster import (
 )
 from ..models.params import MultiRoiRegistrationParams
 from .compensation import compensation_record
+from .depth import DEPTH_GROUP, DepthEstimator, ReferenceStack, depth_fields
 from .focus import chunk_bounds, focus_fields, focus_statistics
 from .frames import FrameFormer
 from .growth import FrameCache, Grower, GrowthQC, seeds_from_consensus
@@ -702,27 +703,97 @@ def motion_failed(motion_r: np.ndarray, motion_c: np.ndarray) -> bool:
     return bool(np.std(motion_c[ok], ddof=1) > 1.5 or np.std(motion_r[ok], ddof=1) > 1.5)
 
 
-def _focus_fields(sink: OutputSink, num_channels: int, align_hz: float) -> dict:
-    """Return the loss of in-focus structure of the written movie (:mod:`.focus`) as fields.
+class _DepthReader:
+    """The depth estimate of the written movie, from blocks read for another statistic.
 
-    Read back from the closed movie; a failure is logged and the trial is
-    saved without them (SILo then computes them from the movie).
+    A failure is logged and leaves the trial without the estimate.
+    """
+
+    def __init__(
+        self,
+        stack: ReferenceStack,
+        templates: tuple[np.ndarray, np.ndarray],
+        align_hz: float,
+        n_frames: int,
+        origin: tuple[float, float],
+    ) -> None:
+        """Place the trial in the stack."""
+        self.stack = stack
+        self.estimator: DepthEstimator | None = None
+        try:
+            self.estimator = DepthEstimator(stack, templates, align_hz, n_frames, origin)
+        except Exception:
+            self._failed()
+
+    def _failed(self) -> None:
+        """Log the error being handled and give up the estimate."""
+        log.exception("depth in the reference stack failed; saving without it")
+        self.estimator = None
+
+    def add(self, first: int, frames: np.ndarray) -> None:
+        """Take a block of frames (frames, channels, pixels) of the movie."""
+        if self.estimator is None:
+            return
+        try:
+            self.estimator.add(first, frames)
+        except Exception:
+            self._failed()
+
+    def fields(self) -> dict:
+        """Return the alignment data field of the estimate.
+
+        Returns
+        -------
+        dict
+            stackDepth, or nothing after a failure.
+        """
+        if self.estimator is None:
+            return {}
+        try:
+            return {DEPTH_GROUP: depth_fields(self.estimator.result(), self.stack)}
+        except Exception:
+            self._failed()
+            return {}
+
+
+def _movie_fields(
+    sink: OutputSink,
+    num_channels: int,
+    align_hz: float,
+    stack: ReferenceStack | None,
+    origin: tuple[float, float],
+) -> dict:
+    """Return the fields measured on the written movie, read back once.
+
+    The loss of in-focus structure (:mod:`.focus`) and, given the path's
+    reference stack, the frames' depth in it (:mod:`.depth`). A failure is
+    logged and the trial is saved without the field (SILo then computes the
+    loss from the movie).
 
     Returns
     -------
     dict
-        focusGain and focusLoss, or nothing.
+        focusGain, focusLoss and stackDepth, or those that succeeded.
     """
     templates = sink.focus_templates()
     if templates is not None:
         # the movie stores each page as MATLAB does, (cols, rows)
         templates = tuple(np.swapaxes(t, -1, -2) for t in templates)
+    depth = None
+    if stack is not None and templates is not None:
+        depth = _DepthReader(stack, templates, align_hz, sink.n_frames, origin)
     try:
-        gain, loss = focus_statistics(sink.movie.tmp, num_channels, align_hz, templates)
+        gain, loss = focus_statistics(
+            sink.movie.tmp,
+            num_channels,
+            align_hz,
+            templates,
+            also=None if depth is None else depth.add,
+        )
     except Exception:
         log.exception("loss of in-focus structure failed; saving without it")
         return {}
-    return focus_fields(gain, loss)
+    return {**focus_fields(gain, loss), **({} if depth is None else depth.fields())}
 
 
 def alignment_fields(
@@ -734,8 +805,11 @@ def alignment_fields(
     sink: OutputSink,
     params: MultiRoiRegistrationParams,
     failed: bool,
+    reference: ReferenceStack | None = None,
 ) -> dict:
     """Build the ALIGNMENTDATA struct, as MultiRoiRegistration saves it.
+
+    With the path's reference stack, also the frames' depth in it.
 
     Returns
     -------
@@ -760,7 +834,13 @@ def alignment_fields(
         "motionDSc": motion_c,
         "motionDSr": motion_r,
         "recNegErr": rec_neg_err(sink.movie_ds, params.align_hz),
-        **_focus_fields(sink, layout.num_channels, params.align_hz),
+        **_movie_fields(
+            sink,
+            layout.num_channels,
+            params.align_hz,
+            reference,
+            (float(window.trim_rows[0] - m - 1), float(window.trim_cols[0] - m - 1)),
+        ),
         "registrationFailed": failed,
         "slap2": {
             "Z_depths": layout.fast_zs.astype(np.float32),
@@ -928,6 +1008,7 @@ def register_trial(
     dtype: torch.dtype = torch.float32,
     stats: bool = True,
     layout: RasterLayout | None = None,
+    reference: ReferenceStack | None = None,
 ) -> TrialRegistration:
     """Register the lines first_line .. last_line of a recording.
 
@@ -958,6 +1039,10 @@ def register_trial(
         it is read here. Registering the trials of one recording with its
         layout read once gives the same outputs and saves that read for
         every trial.
+    reference : ReferenceStack, optional
+        The imaging path's reference stack. Given, the depth of each
+        registered frame in it is estimated and saved in the alignment file
+        (:mod:`.depth`); the registration itself does not use it.
 
     Returns
     -------
@@ -1018,7 +1103,9 @@ def register_trial(
             )
         elif failed:
             log.warning("too much motion in %s; saving anyway", dat_path)
-        fields = alignment_fields(layout, source, ds, motion_r, motion_c, sink, params, failed)
+        fields = alignment_fields(
+            layout, source, ds, motion_r, motion_c, sink, params, failed, reference
+        )
         if qc is not None:
             fields["growthQC"] = qc.fields()
         sink.finish(fields, settings_record(params))
