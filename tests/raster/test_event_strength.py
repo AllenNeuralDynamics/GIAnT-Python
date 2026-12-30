@@ -14,7 +14,7 @@ from giant_python.extraction.raster.event_strength import (
     SCALES,
     noise_law,
     normal_score,
-    own_values,
+    on_a_flank,
     strength,
 )
 from giant_python.extraction.raster.localization import (
@@ -228,20 +228,19 @@ def test_model_thresholds_have_the_scales_bins() -> None:
         assert thr[0] > thr[-1] > 1.0
 
 
-def test_a_maximum_on_a_stronger_events_flank_has_only_its_own_part() -> None:
+def test_a_maximum_that_a_stronger_event_mostly_explains_is_on_its_flank() -> None:
     """The shape an event leaves is subtracted at the weaker maxima, near it in space and time."""
     p = RasterLocalizationParams(tau_s=0.153, align_hz=80.0, surround=False)
     tau, wide = p.tau_frames, 4 * p.sigma_px**2
     at = np.array([[20.0, 20], [21, 20], [20, 22], [20, 20], [20, 40], [21, 20]])
-    frame = np.array([100, 106, 112, 400, 106, 106])
+    frame = np.array([100, 118, 112, 400, 106, 106])
     value = np.array([30.0, 0, 0, 5, 5, 0])
-    flank = 30 * np.exp(-6 / tau - 1 / wide)
-    value[1] = flank + 8  # an event of 8 on the flank
-    value[2] = 30 * np.exp(-12 / tau - 4 / wide) + 8 * np.exp(-6 / tau - 5 / wide)  # none
-    value[5] = 0.5 * flank  # less than what is left there
-    own = own_values(frame, at, value, p)
-    np.testing.assert_allclose(own, [30, 8, 0, 5, 5, 0], atol=1e-6)
-    assert own_values(frame[:0], at[:0], value[:0], p).size == 0
+    value[1] = 30 * np.exp(-18 / tau - 1 / wide) + 8  # an event of 8, more than half of the value
+    value[2] = 30 * np.exp(-12 / tau - 4 / wide) + 8 * np.exp(-6 / tau - 5 / wide) + 1
+    value[5] = 0.9 * 30 * np.exp(-6 / tau - 1 / wide)  # less than what is left there
+    flank = on_a_flank(frame, at, value, p)
+    np.testing.assert_array_equal(flank, [False, False, True, False, False, True])
+    assert on_a_flank(frame[:0], at[:0], value[:0], p).size == 0
 
 
 def test_a_slow_sensors_large_events_give_one_event_each() -> None:

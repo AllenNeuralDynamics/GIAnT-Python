@@ -29,8 +29,9 @@ So a strength stands for a rate of noise maxima, whatever the filter, the bright
 A strong event stays above a cut for some time before and after its peak, the longer the slower the
 filter, and noise on its flanks makes maxima that are no events of their own: of the maxima just
 above the cut in recordings with large events, half had most of their value from a stronger one
-beside them with iGluSnFR4s's filter, and 4% with iGluSnFR4f's (2026-12-30). So a maximum counts
-only with what the stronger ones around it do not explain (:func:`own_values`).
+beside them with iGluSnFR4s's filter, and 4% with iGluSnFR4f's (2026-12-30). Such maxima do not
+count (:func:`on_a_flank`). The others keep their full strength: real events that follow each other
+closely explain part of each other too.
 """
 
 from __future__ import annotations
@@ -59,12 +60,21 @@ class StrengthScale:
         The wide rule's strength bins: each has its own threshold.
     position : tuple of float
         Localization error of an event of strength ``u``: floor (px) and c (px times u), SD
-        ``sqrt(floor**2 + (c / u)**2)``, measured on injected sources.
+        ``sqrt(floor**2 + (c / u)**2)``.
     background, sources : tuple of float
         Shares of the events in the bins ``STRENGTH_EDGES`` (in units of the cut): of places
         without sources, and of the part of the sources' events that is unlike them. The former
         is mostly real tissue's, whose glow and unresolved activity give more strong events than
         the noise of GFP recordings has.
+
+    Notes
+    -----
+    In units of the cut, both units have the same sources: the same shares of strengths and the same
+    localization error (at the cut 0.82 px). Around real sources of 780125 the events' strengths are
+    distributed like this in either unit, and the error at the cut, with the source's profile taken
+    off, is 0.93-0.96 px; at injected sources, which are points in still tissue, it is 0.44-0.61 px.
+    Constants measured on injected sources alone lost 15% of the real sources that other trials of
+    780125 confirm (2026-12-30).
     """
 
     cuts: tuple[float, float]
@@ -96,14 +106,14 @@ SCALES = {
     "calibrated": StrengthScale(
         cuts=(4.0, 5.3),
         bins=(4.0, 4.5, 5.3, 6.0, 7.5, 9.5, 12.0, 16.0, math.inf),
-        position=(0.07, 2.7),
+        position=(0.162, 3.22),
         background=(
             0.300, 0.220, 0.147, 0.095, 0.108, 0.052, 0.040, 0.016, 0.012, 0.007, 0.0015, 0.0004,
             0.0001,
         ),
         sources=(
-            0.112, 0.103, 0.091, 0.070, 0.111, 0.075, 0.091, 0.044, 0.060, 0.065, 0.077, 0.058,
-            0.043,
+            0.017, 0.024, 0.031, 0.036, 0.080, 0.085, 0.160, 0.132, 0.180, 0.126, 0.075, 0.038,
+            0.016,
         ),
     ),
 }
@@ -112,6 +122,8 @@ SCALES = {
 LOOKS_HZ = 36.0
 """Rate of the reference noise (SD of its slope over its SD, per second): about that of a typical
 recording through iGluSnFR4f's filter. It sets the scale only."""
+FLANK_SHARE = 0.5
+"""A maximum of which stronger ones around it explain more than this share is on their flank."""
 _BLOCK = 256
 _CHUNK = 8192
 
@@ -372,16 +384,17 @@ def normal_score(u: np.ndarray, skew: np.ndarray) -> np.ndarray:
     return 3 * root * (np.cbrt(base) - 1 + 1 / (9 * root**2))
 
 
-def own_values(
+def on_a_flank(
     frame: np.ndarray, position: np.ndarray, value: np.ndarray, params: RasterLocalizationParams
 ) -> np.ndarray:
-    """Return what each maximum adds to the stronger ones around it.
+    """Return which maxima are mostly the flank of stronger ones around them.
 
     An event leaves a known shape in the filtered movie: the filter's exponential on both sides of
     its peak in time (an event with the sensor's decay seen through the filter of that decay), and
     in space a Gaussian of twice the filter's variance (a spot of the filter's width seen through
     it). The maxima are taken from the largest down; from each value, what the larger ones leave at
-    its place and time is subtracted, and the rest is the event's own.
+    its place and time is subtracted, and the rest is the event's own. A maximum is on a flank if
+    less than ``1 - FLANK_SHARE`` of its value is its own.
 
     Parameters
     ----------
@@ -396,12 +409,13 @@ def own_values(
 
     Returns
     -------
-    ndarray of shape (n,)
-        Their own values, at least 0.
+    ndarray of bool, shape (n,)
+        The maxima on a flank.
     """
-    own = np.array(value, np.float64)
+    value = np.asarray(value, np.float64)
+    own = value.copy()
     if own.size == 0:
-        return own
+        return np.zeros(0, bool)
     frame = np.asarray(frame, np.float64)
     # beyond these the shape is below 1% and 0.1%
     near = cKDTree(position).query_ball_point(position, 4.5 * params.sigma_px)
@@ -416,7 +430,7 @@ def own_values(
             away = ((position[k] - position[i]) ** 2).sum(1) / (4 * params.sigma_px**2)
             left = own[k] * np.exp(-np.abs(frame[k] - frame[i]) / params.tau_frames - away)
             own[i] = max(own[i] - left.sum(), 0.0)
-    return own
+    return own < (1 - FLANK_SHARE) * value
 
 
 def strength(value: np.ndarray, sd: np.ndarray, skew: np.ndarray, looks_hz: float) -> np.ndarray:
