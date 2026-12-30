@@ -419,7 +419,7 @@ def test_a_localization_follows_the_frames_of_its_events_image(
         session.movie(d, 0).write_bytes(b"movie")
         _alignment(session.alignment(d, 0), 10, None, np.zeros(10))
 
-    def frames(hz: float, **settings: object) -> int | None:
+    def frames(hz: float, tau_s: float, strength: str = "calibrated") -> int | None:
         """Return the frames that the localization's hash holds.
 
         Returns
@@ -428,12 +428,18 @@ def test_a_localization_follows_the_frames_of_its_events_image(
             The number; None if it holds none.
         """
         session.align_hz = hz
-        p = SiloParams(motion_discards="recnegerr", localization_censor="narrow", **settings)
+        p = SiloParams(
+            motion_discards="recnegerr",
+            localization_censor="narrow",
+            localization_censor_strength=strength,
+            tau_s=tau_s,
+        )
         return silo._localize_hash(session, p, 0, 0, None).get("event_image_frames")
 
     assert frames(80.0, tau_s=0.024) is None
     assert frames(200.0, tau_s=0.024) == 5
     assert frames(80.0, tau_s=0.153) == 12
+    assert frames(80.0, tau_s=0.153, strength="sd") is None  # the seeding of before
     session.align_hz = 80.0
     off = SiloParams(motion_discards="recnegerr", tau_s=0.153)
     assert off.localization_censor == "none"

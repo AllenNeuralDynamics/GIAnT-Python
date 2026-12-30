@@ -106,7 +106,9 @@ def robust_sd(x: np.ndarray) -> float:
     return s if s > 0 else 1.0
 
 
-def event_windows(tau_frames: float) -> tuple[int, int, int]:
+def event_windows(
+    tau_frames: float, strength_scale: str = "calibrated"
+) -> tuple[int, int, int]:
     """Return the frames after a maximum that show its event.
 
     The localization's filter weights an event's frames by the sensor's decay, so an image of the
@@ -117,6 +119,9 @@ def event_windows(tau_frames: float) -> tuple[int, int, int]:
     ----------
     tau_frames : float
         The sensor's decay, frames.
+    strength_scale : str
+        The unit of the events' strengths. With ``'sd'``, the seeding of before December 2026,
+        every sensor has two frames each.
 
     Returns
     -------
@@ -124,7 +129,7 @@ def event_windows(tau_frames: float) -> tuple[int, int, int]:
         The number of frames of the event's image (from the maximum's own frame), and the first
         frame of the decay's window and the one after its last.
     """
-    n = max(2, round(float(tau_frames)))
+    n = 2 if strength_scale == "sd" else max(2, round(float(tau_frames)))
     late = (3 * n + 1) // 2
     return n, late, late + n
 
@@ -467,7 +472,7 @@ def model_thresholds(
 
     rng = np.random.default_rng(20261205)
     looks = looks_per_frame(time_response(tau_frames, np.ones(1))) * align_hz
-    windows = event_windows(tau_frames)
+    windows = event_windows(tau_frames, strength_scale)
     H, T, onset = 8, 11 + windows[2], 5
     P = 2 * H + 1
     edges = np.asarray(SCALES[strength_scale].bins)
@@ -634,7 +639,7 @@ def _strong_statistics(
     """
     from .localization import _CENSOR_HALF
 
-    windows = event_windows(params.tau_frames)
+    windows = event_windows(params.tau_frames, params.censor_strength)
     chunks = []
     step = 100000 // windows[2]  # maxima at once
     for a in range(0, f.size, step):

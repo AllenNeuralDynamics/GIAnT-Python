@@ -515,8 +515,8 @@ instead of splitting them
 strength ``localization_censor_u`` (4 in the calibrated unit of the network
 baseline's seeding, else 6 robust SDs of the trial's filtered movie)
 gets shape statistics from the movie minus its baseline (the mean of the
-maximum's frame and the next, or of as many frames as the sensor's decay has:
-12 for iGluSnFR4s): the second moments along its major and
+maximum's frame and the next, or in the calibrated unit of as many frames as
+the sensor's decay has: 12 for iGluSnFR4s): the second moments along its major and
 minor axes about the image's centroid, a sharpness (the centre pixel
 minus its 8 neighbours, over the amplitude of a Gaussian of
 ``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1; for a

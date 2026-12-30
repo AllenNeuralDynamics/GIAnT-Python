@@ -241,6 +241,7 @@ def test_event_windows_follow_the_decay() -> None:
     assert event_windows(FAST) == (2, 3, 5)
     assert event_windows(0.5) == (2, 3, 5)
     assert event_windows(SLOW) == (12, 18, 30)
+    assert event_windows(SLOW, "sd") == (2, 3, 5)  # the seeding of before
     g = np.exp(-(np.hypot(*(np.mgrid[:11, :11] - 5)) ** 2) / (2 * 1.33**2))
     decay = []
     for tau in (FAST, SLOW):

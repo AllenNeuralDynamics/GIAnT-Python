@@ -111,7 +111,8 @@ def _localize_hash(
     if params.localization_censor != "none":
         from ..extraction.raster.censor import event_windows
 
-        frames = event_windows(params.tau_s * session.align_hz)[0]
+        tau = params.tau_s * session.align_hz
+        frames = event_windows(tau, params.localization_censor_strength)[0]
         if frames != 2:  # what every sensor's events had before 2026-12-30
             record["event_image_frames"] = frames
     if params.focus_rule() is not None:
