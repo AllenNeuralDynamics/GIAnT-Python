@@ -33,6 +33,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.stats import norm
 
+from .event_strength import SCALES, looks_per_frame, strength, time_response
+
 if TYPE_CHECKING:
     from .localization import RasterLocalizationParams
 
@@ -102,6 +104,29 @@ def robust_sd(x: np.ndarray) -> float:
         return 1.0
     s = 1.4826 * float(np.median(np.abs(x - np.median(x))))
     return s if s > 0 else 1.0
+
+
+def event_windows(tau_frames: float) -> tuple[int, int, int]:
+    """Return the frames after a maximum that show its event.
+
+    The localization's filter weights an event's frames by the sensor's decay, so an image of the
+    first ``tau`` of them holds nearly all it saw (99% of the best signal over noise); the decay
+    shows in as many frames half an image later. A fast sensor keeps two frames each.
+
+    Parameters
+    ----------
+    tau_frames : float
+        The sensor's decay, frames.
+
+    Returns
+    -------
+    tuple of int
+        The number of frames of the event's image (from the maximum's own frame), and the first
+        frame of the decay's window and the one after its last.
+    """
+    n = max(2, round(float(tau_frames)))
+    late = (3 * n + 1) // 2
+    return n, late, late + n
 
 
 def gather_stacks(
@@ -267,11 +292,14 @@ def moment_shapes(img: np.ndarray, radius: float = 3.5, background: str = "zero"
     return out
 
 
-def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
+def event_statistics(
+    stack: np.ndarray, sigma_px: float, windows: tuple[int, int, int] = (2, 3, 5)
+) -> dict:
     """Return shape statistics of the events at maxima, from the movie minus its baseline.
 
-    ``stack`` is ``(n, 5, P, P)``: frames 0..4 from the maximum's frame, the maximum at the
-    centre pixel, NaN not imaged. The event image is the mean of frames 0 and 1.
+    ``stack`` is ``(n, frames, P, P)``: the frames from the maximum's on, the maximum at the
+    centre pixel, NaN not imaged. ``windows`` (:func:`event_windows`) gives the frames of the
+    event's image, their mean, and those that show its decay.
 
     Returns
     -------
@@ -281,18 +309,19 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
         pixel minus the mean of its 8 neighbours, over ``amp`` (DAOFIND's
         sharpness: about 0.3 for a point event of width 1.33 px at a pixel
         centre, 1 / sum(g^2) for one bright pixel); ``decay``: the centre
-        3 x 3 mean of frames 3-4 over that of frames 0-1, on the pixels
-        imaged in all four frames (the sensor's decay keeps about a quarter
-        to a half; NaN when the centre pixel is not: a ratio from part of
-        the frames is biased, e.g. toward fast when frame 3 is missing and
-        frame 4 is not);
+        3 x 3 mean of the decay's frames over that of the image's, on the
+        pixels imaged in all of them (the sensor's decay keeps about a
+        quarter to a half; NaN when the centre pixel is not: a ratio from
+        part of the frames is biased, e.g. toward fast when an early one
+        of the decay's is missing);
         ``m_major``, ``m_minor``, ``offset``: :func:`moment_shapes`;
         ``cen_dr``, ``cen_dc``: the centroid's offset from the maximum's
         pixel; ``theta``: the major axis' angle.
     """
     n, _, P, _ = stack.shape
     c = P // 2
-    img = _nanmean(stack[:, :2], 1)
+    n_image, late0, late1 = windows
+    img = _nanmean(stack[:, :n_image], 1)
     rr, cc = np.mgrid[:P, :P].astype(np.float64)
     d0 = np.hypot(rr - c, cc - c)
     g = np.exp(-(d0**2) / (2.0 * sigma_px**2))
@@ -305,11 +334,11 @@ def event_statistics(stack: np.ndarray, sigma_px: float) -> dict:
         ring = img[:, c - 1 : c + 2, c - 1 : c + 2].astype(np.float64).copy()
         ring[:, 1, 1] = np.nan
         sharp = (img[:, c, c] - _nanmean(ring, (1, 2))) / amp
-        core = stack[:, [0, 1, 3, 4], c - 1 : c + 2, c - 1 : c + 2]
-        seen = np.isfinite(core).all(1)  # imaged in all four frames
+        core = stack[:, [*range(n_image), *range(late0, late1)], c - 1 : c + 2, c - 1 : c + 2]
+        seen = np.isfinite(core).all(1)  # imaged in all of these frames
         x4 = np.where(seen[:, None], core, 0.0).astype(np.float64)
-        now = x4[:, :2].sum((1, 2, 3))
-        late = x4[:, 2:].sum((1, 2, 3))
+        now = x4[:, :n_image].sum((1, 2, 3))
+        late = x4[:, n_image:].sum((1, 2, 3))
         decay = np.where((now > 0) & seen[:, 1, 1], late / now, np.nan)
     sharp = np.where(amp > 0, sharp, np.nan)
     m = moment_shapes(img)
@@ -407,34 +436,41 @@ def self_thresholds(
 
 @functools.lru_cache(maxsize=16)
 def model_thresholds(
-    tau_frames: float, sigma_px: float, surround: bool, level: float, n: int = 8000
+    tau_frames: float,
+    sigma_px: float,
+    surround: bool,
+    level: float,
+    n: int = 8000,
+    strength_scale: str = "sd",
+    align_hz: float = 80.0,
 ) -> tuple[tuple[float, ...], tuple[int, ...]]:
     """Calibrate the wide rule's thresholds per strength bin on simulated point events.
 
     The events are a Gaussian of ``sigma_px`` at a random sub-pixel position with the sensor's
     decay (instant rise, frames that integrate the decay, random onset within a frame) in
     white noise of unit variance, through the localization's filters and
-    :func:`event_statistics`. ``u`` is in robust SDs of the filtered noise.
+    :func:`event_statistics`. Their strengths are in ``strength_scale``.
 
     Returns
     -------
     thresholds : tuple of float
-        Per strength bin (``CENSOR_U_EDGES``), the major-axis moment that a point event exceeds
+        Per strength bin (``StrengthScale.bins``), the major-axis moment that a point event exceeds
         with probability ``level``.
     counts : tuple of int
         The simulated events per bin.
     """
     from .localization import (
         _CENSOR_HALF,
-        CENSOR_U_EDGES,
         gauss_filter,
         temporal_filter,
     )
 
     rng = np.random.default_rng(20261205)
-    H, T, onset = 8, 16, 5
+    looks = looks_per_frame(time_response(tau_frames, np.ones(1))) * align_hz
+    windows = event_windows(tau_frames)
+    H, T, onset = 8, 11 + windows[2], 5
     P = 2 * H + 1
-    edges = np.asarray(CENSOR_U_EDGES)
+    edges = np.asarray(SCALES[strength_scale].bins)
 
     def filt(m: np.ndarray) -> np.ndarray:
         """Apply the localization's filters to movies ``(n, frames, P, P)``.
@@ -486,19 +522,21 @@ def model_thresholds(
         fi, ri, ci = np.unravel_index(flat, win.shape[1:])
         fi, ri, ci = fi + onset - 2, ri + H - 2, ci + H - 2
         u = f[np.arange(k), fi, ri, ci] / sd_u
+        if strength_scale == "calibrated":
+            u = strength(u, 1.0, 0.0, looks)
         h = _CENSOR_HALF
         stk = np.stack(
             [
                 mov[
                     j,
-                    fi[j] : fi[j] + 5,
+                    fi[j] : fi[j] + windows[2],
                     ri[j] - h : ri[j] + h + 1,
                     ci[j] - h : ci[j] + h + 1,
                 ]
                 for j in range(k)
             ]
         )
-        st = event_statistics(stk, sigma_px)
+        st = event_statistics(stk, sigma_px, windows)
         us.append(u)
         mm.append(st["m_major"])
     u = np.concatenate(us)
@@ -596,13 +634,15 @@ def _strong_statistics(
     """
     from .localization import _CENSOR_HALF
 
+    windows = event_windows(params.tau_frames)
     chunks = []
-    for a in range(0, f.size, 20000):
-        b = slice(a, a + 20000)
+    step = 100000 // windows[2]  # maxima at once
+    for a in range(0, f.size, step):
+        b = slice(a, a + step)
         stk = gather_stacks(
-            f[b], r[b], c[b], y_raw, scale, nan_v, valid, _CENSOR_HALF
+            f[b], r[b], c[b], y_raw, scale, nan_v, valid, _CENSOR_HALF, windows[2]
         )
-        chunks.append(event_statistics(stk, params.sigma_px))
+        chunks.append(event_statistics(stk, params.sigma_px, windows))
     keys = STAT_KEYS
     if not chunks:
         return {k: np.zeros(0, np.float32) for k in keys}
@@ -629,8 +669,6 @@ def _wide_thresholds(
         None) and, with ``censor_elongation``, thresholds of the elongation (major minus
         minor moment; else None).
     """
-    from .localization import CENSOR_U_EDGES
-
     if not data:
         thr_e = state.get("elong_thresholds")
         return (
@@ -639,7 +677,7 @@ def _wide_thresholds(
             None,
             None if thr_e is None else np.asarray(thr_e),
         )
-    edges = np.asarray(CENSOR_U_EDGES, float)
+    edges = np.asarray(SCALES[params.censor_strength].bins, float)
     ok = (~narrow) & (us >= edges[0])
     thr_e = None
     if params.censor_elongation:
@@ -656,6 +694,8 @@ def _wide_thresholds(
             float(params.sigma_px),
             bool(params.surround),
             float(params.censor_level),
+            strength_scale=params.censor_strength,
+            align_hz=float(params.align_hz),
         )
         return edges, np.asarray(t, float), counts, thr_e
     edges_f, thr = file_thresholds(params.censor_thresholds, edges)
@@ -811,7 +851,11 @@ def apply_censor(
                 "units of 1 (not calibrated)"
             )
         state["sd_u"] = robust_sd(samples)
-    u = v.astype(np.float64) / state["sd_u"]
+    law = state.get("law")
+    if law is None:
+        u = v.astype(np.float64) / state["sd_u"]
+    else:
+        u = strength(v, state["sd_u"] * law.sd[r, c], law.skew[r, c], law.looks_hz)
     wide_on = params.censor in ("wide", "both")
     # recording scope: only the record here; the plan stage decides on the
     # recording's pooled maxima (censor_recording.py)
@@ -843,6 +887,7 @@ def apply_censor(
     state.update(
         rule=params.censor,
         cut=float(cut),
+        strength=params.censor_strength,
         u_edges=edges,
         thresholds=None if thr is None else np.asarray(thr, float),
         elong_thresholds=None if thr_e is None else np.asarray(thr_e, float),
@@ -878,6 +923,7 @@ def null_state(data_state: dict) -> dict:
     return {
         "role": "null",
         "sd_u": data_state["sd_u"],
+        "law": data_state.get("law"),
         "u_edges": data_state.get("u_edges"),
         "thresholds": data_state.get("thresholds"),
         "elong_thresholds": data_state.get("elong_thresholds"),
@@ -909,7 +955,7 @@ def record_arrays(state: dict) -> dict:
     ):
         if k in state:
             out[k] = np.asarray(state[k])
-    for k in ("sd_u", "cut", "scope", "settings_hash"):
+    for k in ("sd_u", "cut", "strength", "scope", "settings_hash"):
         if k in state:
             out[k] = np.asarray(state[k])
     for k in ("u_edges", "thresholds", "elong_thresholds"):

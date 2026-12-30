@@ -46,6 +46,7 @@ from .censor import (
     self_thresholds,
     wide_flags,
 )
+from .event_strength import SCALES
 
 if TYPE_CHECKING:
     from .alignment import TrialWarp
@@ -78,6 +79,7 @@ def read_records(
     scope: str | None = None,
     hashes: list[str | None] | None = None,
     cut: float | None = None,
+    strength: str | None = None,
 ) -> list[dict | None]:
     """Read the censor's records (``*_maxima.npz``) of a path's trials, in order.
 
@@ -86,7 +88,7 @@ def read_records(
     maxima out), is refused instead of being read as a trial without events. With ``hashes``
     (the localization files' settings hashes, by trial) each record must carry its
     localization's hash, and with ``cut`` it must hold every maximum from that strength on
-    (made with a cut no higher).
+    (made with a cut no higher), with ``strength`` in this unit.
 
     Parameters
     ----------
@@ -98,6 +100,8 @@ def read_records(
         The localization files' settings hashes, by trial.
     cut : float, optional
         The strength from which every record must hold the maxima.
+    strength : str, optional
+        The unit of the strengths (``censor_strength``; a record without one is in SDs).
 
     Returns
     -------
@@ -108,7 +112,8 @@ def read_records(
     Raises
     ------
     ValueError
-        If a record is missing, of another scope, of another localization or cut too high.
+        If a record is missing, of another scope, of another localization, in another unit or cut
+        too high.
     """
     out = []
     for i, f in enumerate(files):
@@ -126,7 +131,7 @@ def read_records(
             continue
         with np.load(f, allow_pickle=False) as z:
             rec = {k: z[k] for k in z.files}
-        _check_record(Path(f).name, rec, hashes, i, cut)
+        _check_record(Path(f).name, rec, hashes, i, cut, strength)
         if bool(rec.get("left_out", False)):
             out.append(None)
             continue
@@ -142,9 +147,14 @@ def read_records(
 
 
 def _check_record(
-    name: str, rec: dict, hashes: list[str | None] | None, i: int, cut: float | None
+    name: str,
+    rec: dict,
+    hashes: list[str | None] | None,
+    i: int,
+    cut: float | None,
+    strength: str | None = None,
 ) -> None:
-    """Refuse a record of another localization, or one cut higher than the plan needs.
+    """Refuse a record of another localization or unit, or one cut higher than the plan needs.
 
     A record of another settings hash belongs to a localization redone without it (or the
     reverse).
@@ -152,7 +162,8 @@ def _check_record(
     Raises
     ------
     ValueError
-        If the record does not belong to its localization file or was cut at a higher strength.
+        If the record does not belong to its localization file, has strengths in another unit or
+        was cut at a higher strength.
     """
     again = "run the localize stage with these settings (it redoes it)"
     if hashes is not None:
@@ -161,6 +172,12 @@ def _check_record(
             raise ValueError(
                 f"{name} does not belong to its localization file: {again}"
             )
+    left_out = bool(rec.get("left_out", False))
+    if strength is not None and not left_out and str(rec.get("strength", "sd")) != strength:
+        raise ValueError(
+            f"{name} has strengths in the unit {str(rec.get('strength', 'sd'))!r}, not "
+            f"{strength!r}: {again}"
+        )
     if (
         cut is not None
         and not bool(rec.get("left_out", False))
@@ -200,8 +217,6 @@ def pooled_thresholds(
     ValueError
         If the thresholds file's bins are not the censor's.
     """
-    from .localization import CENSOR_U_EDGES
-
     recs = [r for r in records if r is not None]
     keys = ("u", "m_major", "m_minor", "sharp", "decay")
     if recs:
@@ -210,7 +225,7 @@ def pooled_thresholds(
         }
     else:
         a = {k: np.zeros(0) for k in keys}
-    edges = np.asarray(CENSOR_U_EDGES, float)
+    edges = np.asarray(SCALES[params.censor_strength].bins, float)
     narrow = narrow_flags(a["u"], a, params)
     ok = (~narrow) & (a["u"] >= edges[0]) & np.isfinite(a["m_major"])
     u, m = a["u"][ok], a["m_major"][ok]
@@ -224,6 +239,8 @@ def pooled_thresholds(
             float(params.sigma_px),
             bool(params.surround),
             float(params.censor_level),
+            strength_scale=params.censor_strength,
+            align_hz=float(params.align_hz),
         )
         thr = np.asarray(t, float)
     elif wide_on and params.censor_calibration == "file":

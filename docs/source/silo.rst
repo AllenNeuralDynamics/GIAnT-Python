@@ -282,9 +282,10 @@ here than beside this place?
   bright sources do not hide their neighbours.
 * Events count by their strength: those of real sources are stronger than
   those of noise and glow, by nearly the same distributions in every
-  recording. The background has its own local rate of strong events.
+  recording and for every indicator (the unit of strength is described below).
+  The background has its own local rate of strong events.
 * A source is kept when its events are 20 times more likely with it than with
-  a background that is denser there by up to ``seed_min_rate`` (2) events per
+  a background that is denser there by up to ``seed_min_rate`` (3) events per
   minute, of the strengths found around it (a log-likelihood of 3). This is a
   test of the excess against the weakest source that counts. A test against no
   excess at all finds any small one significant once the recording is long
@@ -342,9 +343,47 @@ those that both kept 2.4-3.6. Their activity does not move to the sources
 that stay, so sums over all sources of a session are smaller (51-95%).
 
 Plans made with the precision map are made again with the new default;
-``--set peak_method=precision_map`` keeps them. The constants (the strengths
-and the spread of real events and of the background) come from iGluSnFR4f
-recordings; other indicators were not tested.
+``--set peak_method=precision_map`` keeps them.
+
+The numbers above were measured with strengths in SDs, a cut of 6 and a
+``seed_min_rate`` of 2 (``--set localization_censor_strength=sd`` gives that
+seeding), on iGluSnFR4f recordings.
+
+Strength of an event
+~~~~~~~~~~~~~~~~~~~~
+
+The localization filters the Z-scored movie with the sensor's decay and looks
+for maxima. A maximum's value in SDs of the filtered movie does not mean the
+same everywhere. Photon counts have a heavy upper tail, and a filter averages it
+away the more, the more photons it sees: on GFP recordings without events, noise
+exceeds 6 SDs 55-190 times per 1000 px and minute through iGluSnFR4f's filter
+(24 ms) and 7-10 times through iGluSnFR4s's (153 ms), and through the latter 20
+times more often on the brightest quarter of the pixels than on the dimmest. A
+cut that suits one indicator is too strict or too loose for another.
+
+The network baseline's seeding therefore uses a calibrated strength
+(``localization_censor_strength='calibrated'``,
+:mod:`~giant_python.extraction.raster.event_strength`): the value over the SD of
+the noise at its pixel, turned into the normal variable of the same tail
+probability, with a small correction for how many independent chances per minute
+the filter leaves. The noise's SD and skewness follow from the trial itself: its
+baseline and gain give each pixel's photon rate, its measured correlation a
+photon's response, and the filters are known. Nothing is fitted to an indicator.
+A strength of 4, the cut, is passed by noise about equally often whatever the
+filter, the brightness or the gain. The correlation of the noise is not what
+makes SDs differ: normal noise with the same correlation passes 6 SDs 0.7 and
+1.8 times per 1000 px and minute.
+
+In this unit the background's strengths are distributed alike for both
+indicators, and a position's error is 2.7 px divided by the strength for both, so
+one set of constants serves both. They were set on six GFP sets of two mice
+(2026-12-30) and checked on others:
+
+.. zcal-table
+
+The unit applies to the seeding above the local background. The precision map and
+the median baseline keep SDs (cuts 6 and 8), and so does a run that sets
+``localization_censor_u`` or ``localization_censor_wide_u`` without a unit.
 
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since 2026-12-11: the seeding tests each source's evidence
@@ -426,12 +465,15 @@ network baseline, whose seeding uses the events it records; off,
 ``'none'``, with the moving median) leaves such maxima out of the activity image
 instead of splitting them
 (:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least
-``localization_censor_u`` robust SDs of the trial's filtered movie (6)
+strength ``localization_censor_u`` (4 in the calibrated unit of the network
+baseline's seeding, else 6 robust SDs of the trial's filtered movie)
 gets shape statistics from the movie minus its baseline (the mean of the
-maximum's frame and the next): the second moments along its major and
+maximum's frame and the next, or of as many frames as the sensor's decay has:
+12 for iGluSnFR4s): the second moments along its major and
 minor axes about the image's centroid, a sharpness (the centre pixel
 minus its 8 neighbours, over the amplitude of a Gaussian of
-``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1).
+``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1; for a
+slower sensor as many frames as the image has, half an image after it).
 Two rules use them:
 
 * ``'narrow'``: sharper than ``localization_censor_sharp`` (0.8) and
@@ -439,7 +481,7 @@ Two rules use them:
   which point events of the sensor are not (single large photon pulses
   are); an event whose decay ratio is missing (at a trial's end, next to
   frames without data) is not judged fast;
-* ``'wide'``: from ``localization_censor_wide_u`` (8), a major-axis moment
+* ``'wide'``: from ``localization_censor_wide_u`` (5.3; 8 SDs), a major-axis moment
   above the threshold of its strength bin that point events exceed with
   probability ``localization_censor_level`` (0.1). By default
   (``localization_censor_calibration='self'``) the thresholds come from

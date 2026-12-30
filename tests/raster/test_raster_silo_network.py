@@ -147,15 +147,33 @@ def test_params_baseline_source() -> None:
         "recording",
     )
     assert (m.peak_method, m.localization_censor) == ("getactimpeaks", "none")
-    assert n.stage_settings("plan")["seed_min_rate"] == 2.0
+    assert n.stage_settings("plan")["seed_min_rate"] == 3.0
     assert "seed_min_rate" not in m.stage_settings("plan")
     # the default until then, given as an option
-    pmap = replace(n, peak_method="precision_map")
+    pmap = SiloParams(baseline_source="network", peak_method="precision_map")
     assert pmap.stage_settings("plan")["seed_threshold"] == 1.1
     assert not {"seed_threshold", "seed_min_rate"} & set(m.stage_settings("plan"))
     assert "seed_threshold" not in n.stage_settings("plan")
-    for stage in ("localize", "prepare", "solve", "collect"):
+    for stage in ("prepare", "solve", "collect"):
         assert pmap.stage_settings(stage) == n.stage_settings(stage)
+    # the local background's events have a strength that means the same for every indicator
+    assert (n.localization_censor_strength, n.localization_censor_u) == ("calibrated", 4.0)
+    assert (pmap.localization_censor_strength, pmap.localization_censor_u) == ("sd", 6.0)
+    assert (m.localization_censor_strength, m.localization_censor_wide_u) == ("sd", 8.0)
+    assert n.stage_settings("localize")["localization_censor_strength"] == "calibrated"
+    assert "localization_censor_strength" not in pmap.stage_settings("localize")
+    with pytest.raises(ValueError, match="precision_map"):
+        replace(n, peak_method="precision_map")
+    # the plans in SDs keep their settings; a slow sensor's events have a longer image
+    sd = SiloParams(baseline_source="network", localization_censor_strength="sd")
+    assert "localization_censor_strength" not in sd.stage_settings("plan")
+    assert "event_image_frames" not in n.stage_settings("localize")
+    slow = SiloParams(baseline_source="network", tau_s=0.153)
+    assert slow.stage_settings("localize")["event_image_frames"] == 12
+    # settings saved before the unit existed: a cut without a unit is in SDs
+    old = SiloParams(baseline_source="network", localization_censor_u=6.0)
+    assert (old.localization_censor_strength, old.localization_censor_wide_u) == ("sd", 8.0)
+    assert old.seed_min_rate == 2.0
     assert not n.localization_surround and n.localization_null == "bootstrap"
     assert n.localization_variance_floor
     assert n.baseline_mode == "gain" == n.solver_params().baseline_mode
@@ -180,7 +198,7 @@ def test_params_baseline_source() -> None:
     pn = n.to_matlab(2, 80.0)
     assert pn["baselineSource"] == "network" and pn["baselineMode"] == "gain"
     assert pn["peakth"] == 3.0 and pn["localizationNull"] == "bootstrap"
-    assert "minSourceEventRate" not in pn and pn["seedMinRate"] == 2.0
+    assert "minSourceEventRate" not in pn and pn["seedMinRate"] == 3.0
     assert "seedThreshold" not in pm
     with pytest.raises(ValueError, match="baseline_source"):
         SiloParams(baseline_source="spline")

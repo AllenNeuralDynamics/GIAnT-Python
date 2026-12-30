@@ -455,6 +455,9 @@ def test_read_records_checks_hash_and_cut(tmp_path: Path) -> None:
     assert ok[0] is not None and ok[1] is None
     with pytest.raises(ValueError, match="does not belong"):
         read_records([f, empty], "recording", hashes=["h1", "old"])
+    read_records([f, empty], "recording", strength="sd")
+    with pytest.raises(ValueError, match="'sd', not 'calibrated'"):
+        read_records([f, empty], "recording", strength="calibrated")
     with pytest.raises(ValueError, match="from strength 6"):
         read_records([f], "recording", hashes=["h1"], cut=4.0)
 
