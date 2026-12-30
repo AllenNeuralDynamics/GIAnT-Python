@@ -368,45 +368,62 @@ the noise at its pixel, turned into the normal variable of the same tail
 probability, with a small correction for how many independent chances per minute
 the filter leaves. The noise's SD and skewness follow from the trial itself: its
 baseline and gain give each pixel's photon rate, its measured correlation a
-photon's response, and the filters are known. Nothing is fitted to an indicator.
+photon's response, and the filters are known. Against simulated noise the
+calculated SD is within 1% at every pixel, also beside edges of brightness and
+holes in the field. Nothing is fitted to an indicator.
 A strength of 4, the cut, is passed by noise about equally often whatever the
 filter, the brightness or the gain. The correlation of the noise is not what
 makes SDs differ: normal noise with the same correlation passes 6 SDs 0.7 and
 1.8 times per 1000 px and minute.
 
-In this unit the background's strengths are distributed alike for both
-indicators, and a position's error is 2.7 px divided by the strength for both, so
-one set of constants serves both. The background's strengths are mostly those of
-real tissue away from its sources (780125; its glow and unresolved activity give
-more strong events than GFP's noise). With GFP's alone, strong events count as
-background in tissue, and 5% (780125) to 45% (another rig) fewer of the injected
-sources are found there.
+A large event of a slow sensor stays above the cut for many frames, and noise on
+its flanks makes further maxima there, with scattered positions. A maximum of
+which stronger ones around it explain more than half (the shape that an event
+leaves in the filtered movie) therefore does not count. Without this rule, 120
+iGluSnFR4s sources with large events gave 11 second seeds beside them. The other
+maxima keep their full strength, so real events that follow each other closely
+are not weakened.
+
+One set of constants serves both indicators:
+
+* *Background:* its strengths are mostly those of real tissue away from its
+  sources (780125). Its glow and unresolved activity give more strong events
+  than GFP's noise.
+* *Sources:* in units of the cut, the strengths of their events and the error of
+  their positions are those of the SD unit. They hold for real sources. Injected
+  ones are points in still tissue: their positions scatter half as much (0.44-0.61
+  against 0.93-0.96 px at the cut), and constants measured on them alone lost 15%
+  of the seeds of 780125 that its other trials confirm.
 
 The seeding in SDs (cut 6) and in this unit (cut 4), with the same
 ``seed_min_rate`` of 2, on GFP recordings of three mice and on recordings of
 three iGluSnFR4f mice with injected sources (2026-12-30; found of injected on
-both paths, false seeds in brackets; seeds of a real recording that are not
-injected are its own sources):
+both paths, false seeds in brackets):
 
 =============================================  ===============  ===============
 \                                              strength in SDs  calibrated
 =============================================  ===============  ===============
-iGluSnFR4s, small events, 890919 (tuning)      21 of 120 (1)    71 of 120 (2)
-iGluSnFR4s, small events, 895958               70 of 120 (0)    104 of 120 (1)
+iGluSnFR4s, small events, 890919 (tuning)      21 of 120 (1)    46 of 120 (1)
+iGluSnFR4s, small events, 895958               70 of 120 (0)    90 of 120 (0)
+iGluSnFR4s, events of all sizes, two mice      238 of 240 (1)   238 of 240 (1)
 iGluSnFR4f in GFP: bright sources (tuning)     120 of 120 (0)   120 of 120 (0)
-dim sources (tuning)                           143 of 219 (0)   143 of 219 (1)
-pairs 2-5 px apart                             208 of 226 (0)   209 of 226 (0)
-co-active pairs, two designs                   446 of 455 (0)   445 of 455 (0)
-270 sources of all sizes                       114 of 540 (0)   119 of 540 (0)
+dim sources (tuning)                           143 of 219 (0)   142 of 219 (0)
+pairs 2-5 px apart                             208 of 226 (0)   207 of 226 (0)
+co-active pairs, two designs                   446 of 455 (0)   441 of 455 (0)
+270 sources of all sizes                       114 of 540 (0)   114 of 540 (0)
 iGluSnFR4f in 780125, trials 1-5 (tuning)      61 of 80         61 of 80
-the recording's own seeds there                242              238
-iGluSnFR4f in 780125, trials 20-24             70 of 80         71 of 80
-the recording's own seeds there                238              210
-iGluSnFR4f in 885233 (tuning)                  29 of 80         28 of 80
-iGluSnFR4f in a recording of another rig       58 of 80         56 of 80
-no events, iGluSnFR4s's filter, two mice       1                3
-no events, iGluSnFR4f's filter, three mice     0                1
+iGluSnFR4f in 780125, trials 20-24             70 of 80         70 of 80
+iGluSnFR4f in 885233 (tuning)                  29 of 80         33 of 80
+iGluSnFR4f in a recording of another rig       58 of 80         58 of 80
+no events, iGluSnFR4s's filter, two mice       1                1
+no events, iGluSnFR4f's filter, three mice     0                0
 =============================================  ===============  ===============
+
+The seeds of 780125 that are not injected are its own sources. Of those from
+trials 1-5, trials 20-24 confirm 199 of 227 in SDs and 196 of 234 in this unit;
+the other way round it is 205 of 236 and 198 of 228. (Confirmed: the other
+trials' events within 1.5 px exceed what the surroundings give by 2 SDs and by 2
+per minute.)
 
 These sets have 3 to 20 trials; the scores of long recordings above were not
 repeated in this unit.
