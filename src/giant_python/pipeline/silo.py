@@ -108,6 +108,12 @@ def _localize_hash(
         "alignment": _file_id(session.alignment(d, t)),
         "baseline": baseline,
     }
+    if params.localization_censor != "none":
+        from ..extraction.raster.censor import event_windows
+
+        frames = event_windows(params.tau_s * session.align_hz)[0]
+        if frames != 2:  # what every sensor's events had before 2026-12-30
+            record["event_image_frames"] = frames
     if params.focus_rule() is not None:
         # the focal-shift discards pool the trial's other paths
         record["focus_paths"] = _focus_paths(session, d, t)

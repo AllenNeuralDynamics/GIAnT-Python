@@ -1545,12 +1545,6 @@ class SiloParams:
                 # other values would reuse or overwrite the plan)
                 out["tau_s"] = self.tau_s
                 out["localization_surround"] = self.localization_surround
-        if stage == "localize" and self.localization_censor != "none":
-            from ..extraction.raster.censor import event_windows
-
-            frames = event_windows(self.tau_s * 80.0)[0]  # of registered movies at 80 Hz
-            if frames != 2:  # what every sensor's events had before 2026-12-30
-                out["event_image_frames"] = frames
         if stage in ("localize", "plan") and self._censor_reads_file():
             if (stage == "localize") != self.censor_in_plan:
                 # by its contents, so that editing it in place redoes them

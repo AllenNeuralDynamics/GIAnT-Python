@@ -12,12 +12,22 @@ from giant_python.extraction.raster.censor import (
 from giant_python.extraction.raster.event_strength import (
     LOOKS_HZ,
     SCALES,
+    noise_law,
     normal_score,
+    own_values,
     strength,
 )
 from giant_python.extraction.raster.localization import (
     RasterLocalizationParams,
+    gauss_filter,
     localize_sources,
+    temporal_filter,
+)
+from giant_python.extraction.raster.null import (
+    _dark_null_values,
+    null_movie_valid,
+    spatial_kernel,
+    temporal_kernel,
 )
 
 FAST, SLOW = 0.024 * 80, 0.153 * 80  # iGluSnFR4f's and iGluSnFR4s's decay, frames
@@ -77,6 +87,125 @@ def test_noise_passes_a_strength_equally_often_whatever_the_filter_and_the_brigh
     assert old.max() > 10 * max(old.min(), 1), old
 
 
+def _trial(frames: int = 4000) -> dict:
+    """Return a field with sharp edges of brightness and holes, and correlated noise.
+
+    Returns
+    -------
+    dict
+        The arguments of :func:`noise_law` but the localization's.
+    """
+    rng = np.random.default_rng(0)
+    b = np.full((40, 46), 0.3)
+    b[:, 18:24] = 30.0
+    b[20:23, :] = 3.0
+    b *= rng.uniform(0.7, 1.4, b.shape)
+    valid = np.zeros(b.shape, bool)
+    valid[7:33, 8:38] = True
+    valid[11:16, 11:15] = valid[26:, 28:31] = valid[17, 26:34] = False
+    kernels = {
+        "kr": spatial_kernel(0.35),
+        "kc": spatial_kernel(0.3),
+        "kt": temporal_kernel(0.3, 0.05),
+    }
+    w2 = np.prod([(k**2).sum() for k in kernels.values()])
+    b = np.repeat(b[valid][None], frames, 0).astype(np.float32)
+    v = np.repeat(rng.uniform(0.8, 1.2, b.shape[1])[None], frames, 0).astype(np.float32)
+    noise_var = 0.6 * b * v + np.float32(0.05)
+    return {
+        "noise": {**kernels, "W2": w2, "q": 1.3, "gain": 0.6},
+        "baseline": b,
+        "var_factor": v,
+        "std": np.sqrt(noise_var + 0.02),
+        "noise_var": noise_var,
+        "valid": valid,
+    }
+
+
+@pytest.mark.parametrize("surround", [False, True])
+def test_noise_law_is_that_of_the_null_draws_at_every_pixel(surround: bool) -> None:
+    """Also beside bright structures, where the kernel mixes, and beside pixels without data."""
+    q = _trial()
+    p = RasterLocalizationParams(tau_s=0.024, align_hz=80.0, surround=surround)
+    m2 = m3 = 0
+    for seed in range(4):
+        z = null_movie_valid(
+            q["baseline"],
+            q["var_factor"],
+            q["std"],
+            np.zeros(q["std"].shape, bool),
+            q["valid"],
+            q["noise"],
+            seed,
+            noise_var=q["noise_var"],
+        )
+        temporal_filter(z, p.tau_frames)
+        movie = np.zeros((len(z), *q["valid"].shape), np.float32)
+        movie[:, q["valid"]] = z
+        g = gauss_filter(movie, p.sigma_px)
+        if surround:
+            g = g - gauss_filter(g, 5 * p.sigma_px)
+        g = g[100:-100, q["valid"]].astype(float)
+        m2, m3 = m2 + (g**2).mean(0) / 4, m3 + (g**3).mean(0) / 4
+    law = noise_law(**q, params=p)
+    np.testing.assert_allclose(law.sd[q["valid"]], np.sqrt(m2), rtol=0.05)
+    skew = m3 / m2**1.5
+    off = law.skew[q["valid"]] - skew
+    assert abs(off.mean()) < 0.03
+    assert off.std() < 0.1  # the draws' own scatter; the skewness is 0.1-1.2 over the field
+    assert np.corrcoef(law.skew[q["valid"]], skew)[0, 1] > 0.9
+    assert np.isnan(law.sd[~q["valid"]]).all()
+
+
+def test_noise_law_of_draws_on_a_crop_is_the_crops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The extra draws of dark pixels run on a crop; so do their images of SD and skewness."""
+    from giant_python.extraction.raster import localization
+
+    q = _trial(60)
+    p = RasterLocalizationParams(
+        tau_s=0.024, align_hz=80.0, surround=False, censor="record", null_draws=1
+    )
+    law = noise_law(**q, params=p)
+    given = []
+
+    def score(
+        z: np.ndarray, nan_v: np.ndarray, valid: np.ndarray, *_: object, **kw: dict
+    ) -> np.ndarray:
+        """Keep what the scoring is given.
+
+        Returns
+        -------
+        ndarray
+            Zeros.
+        """
+        given.append((valid, kw["censor"]["law"]))
+        return np.zeros(valid.shape)
+
+    monkeypatch.setattr(localization, "activity_score_tiled", score)
+    dark = np.zeros(q["valid"].shape, bool)
+    dark[24:26, 25:27] = True
+    _dark_null_values(
+        dark,
+        np.zeros((1, *dark.shape)),
+        q["baseline"],
+        q["var_factor"],
+        q["std"],
+        None,
+        np.flatnonzero(q["valid"]),
+        q["noise"],
+        q["noise_var"],
+        p,
+        None,
+        np.zeros(q["std"].shape, bool),
+        {"role": "null", "law": law},
+    )
+    valid, crop = given[0]
+    assert valid.shape != dark.shape
+    assert crop.sd.shape == crop.skew.shape == valid.shape
+    np.testing.assert_array_equal(np.isfinite(crop.sd), valid)
+    assert crop.sd[valid].max() <= np.nanmax(law.sd)
+
+
 def test_event_windows_follow_the_decay() -> None:
     """Two frames each for a fast sensor; for a slow one its decay, at the same relative times."""
     assert event_windows(FAST) == (2, 3, 5)
@@ -97,3 +226,45 @@ def test_model_thresholds_have_the_scales_bins() -> None:
         thr, count = model_thresholds(FAST, 1.33, False, 0.1, n=3000, strength_scale=scale)
         assert len(thr) == len(SCALES[scale].bins) - 1 == len(count)
         assert thr[0] > thr[-1] > 1.0
+
+
+def test_a_maximum_on_a_stronger_events_flank_has_only_its_own_part() -> None:
+    """The shape an event leaves is subtracted at the weaker maxima, near it in space and time."""
+    p = RasterLocalizationParams(tau_s=0.153, align_hz=80.0, surround=False)
+    tau, wide = p.tau_frames, 4 * p.sigma_px**2
+    at = np.array([[20.0, 20], [21, 20], [20, 22], [20, 20], [20, 40], [21, 20]])
+    frame = np.array([100, 106, 112, 400, 106, 106])
+    value = np.array([30.0, 0, 0, 5, 5, 0])
+    flank = 30 * np.exp(-6 / tau - 1 / wide)
+    value[1] = flank + 8  # an event of 8 on the flank
+    value[2] = 30 * np.exp(-12 / tau - 4 / wide) + 8 * np.exp(-6 / tau - 5 / wide)  # none
+    value[5] = 0.5 * flank  # less than what is left there
+    own = own_values(frame, at, value, p)
+    np.testing.assert_allclose(own, [30, 8, 0, 5, 5, 0], atol=1e-6)
+    assert own_values(frame[:0], at[:0], value[:0], p).size == 0
+
+
+def test_a_slow_sensors_large_events_give_one_event_each() -> None:
+    """A large slow event is above the cut for many frames, but it is recorded once."""
+    rng = np.random.default_rng(3)
+    shape = np.exp(-(np.hypot(*(np.mgrid[:30, :30] - 15)) ** 2) / (2 * 1.33**2))
+    onsets = np.arange(150, 1500, 150)
+    t = np.arange(1600)[:, None] - onsets
+    course = np.where(t >= 0, np.exp(-np.maximum(t, 0) / SLOW), 0).sum(1)
+    base = np.full((1600, 30, 30), 20.0)
+    movie = rng.poisson(base + 60 * course[:, None, None] * shape).astype(np.float32)
+    p = RasterLocalizationParams(
+        tau_s=SLOW / 80,
+        align_hz=80.0,
+        censor="record",
+        censor_u=4.0,
+        censor_wide_u=5.3,
+        censor_strength="calibrated",
+        censor_scope="recording",
+        surround=False,
+    )
+    c = localize_sources(movie, None, p, base.astype(np.float32), find_peaks=False).info["censor"]
+    near = np.hypot(c["row"] - 15, c["col"] - 15) < 4
+    flank = near & (np.abs(c["frame"][:, None] - onsets).min(1) > 3)
+    assert (near & ~flank).sum() == onsets.size
+    assert flank.sum() <= 2  # of the noise's own

@@ -164,12 +164,9 @@ def test_params_baseline_source() -> None:
     assert "localization_censor_strength" not in pmap.stage_settings("localize")
     with pytest.raises(ValueError, match="precision_map"):
         replace(n, peak_method="precision_map")
-    # the plans in SDs keep their settings; a slow sensor's events have a longer image
+    # the plans in SDs keep their settings
     sd = SiloParams(baseline_source="network", localization_censor_strength="sd")
     assert "localization_censor_strength" not in sd.stage_settings("plan")
-    assert "event_image_frames" not in n.stage_settings("localize")
-    slow = SiloParams(baseline_source="network", tau_s=0.153)
-    assert slow.stage_settings("localize")["event_image_frames"] == 12
     # settings saved before the unit existed: a cut without a unit is in SDs
     old = SiloParams(baseline_source="network", localization_censor_u=6.0)
     assert (old.localization_censor_strength, old.localization_censor_wide_u) == ("sd", 8.0)

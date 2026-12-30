@@ -25,6 +25,12 @@ nothing depends on the indicator but its filter. In three steps:
    many.
 
 So a strength stands for a rate of noise maxima, whatever the filter, the brightness or the gain.
+
+A strong event stays above a cut for some time before and after its peak, the longer the slower the
+filter, and noise on its flanks makes maxima that are no events of their own: of the maxima just
+above the cut in recordings with large events, half had most of their value from a stronger one
+beside them with iGluSnFR4s's filter, and 4% with iGluSnFR4f's (2026-12-30). So a maximum counts
+only with what the stronger ones around it do not explain (:func:`own_values`).
 """
 
 from __future__ import annotations
@@ -34,7 +40,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy import ndimage
+from scipy import sparse
+from scipy.spatial import cKDTree
 
 if TYPE_CHECKING:
     from .localization import RasterLocalizationParams
@@ -106,6 +113,7 @@ LOOKS_HZ = 36.0
 """Rate of the reference noise (SD of its slope over its SD, per second): about that of a typical
 recording through iGluSnFR4f's filter. It sets the scale only."""
 _BLOCK = 256
+_CHUNK = 8192
 
 
 @dataclass(frozen=True)
@@ -164,25 +172,105 @@ def looks_per_frame(in_time: np.ndarray) -> float:
     return math.sqrt((slope**2).sum() / (in_time**2).sum())
 
 
-def _space_weights(n: int, smooth: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-    """Return how much a photon at each row (or column) adds to each of the filtered movie.
+def _links(
+    index: np.ndarray, pixels: np.ndarray, kernel: np.ndarray, border: bool = False
+) -> sparse.csr_matrix:
+    """Return the weights with which a filter adds the valid pixels up at some pixels.
 
     Parameters
     ----------
-    n : int
-        Rows (or columns) of the image.
-    smooth : ndarray
-        The localization's Gaussian; beyond the image it sees the border's values.
-    kernel : ndarray
-        The noise's own kernel.
+    index : ndarray of int, shape (rows, cols)
+        Each valid pixel's number, -1 at the others (whose values are 0).
+    pixels : ndarray of int, shape (n, 2)
+        Rows and columns of the filter's places.
+    kernel : ndarray of shape (odd, odd)
+        The filter.
+    border : bool
+        Beyond the image the filter sees the border's values; False: zeros.
 
     Returns
     -------
-    ndarray of shape (n, n)
-        The weights: one row per place of the filtered movie.
+    csr_matrix of shape (n, valid pixels)
+        The weights.
     """
-    photon = ndimage.correlate1d(np.eye(n), kernel, axis=0, mode="constant")
-    return ndimage.correlate1d(photon, smooth, axis=0, mode="nearest")
+    at, frm, weight = [], [], []
+    top = np.array(index.shape) - 1
+    half = np.array(kernel.shape) // 2
+    for d in np.argwhere(kernel):
+        seen = pixels + d - half
+        use = np.arange(len(pixels))
+        if border:
+            seen = np.clip(seen, 0, top)
+        else:
+            use = np.flatnonzero(((seen >= 0) & (seen <= top)).all(1))
+            seen = seen[use]
+        k = index[seen[:, 0], seen[:, 1]]
+        at.append(use[k >= 0])
+        frm.append(k[k >= 0])
+        weight.append(np.full(frm[-1].size, kernel[tuple(d)]))
+    shape = (len(pixels), int(index.max()) + 1)
+    entries = np.concatenate(weight), (np.concatenate(at), np.concatenate(frm))
+    return sparse.csr_matrix(entries, shape=shape)
+
+
+def _filtered_cumulants(
+    draws: list[tuple[np.ndarray, np.ndarray]],
+    valid: np.ndarray,
+    noise: dict,
+    params: RasterLocalizationParams,
+) -> list[np.ndarray]:
+    """Return the variance and the third cumulant of noise after the filters in space.
+
+    The noise passes the same steps as the null's draws (:func:`~giant_python.extraction.raster.
+    null.null_movie`): it is drawn at each pixel, its kernel spreads it, each pixel that receives it
+    is brought to its own variance and Z-scored, pixels that are not valid are 0, and the
+    localization filters the image. So noise drawn at pixel ``y`` arrives at pixel ``p`` times
+    ``A[p, y] = sum_x filter(p - x) scale(x) kernel(x - y)``, and its cumulants times that number's
+    square and cube.
+
+    Parameters
+    ----------
+    draws : list of (rate, scale)
+        Independent noises: the variance drawn at each valid pixel (its third cumulant is the same,
+        as of a photon count), and the pixel's factor to units of the Z-score.
+    valid : ndarray of bool, shape (rows, cols)
+        The valid pixels.
+    noise : dict
+        The noise model.
+    params : RasterLocalizationParams
+        The localization's filters.
+
+    Returns
+    -------
+    list of (variance, third cumulant)
+        For each of the draws, at the valid pixels.
+    """
+    from .localization import gaussian_kernel
+
+    index = np.full(valid.shape, -1)
+    index[valid] = np.arange(int(valid.sum()))
+    pixels = np.argwhere(valid)
+    smooth = gaussian_kernel(params.sigma_px)
+    smooth2 = np.outer(smooth, smooth)
+    if params.surround:
+        wide = np.convolve(smooth, gaussian_kernel(5 * params.sigma_px))
+        smooth2 = np.pad(smooth2, (wide.size - smooth.size) // 2) - np.outer(wide, wide)
+    spread = _links(index, pixels, np.outer(noise["kr"], noise["kc"]))
+    own = (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
+    arriving = []
+    for rate, scale in draws:
+        with np.errstate(invalid="ignore", divide="ignore"):
+            received = spread.power(2) @ rate
+            factor = np.where(received > 0, np.sqrt(own * rate / received), 0)
+        arriving.append(sparse.diags(scale * factor) @ spread)
+    out = [np.zeros((2, len(pixels))) for _ in draws]
+    for a in range(0, len(pixels), _CHUNK):
+        weights = _links(index, pixels[a : a + _CHUNK], smooth2, border=True)
+        for cumulants, (rate, _), arrives in zip(out, draws, arriving):
+            response = weights @ arrives
+            for i, power in enumerate((2, 3)):
+                cumulants[i, a : a + _CHUNK] = response.power(power) @ rate
+    return out
 
 
 def noise_law(
@@ -215,50 +303,43 @@ def noise_law(
     NoiseLaw
         The law.
     """
-    from .localization import gaussian_kernel
-
     gain, w2, q = noise["gain"], noise["W2"], noise["q"]
-    # mean over the imaged frames of rate x size^2 and rate x size^3 of the photons at each pixel,
-    # in units of the Z-score, and of the variance that is not the photons'
-    sums = np.zeros((3, baseline.shape[1]))
+    # means over the imaged frames: rate x size^2 and rate x size^3 of the photons at each pixel, in
+    # units of the Z-score; the variance that is not the photons', in counts and in those units
+    sums = np.zeros((4, baseline.shape[1]))
     count = np.zeros(baseline.shape[1])
     for a in range(0, baseline.shape[0], _BLOCK):
         s = slice(a, a + _BLOCK)
-        b, v, d = (np.asarray(x[s], np.float64) for x in (baseline, var_factor, std))
+        b, v, d = (np.asarray(x[s], np.float32) for x in (baseline, var_factor, std))
         with np.errstate(invalid="ignore", divide="ignore"):
-            shot = gain * np.maximum(b, 0) * v
-            total = shot if noise_var is None else np.asarray(noise_var[s], np.float64)
+            b = np.maximum(b, 0)
+            shot = np.float32(gain) * b * v
+            total = shot if noise_var is None else np.asarray(noise_var[s], np.float32)
             shot = np.minimum(shot, np.maximum(total, 0))
-            rate = np.maximum(b, 0) * w2 / (q**2 * gain * v)
-            second = shot / w2 / d**2
-            third = np.where(shot > 0, (shot / w2) ** 1.5 / np.sqrt(rate) / d**3, 0)
-            rest = np.maximum(total - shot, 0) / w2 / d**2
-        ok = np.isfinite(second) & np.isfinite(third) & np.isfinite(rest)
-        for i, x in enumerate((second, third, rest)):
-            sums[i] += np.where(ok, x, 0).sum(0)
+            unit = 1 / (np.float32(w2) * d * d)
+            second = shot * unit
+            rate = np.float32(w2 / (q**2 * gain)) * b / v
+            third = np.where(shot > 0, second * np.sqrt(second / rate), 0)
+            rest = np.maximum(total - shot, 0)
+            parts = (
+                [second, third] if noise_var is None else [second, third, rest / w2, rest * unit]
+            )
+        ok = np.isfinite(second + third + rest * unit)
+        for i, x in enumerate(parts):
+            sums[i] += np.where(ok, x, 0).sum(0, dtype=np.float64)
         count += ok.sum(0)
-    second, third, rest = sums / np.maximum(count, 1)
+    second, third, rest, rest_z = sums / np.maximum(count, 1)
 
+    with np.errstate(invalid="ignore", divide="ignore"):
+        # the photon rate and size with these two means; the other variance and its unit
+        draws = [(second**3 / third**2, third / second)]
+        if rest.any():
+            draws.append((rest, np.sqrt(rest_z / rest)))
+    draws = [tuple(np.nan_to_num(x, nan=0.0, posinf=0.0) for x in d) for d in draws]
     in_time = time_response(params.tau_frames, noise["kt"])
-    in_rows, in_cols = (
-        _space_weights(n, gaussian_kernel(params.sigma_px), noise[k])
-        for n, k in zip(valid.shape, ("kr", "kc"))
-    )
-
-    def spread(x: np.ndarray, power: int) -> np.ndarray:
-        """Return a cumulant of the filtered noise from its sources' at each pixel.
-
-        Returns
-        -------
-        ndarray
-            The cumulant at the valid pixels.
-        """
-        image = np.zeros(valid.shape)
-        image[valid] = x
-        image = in_rows**power @ image @ (in_cols**power).T
-        return image[valid] * (in_time**power).sum()
-
-    k2, k3 = spread(second + rest, 2), spread(third, 3)
+    parts = _filtered_cumulants(draws, valid, noise, params)
+    k2 = sum(x[0] for x in parts) * (in_time**2).sum()
+    k3 = parts[0][1] * (in_time**3).sum()  # what is not the photons' is taken as Gaussian
     sd, skew = (np.full(valid.shape, np.nan, np.float32) for _ in range(2))
     with np.errstate(invalid="ignore", divide="ignore"):
         sd[valid] = np.where(k2 > 0, np.sqrt(k2), np.nan)
@@ -289,6 +370,53 @@ def normal_score(u: np.ndarray, skew: np.ndarray) -> np.ndarray:
     root = 2 / s  # of the gamma variable's shape
     base = np.maximum(1 + u / root, 0)
     return 3 * root * (np.cbrt(base) - 1 + 1 / (9 * root**2))
+
+
+def own_values(
+    frame: np.ndarray, position: np.ndarray, value: np.ndarray, params: RasterLocalizationParams
+) -> np.ndarray:
+    """Return what each maximum adds to the stronger ones around it.
+
+    An event leaves a known shape in the filtered movie: the filter's exponential on both sides of
+    its peak in time (an event with the sensor's decay seen through the filter of that decay), and
+    in space a Gaussian of twice the filter's variance (a spot of the filter's width seen through
+    it). The maxima are taken from the largest down; from each value, what the larger ones leave at
+    its place and time is subtracted, and the rest is the event's own.
+
+    Parameters
+    ----------
+    frame : ndarray of shape (n,)
+        The maxima's frames.
+    position : ndarray of shape (n, 2)
+        Their rows and columns.
+    value : ndarray of shape (n,)
+        Their values in the filtered movie.
+    params : RasterLocalizationParams
+        The localization's filters.
+
+    Returns
+    -------
+    ndarray of shape (n,)
+        Their own values, at least 0.
+    """
+    own = np.array(value, np.float64)
+    if own.size == 0:
+        return own
+    frame = np.asarray(frame, np.float64)
+    # beyond these the shape is below 1% and 0.1%
+    near = cKDTree(position).query_ball_point(position, 4.5 * params.sigma_px)
+    longest = 7 * params.tau_frames
+    order = np.argsort(-own, kind="stable")
+    rank = np.empty(own.size, int)
+    rank[order] = np.arange(own.size)
+    for i in order:
+        k = np.asarray(near[i])
+        k = k[(rank[k] < rank[i]) & (np.abs(frame[k] - frame[i]) < longest)]
+        if k.size:
+            away = ((position[k] - position[i]) ** 2).sum(1) / (4 * params.sigma_px**2)
+            left = own[k] * np.exp(-np.abs(frame[k] - frame[i]) / params.tau_frames - away)
+            own[i] = max(own[i] - left.sum(), 0.0)
+    return own
 
 
 def strength(value: np.ndarray, sd: np.ndarray, skew: np.ndarray, looks_hz: float) -> np.ndarray:

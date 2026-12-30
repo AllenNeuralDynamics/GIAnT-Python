@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.stats import norm
 
-from .event_strength import SCALES, looks_per_frame, strength, time_response
+from .event_strength import SCALES, looks_per_frame, own_values, strength, time_response
 
 if TYPE_CHECKING:
     from .localization import RasterLocalizationParams
@@ -855,7 +855,11 @@ def apply_censor(
     if law is None:
         u = v.astype(np.float64) / state["sd_u"]
     else:
-        u = strength(v, state["sd_u"] * law.sd[r, c], law.skew[r, c], law.looks_hz)
+        noise = state["sd_u"] * law.sd[r, c], law.skew[r, c]
+        u = strength(v, *noise, law.looks_hz)
+        k = np.flatnonzero(u >= censor_cut(params))
+        own = own_values(f[k], np.stack([r[k], c[k]], 1).astype(float), v[k], params)
+        u[k] = strength(own, *(x[k] for x in noise), law.looks_hz)
     wide_on = params.censor in ("wide", "both")
     # recording scope: only the record here; the plan stage decides on the
     # recording's pooled maxima (censor_recording.py)
