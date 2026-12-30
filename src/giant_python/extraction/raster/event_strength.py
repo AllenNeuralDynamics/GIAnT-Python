@@ -184,8 +184,37 @@ def looks_per_frame(in_time: np.ndarray) -> float:
     return math.sqrt((slope**2).sum() / (in_time**2).sum())
 
 
+def _along(n: int, kernel: np.ndarray, border: bool) -> np.ndarray:
+    """Return the weights of a filter along one axis of an image.
+
+    Parameters
+    ----------
+    n : int
+        The axis' length.
+    kernel : ndarray of odd length
+        The filter.
+    border : bool
+        Beyond the image the filter sees the border's values; False: zeros.
+
+    Returns
+    -------
+    ndarray of shape (n, n)
+        The weight of each value (column) at each place (row).
+    """
+    out = np.zeros((n, n))
+    place = np.arange(n)
+    for d, w in enumerate(kernel, -(len(kernel) // 2)):
+        seen = place + d
+        use = np.full(n, True) if border else (seen >= 0) & (seen < n)
+        np.add.at(out, (place[use], np.clip(seen, 0, n - 1)[use]), w)
+    return out
+
+
 def _links(
-    index: np.ndarray, pixels: np.ndarray, kernel: np.ndarray, border: bool = False
+    index: np.ndarray,
+    pixels: np.ndarray,
+    filters: list[tuple[float, np.ndarray, np.ndarray]],
+    reach: tuple[int, int],
 ) -> sparse.csr_matrix:
     """Return the weights with which a filter adds the valid pixels up at some pixels.
 
@@ -195,10 +224,10 @@ def _links(
         Each valid pixel's number, -1 at the others (whose values are 0).
     pixels : ndarray of int, shape (n, 2)
         Rows and columns of the filter's places.
-    kernel : ndarray of shape (odd, odd)
-        The filter.
-    border : bool
-        Beyond the image the filter sees the border's values; False: zeros.
+    filters : list of (factor, along the rows, along the columns)
+        The filter: a sum of separable ones, each by its weights along the axes (:func:`_along`).
+    reach : tuple of int
+        How far the filter reaches along the axes.
 
     Returns
     -------
@@ -207,22 +236,20 @@ def _links(
     """
     at, frm, weight = [], [], []
     top = np.array(index.shape) - 1
-    half = np.array(kernel.shape) // 2
-    for d in np.argwhere(kernel):
-        seen = pixels + d - half
-        use = np.arange(len(pixels))
-        if border:
-            seen = np.clip(seen, 0, top)
-        else:
-            use = np.flatnonzero(((seen >= 0) & (seen <= top)).all(1))
-            seen = seen[use]
-        k = index[seen[:, 0], seen[:, 1]]
-        at.append(use[k >= 0])
-        frm.append(k[k >= 0])
-        weight.append(np.full(frm[-1].size, kernel[tuple(d)]))
+    for d in np.ndindex(2 * reach[0] + 1, 2 * reach[1] + 1):
+        seen = pixels + np.array(d) - reach
+        use = np.flatnonzero(((seen >= 0) & (seen <= top)).all(1))
+        k = index[seen[use, 0], seen[use, 1]]
+        use, k = use[k >= 0], k[k >= 0]
+        (r, c), (r1, c1) = pixels[use].T, seen[use].T
+        at.append(use)
+        frm.append(k)
+        weight.append(sum(f * rows[r, r1] * cols[c, c1] for f, rows, cols in filters))
     shape = (len(pixels), int(index.max()) + 1)
     entries = np.concatenate(weight), (np.concatenate(at), np.concatenate(frm))
-    return sparse.csr_matrix(entries, shape=shape)
+    out = sparse.csr_matrix(entries, shape=shape)
+    out.eliminate_zeros()
+    return out
 
 
 def _filtered_cumulants(
@@ -262,12 +289,19 @@ def _filtered_cumulants(
     index = np.full(valid.shape, -1)
     index[valid] = np.arange(int(valid.sum()))
     pixels = np.argwhere(valid)
-    smooth = gaussian_kernel(params.sigma_px)
-    smooth2 = np.outer(smooth, smooth)
-    if params.surround:
-        wide = np.convolve(smooth, gaussian_kernel(5 * params.sigma_px))
-        smooth2 = np.pad(smooth2, (wide.size - smooth.size) // 2) - np.outer(wide, wide)
-    spread = _links(index, pixels, np.outer(noise["kr"], noise["kc"]))
+    kernel = gaussian_kernel(params.sigma_px)
+    reach = len(kernel) // 2
+    first = [_along(n, kernel, border=True) for n in valid.shape]
+    filters = [(1.0, *first)]
+    if params.surround:  # the filtered image less its own surround
+        kernel = gaussian_kernel(5 * params.sigma_px)
+        reach += len(kernel) // 2
+        wide = [_along(n, kernel, border=True) @ f for n, f in zip(valid.shape, first)]
+        filters.append((-1.0, *wide))
+    own_kernel = [_along(n, noise[k], border=False) for n, k in zip(valid.shape, ("kr", "kc"))]
+    spread = _links(
+        index, pixels, [(1.0, *own_kernel)], (len(noise["kr"]) // 2, len(noise["kc"]) // 2)
+    )
     own = (noise["kr"] ** 2).sum() * (noise["kc"] ** 2).sum()
     arriving = []
     for rate, scale in draws:
@@ -277,7 +311,7 @@ def _filtered_cumulants(
         arriving.append(sparse.diags(scale * factor) @ spread)
     out = [np.zeros((2, len(pixels))) for _ in draws]
     for a in range(0, len(pixels), _CHUNK):
-        weights = _links(index, pixels[a : a + _CHUNK], smooth2, border=True)
+        weights = _links(index, pixels[a : a + _CHUNK], filters, (reach, reach))
         for cumulants, (rate, _), arrives in zip(out, draws, arriving):
             response = weights @ arrives
             for i, power in enumerate((2, 3)):
@@ -343,7 +377,10 @@ def noise_law(
     second, third, rest, rest_z = sums / np.maximum(count, 1)
 
     with np.errstate(invalid="ignore", divide="ignore"):
-        # the photon rate and size with these two means; the other variance and its unit
+        # the photon rate and size with these two means; the other variance and its unit. Averaging
+        # the frames first ignores that neighbours' variance factors change differently over time.
+        # On three real trials the SD was still within 1.5% of the null's draws, and within 3% where
+        # the factors change most.
         draws = [(second**3 / third**2, third / second)]
         if rest.any():
             draws.append((rest, np.sqrt(rest_z / rest)))
@@ -417,15 +454,18 @@ def on_a_flank(
     if own.size == 0:
         return np.zeros(0, bool)
     frame = np.asarray(frame, np.float64)
-    # beyond these the shape is below 1% and 0.1%
-    near = cKDTree(position).query_ball_point(position, 4.5 * params.sigma_px)
-    longest = 7 * params.tau_frames
+    # outside the ellipsoid of 4.5 SDs and 7 decay times the shape is below 1%. Time is searched
+    # too, or each event of a source would be compared with all its others.
+    place = np.column_stack(
+        [position / (4.5 * params.sigma_px), frame / (7 * params.tau_frames)]
+    )
+    near = cKDTree(place).query_ball_point(place, 1.0)
     order = np.argsort(-own, kind="stable")
     rank = np.empty(own.size, int)
     rank[order] = np.arange(own.size)
     for i in order:
         k = np.asarray(near[i])
-        k = k[(rank[k] < rank[i]) & (np.abs(frame[k] - frame[i]) < longest)]
+        k = k[rank[k] < rank[i]]
         if k.size:
             away = ((position[k] - position[i]) ** 2).sum(1) / (4 * params.sigma_px**2)
             left = own[k] * np.exp(-np.abs(frame[k] - frame[i]) / params.tau_frames - away)

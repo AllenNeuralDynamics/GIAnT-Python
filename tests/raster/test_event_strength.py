@@ -12,6 +12,8 @@ from giant_python.extraction.raster.censor import (
 from giant_python.extraction.raster.event_strength import (
     LOOKS_HZ,
     SCALES,
+    _along,
+    _links,
     noise_law,
     normal_score,
     on_a_flank,
@@ -20,6 +22,7 @@ from giant_python.extraction.raster.event_strength import (
 from giant_python.extraction.raster.localization import (
     RasterLocalizationParams,
     gauss_filter,
+    gaussian_kernel,
     localize_sources,
     temporal_filter,
 )
@@ -87,8 +90,35 @@ def test_noise_passes_a_strength_equally_often_whatever_the_filter_and_the_brigh
     assert old.max() > 10 * max(old.min(), 1), old
 
 
-def _trial(frames: int = 4000) -> dict:
+@pytest.mark.parametrize("surround", [False, True])
+def test_the_filters_weights_are_those_of_the_images_filter(surround: bool) -> None:
+    """At the image's borders too, which both filters continue outwards, one after the other."""
+    valid = np.ones((26, 21), bool)
+    valid[5:9, 7:10] = False
+    index = np.full(valid.shape, -1)
+    index[valid] = np.arange(valid.sum())
+    unit = np.zeros((valid.sum(), *valid.shape), np.float32)
+    unit[(np.arange(valid.sum()), *np.nonzero(valid))] = 1
+    sigma = 0.8
+    want = gauss_filter(unit, sigma)
+    kernel = gaussian_kernel(sigma)
+    reach = len(kernel) // 2
+    first = [_along(n, kernel, border=True) for n in valid.shape]
+    filters = [(1.0, *first)]
+    if surround:
+        want = want - gauss_filter(want, 5 * sigma)
+        kernel = gaussian_kernel(5 * sigma)
+        reach += len(kernel) // 2
+        wide = [_along(n, kernel, border=True) @ f for n, f in zip(valid.shape, first)]
+        filters.append((-1.0, *wide))
+    got = _links(index, np.argwhere(valid), filters, (reach, reach)).toarray()
+    np.testing.assert_allclose(got.T, want[:, valid], atol=1e-6)
+
+
+def _trial(frames: int = 4000, border: bool = False) -> dict:
     """Return a field with sharp edges of brightness and holes, and correlated noise.
+
+    The pixels with data reach the image's edges if ``border``.
 
     Returns
     -------
@@ -100,7 +130,7 @@ def _trial(frames: int = 4000) -> dict:
     b[:, 18:24] = 30.0
     b[20:23, :] = 3.0
     b *= rng.uniform(0.7, 1.4, b.shape)
-    valid = np.zeros(b.shape, bool)
+    valid = np.full(b.shape, border)
     valid[7:33, 8:38] = True
     valid[11:16, 11:15] = valid[26:, 28:31] = valid[17, 26:34] = False
     kernels = {
@@ -122,10 +152,10 @@ def _trial(frames: int = 4000) -> dict:
     }
 
 
-@pytest.mark.parametrize("surround", [False, True])
-def test_noise_law_is_that_of_the_null_draws_at_every_pixel(surround: bool) -> None:
+@pytest.mark.parametrize(("surround", "border"), [(False, False), (True, False), (True, True)])
+def test_noise_law_is_that_of_the_null_draws_at_every_pixel(surround: bool, border: bool) -> None:
     """Also beside bright structures, where the kernel mixes, and beside pixels without data."""
-    q = _trial()
+    q = _trial(border=border)
     p = RasterLocalizationParams(tau_s=0.024, align_hz=80.0, surround=surround)
     m2 = m3 = 0
     for seed in range(4):
