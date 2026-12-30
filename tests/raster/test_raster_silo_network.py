@@ -197,7 +197,7 @@ def test_params_baseline_source() -> None:
     pn = n.to_matlab(2, 80.0)
     assert pn["baselineSource"] == "network" and pn["baselineMode"] == "gain"
     assert pn["peakth"] == 3.0 and pn["localizationNull"] == "bootstrap"
-    assert "minSourceEventRate" not in pn and pn["seedMinRate"] == 3.0
+    assert "minSourceEventRate" not in pn and pn["seedMinRate"] == 2.0
     assert "seedThreshold" not in pm
     with pytest.raises(ValueError, match="baseline_source"):
         SiloParams(baseline_source="spline")
