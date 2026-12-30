@@ -285,7 +285,7 @@ here than beside this place?
   recording and for every indicator (the unit of strength is described below).
   The background has its own local rate of strong events.
 * A source is kept when its events are 20 times more likely with it than with
-  a background that is denser there by up to ``seed_min_rate`` (3) events per
+  a background that is denser there by up to ``seed_min_rate`` (2) events per
   minute, of the strengths found around it (a log-likelihood of 3). This is a
   test of the excess against the weakest source that counts. A test against no
   excess at all finds any small one significant once the recording is long
@@ -345,9 +345,9 @@ that stay, so sums over all sources of a session are smaller (51-95%).
 Plans made with the precision map are made again with the new default;
 ``--set peak_method=precision_map`` keeps them.
 
-The numbers above were measured with strengths in SDs, a cut of 6 and a
-``seed_min_rate`` of 2 (``--set localization_censor_strength=sd`` gives that
-seeding), on iGluSnFR4f recordings.
+The numbers above were measured with strengths in SDs and a cut of 6 (``--set
+localization_censor_strength=sd`` gives that seeding), on iGluSnFR4f
+recordings.
 
 Strength of an event
 ~~~~~~~~~~~~~~~~~~~~
@@ -376,10 +376,40 @@ makes SDs differ: normal noise with the same correlation passes 6 SDs 0.7 and
 
 In this unit the background's strengths are distributed alike for both
 indicators, and a position's error is 2.7 px divided by the strength for both, so
-one set of constants serves both. They were set on six GFP sets of two mice
-(2026-12-30) and checked on others:
+one set of constants serves both. The background's strengths are mostly those of
+real tissue away from its sources (780125; its glow and unresolved activity give
+more strong events than GFP's noise). With GFP's alone, strong events count as
+background in tissue, and 5% (780125) to 45% (another rig) fewer of the injected
+sources are found there.
 
-.. zcal-table
+The seeding in SDs (cut 6) and in this unit (cut 4), with the same
+``seed_min_rate`` of 2, on GFP recordings of three mice and on recordings of
+three iGluSnFR4f mice with injected sources (2026-12-30; found of injected on
+both paths, false seeds in brackets; seeds of a real recording that are not
+injected are its own sources):
+
+=============================================  ===============  ===============
+\                                              strength in SDs  calibrated
+=============================================  ===============  ===============
+iGluSnFR4s, small events, 890919 (tuning)      21 of 120 (1)    71 of 120 (2)
+iGluSnFR4s, small events, 895958               70 of 120 (0)    104 of 120 (1)
+iGluSnFR4f in GFP: bright sources (tuning)     120 of 120 (0)   120 of 120 (0)
+dim sources (tuning)                           143 of 219 (0)   143 of 219 (1)
+pairs 2-5 px apart                             208 of 226 (0)   209 of 226 (0)
+co-active pairs, two designs                   446 of 455 (0)   445 of 455 (0)
+270 sources of all sizes                       114 of 540 (0)   119 of 540 (0)
+iGluSnFR4f in 780125, trials 1-5 (tuning)      61 of 80         61 of 80
+the recording's own seeds there                242              238
+iGluSnFR4f in 780125, trials 20-24             70 of 80         71 of 80
+the recording's own seeds there                238              210
+iGluSnFR4f in 885233 (tuning)                  29 of 80         28 of 80
+iGluSnFR4f in a recording of another rig       58 of 80         56 of 80
+no events, iGluSnFR4s's filter, two mice       1                3
+no events, iGluSnFR4f's filter, three mice     0                1
+=============================================  ===============  ===============
+
+These sets have 3 to 20 trials; the scores of long recordings above were not
+repeated in this unit.
 
 The unit applies to the seeding above the local background. The precision map and
 the median baseline keep SDs (cuts 6 and 8), and so does a run that sets

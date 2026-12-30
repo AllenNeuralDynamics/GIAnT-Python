@@ -147,7 +147,7 @@ def test_params_baseline_source() -> None:
         "recording",
     )
     assert (m.peak_method, m.localization_censor) == ("getactimpeaks", "none")
-    assert n.stage_settings("plan")["seed_min_rate"] == 3.0
+    assert n.stage_settings("plan")["seed_min_rate"] == 2.0
     assert "seed_min_rate" not in m.stage_settings("plan")
     # the default until then, given as an option
     pmap = SiloParams(baseline_source="network", peak_method="precision_map")
@@ -173,7 +173,6 @@ def test_params_baseline_source() -> None:
     # settings saved before the unit existed: a cut without a unit is in SDs
     old = SiloParams(baseline_source="network", localization_censor_u=6.0)
     assert (old.localization_censor_strength, old.localization_censor_wide_u) == ("sd", 8.0)
-    assert old.seed_min_rate == 2.0
     assert not n.localization_surround and n.localization_null == "bootstrap"
     assert n.localization_variance_floor
     assert n.baseline_mode == "gain" == n.solver_params().baseline_mode

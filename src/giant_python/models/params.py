@@ -861,9 +861,7 @@ class SiloParams:
         None takes the default of baseline_source.
     seed_min_rate : float
         peak_method='local_background': the weakest source that counts,
-        events per minute. None is 3 for calibrated strengths and 2 for
-        strengths in SDs (localization_censor_strength), which record fewer
-        weak events. The events at a seed must be 20 times more
+        events per minute (2). The events at a seed must be 20 times more
         likely with a source there than with a local background that is
         denser there by up to this rate. Lower finds more weak sources and
         more false ones; the same value serves recordings of any length.
@@ -1139,7 +1137,7 @@ class SiloParams:
     inter_trial_alignment: str = "patchwise"
     align_patch_px: int = 1500
     peak_method: str | None = None
-    seed_min_rate: float | None = None
+    seed_min_rate: float = 2.0
     seed_threshold: float = 1.1
     seed_trial_exponent: float = 0.3
     seed_map_merge_px: float = 1.25
@@ -1415,7 +1413,6 @@ class SiloParams:
         for name, value in (
             ("localization_censor_u", scale.cuts[0]),
             ("localization_censor_wide_u", scale.cuts[1]),
-            ("seed_min_rate", scale.min_rate),
         ):
             if getattr(self, name) is None:
                 object.__setattr__(self, name, value)

@@ -55,9 +55,9 @@ class StrengthScale:
         ``sqrt(floor**2 + (c / u)**2)``, measured on injected sources.
     background, sources : tuple of float
         Shares of the events in the bins ``STRENGTH_EDGES`` (in units of the cut): of places
-        without sources, and of the part of the sources' events that is unlike them.
-    min_rate : float
-        Default of ``seed_min_rate``, events per minute: the seeding's weakest source.
+        without sources, and of the part of the sources' events that is unlike them. The former
+        is mostly real tissue's, whose glow and unresolved activity give more strong events than
+        the noise of GFP recordings has.
     """
 
     cuts: tuple[float, float]
@@ -65,7 +65,6 @@ class StrengthScale:
     position: tuple[float, float]
     background: tuple[float, ...]
     sources: tuple[float, ...]
-    min_rate: float
 
 
 # fmt: off
@@ -86,21 +85,19 @@ SCALES = {
             0.017, 0.024, 0.031, 0.036, 0.080, 0.085, 0.160, 0.132, 0.180, 0.126, 0.075, 0.038,
             0.016,
         ),
-        min_rate=2.0,
     ),
     "calibrated": StrengthScale(
         cuts=(4.0, 5.3),
         bins=(4.0, 4.5, 5.3, 6.0, 7.5, 9.5, 12.0, 16.0, math.inf),
         position=(0.07, 2.7),
         background=(
-            0.388, 0.261, 0.152, 0.087, 0.077, 0.024, 0.010, 0.0007, 0.0002, 0.0001, 0.0001,
-            0.0001, 0.0001,
+            0.300, 0.220, 0.147, 0.095, 0.108, 0.052, 0.040, 0.016, 0.012, 0.007, 0.0015, 0.0004,
+            0.0001,
         ),
         sources=(
             0.112, 0.103, 0.091, 0.070, 0.111, 0.075, 0.091, 0.044, 0.060, 0.065, 0.077, 0.058,
             0.043,
         ),
-        min_rate=3.0,
     ),
 }
 # fmt: on

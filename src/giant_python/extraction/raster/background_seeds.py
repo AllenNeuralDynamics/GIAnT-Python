@@ -76,9 +76,9 @@ from .precision_map import (
 )
 from .residual_seeds import _pixels, profile_density
 
-SEED_MIN_RATE = SCALES["sd"].min_rate
-"""Default of ``seed_min_rate`` for strengths in SDs: a source must be better evidence than this
-many more events of the background per minute. Lower finds more weak sources and more false ones."""
+SEED_MIN_RATE = 2.0
+"""Default of ``seed_min_rate``: a source must be better evidence than this many more events of the
+background per minute. Lower finds more weak sources and more false ones."""
 GAIN = 3.0
 """The log-likelihood a source must add: a likelihood ratio of 20."""
 CORE_SD_PX, HALO_SD_PX, HALO_SHARE = 0.2, 1.25, 0.2
