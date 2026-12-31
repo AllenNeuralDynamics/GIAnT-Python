@@ -46,6 +46,23 @@ def test_normal_score_has_the_tail_probability_of_photon_noise(skew: float) -> N
     np.testing.assert_allclose(normal_score(u, np.full(5, skew)), exact, atol=0.02, rtol=0.02)
 
 
+@pytest.mark.parametrize("skew", [-0.05, -0.2, -0.5])
+def test_normal_score_of_noise_skewed_to_the_low_side(skew: float) -> None:
+    """A surround can turn the skewness: the upper tail is then lighter than the normal's."""
+    u = np.array([-3.0, 0.0, 2.0, 3.0, 3.5])
+    exact = stats.norm.isf(stats.pearson3.sf(u, skew))
+    np.testing.assert_allclose(normal_score(u, np.full(5, skew)), exact, atol=0.02, rtol=0.035)
+
+
+def test_normal_score_rises_with_the_value_beyond_what_the_noise_can_reach() -> None:
+    """Noise of skewness -2 ends at 1 SD, that of -0.5 at 4: no value above is weaker."""
+    u = np.linspace(-2, 30, 641)
+    for skew in (-2.0, -0.5, -0.05):
+        z = normal_score(u, np.full(u.size, skew))
+        assert np.all(np.diff(z) >= 0)
+        assert np.all(z[u >= 1] >= u[u >= 1])
+
+
 def test_strength_of_normal_noise_at_the_reference_rate_is_its_value() -> None:
     """Without skewness and at the reference rate nothing is corrected."""
     v = np.array([1.0, 4.0, 9.0])

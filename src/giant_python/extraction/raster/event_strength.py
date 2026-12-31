@@ -400,25 +400,30 @@ def normal_score(u: np.ndarray, skew: np.ndarray) -> np.ndarray:
     """Return the normal variable with the same upper tail probability as noise of a skewness.
 
     The noise is taken as a shifted gamma variable, which has the cumulants of a photon count's
-    noise to the third order and its tail; the transformation is Wilson and Hilferty's.
+    noise to the third order and its tail; the transformation is Wilson and Hilferty's. A filter
+    with a surround can skew the noise the other way, at a place among almost dark pixels: the
+    variable is then the mirrored gamma's, whose upper tail is lighter than the normal's and ends.
 
     Parameters
     ----------
     u : ndarray
         Values in SDs of the noise.
     skew : ndarray
-        The noise's skewness (>= 0).
+        The noise's skewness, of either sign.
 
     Returns
     -------
     ndarray
-        The normal scores; ``u`` where the skewness is 0.
+        The normal scores; ``u`` where the skewness is 0. Values that noise of a negative skewness
+        cannot reach have the score of the last one that it can, or ``u`` if that is more.
     """
     u = np.asarray(u, np.float64)
-    s = np.maximum(np.asarray(skew, np.float64), 1e-4)
-    root = 2 / s  # of the gamma variable's shape
+    s = np.asarray(skew, np.float64)
+    s = np.where(np.abs(s) < 1e-4, 1e-4, s)
+    root = 2 / s  # of the gamma variable's shape, with the skewness's sign
     base = np.maximum(1 + u / root, 0)
-    return 3 * root * (np.cbrt(base) - 1 + 1 / (9 * root**2))
+    z = 3 * root * (np.cbrt(base) - 1 + 1 / (9 * root**2))
+    return np.where((s < 0) & (base == 0), np.maximum(z, u), z)
 
 
 def on_a_flank(
