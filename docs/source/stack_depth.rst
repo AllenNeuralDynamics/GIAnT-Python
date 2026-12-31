@@ -72,7 +72,9 @@ Fields
      - Its part relative to the frame's chunk.
    * - ``zSD``
      - nDSframes
-     - Standard error of ``zFast`` from the frame's noise (µm).
+     - Standard error of ``zFast`` from the frame's noise (µm), for
+       independent pixels. A lower bound (see below), useful to compare
+       frames.
    * - ``chunkStart``, ``chunkZ``, ``chunkCorr``
      - chunks
      - First frame (one-based), depth, and correlation with the stack there.
@@ -115,7 +117,11 @@ Accuracy (30 December 2026, two-channel recording 885233 unless noted):
   simulated and measured with the same or with different stacks). A ramp of
   1.5 µm over a trial was measured with a slope of 0.8 to 1.3.
 * **Noise.** 0.02 to 0.06 µm per frame at 80 Hz in 885233, 847983 and 780125
-  (from the differences between neighboring frames).
+  (from the differences between neighboring frames, so real fast motion is
+  included). ``zSD`` was 0.3 to 0.7 of that, 0.5 in the median trial-path:
+  neighboring pixels of a registered frame share samples, which it does not
+  take into account. On simulated frames with independent pixels it agrees
+  with the scatter.
 * **Brightness, matching errors and activity.** Frames dimmed or brightened by
   20% read 0.00 to 0.01 µm from their depth, frames shifted by 1 pixel in the
   image plane up to 0.1 µm (means of 40 frames). Injected synaptic events

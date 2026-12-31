@@ -151,7 +151,8 @@ class StackDepth:
     z_fast : ndarray
         Its part relative to the chunk (z minus the chunk's depth).
     z_sd : ndarray
-        Standard error of z_fast from the frame's noise.
+        Standard error of z_fast from the frame's noise, for independent
+        pixels; real frames scatter about twice as much.
     chunk_start : ndarray of int
         Zero-based first frame of each chunk.
     chunk_z, chunk_corr : ndarray
