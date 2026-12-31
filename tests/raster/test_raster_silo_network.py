@@ -689,6 +689,9 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     """
     root = tmp_path / "s"
     s = SiloSession.open(make_session(root))
+    # registration records the movie's format (used below)
+    with h5py.File(root / "motion_correction" / "E1T3DMD1_ALIGNMENTDATA.h5", "a") as f:
+        f.attrs["align_params"] = json.dumps({"saveTif": True})
     bdir = tmp_path / "b"
     write_baselines(root, bdir)
     for t in (1, 2):
@@ -780,13 +783,15 @@ def test_predict_baselines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
     # a failed or incomplete prediction is an error
     (bdir / "E1T3DMD1_BASELINE-80Hz.h5").unlink()
-    # a trial with both movies, the newer not SILo's: refused before the GPU
+    # a trial with both movies, the newer not the alignment file's, which is
+    # SILo's: refused before the GPU
     moco = root / "motion_correction"
     tif = moco / "E1T3DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif"
     h5 = tif.with_suffix(".h5")
     h5.write_bytes(b"")
     os.utime(h5, (tif.stat().st_mtime + 10, tif.stat().st_mtime + 10))
-    with pytest.raises(ValueError, match="remove one of them"):
+    assert s.movie(0, 2) == tif
+    with pytest.raises(ValueError, match="remove the other"):
         silo_baseline.predict_baselines(s, params, bdir, ckpt)
     assert silo_baseline.f0_movie(moco, "E1T3DMD1") == h5
     h5.unlink()

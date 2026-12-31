@@ -486,7 +486,11 @@ Trial table fields
      - string
      - Registered and downsampled movie filename, ``.tif`` or ``.h5``
        (empty where Python registration raised or the cell has no
-       recording).
+       recording). The suffix is not binding: if only the other format is
+       there, it is read. If the folder has both, the one in the format
+       that the alignment file records (``saveTif`` in its ``align_params``
+       attribute) is read, or the newer one if it records none, as
+       GIAnT-MATLAB's do not.
    * - ``motion_correction/fn_adata``
      - nPaths x total trials
      - string

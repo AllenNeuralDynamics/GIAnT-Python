@@ -41,6 +41,7 @@ from scipy import ndimage, signal
 
 from ..extraction.raster.annotations import read_annotations
 from ..extraction.raster.trial import _read_tiff_pages, discard_frames
+from ..io.registered_movie import current_movie
 from .unmixing import SessionMeasurement
 
 _DMD_RE = re.compile(r"DMD(\d+)", re.IGNORECASE)
@@ -1914,7 +1915,8 @@ def _discover_registered_trials(
 ) -> list[tuple[str, Path, Path]]:
     """Find ``(dmd_key, movie_path, alignment_path)`` pairs at ``target_hz`` in ``moco_dir``.
 
-    Prefers HDF5 over TIFF when both exist for the same stem, and selects only
+    Of a TIFF and an HDF5 movie of the same stem, takes the alignment file's
+    (:func:`giant_python.io.registered_movie.current_movie`), and selects only
     movies matching ``target_hz`` so other downsampling rates (e.g. 40 Hz or
     100 Hz) cannot be paired with mismatched alignment metadata.
 
@@ -1944,6 +1946,7 @@ def _discover_registered_trials(
         if not adata.exists():
             continue
         seen_stems.add(stem)
+        mov = current_movie(moco_dir, mov.stem, adata)
         m = _DMD_RE.search(stem)
         dmd = f"DMD{m.group(1)}" if m else "DMD1"
         out.append((dmd, mov, adata))

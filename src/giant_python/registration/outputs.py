@@ -32,6 +32,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ..io.hdf5 import write_matlab_value
+from ..io.registered_movie import SETTINGS_ATTR
 from ..models.params import MultiRoiRegistrationParams
 from .focus import LOSS_FIELD, mark_version
 
@@ -39,9 +40,6 @@ log = logging.getLogger(__name__)
 
 PIXELS_PER_CM = 4e4
 """Resolution tag of the registered TIFF (250 nm pixels), as in MATLAB."""
-
-SETTINGS_ATTR = "align_params"
-"""Root attribute of an alignment file: JSON of :func:`settings_record`."""
 
 FRAME_VERSION = 2
 """Changes when registration's outputs change for the same settings, so

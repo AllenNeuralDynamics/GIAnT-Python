@@ -24,6 +24,7 @@ import h5py
 import numpy as np
 
 from ..extraction.raster.discards import motion_discards, recorded_settings, settings_rule
+from ..io.registered_movie import current_movie
 from ..pipeline.silo_session import _grid, _read
 from .render import (
     KERNELS,
@@ -122,11 +123,8 @@ class Session:
         """
         name = self._name(self.fn_reg_ds[d, t])
         stem = PurePath(name).stem
-        for ext in (".tif", ".h5"):
-            p = self.moco_dir / (stem + ext)
-            if p.exists():
-                return p
-        return self.moco_dir / name
+        movie = current_movie(self.moco_dir, stem, self.alignment_file(d, t))
+        return self.moco_dir / name if movie is None else movie
 
     def alignment_file(self, d: int, t: int) -> Path:
         """Return the alignment file of path d, trial t (zero-based).
