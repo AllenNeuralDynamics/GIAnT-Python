@@ -35,6 +35,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -995,6 +996,10 @@ def _dark_null_values(
         in_c = (vr >= r0) & (vr < r1) & (vc >= c0) & (vc < c1)
         c_vidx = (vr[in_c] - r0) * (c1 - c0) + (vc[in_c] - c0)
         c_dark = dark_ok[r0:r1, c0:c1]
+        if censor is not None and censor.get("law") is not None:
+            law = censor["law"]  # its images on the crop
+            sd, skew = (x[r0:r1, c0:c1] for x in (law.sd, law.skew))
+            censor = {**censor, "law": replace(law, sd=sd, skew=skew)}
         if on_valid:
             c_valid = np.zeros((r1 - r0, c1 - c0), bool)
             c_valid.ravel()[c_vidx] = True

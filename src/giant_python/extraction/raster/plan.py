@@ -1561,6 +1561,7 @@ def plan_path(  # noqa: C901
             p.seed_min_rate,
             seed_info,
             max_narrow_share=p.seed_max_narrow_share,
+            scale=censor["params"].censor_strength,
         )
     if seeds is None and p.peak_method == "wmf":
         seeds = _wmf_plan_seeds(act_valid, p, soma, seed_info)

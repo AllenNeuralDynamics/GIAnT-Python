@@ -34,7 +34,8 @@ Options, all off by default (:class:`RasterLocalizationParams`):
   instead of their squares, with u the filtered value in robust SD units,
   so noise maxima add nothing.
 * ``censor`` (prototype, local test of 2026-12-05): shape statistics of every
-  maximum of at least ``censor_u`` robust SDs, from the movie minus its
+  maximum of at least the strength ``censor_u`` (robust SDs, or the unit of
+  :mod:`~giant_python.extraction.raster.event_strength`), from the movie minus its
   baseline around it (:func:`event_statistics`), and a rule that leaves
   maxima out of the sum: ``"narrow"`` (narrower in space and faster in time
   than a point event of the sensor: noise such as single large photon
@@ -60,6 +61,7 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from scipy import ndimage
 
+from .event_strength import SCALES
 from .peaks import get_act_im_peaks
 
 if TYPE_CHECKING:
@@ -70,8 +72,6 @@ _SCORES = ("squared_maxima", "soft_threshold")
 _CENSOR_RULES = ("none", "record", "narrow", "wide", "both")
 _CENSOR_CALIBRATIONS = ("self", "model", "file")
 _CENSOR_SCOPES = ("trial", "recording")
-# strength bins (u, robust SDs of the filtered movie) of the wide rule
-CENSOR_U_EDGES = (4.0, 6.0, 8.0, 10.0, 14.0, 20.0, 30.0, 50.0, math.inf)
 _CENSOR_MIN_BIN = 30  # maxima a strength bin needs for its own threshold
 _CENSOR_HALF = 5  # half-width of the event image of the statistics (pixels)
 _CENSOR_RADIUS = 3.5  # radius of the moments and of the amplitude fit
@@ -131,6 +131,11 @@ class RasterLocalizationParams:
         the filtered movie (u); weaker maxima are left as they are.
     censor_wide_u : float
         Strength cut of the wide rule.
+    censor_strength : str
+        Scale of the maxima's strengths: ``"sd"`` (the filtered value in robust SDs of the
+        trial's filtered movie) or ``"calibrated"``
+        (:mod:`~giant_python.extraction.raster.event_strength`: the same strength is reached by
+        noise equally often whatever the filter, the brightness and the gain).
     censor_level : float
         Share of point events the wide rule may give up in each strength
         bin (sets its threshold on the major-axis moment).
@@ -193,6 +198,7 @@ class RasterLocalizationParams:
     censor: str = "none"
     censor_u: float = 6.0
     censor_wide_u: float = 8.0
+    censor_strength: str = "sd"
     censor_level: float = 0.1
     censor_calibration: str = "self"
     censor_thresholds: str = ""
@@ -257,6 +263,8 @@ class RasterLocalizationParams:
         for name in ("censor_null", "censor_elongation", "censor_pattern"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
+        if self.censor_strength not in SCALES:
+            raise ValueError(f"censor_strength must be one of {tuple(SCALES)}")
         if self.censor_calibration not in _CENSOR_CALIBRATIONS:
             raise ValueError(
                 f"censor_calibration must be one of {_CENSOR_CALIBRATIONS}"
@@ -790,7 +798,12 @@ def _pool_frames(nan_v: np.ndarray, last: int) -> slice | np.ndarray:
     return other if int((~nan_v[other]).sum()) > n_regular else regular
 
 
-def _pool_sample(imf: np.ndarray, frames: slice | np.ndarray, own: np.ndarray) -> np.ndarray:
+def _pool_sample(
+    imf: np.ndarray,
+    frames: slice | np.ndarray,
+    own: np.ndarray,
+    noise_sd: np.ndarray | None = None,
+) -> np.ndarray:
     """Return the finite values of the filtered tile ``imf`` in ``frames`` at its pixels ``own``.
 
     Parameters
@@ -801,6 +814,8 @@ def _pool_sample(imf: np.ndarray, frames: slice | np.ndarray, own: np.ndarray) -
         The frames (:func:`_pool_frames`).
     own : ndarray of bool, shape (rows, cols)
         The tile's own pixels.
+    noise_sd : ndarray, optional
+        The calculated SD of the noise at each of these pixels, which the values are divided by.
 
     Returns
     -------
@@ -812,6 +827,8 @@ def _pool_sample(imf: np.ndarray, frames: slice | np.ndarray, own: np.ndarray) -
     else:
         flat = imf.reshape(imf.shape[0], -1)
         sample = flat[np.ix_(frames, np.flatnonzero(own.ravel()))]
+    if noise_sd is not None:
+        sample = sample / noise_sd[None, :]
     return sample[np.isfinite(sample)]
 
 
@@ -899,6 +916,7 @@ def activity_score_tiled(
         # pools samples for it (the null takes the data's)
         pool_samples = censor.get("role", "data") == "data"
         found, pool = [], []
+        law = censor.get("law")  # the noise of the filtered movie, for calibrated strengths
     temporal_filter(y, tau)
     y[nan_v] = 0
     last = n_t - math.ceil(1.5 * tau)
@@ -946,7 +964,8 @@ def activity_score_tiled(
             if pool_samples:
                 own_full = np.zeros(imf.shape[1:], bool)
                 own_full[r0 - a0 : r1 - a0, c0 - b0 : c1 - b0] = own
-                pool.append(_pool_sample(imf, pool_frames, own_full))
+                noise_sd = None if law is None else law.sd[r0:r1, c0:c1][own]
+                pool.append(_pool_sample(imf, pool_frames, own_full, noise_sd))
         del imf
     if use_censor:
         from .censor import apply_censor
@@ -1247,7 +1266,8 @@ def localize_sources(
     # bootstrap null and single-frame network SD use unsmoothed per-frame vf;
     # the fitted Vk model uses the smoothed one, as MATLAB
     use_sd = baseline_sd is not None and p.use_baseline_sd
-    vf_raw = vf if (p.null == "bootstrap" or use_sd) else None
+    calibrated = p.censor != "none" and p.censor_strength == "calibrated"
+    vf_raw = vf if (p.null == "bootstrap" or use_sd or calibrated) else None
     vf = (1.0 / movmean_nan(1.0 / vf, w)).astype(np.float32)
     ims *= vf
 
@@ -1291,12 +1311,12 @@ def localize_sources(
         info["sd_source"] = "network"
         info["Vb_sd"] = vb_sd
         del bsd_v, fb_var
-        if p.null != "bootstrap":
+        if p.null != "bootstrap" and not calibrated:
             del net_var, vf_raw
 
     # high-pass in time (before the spatial filter, to avoid edge artifacts)
     y -= imb
-    if p.null == "bootstrap":
+    if p.null == "bootstrap" or calibrated:
         from .null import NullUnavailable, noise_model
 
         noise_frames = seen[:1000]
@@ -1318,6 +1338,12 @@ def localize_sources(
     if p.censor != "none":
         censor = {"role": "data"}
         censor_scale = std
+        if calibrated:
+            from .event_strength import noise_law
+
+            censor["law"] = noise_law(
+                noise, imb, vf_raw, std, net_var if use_sd else None, valid, p
+            )
     if p.null != "bootstrap":
         del imb, vf
         if censor is None:

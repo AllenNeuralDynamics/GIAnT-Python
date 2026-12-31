@@ -282,7 +282,8 @@ here than beside this place?
   bright sources do not hide their neighbours.
 * Events count by their strength: those of real sources are stronger than
   those of noise and glow, by nearly the same distributions in every
-  recording. The background has its own local rate of strong events.
+  recording and for every indicator (the unit of strength is described below).
+  The background has its own local rate of strong events.
 * A source is kept when its events are 20 times more likely with it than with
   a background that is denser there by up to ``seed_min_rate`` (2) events per
   minute, of the strengths found around it (a log-likelihood of 3). This is a
@@ -342,9 +343,126 @@ those that both kept 2.4-3.6. Their activity does not move to the sources
 that stay, so sums over all sources of a session are smaller (51-95%).
 
 Plans made with the precision map are made again with the new default;
-``--set peak_method=precision_map`` keeps them. The constants (the strengths
-and the spread of real events and of the background) come from iGluSnFR4f
-recordings; other indicators were not tested.
+``--set peak_method=precision_map`` keeps them.
+
+The numbers above were measured with strengths in SDs and a cut of 6 (``--set
+localization_censor_strength=sd`` gives that seeding), on iGluSnFR4f
+recordings.
+
+Strength of an event
+~~~~~~~~~~~~~~~~~~~~
+
+The localization filters the Z-scored movie with the sensor's decay and looks
+for maxima. A maximum's value in SDs of the filtered movie does not mean the
+same everywhere. Photon counts have a heavy upper tail, and a filter averages it
+away the more, the more photons it sees: on GFP recordings without events, noise
+exceeds 6 SDs 55-190 times per 1000 px and minute through iGluSnFR4f's filter
+(24 ms) and 7-10 times through iGluSnFR4s's (153 ms), and through the latter 20
+times more often on the brightest quarter of the pixels than on the dimmest. A
+cut that suits one indicator is too strict or too loose for another.
+
+The network baseline's seeding therefore uses a calibrated strength
+(``localization_censor_strength='calibrated'``,
+:mod:`~giant_python.extraction.raster.event_strength`): the value over the SD of
+the noise at its pixel, turned into the normal variable of the same tail
+probability, with a small correction for how many independent chances per minute
+the filter leaves. The noise's SD and skewness follow from the trial itself: its
+baseline and gain give each pixel's photon rate, its measured correlation a
+photon's response, and the filters are known. Against simulated noise the
+calculated SD is within 1% at every pixel, also beside edges of brightness and
+holes in the field. Nothing is fitted to an indicator.
+A strength of 4, the cut, is passed by noise about equally often whatever the
+filter, the brightness or the gain. The correlation of the noise is not what
+makes SDs differ: normal noise with the same correlation passes 6 SDs 0.7 and
+1.8 times per 1000 px and minute.
+
+A large event of a slow sensor stays above the cut for many frames, and noise on
+its flanks makes further maxima there, with scattered positions. A maximum of
+which stronger ones around it explain more than half (the shape that an event
+leaves in the filtered movie) therefore does not count. Without this rule, 120
+iGluSnFR4s sources with large events gave 11 second seeds beside them. The other
+maxima keep their full strength, so real events that follow each other closely
+are not weakened.
+
+One set of constants serves both indicators:
+
+* *Background:* its strengths are mostly those of real tissue away from its
+  sources (780125). Its glow and unresolved activity give more strong events
+  than GFP's noise.
+* *Sources:* in units of the cut, the strengths of their events and the error of
+  their positions are those of the SD unit. They hold for real sources. Injected
+  ones are points in still tissue: their positions scatter half as much (0.44-0.61
+  against 0.93-0.96 px at the cut), and constants measured on them alone lost 15%
+  of the seeds of 780125 that its other trials confirm.
+
+The seeding in SDs (cut 6) and in this unit (cut 4), with the same
+``seed_min_rate`` of 2, on GFP recordings of three mice and on recordings of
+three iGluSnFR4f mice with injected sources (2026-12-30; found of injected on
+both paths, false seeds in brackets):
+
+=============================================  ===============  ===============
+\                                              strength in SDs  calibrated
+=============================================  ===============  ===============
+iGluSnFR4s, small events, 890919 (tuning)      21 of 120 (1)    46 of 120 (1)
+iGluSnFR4s, small events, 895958               70 of 120 (0)    89 of 120 (0)
+iGluSnFR4s, events of all sizes, two mice      238 of 240 (1)   238 of 240 (1)
+iGluSnFR4f in GFP: bright sources (tuning)     120 of 120 (0)   120 of 120 (0)
+dim sources (tuning)                           143 of 219 (0)   142 of 219 (0)
+pairs 2-5 px apart                             208 of 226 (0)   207 of 226 (0)
+co-active pairs, two designs                   446 of 455 (0)   441 of 455 (0)
+270 sources of all sizes                       114 of 540 (0)   114 of 540 (0)
+iGluSnFR4f in 780125, trials 1-5 (tuning)      61 of 80         60 of 80
+iGluSnFR4f in 780125, trials 20-24             70 of 80         70 of 80
+iGluSnFR4f in 885233 (tuning)                  29 of 80         33 of 80
+iGluSnFR4f in a recording of another rig       58 of 80         58 of 80
+no events, iGluSnFR4s's filter, two mice       1                1
+no events, iGluSnFR4f's filter, three mice     0                0
+=============================================  ===============  ===============
+
+The seeds of 780125 that are not injected are its own sources. Of those from
+trials 1-5, trials 20-24 confirm 199 of 227 in SDs and 195 of 233 in this unit;
+the other way round it is 205 of 236 and 200 of 233. (Confirmed: the other
+trials' events within 1.5 px exceed what the surroundings give by 2 SDs and by 2
+per minute.)
+
+In a real iGluSnFR4s mouse (837962, 65 trials, 50 min) the two seedings are
+level. Seeded on every other trial and tested on the others with the benchmark's
+``confirm``, both halves and paths together, 219 of 265 seeds are confirmed in
+SDs and 224 of 272 in this unit. In that recording a strength of 4 is 5.4 SDs,
+so the cut loosens less than in GFP, and an event that makes several maxima
+counts once, so sources with fewer than 2 events a minute are not seeded.
+
+On long iGluSnFR4f recordings the two are level as well. All recordings of the
+benchmark were localized again in this unit (2026-12-30), and both seedings
+were scored in full, per path:
+
+============================================  ===============  ===============
+\                                             strength in SDs  calibrated
+============================================  ===============  ===============
+real recordings, seeds confirmed by the
+other half of the trials                      88               88
+not confirmed                                 23               25
+seeds within 2.5 px of another                7.3              9.5
+the same from 2.3 min: confirmed              69               68
+not confirmed                                 7                8
+injected in GFP, found                        83.9%            83.4%
+injected in real recordings, 2 min, found     89%              89%
+injected in real recordings, 12 min, found    73%              72%
+GFP without activity, 20 min: false seeds     0.5              0.6
+background of real recordings: false seeds    1.1              0.5
+synthetic glowing dendrites: false seeds      0.1              0.0
+============================================  ===============  ===============
+
+Single recordings change, because the cut moves with their brightness and noise.
+Where a strength of 4 is stricter than 6 SDs (0.7-0.8 times as many events pass:
+two sessions of 776270, 885233, 776266_0109b), 5-12% fewer seeds are confirmed;
+where it is looser (1.3-1.5 times as many: three sessions of 794237), 4-16% more
+are. (Confirmed with the events in SDs. With those of this unit the changes are
+-10 to +3% and +6 to +19%.)
+
+The unit applies to the seeding above the local background. The precision map and
+the median baseline keep SDs (cuts 6 and 8), and so does a run that sets
+``localization_censor_u`` or ``localization_censor_wide_u`` without a unit.
 
 The evidence test (``min_source_event_rate``, below) is off with the
 network baseline since 2026-12-11: the seeding tests each source's evidence
@@ -426,12 +544,15 @@ network baseline, whose seeding uses the events it records; off,
 ``'none'``, with the moving median) leaves such maxima out of the activity image
 instead of splitting them
 (:mod:`~giant_python.extraction.raster.censor`). Every maximum of at least
-``localization_censor_u`` robust SDs of the trial's filtered movie (6)
+strength ``localization_censor_u`` (4 in the calibrated unit of the network
+baseline's seeding, else 6 robust SDs of the trial's filtered movie)
 gets shape statistics from the movie minus its baseline (the mean of the
-maximum's frame and the next): the second moments along its major and
+maximum's frame and the next, or in the calibrated unit of as many frames as
+the sensor's decay has: 12 for iGluSnFR4s): the second moments along its major and
 minor axes about the image's centroid, a sharpness (the centre pixel
 minus its 8 neighbours, over the amplitude of a Gaussian of
-``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1).
+``sigma_px``) and a decay ratio (frames +3 and +4 over frames 0 and +1; for a
+slower sensor as many frames as the image has, half an image after it).
 Two rules use them:
 
 * ``'narrow'``: sharper than ``localization_censor_sharp`` (0.8) and
@@ -439,7 +560,7 @@ Two rules use them:
   which point events of the sensor are not (single large photon pulses
   are); an event whose decay ratio is missing (at a trial's end, next to
   frames without data) is not judged fast;
-* ``'wide'``: from ``localization_censor_wide_u`` (8), a major-axis moment
+* ``'wide'``: from ``localization_censor_wide_u`` (5.3; 8 SDs), a major-axis moment
   above the threshold of its strength bin that point events exceed with
   probability ``localization_censor_level`` (0.1). By default
   (``localization_censor_calibration='self'``) the thresholds come from

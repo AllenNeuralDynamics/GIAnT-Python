@@ -402,3 +402,45 @@ def test_shared_frames_are_judged_by_the_shared_noise() -> None:
     ds, dl = focus_discards([short, long], HZ)
     assert ds[500:504].all() and dl[500:504].all()
     np.testing.assert_array_equal(ds, dl[:1000])
+
+
+def test_a_localization_follows_the_frames_of_its_events_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Records made before the image followed the sensor's decay (two frames) stay where it is two.
+
+    The frames follow the decay at the movie's own rate, not at 80 Hz.
+    """
+    from giant_python.pipeline import silo
+
+    monkeypatch.setattr(silo, "_hash", lambda record: record)
+    session = _Session(tmp_path)
+    for d in (0, 1):
+        session.movie(d, 0).write_bytes(b"movie")
+        _alignment(session.alignment(d, 0), 10, None, np.zeros(10))
+
+    def frames(hz: float, tau_s: float, strength: str = "calibrated") -> int | None:
+        """Return the frames that the localization's hash holds.
+
+        Returns
+        -------
+        int or None
+            The number; None if it holds none.
+        """
+        session.align_hz = hz
+        p = SiloParams(
+            motion_discards="recnegerr",
+            localization_censor="narrow",
+            localization_censor_strength=strength,
+            tau_s=tau_s,
+        )
+        return silo._localize_hash(session, p, 0, 0, None).get("event_image_frames")
+
+    assert frames(80.0, tau_s=0.024) is None
+    assert frames(200.0, tau_s=0.024) == 5
+    assert frames(80.0, tau_s=0.153) == 12
+    assert frames(80.0, tau_s=0.153, strength="sd") is None  # the seeding of before
+    session.align_hz = 80.0
+    off = SiloParams(motion_discards="recnegerr", tau_s=0.153)
+    assert off.localization_censor == "none"
+    assert "event_image_frames" not in silo._localize_hash(session, off, 0, 0, None)

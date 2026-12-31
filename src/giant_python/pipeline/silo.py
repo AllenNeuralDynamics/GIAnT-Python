@@ -108,6 +108,13 @@ def _localize_hash(
         "alignment": _file_id(session.alignment(d, t)),
         "baseline": baseline,
     }
+    if params.localization_censor != "none":
+        from ..extraction.raster.censor import event_windows
+
+        tau = params.tau_s * session.align_hz
+        frames = event_windows(tau, params.localization_censor_strength)[0]
+        if frames != 2:  # what every sensor's events had before 2026-12-30
+            record["event_image_frames"] = frames
     if params.focus_rule() is not None:
         # the focal-shift discards pool the trial's other paths
         record["focus_paths"] = _focus_paths(session, d, t)
@@ -1066,7 +1073,12 @@ def plan_one(
             np.array([r.mask for r in rois]).reshape((len(rois),) + plan.shape),
         )
         if censor is not None:
-            write_censor_table(tmp, details.get("censor", {}), censor["pooled"])
+            write_censor_table(
+                tmp,
+                details.get("censor", {}),
+                censor["pooled"],
+                censor["params"].censor_strength,
+            )
         with h5py.File(tmp, "a") as f:
             f.attrs["settings_hash"] = h
             f.attrs["path"] = d + 1
@@ -1153,6 +1165,7 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int) -> dict:
             scope="recording",
             hashes=[None if f is None else _attr(f, "settings_hash") for f in files],
             cut=censor_cut(lp),
+            strength=lp.censor_strength,
         )
 
     by_path = [path_records(d2) for d2 in range(session.n_paths)]
@@ -1164,15 +1177,19 @@ def _recording_censor(session: SiloSession, params: SiloParams, d: int) -> dict:
     }
 
 
-def write_censor_table(path: str | Path, table: dict, pooled: dict) -> None:
+def write_censor_table(
+    path: str | Path, table: dict, pooled: dict, strength: str = "sd"
+) -> None:
     """Add the recording-scope censor's decisions to a plan file.
 
-    ``/censor`` holds one row per recorded maximum of the path, and the pooled thresholds.
+    ``/censor`` holds one row per recorded maximum of the path, and the pooled thresholds; its
+    attribute ``strength`` is the unit of ``u``.
     """
     with h5py.File(path, "a") as f:
         if "censor" in f:
             del f["censor"]
         g = f.create_group("censor")
+        g.attrs["strength"] = strength
         for k, v in table.items():
             g.create_dataset(k, data=np.asarray(v))
         t = g.create_group("thresholds")

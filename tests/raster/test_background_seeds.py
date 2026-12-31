@@ -28,10 +28,11 @@ def _strengths(rng: np.random.Generator, n: int, source_like: float) -> np.ndarr
         The strengths.
     """
     edges = np.r_[bs.STRENGTH_EDGES[:-1], 8.0] * CUT
+    sd = bs.SCALES["sd"]
     out = np.zeros(n)
     own = rng.random(n) < source_like
-    for m, p in ((own, bs.SOURCE_STRENGTHS), (~own, bs.BACKGROUND_STRENGTHS)):
-        k = rng.choice(len(p), m.sum(), p=p / p.sum())
+    for m, p in ((own, sd.sources), (~own, sd.background)):
+        k = rng.choice(len(p), m.sum(), p=np.array(p) / sum(p))
         out[m] = rng.uniform(edges[k], edges[k + 1])
     return out
 
@@ -99,21 +100,25 @@ def _band(rate: float, row: float = 30.0, sd: float = 1.0) -> np.ndarray:
     return 0.02 + rate * np.exp(-0.5 * ((y - row) / sd) ** 2) * np.ones((1, SHAPE[1]))
 
 
-def test_strength_shares_are_distributions() -> None:
+@pytest.mark.parametrize("scale", bs.SCALES)
+def test_strength_shares_are_distributions(scale: str) -> None:
     """The two strength tables have one share per bin and sum to one."""
-    for p in (bs.BACKGROUND_STRENGTHS, bs.SOURCE_STRENGTHS):
+    for p in (bs.SCALES[scale].background, bs.SCALES[scale].sources):
         assert len(p) == len(bs.STRENGTH_EDGES) - 1
-        assert p.sum() == pytest.approx(1.0, abs=0.01)
+        assert sum(p) == pytest.approx(1.0, abs=0.01)
 
 
-def test_the_capped_strengths_of_a_source_sum_to_one() -> None:
+@pytest.mark.parametrize("scale", bs.SCALES)
+def test_the_capped_strengths_of_a_source_sum_to_one(scale: str) -> None:
     """The cap takes no events from a source's expected count."""
-    shares = bs.BACKGROUND_STRENGTHS / bs.BACKGROUND_STRENGTHS.sum()
-    ratio = bs.strength_ratios()
+    background = np.array(bs.SCALES[scale].background)
+    shares = background / background.sum()
+    ratio = bs.strength_ratios(scale)
     assert shares @ ratio == pytest.approx(1.0)
     assert shares @ (1 + bs.SOURCE_LIKE * (ratio - 1)) == pytest.approx(1.0)
-    free = bs.SOURCE_STRENGTHS / bs.BACKGROUND_STRENGTHS
-    assert ratio.max() < min(1.2 * bs.MAX_RATIO, free.max())
+    free = np.array(bs.SCALES[scale].sources) / background
+    # rescaled by what the cap takes from the strongest events
+    assert ratio.max() < min(1.5 * bs.MAX_RATIO, free.max())
     assert (np.diff(ratio) >= 0).all()
 
 
@@ -435,7 +440,7 @@ def test_the_rate_reaches_the_plan_and_its_hash() -> None:
 
     p = SiloParams(baseline_source="network")
     assert p.peak_method == "local_background"
-    pmap = replace(p, peak_method="precision_map")
+    pmap = SiloParams(baseline_source="network", peak_method="precision_map")
     assert p.seed_min_rate == bs.SEED_MIN_RATE == p.plan_params().seed_min_rate
     plan = p.stage_settings("plan")
     assert plan["seed_min_rate"] == 2.0 and plan["seed_max_narrow_share"] == 0.5

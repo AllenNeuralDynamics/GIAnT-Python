@@ -18,9 +18,10 @@ minute denser here than beside it?
   beside it (the lines are those of Kort Driessen's own rate, GIAnT-Python#173).
 
 **Strengths.** Events of real sources are stronger than those of noise and glow. The strengths of
-both, relative to the censor's cut, are nearly the same in every recording, so they are constants
-(``BACKGROUND_STRENGTHS``, ``SOURCE_STRENGTHS``), not fitted: a strong event counts for a source
-more than a weak one, within a cap (``MAX_RATIO``). The background has its own local rate of
+both, relative to the censor's cut, are nearly the same in every recording and, in the calibrated
+unit (:mod:`~giant_python.extraction.raster.event_strength`), for every indicator, so they are
+constants (``event_strength.SCALES``), not fitted: a strong event counts for a source more than a
+weak one, within a cap (``MAX_RATIO``). The background has its own local rate of
 source-like events beside that of weak ones; where a dendrite is full of strong events, a strong
 event is no evidence for a source.
 
@@ -61,6 +62,7 @@ from scipy import fft, ndimage
 from scipy.spatial import cKDTree
 
 from .censor import RULE_NARROW
+from .event_strength import SCALES, STRENGTH_EDGES
 from .precision_map import (
     GRID,
     MERGE_PX,
@@ -90,60 +92,12 @@ LINES, LINE_PX, LINE_SD_PX = 8, (1.5, 3.5), 0.6
 the SD across them, px."""
 BACKGROUND_FLOOR = 0.2
 """The smallest local background, as a share of the recording's mean."""
-STRENGTH_EDGES = np.array([
-    1,
-    1.04,
-    1.083,
-    1.125,
-    1.167,
-    1.25,
-    1.333,
-    1.5,
-    1.667,
-    2,
-    2.5,
-    3.33,
-    5,
-    np.inf,
-])
-"""Bins of the strength, in units of the censor's cut."""
-BACKGROUND_STRENGTHS = np.array([
-    0.219,
-    0.181,
-    0.136,
-    0.104,
-    0.140,
-    0.086,
-    0.080,
-    0.031,
-    0.017,
-    0.0045,
-    0.0012,
-    0.0004,
-    0.0001,
-])
-"""Shares of the background's events in the bins: from places without sources."""
-SOURCE_STRENGTHS = np.array([
-    0.017,
-    0.024,
-    0.031,
-    0.036,
-    0.080,
-    0.085,
-    0.160,
-    0.132,
-    0.180,
-    0.126,
-    0.075,
-    0.038,
-    0.016,
-])
-"""The same for the part of the sources' events that is unlike the background's."""
 MAX_RATIO = 20.0
 """How much likelier a strong event may be for a source, before :func:`strength_ratios` makes the
 capped shares sum to one again."""
 SOURCE_LIKE = 0.5
-"""A source's events: this share has ``SOURCE_STRENGTHS``, the others the background's."""
+"""A source's events: this share has the strengths of ``StrengthScale.sources``, the others the
+background's."""
 FIT_RADIUS_PX, GAIN_RADIUS_PX = 4.0, 3.0
 """An event meets the sources of a fit, and a tested place, within these distances."""
 MOVE_PX = 0.5
@@ -162,19 +116,25 @@ _VARIANCE_QUANTILES = (0.1, 0.3, 0.5, 0.7, 0.9)
 _VARIANCE_RATIO = 1.25  # of neighbouring classes of localization variance in render()
 
 
-def strength_ratios() -> np.ndarray:
+def strength_ratios(scale: str = "sd") -> np.ndarray:
     """Return how much likelier each class of strengths is for a source than for the background.
 
     The ratio is capped, so that no single event decides, and rescaled: the likelihood counts a
     source's expected events as the sum over all strengths, which must be one.
+
+    Parameters
+    ----------
+    scale : str
+        The strengths' unit (a key of ``SCALES``).
 
     Returns
     -------
     ndarray
         One ratio per class of ``STRENGTH_EDGES``.
     """
-    ratio = np.minimum(SOURCE_STRENGTHS / BACKGROUND_STRENGTHS, MAX_RATIO)
-    return ratio * BACKGROUND_STRENGTHS.sum() / (BACKGROUND_STRENGTHS @ ratio)
+    background = np.array(SCALES[scale].background)
+    ratio = np.minimum(np.array(SCALES[scale].sources) / background, MAX_RATIO)
+    return ratio * background.sum() / (background @ ratio)
 
 
 def render(shape: tuple[int, int], pos: np.ndarray, var: np.ndarray) -> np.ndarray:
@@ -377,6 +337,8 @@ class EventModel:
         Minutes that each pixel was imaged.
     placeable : ndarray of bool, shape (rows, cols)
         Pixels where a source may lie.
+    scale : str
+        The strengths' unit (a key of ``SCALES``).
 
     Attributes
     ----------
@@ -401,9 +363,10 @@ class EventModel:
         cut: float,
         exposure: np.ndarray,
         placeable: np.ndarray,
+        scale: str = "sd",
     ) -> None:
         """Measure the map and the background of the events alone."""
-        self.pos, self.var = pos, event_variance(u)
+        self.pos, self.var = pos, event_variance(u, SCALES[scale].position)
         self.shape, self.exposure = exposure.shape, exposure
         self.imaged = exposure > 0
         self._minutes = np.maximum(exposure, 0.05 * exposure.max())  # at the edges of the image
@@ -417,9 +380,9 @@ class EventModel:
         self._placeable = np.asarray(placeable, bool)
         self._near_placeable = ndimage.binary_dilation(placeable, np.ones((3, 3))) & self.imaged
         # how much likelier an event's strength is for the source-like part, and for a source
-        edges = STRENGTH_EDGES * cut
+        edges = np.array(STRENGTH_EDGES) * cut
         bin_of = np.clip(np.searchsorted(edges, u, side="right") - 1, 0, len(edges) - 2)
-        self._strong = strength_ratios()[bin_of]
+        self._strong = strength_ratios(scale)[bin_of]
         self._ratio = 1 + SOURCE_LIKE * (self._strong - 1)
         # the imaging time around each cell, weighted as the events are drawn: where few trials
         # imaged a place, the tails of its neighbours' events do not make it dense
@@ -936,6 +899,7 @@ def background_seeds(
     info: dict | None = None,
     *,
     max_narrow_share: float = NARROW_SHARE,
+    scale: str = "sd",
 ) -> np.ndarray:
     """Return the seeds of a path: places where the events exceed their local background.
 
@@ -966,6 +930,8 @@ def background_seeds(
     max_narrow_share : float
         A seed is removed when more than this share of the maxima recorded there, beyond its
         surroundings, were censored as narrow (:func:`narrow_excess`; 1: off).
+    scale : str
+        The unit of the table's strengths (the localization's ``censor_strength``).
 
     Returns
     -------
@@ -995,7 +961,7 @@ def background_seeds(
         placeable = np.isfinite(act_im)
         if soma is not None:
             placeable = placeable & ~np.asarray(soma, bool)
-        model = EventModel(pos, u, cut, exposure, placeable)
+        model = EventModel(pos, u, cut, exposure, placeable, scale)
         found = model.search()
         model.keep(float(min_rate))
         joined = model.joined

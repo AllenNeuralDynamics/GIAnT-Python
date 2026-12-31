@@ -45,10 +45,12 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 from skimage.morphology import h_maxima, local_maxima
 
+from .event_strength import SCALES
+
 GRID_STEP = 0.25
 """Grid of the map, px (four cells per pixel and axis)."""
 GRID = int(round(1 / GRID_STEP))
-STRENGTH_LAW = (0.162, 4.83)
+STRENGTH_LAW = SCALES["sd"].position
 """Localization error of an event of strength u: floor (px) and c (px times u), SD
 ``sqrt(floor**2 + (c / u)**2)``, measured on injected sources."""
 VARIANCE_FLOOR = 0.25**2
@@ -86,20 +88,22 @@ that the kinetics test rejected after the solve in eight V1 sessions (48 of 2918
 _CHUNK = 4096  # events rendered at once
 
 
-def event_variance(u: np.ndarray) -> np.ndarray:
+def event_variance(u: np.ndarray, law: tuple[float, float] = STRENGTH_LAW) -> np.ndarray:
     """Return the events' localization variances.
 
     Parameters
     ----------
     u : ndarray
-        The events' strengths (robust SDs of the filtered movie).
+        The events' strengths.
+    law : tuple of float
+        Their unit's position error (``StrengthScale.position``).
 
     Returns
     -------
     ndarray
         Variance of each event's centroid, px², at least ``VARIANCE_FLOOR``.
     """
-    floor, c = STRENGTH_LAW
+    floor, c = law
     u = np.asarray(u, dtype=np.float64)
     return np.maximum(floor**2 + (c / u) ** 2, VARIANCE_FLOOR)
 

@@ -812,7 +812,8 @@ class SiloParams:
         F0, and the unmixing subtracts it a second time. Without a matrix,
         with one channel or for baselines made beforehand it changes
         nothing.
-    localization_censor, localization_censor_u, localization_censor_wide_u,
+    localization_censor, localization_censor_strength,
+    localization_censor_u, localization_censor_wide_u,
     localization_censor_level, localization_censor_calibration,
     localization_censor_thresholds, localization_censor_sharp,
     localization_censor_decay, localization_censor_null,
@@ -827,6 +828,14 @@ class SiloParams:
         seeding uses the events it records). With it on, each
         localization file gets a record of its strong maxima
         (``*_maxima.npz`` beside it).
+        localization_censor_strength None is 'calibrated' with
+        peak_method 'local_background' (noise passes a strength equally
+        often whatever the indicator's decay and the brightness, see
+        :mod:`~giant_python.extraction.raster.event_strength`) and 'sd'
+        (SDs of the filtered movie) otherwise, or when one of the two cuts
+        is given without a unit; localization_censor_u and
+        localization_censor_wide_u None are 4 and 5.3 in the first unit,
+        6 and 8 in the second.
     trial_peaks : bool
         Fit each trial's peaks (Gaussians at the per-trial activity image's
         maxima). They feed only the per-trial summary's
@@ -1115,8 +1124,9 @@ class SiloParams:
     localization_sd: bool = True
     f0_unmix: bool = True
     localization_censor: str | None = None
-    localization_censor_u: float = 6.0
-    localization_censor_wide_u: float = 8.0
+    localization_censor_strength: str | None = None
+    localization_censor_u: float | None = None
+    localization_censor_wide_u: float | None = None
     localization_censor_level: float = 0.1
     localization_censor_calibration: str = "self"
     localization_censor_thresholds: str = ""
@@ -1347,6 +1357,7 @@ class SiloParams:
         from ..extraction.raster.seeding import EVENT_METHODS, SEEDING_METHODS
 
         _choice("peak_method", self.peak_method, SEEDING_METHODS)
+        self._strength_defaults()
         _positive("seed_threshold", self.seed_threshold)
         object.__setattr__(self, "seed_threshold", float(self.seed_threshold))
         for name in ("seed_min_rate", "seed_trial_exponent", "seed_map_merge_px"):
@@ -1381,6 +1392,33 @@ class SiloParams:
             self.seed_amplitude_rule,
             ("matlab", "pixel"),
         )
+
+    def _strength_defaults(self) -> None:
+        """Take the unit of the events' strength from the seeding, and its cuts from the unit.
+
+        Raises
+        ------
+        ValueError
+            If the unit is unknown, or the precision map would get another than its own.
+        """
+        from ..extraction.raster.event_strength import SCALES
+
+        if self.localization_censor_strength is None:
+            # a cut without a unit is in SDs: settings saved before the calibrated strength
+            given = self.localization_censor_u, self.localization_censor_wide_u
+            new = self.peak_method == "local_background" and given == (None, None)
+            unit = "calibrated" if new else "sd"
+            object.__setattr__(self, "localization_censor_strength", unit)
+        _choice("localization_censor_strength", self.localization_censor_strength, tuple(SCALES))
+        if self.peak_method == "precision_map" and self.localization_censor_strength != "sd":
+            raise ValueError("peak_method='precision_map' needs localization_censor_strength='sd'")
+        scale = SCALES[self.localization_censor_strength]
+        for name, value in (
+            ("localization_censor_u", scale.cuts[0]),
+            ("localization_censor_wide_u", scale.cuts[1]),
+        ):
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, value)
 
     def _solver_defaults(self) -> None:
         """Take the footprint fit's default from the solver, the activity fit's from the penalty.
@@ -1500,6 +1538,9 @@ class SiloParams:
                 for n in _STAGE_FIELDS_ADDED["localize"]
                 if n.startswith("localization_censor")
             })
+            if self.localization_censor_strength == "sd":
+                # as in the plans made before the other unit
+                out.pop("localization_censor_strength", None)
             if self._censor_uses_model():
                 # the model's thresholds also follow the sensor's decay and
                 # the surround, which the plan otherwise sees only through
@@ -1849,6 +1890,7 @@ class SiloParams:
             soft_th=self.localization_soft_th,
             use_baseline_sd=self.localization_sd,
             censor=self.localization_censor,
+            censor_strength=self.localization_censor_strength,
             censor_u=float(self.localization_censor_u),
             censor_wide_u=float(self.localization_censor_wide_u),
             censor_level=float(self.localization_censor_level),
@@ -2253,6 +2295,7 @@ _STAGE_FIELDS_ADDED = {
         "seed_fit": "matlab",
         "seed_merge_px": 0.0,
         "localization_censor": "none",
+        "localization_censor_strength": "sd",
         "localization_censor_u": 6.0,
         "localization_censor_wide_u": 8.0,
         "localization_censor_level": 0.1,
@@ -2408,6 +2451,7 @@ _PYTHON_ONLY = {
     "seed_fit": ("seedFit", "matlab"),
     "seed_merge_px": ("seedMergePx", 0.0),
     "localization_censor": ("localizationCensor", "none"),
+    "localization_censor_strength": ("localizationCensorStrength", "sd"),
     "localization_censor_u": ("localizationCensorU", 6.0),
     "localization_censor_wide_u": ("localizationCensorWideU", 8.0),
     "localization_censor_level": ("localizationCensorLevel", 0.1),
