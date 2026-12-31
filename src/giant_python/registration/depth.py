@@ -30,6 +30,7 @@ when the trial table has a reference stack. For trials registered before,
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import os
@@ -57,6 +58,7 @@ from .focus import (
     nan_blur,
     registered_movie,
 )
+from .outputs import SETTINGS_ATTR
 
 log = logging.getLogger(__name__)
 
@@ -993,6 +995,26 @@ def sidecar_path(movie_path: str | Path) -> Path:
     return p.with_name(f"{stem}_STACKDEPTH-{rest.rsplit('.', 1)[0]}.h5")
 
 
+def _alignment_movie(f: h5py.File, moco_dir: str | Path, stem: str) -> Path | None:
+    """Return the movie of an open alignment file's registration.
+
+    A trial registered again in another format leaves its earlier movie in
+    place, so the format that the alignment file records decides. Files that
+    record none (GIAnT-MATLAB's) are taken with :func:`.focus.registered_movie`.
+
+    Returns
+    -------
+    Path or None
+        The movie; None if it is not there.
+    """
+    movie = registered_movie(moco_dir, stem, float(np.asarray(f["alignHz"]).ravel()[0]))
+    settings = f.attrs.get(SETTINGS_ATTR)
+    if movie is None or settings is None:
+        return movie
+    movie = movie.with_suffix(".tif" if json.loads(settings).get("saveTif") else ".h5")
+    return movie if movie.exists() else None
+
+
 def _read_sidecar(path: Path, adata: Path, movie: Path, digest: str | None) -> StackDepth | None:
     """Read a sidecar made from this registration and movie (and stack), or None.
 
@@ -1043,8 +1065,7 @@ def read_depth(
         saved = None
         if stack_digest is None or _stack_digest(f) == stack_digest:
             saved = _read_group(f)
-        hz = float(np.asarray(f["alignHz"]).ravel()[0])
-    movie = registered_movie(moco_dir, stem, hz)
+        movie = _alignment_movie(f, moco_dir, stem)
     side = None
     if movie is not None:
         side = _read_sidecar(sidecar_path(movie), adata, movie, stack_digest)
@@ -1091,7 +1112,7 @@ def write_sidecar(
         )
         saved = _stack_digest(f) == stack.digest and _read_group(f) is not None
         digest, n_frames = _digest(f), f["DSframes"].size
-    movie = registered_movie(moco_dir, stem, hz)
+        movie = _alignment_movie(f, moco_dir, stem)
     if movie is None or saved:
         return None
     out = sidecar_path(movie)

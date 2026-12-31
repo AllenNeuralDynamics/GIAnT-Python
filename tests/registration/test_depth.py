@@ -1,5 +1,6 @@
 """Depth of registered frames in the reference stack (registration.depth)."""
 
+import json
 import os
 import weakref
 from pathlib import Path
@@ -323,6 +324,28 @@ def test_a_movie_of_another_rate_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="100 frames, its alignment 200"):
         depth.write_sidecar(tmp_path, "E1T1DMD1", STACK)
     assert not list(tmp_path.glob("*STACKDEPTH*"))
+
+
+@pytest.mark.parametrize("save_tif", [False, True])
+def test_the_movie_of_the_recorded_format_is_used(save_tif: bool, tmp_path: Path) -> None:
+    """An earlier registration's movie in the other format is not taken for the current one."""
+    import tifffile
+
+    from giant_python.registration.outputs import SETTINGS_ATTR
+
+    first, second = _frames(np.full(200, 14.0)), _frames(np.full(200, 18.0))
+    _write_trial(tmp_path, "E1T1DMD1", first if save_tif else second)
+    tif = tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif"
+    tifffile.imwrite(tif, (second if save_tif else first).reshape(-1, *first.shape[2:]))
+    with h5py.File(tmp_path / "E1T1DMD1_ALIGNMENTDATA.h5", "a") as f:
+        f.attrs[SETTINGS_ATTR] = json.dumps({"saveTif": save_tif})
+    depth.write_sidecar(tmp_path, "E1T1DMD1", STACK)
+    got = depth.read_depth(tmp_path, "E1T1DMD1", STACK.digest)
+    np.testing.assert_allclose(got.placement.z, 18.0, atol=0.15)
+    current = tif if save_tif else tif.with_suffix(".h5")
+    current.unlink()  # only the earlier movie is left
+    assert depth.read_depth(tmp_path, "E1T1DMD1") is None
+    assert depth.write_sidecar(tmp_path, "E1T1DMD1", STACK) is None
 
 
 def test_a_movie_replaced_while_it_is_read_leaves_no_sidecar(
