@@ -208,6 +208,7 @@ def make_stack(images: np.ndarray, z: Sequence[float], channels: Sequence[int]) 
     images = np.ascontiguousarray(np.asarray(images)[:, order])
     digest = hashlib.sha256(np.ascontiguousarray(z).tobytes())
     digest.update(np.asarray(channels, np.int64).tobytes())
+    digest.update(f"{images.shape} {images.dtype.str}".encode())
     digest.update(images)
     return ReferenceStack(images, z, tuple(int(c) for c in channels), digest.hexdigest())
 

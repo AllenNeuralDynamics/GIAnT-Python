@@ -165,6 +165,8 @@ def test_make_stack_sorts_planes_and_refuses_unusable_ones() -> None:
     np.testing.assert_array_equal(back.images, STACK.images)
     assert back.digest == STACK.digest
     assert depth.make_stack(STACK.images, Z + 1, (1, 2)).digest != STACK.digest
+    wide = STACK.images.reshape(*STACK.images.shape[:2], 130, 150)  # the same bytes
+    assert depth.make_stack(wide, Z, (1, 2)).digest != STACK.digest
     with pytest.raises(ValueError, match="planes"):
         depth.make_stack(STACK.images[:, :4], Z[:4], (1, 2))
     with pytest.raises(ValueError, match="evenly"):
