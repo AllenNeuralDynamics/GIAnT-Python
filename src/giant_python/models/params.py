@@ -198,7 +198,10 @@ class MultiRoiRegistrationParams:
         Otherwise (the default) it is a deflated HDF5 /data, about 7x
         smaller, which GIAnT-MATLAB SILo also reads.
     ref_stack_template, is_revolt, include_integration_rois : bool
-        MATLAB options not yet ported; must be False.
+        MATLAB options not yet ported; must be False. (Without
+        ref_stack_template, registration still estimates each frame's depth
+        in the reference stack after matching the frames in the image
+        plane: :mod:`giant_python.registration.depth`.)
     compensate_online : bool
         Undo the online motion correction line by line, so that frames
         spanning a change of the DMD offset are not blurred

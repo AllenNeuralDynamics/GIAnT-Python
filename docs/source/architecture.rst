@@ -59,6 +59,11 @@ All module names below are relative to ``giant_python``.
        ``focusLoss``), saved by registration or in ``<trial>_FOCUS-80Hz.h5``
        sidecars (``giant focus-stats``); ``extraction.raster.discards``
        turns them into SILo's motion discards.
+   * - ``registration.depth``
+     - Depth of each registered frame in the trial table's reference stack
+       (``stackDepth``), saved by registration or in
+       ``<trial>_STACKDEPTH-80Hz.h5`` sidecars (``giant stack-depth``); see
+       :doc:`stack_depth`.
    * - ``io.slap2_raster``
      - Raster sample layout from the vendor reader, bulk raw sample reads and
        line-header online offsets.

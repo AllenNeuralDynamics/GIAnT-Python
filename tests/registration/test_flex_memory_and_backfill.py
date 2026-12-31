@@ -18,6 +18,7 @@ from giant_python.io.hdf5 import save_struct_h5
 from giant_python.io.slap2_raster import RasterLayout, read_raster_samples
 from giant_python.pipeline import reg_stats, register
 from giant_python.registration import multiroi
+from giant_python.registration.depth import ReferenceStack
 from giant_python.registration.frames import FrameFormer, PixelFormer
 from giant_python.registration.growth import FrameCache
 from giant_python.registration.sources import make_source
@@ -332,6 +333,7 @@ def test_register_multiroi_backfills_dropped_and_reused_regstats(
         dtype: torch.dtype = torch.float32,
         stats: bool = True,
         layout: RasterLayout | None = None,
+        reference: ReferenceStack | None = None,
     ) -> multiroi.TrialRegistration:
         """Count ``register_trial`` invocations while delegating to it.
 
@@ -353,6 +355,7 @@ def test_register_multiroi_backfills_dropped_and_reused_regstats(
             dtype=dtype,
             stats=stats,
             layout=layout,
+            reference=reference,
         )
 
     backfill_calls: list[str] = []

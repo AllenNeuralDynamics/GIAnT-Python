@@ -32,12 +32,14 @@ import os
 import uuid
 import warnings
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import h5py
 import numpy as np
 from scipy.ndimage import gaussian_filter
+
+from ..parallel import pool_workers
 
 log = logging.getLogger(__name__)
 
@@ -208,11 +210,33 @@ def _blocks(a: int, b: int) -> Iterator[tuple[int, int]]:
         yield s, min(s + _BLOCK_FRAMES, b)
 
 
+def chunk_sums(movie: _Movie, align_hz: float) -> tuple[np.ndarray, np.ndarray]:
+    """Sum an open movie's finite samples, and count them, in each template chunk.
+
+    Returns
+    -------
+    total, count : np.ndarray
+        (chunks, channels, rows, cols) of the movie's pages, float64.
+    """
+    bounds = chunk_bounds(movie.n_frames, align_hz)
+    total = np.zeros((len(bounds), movie.nc, int(np.prod(movie.shape))))
+    count = np.zeros_like(total)
+    for i, (a, b) in enumerate(bounds):
+        for s, e in _blocks(a, b):
+            x = movie.read(s, e)
+            ok = np.isfinite(x)
+            total[i] += np.where(ok, x, 0.0).sum(0)
+            count[i] += ok.sum(0)
+    shape = (len(bounds), movie.nc, *movie.shape)
+    return total.reshape(shape), count.reshape(shape)
+
+
 def focus_statistics(
     movie: str | Path | np.ndarray,
     num_channels: int,
     align_hz: float,
     templates: tuple[np.ndarray, np.ndarray] | None = None,
+    also: Callable[[int, np.ndarray], None] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute each frame's gain and loss of fine structure, per channel.
 
@@ -230,6 +254,10 @@ def focus_statistics(
         finite samples and their count, (chunks, channels, rows, cols) each,
         as registration accumulates them while it writes the movie; the
         movie is then read once instead of twice.
+    also : callable, optional
+        Called with the first frame's index and the frames (frames,
+        channels, pixels) of each block that is fitted, for another
+        statistic of the same frames (:mod:`.depth`) in the same reading.
 
     Returns
     -------
@@ -266,6 +294,8 @@ def focus_statistics(
             ]
             for i, (s, e) in enumerate(_blocks(a, b)):
                 x = held[i] if keep else mv.read(s, e)
+                if also is not None:
+                    also(s, x)
                 for c in range(nc):
                     gain[s:e, c], loss[s:e, c] = fits[c].fit(x[:, c])
         return gain, loss
@@ -355,7 +385,7 @@ def registered_movie(moco_dir: str | Path, stem: str, align_hz: float | None = N
         for p in sorted(Path(moco_dir).glob(f"{stem}_REGISTERED_DOWNSAMPLED-*"))
         if p.suffix in (".tif", ".h5")
     ]
-    rate = None if align_hz is None else f"-{align_hz:g}Hz"
+    rate = None if align_hz is None else f"-{round(align_hz)}Hz"  # as registration names it
     found.sort(key=lambda p: (rate is not None and not p.stem.endswith(rate), p.suffix != ".tif"))
     return found[0] if found else None
 
@@ -422,6 +452,7 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
     with h5py.File(adata, "r") as f:
         nc = int(np.asarray(f["numChannels"]).ravel()[0])
         digest = _digest(f)
+    identity = _movie_identity(movie)  # of the movie that is read, not of a later one
     gain, loss = focus_statistics(movie, nc, hz)
     from ..io.hdf5 import write_matlab_value
 
@@ -435,7 +466,7 @@ def write_sidecar(moco_dir: str | Path, stem: str, overwrite: bool = False) -> P
             mark_version(f)
             f.attrs["alignment"] = adata.name
             f.attrs["alignment_digest"] = digest
-            f.attrs["movie_identity"] = _movie_identity(movie)
+            f.attrs["movie_identity"] = identity
             f.attrs["numChannels"] = nc
         try:
             os.replace(tmp, out)
@@ -584,11 +615,11 @@ def write_sidecars(
             p.name[: -len("_ALIGNMENTDATA.h5")] for p in moco_dir.glob("*_ALIGNMENTDATA.h5")
         )
     jobs = [(str(moco_dir), s, bool(overwrite)) for s in stems]
-    if int(workers) <= 1 or len(jobs) <= 1:
+    n = pool_workers(min(int(workers), len(jobs)))
+    if n <= 1:
         return [_sidecar_job(j) for j in jobs]
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
-    n = min(int(workers), len(jobs))
     with ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn")) as ex:
         return list(ex.map(_sidecar_job, jobs))

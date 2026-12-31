@@ -46,6 +46,7 @@ from ..parallel import map_trials
 if TYPE_CHECKING:
     import torch
 
+    from ..registration.depth import ReferenceStack
     from ..registration.mps import Daemon
 
 log = logging.getLogger(__name__)
@@ -160,6 +161,45 @@ def job_workers(device_type: str, execution: ExecutionOptions, n_jobs: int, n_cp
     return workers, max(1, min(GPU_JOB_THREADS, n_cpu // workers))
 
 
+def _job_reference(job: dict) -> ReferenceStack | None:
+    """Read the reference stack that a job's depth estimate needs from its trial table.
+
+    Returns
+    -------
+    ReferenceStack or None
+        The path's stack; None if the job names none, the table has none, or
+        it cannot be used (logged: the trial is registered without depths).
+    """
+    from ..registration.depth import load_table_stack
+
+    if job.get("reference") is None:
+        return None
+    try:
+        return load_table_stack(*job["reference"])
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning("no depths for %s: %s", Path(job["movie"]).name, exc)
+        return None
+
+
+def _write_depth_sidecars(table: Path, moco: Path, stems: list[str], workers: int) -> None:
+    """Estimate the depths of trials that were registered without them (failures are logged)."""
+    from ..registration.depth import load_table_stack, path_number, read_depth, write_sidecars
+
+    missing = []
+    for stem in sorted(stems, key=path_number):
+        try:
+            stack = load_table_stack(table, path_number(stem))
+            if stack is not None and read_depth(moco, stem, stack.digest) is None:
+                missing.append(stem)
+        except (OSError, ValueError, KeyError) as exc:
+            log.warning("no depths for %s: %s", stem, exc)
+    if missing:
+        log.info("estimating the depths of %d trial-paths registered before", len(missing))
+        for stem, _, error in write_sidecars(table, moco, False, workers, missing):
+            if error is not None:
+                log.warning("no depths for %s: %s", stem, error)
+
+
 def _register_job(job: dict) -> dict:
     """Register one trial; failures are logged and reported, not raised.
 
@@ -200,6 +240,7 @@ def _register_job(job: dict) -> dict:
             device=job["device"],
             stats=job.get("stats", True),
             layout=job.get("layout"),
+            reference=_job_reference(job),
         )
         return {"failed": res.registration_failed, "error": None}
     except Exception as exc:  # reported per trial, as MATLAB continues
@@ -687,6 +728,7 @@ def register_multiroi(
     *,
     execution: ExecutionInput = None,
     stats: bool = True,
+    stack_depth: bool = True,
 ) -> dict:
     """Register all trials of a trial table (MultiRoiRegistration).
 
@@ -713,6 +755,13 @@ def register_multiroi(
         :mod:`giant_python.registration.stats`). Trials whose outputs are
         kept are not re-registered; any missing statistics file of a
         succeeded trial is backfilled.
+    stack_depth : bool
+        Also estimate each registered frame's depth in the trial table's
+        reference stack, if it has one (:mod:`giant_python.registration.depth`),
+        into the alignment files; trials whose outputs are kept get
+        <stem>_STACKDEPTH-<hz>Hz.h5 sidecars. It does not change the
+        registration, and is not one of the settings that decide whether
+        outputs are kept.
 
     Returns
     -------
@@ -756,6 +805,7 @@ def register_multiroi(
     failed = ~present  # cells without a recording, as verifyFiles does
     jobs, where = [], []
     reused_jobs: list[dict] = []
+    reused_stems: list[str] = []
     for d in range(n_dmd):
         for t in range(n_trials):
             if not present[d, t]:
@@ -767,6 +817,8 @@ def register_multiroi(
                 if saved is not None:
                     log.info("%s is already registered; skipping", adata)
                     failed[d, t] = saved  # as recorded when registered
+                    if not saved:
+                        reused_stems.append(adata.removesuffix("_ALIGNMENTDATA.h5"))
                     if (
                         bool(stats)
                         and not saved
@@ -796,6 +848,7 @@ def register_multiroi(
                 "device": str(device),
                 "threads": None,
                 "stats": bool(stats),
+                "reference": (path, d + 1) if stack_depth else None,
             })
             where.append((d, t))
     layouts = _check_recordings(jobs)
@@ -810,6 +863,8 @@ def register_multiroi(
     _backfill_missing_stats(jobs, results)
     if reused_jobs:
         _backfill_missing_stats(reused_jobs, [{"failed": False, "error": None}] * len(reused_jobs))
+    if stack_depth and reused_stems:
+        _write_depth_sidecars(path, moco, reused_stems, execution.max_workers)
     _record(results, where, failed, fn_reg, fn_adata)
     align = params.to_matlab()
     align["nWorkers"] = float(workers)
