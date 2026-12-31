@@ -422,7 +422,7 @@ class _Template:
     """
 
     def __init__(self, image: np.ndarray, planes: np.ndarray) -> None:
-        """Choose the pixels sampled in the image and in every plane."""
+        """Choose the channels with structure and their pixels sampled in every plane."""
         self.parts = []
         for ch in range(image.shape[0]):
             t = nan_blur(image[ch], SMOOTH_PX)
@@ -432,8 +432,11 @@ class _Template:
             v = t[ok]
             w = 1.0 / (np.maximum(v, 0) + 0.5)
             w /= w.sum()
-            v = v - w @ v
-            self.parts.append((ch, ok, w, v / math.sqrt(float(w @ v**2))))
+            level = float(w @ v)
+            v = v - level
+            norm = math.sqrt(float(w @ v**2))
+            if norm > 1e-6 * abs(level):  # not a channel without structure, as one without light
+                self.parts.append((ch, ok, w, v / norm))
         self.image = image
 
     def profile(self, planes: np.ndarray) -> np.ndarray:
@@ -562,7 +565,8 @@ def place(
     Raises
     ------
     ValueError
-        If the frames and the stack have too few pixels in common.
+        If the frames and the stack have too few pixels in common, or the
+        frames have no structure.
     """
     shape = mean_image.shape[1:]
     first = (int(round(origin[0])), int(round(origin[1])))
@@ -587,7 +591,9 @@ def place(
         planes = window.at(row, col)
         template = _Template(mean_image, planes)
         if not template.parts:
-            raise ValueError("the registered frames lie outside the reference stack")
+            raise ValueError(
+                "the registered frames lie outside the reference stack or have no structure"
+            )
         depth, r = template.depth(planes, stack.z)
         if step == 3:
             break
@@ -758,8 +764,10 @@ class DepthEstimator:
         n = len(self.bounds)
         self.chunk_z, self.chunk_corr = np.full(n, np.nan), np.full(n, np.nan)
         self.z_fast, self.z_sd = np.full(n_frames, np.nan), np.full(n_frames, np.nan)
+        self._flat = np.ones((n, len(self.use)), bool)  # channels without structure
         for i in range(n):
             template = _Template(self._chunk_mean(sums, i).swapaxes(1, 2), planes)
+            self._flat[i, [part[0] for part in template.parts]] = False
             if template.parts:
                 self.chunk_z[i], self.chunk_corr[i] = template.depth(planes, stack.z)
         self._sums, self._z = sums, stack.z
@@ -789,6 +797,7 @@ class DepthEstimator:
             self._model = (i, None)  # frees the last chunk's before the next is made
             if np.isfinite(self.chunk_z[i]):
                 mean = self._chunk_mean(self._sums, i).reshape(len(self.use), -1)
+                mean[self._flat[i]] = np.nan
                 self._model = (i, _ChunkModel(mean, self._planes, self._z, self.chunk_z[i]))
         return self._model[1]
 

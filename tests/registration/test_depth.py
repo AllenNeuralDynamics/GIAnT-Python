@@ -151,6 +151,24 @@ def test_a_stack_with_one_of_the_movies_channels() -> None:
         depth.stack_depth(np.full_like(movie, np.nan), 2, HZ, STACK, ORIGIN)
 
 
+@pytest.mark.parametrize("level", [0.0, 3.0])
+def test_a_channel_without_structure_is_left_out(level: float) -> None:
+    """A dark or flat channel leaves the other's depths and placement as they are alone."""
+    movie = _frames(_depths(400)[0])
+    one = depth.make_stack(STACK.images[:1], Z, (1,))
+    alone = depth.stack_depth(movie, 2, HZ, one, (31.0, 30.0))
+    flat = movie.copy()
+    flat[:, 1] = np.where(np.isfinite(movie[:, 1]), level, np.nan)
+    d = depth.stack_depth(flat, 2, HZ, STACK, (31.0, 30.0))
+    np.testing.assert_allclose([d.placement.row, d.placement.col], ORIGIN, atol=0.1)
+    np.testing.assert_allclose(d.placement.corr, alone.placement.corr, atol=1e-3)
+    np.testing.assert_allclose(d.chunk_z, alone.chunk_z, atol=0.01)
+    np.testing.assert_allclose(d.z, alone.z, atol=0.05)
+    flat[:, 0] = flat[:, 1]
+    with pytest.raises(ValueError, match="no structure"):
+        depth.stack_depth(flat, 2, HZ, STACK, ORIGIN)
+
+
 def test_unrelated_tissue_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     """A trial that is not in the stack gets a warning."""
     other = depth.make_stack(_tissue(9), Z, (1, 2))
