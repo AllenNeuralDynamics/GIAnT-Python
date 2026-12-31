@@ -128,12 +128,14 @@ Accuracy (30 December 2026, two-channel recording 885233 unless noted):
   (847983, 780125) moved the trial's depth by at most 0.013 µm and single
   frames by 0.002 to 0.016 µm (SD).
 
-Registration takes about 2 s longer per trial-path (1,406 frames of 734 x 312
-pixels, two channels, 8 threads), because the estimate shares the reading of
-the movie with ``focusLoss``. A sidecar reads the movie twice: 9 s for the same
-trial-path, and 20 to 60 s per trial-path of 1,400 to 2,250 frames with several
-running at once. ``giant register`` runs ``--max-workers`` of them at once for
-the trials it keeps, the first time it runs with this version.
+Registration takes about 2 s longer per trial-path with a stack of 21 planes
+(1,406 frames of 734 x 312 pixels, two channels) and about 7 s with one of 160
+planes (1,482 frames of 548 x 496 pixels), because the estimate shares the
+reading of the movie with ``focusLoss``. A sidecar reads the movie twice: 9 s
+for the first of these trial-paths alone, 20 to 40 s each with six running at
+once, and up to several minutes on a computer busy with other work. ``giant
+register`` runs ``--max-workers`` of them at once for the trials it keeps, the
+first time it runs with this version.
 
 The absolute depth of a trial depends on how well the stack matches the trial,
 so ``chunkCorr`` and ``placementCorr`` are worth checking where trials are
