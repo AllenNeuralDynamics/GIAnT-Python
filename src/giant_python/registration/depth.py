@@ -30,7 +30,6 @@ when the trial table has a reference stack. For trials registered before,
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import math
 import os
@@ -46,6 +45,7 @@ import numpy as np
 from scipy.fft import irfft2, next_fast_len, rfft2
 from scipy.ndimage import gaussian_filter
 
+from ..io.registered_movie import recorded_suffix
 from ..parallel import pool_workers
 from .focus import (
     TEMPLATE_NAN_FRACTION,
@@ -58,7 +58,6 @@ from .focus import (
     nan_blur,
     registered_movie,
 )
-from .outputs import SETTINGS_ATTR
 
 log = logging.getLogger(__name__)
 
@@ -999,9 +998,8 @@ def sidecar_path(movie_path: str | Path) -> Path:
 def _alignment_movie(f: h5py.File, moco_dir: str | Path, stem: str) -> Path | None:
     """Return the movie of an open alignment file's registration.
 
-    A trial registered again in another format leaves its earlier movie in
-    place, so the format that the alignment file records decides. Files that
-    record none (GIAnT-MATLAB's) are taken with :func:`.focus.registered_movie`.
+    That of :func:`.focus.registered_movie`, but never an earlier
+    registration's movie that is left alone in the other format.
 
     Returns
     -------
@@ -1009,11 +1007,9 @@ def _alignment_movie(f: h5py.File, moco_dir: str | Path, stem: str) -> Path | No
         The movie; None if it is not there.
     """
     movie = registered_movie(moco_dir, stem, float(np.asarray(f["alignHz"]).ravel()[0]))
-    settings = f.attrs.get(SETTINGS_ATTR)
-    if movie is None or settings is None:
-        return movie
-    movie = movie.with_suffix(".tif" if json.loads(settings).get("saveTif") else ".h5")
-    return movie if movie.exists() else None
+    if movie is None or recorded_suffix(f) not in (None, movie.suffix):
+        return None
+    return movie
 
 
 def _read_sidecar(path: Path, adata: Path, movie: Path, digest: str | None) -> StackDepth | None:

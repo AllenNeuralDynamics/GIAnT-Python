@@ -662,7 +662,7 @@ def _check_movies(session: SiloSession, todo: list) -> None:
         if other is not None and other.name != movie.name:
             raise ValueError(
                 f"slap2-f0 would predict {stem} from {other.name}, SILo "
-                f"reads {movie.name}: remove one of them"
+                f"reads {movie.name}, its alignment file's: remove the other"
             )
 
 

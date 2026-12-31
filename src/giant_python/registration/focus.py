@@ -39,6 +39,7 @@ import h5py
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
+from ..io.registered_movie import SUFFIXES, current_movie
 from ..parallel import pool_workers
 
 log = logging.getLogger(__name__)
@@ -372,22 +373,26 @@ def registered_movie(moco_dir: str | Path, stem: str, align_hz: float | None = N
     """Return the registered movie of a trial-path, or None.
 
     The movie at the alignment's rate (<stem>_REGISTERED_DOWNSAMPLED-80Hz
-    for 80 Hz) is preferred to one at another rate, and a TIFF to an HDF5
-    file, as SILo and the viewer read them.
+    for 80 Hz) is preferred to one at another rate. Of a TIFF and an HDF5
+    file it is the alignment file's
+    (:func:`giant_python.io.registered_movie.current_movie`), as SILo and
+    the viewer read them.
 
     Returns
     -------
     Path or None
         <stem>_REGISTERED_DOWNSAMPLED-<rate>.tif or .h5 in moco_dir.
     """
-    found = [
-        p
-        for p in sorted(Path(moco_dir).glob(f"{stem}_REGISTERED_DOWNSAMPLED-*"))
-        if p.suffix in (".tif", ".h5")
-    ]
+    found = sorted({
+        p.stem
+        for p in Path(moco_dir).glob(f"{stem}_REGISTERED_DOWNSAMPLED-*")
+        if p.suffix in SUFFIXES
+    })
     rate = None if align_hz is None else f"-{round(align_hz)}Hz"  # as registration names it
-    found.sort(key=lambda p: (rate is not None and not p.stem.endswith(rate), p.suffix != ".tif"))
-    return found[0] if found else None
+    found.sort(key=lambda name: rate is not None and not name.endswith(rate))
+    if not found:
+        return None
+    return current_movie(moco_dir, found[0], Path(moco_dir) / f"{stem}_ALIGNMENTDATA.h5")
 
 
 def sidecar_path(movie_path: str | Path) -> Path:

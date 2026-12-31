@@ -35,6 +35,7 @@ import h5py
 import numpy as np
 import numpy.typing as npt
 
+from ..io.registered_movie import current_movie
 from ..parallel import BLAS_IDLE, THREAD_VARS, _mapped_paths, spawn_pool
 
 STAGE_VERSION = 4
@@ -740,6 +741,9 @@ class SiloSession:
     def movie(self, d: int, t: int) -> Optional[Path]:
         """Return trial-path (d, t)'s registered movie, if it exists.
 
+        Of a TIFF and an HDF5 file it is the alignment file's
+        (:func:`giant_python.io.registered_movie.current_movie`).
+
         Parameters
         ----------
         d : int
@@ -756,11 +760,7 @@ class SiloSession:
         if not name:
             return None
         stem = PurePath(name.replace("\\", "/")).stem
-        for ext in (".tif", ".h5"):
-            p = self.moco_dir / (stem + ext)
-            if p.exists():
-                return p
-        return None
+        return current_movie(self.moco_dir, stem, self.alignment(d, t))
 
     def alignment(self, d: int, t: int) -> Path:
         """Return trial-path (d, t)'s alignment file.
