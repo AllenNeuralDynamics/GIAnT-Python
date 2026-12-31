@@ -385,7 +385,7 @@ def registered_movie(moco_dir: str | Path, stem: str, align_hz: float | None = N
         for p in sorted(Path(moco_dir).glob(f"{stem}_REGISTERED_DOWNSAMPLED-*"))
         if p.suffix in (".tif", ".h5")
     ]
-    rate = None if align_hz is None else f"-{align_hz:g}Hz"
+    rate = None if align_hz is None else f"-{round(align_hz)}Hz"  # as registration names it
     found.sort(key=lambda p: (rate is not None and not p.stem.endswith(rate), p.suffix != ".tif"))
     return found[0] if found else None
 

@@ -273,6 +273,7 @@ def test_the_movie_is_the_one_silo_reads(tmp_path: Path) -> None:
     (tmp_path / "E1T1DMD1_REGISTERED_DOWNSAMPLED-80Hz.tif").unlink()
     assert pick(tmp_path, "E1T1DMD1", 80.0).name.endswith("-80Hz.h5")
     assert pick(tmp_path, "E1T1DMD1", 40.0).name.endswith("-40Hz.tif")
+    assert pick(tmp_path, "E1T1DMD1", 79.7).name.endswith("-80Hz.h5")  # names have whole rates
     assert pick(tmp_path, "E1T2DMD1", 80.0) is None
 
 
