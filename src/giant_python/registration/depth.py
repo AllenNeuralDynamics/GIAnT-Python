@@ -1197,7 +1197,7 @@ def write_sidecar(
         try:
             os.replace(tmp, out)
         except OSError:
-            if _read_sidecar(out, adata, movie, stack.digest) is None:
+            if not is_complete(_read_sidecar(out, adata, movie, stack.digest), stack):
                 raise
     finally:
         tmp.unlink(missing_ok=True)

@@ -389,7 +389,9 @@ def test_the_alignment_files_estimate_is_used_for_its_stack(tmp_path: Path) -> N
     np.testing.assert_allclose(depth.read_depth(tmp_path, "E1T1DMD1").z, ref.z + 1, atol=1e-4)
 
 
-def test_the_stack_around_the_trial_is_saved(tmp_path: Path) -> None:
+def test_the_stack_around_the_trial_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The stack 1 um below, at and above the trial is saved; a sidecar completes one without."""
     z, _ = _depths(400)
     movie = _frames(z)
@@ -422,8 +424,20 @@ def test_the_stack_around_the_trial_is_saved(tmp_path: Path) -> None:
     np.testing.assert_allclose(new.planes, ref.planes, rtol=1e-4)
     with h5py.File(side, "a") as f:
         del f[f"{depth.DEPTH_GROUP}/planes"]
+    replace = os.replace
+
+    def locked(*_args: object) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(depth.os, "replace", locked)  # the one without is not taken for the new one
+    with pytest.raises(PermissionError):
+        depth.write_sidecar(tmp_path, "E1T1DMD1", STACK)
+    assert depth.read_depth(tmp_path, "E1T1DMD1").planes is None
+    monkeypatch.setattr(depth.os, "replace", replace)
     assert depth.write_sidecar(tmp_path, "E1T1DMD1", STACK) == side
     assert depth.read_depth(tmp_path, "E1T1DMD1").planes is not None
+    monkeypatch.setattr(depth.os, "replace", locked)  # a complete one that another process wrote is
+    assert depth.write_sidecar(tmp_path, "E1T1DMD1", STACK, overwrite=True) == side
 
 
 def test_no_images_near_an_end_of_the_stack(tmp_path: Path) -> None:
