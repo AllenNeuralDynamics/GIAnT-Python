@@ -833,7 +833,9 @@ checks its SHA-256 and prints its path (``iGluSnFR4f_80Hz_v3``, ``iGluSnFR4f_80H
 path, so keep them all beside the registered movies; ``s7_ft`` needs only the movie
 and alignment file). ``iGluSnFR4f_80Hz_v3`` keeps activity that many synapses share
 (cortical slow waves, strong responses to stimuli) out of F0, where
-``iGluSnFR4f_80Hz_v2`` took much of it in. It follows changes of depth where the
+``iGluSnFR4f_80Hz_v2`` took much of it in. For activity that lasts for seconds it
+needs the statistics of at least four other trials of the same epoch and path; with
+fewer, part of such activity can be taken for light. It follows changes of depth where the
 alignment file holds the reference stack's images (``stackDepth/planes``, saved by
 registration with a reference stack). Where nothing is active its F0 is about 1.5%
 too low, so do not mix baselines of the two in one analysis.
