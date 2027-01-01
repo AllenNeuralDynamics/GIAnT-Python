@@ -329,12 +329,10 @@ def solve_subproblem_list(
         return []
     if effective_batch(options) is not None or pool is None:
         return solve_subproblems(list(subs), params, options)
-    order = np.argsort(
-        [-s.n_pixels * s.n_frames * (s.n_sources + 1) for s in subs],
-        kind="stable",
-    )
-    futures = {int(i): pool.submit(_solve_one, subs[i], params, options) for i in order}
-    return [futures[i].result() for i in range(len(subs))]
+    from ..extraction.raster.split import submit_split
+
+    # largest first; subproblems above params.split_max_sources go as their parts
+    return [f.result() for f in submit_split(pool, list(subs), params, _solve_one, options)]
 
 
 def solve_science(params: SiloParams) -> str:
